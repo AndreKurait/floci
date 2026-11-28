@@ -5,6 +5,7 @@ import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.PassedRoles.PassedRole;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,8 @@ import java.util.zip.GZIPOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -999,6 +1002,32 @@ class PassedRolesTest {
                 assertEquals(body, new String(IamConditionContextResolver.bufferEntity(request), StandardCharsets.UTF_8));
             }
         }
+    }
+
+    @Test
+    void blankContentTypeDoesNotRejectCloudFormationResponseBody() throws Exception {
+        String body = "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"test-resource\"}";
+        for (String contentType : List.of("", " \t")) {
+            ContainerRequestContext request = mock(ContainerRequestContext.class);
+            when(request.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(contentType);
+            when(request.getMediaType()).thenThrow(new IllegalArgumentException("Failed to parse media type"));
+            when(request.getEntityStream()).thenAnswer(
+                    invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+            assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+            verify(request, never()).getMediaType();
+            assertEquals(body, new String(IamConditionContextResolver.bufferEntity(request), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void absentContentTypeStillReadsJsonBody() throws Exception {
+        String body = "{\"Status\":\"SUCCESS\"}";
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getEntityStream()).thenAnswer(
+                invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
     }
 
     private static ContainerRequestContext rest(String path, String body) {
