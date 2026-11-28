@@ -69,6 +69,7 @@ public class KmsService implements ResourceProvider {
     private final RegionResolver regionResolver;
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
+    private final KmsServiceGrantAccounts serviceGrantAccounts;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -80,15 +81,21 @@ public class KmsService implements ResourceProvider {
     private final Object awsManagedKeyLock = new Object();
     private final Object aliasCreateLock = new Object();
 
-    @Inject
+    /** As the injected constructor, with no account configured as calling through a service. */
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory, regionResolver, KmsServiceGrantAccounts.none());
+    }
+
+    @Inject
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                      KmsServiceGrantAccounts serviceGrantAccounts) {
         this(storageFactory.create("kms", "kms-keys.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-aliases.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-grants.json",
                         new TypeReference<>() {}),
-                regionResolver);
+                regionResolver, new SecureRandom(), serviceGrantAccounts);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
@@ -103,12 +110,22 @@ public class KmsService implements ResourceProvider {
                StorageBackend<String, KmsGrant> grantStore,
                RegionResolver regionResolver,
                SecureRandom secureRandom) {
+        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, KmsServiceGrantAccounts.none());
+    }
+
+    KmsService(StorageBackend<String, KmsKey> keyStore,
+               StorageBackend<String, KmsAlias> aliasStore,
+               StorageBackend<String, KmsGrant> grantStore,
+               RegionResolver regionResolver,
+               SecureRandom secureRandom,
+               KmsServiceGrantAccounts serviceGrantAccounts) {
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
         this.regionResolver = regionResolver;
         this.secureRandom = secureRandom;
         this.keyTypes = new KmsKeyTypes(secureRandom);
+        this.serviceGrantAccounts = serviceGrantAccounts;
     }
 
     public byte[] generateRandom(int numberOfBytes) {
@@ -532,8 +549,12 @@ public class KmsService implements ResourceProvider {
 
         KmsKey key = resolveKey(keyId, region);
         // An AWS managed key's policy allows kms:CreateGrant only through the service that owns
-        // it (a kms:ViaService condition), never to the account directly.
-        requireCustomerManaged(key, "kms:CreateGrant");
+        // it (a kms:ViaService condition), never to the account directly. An account configured
+        // as calling through that service (floci.services.kms.service-grant-accounts) stands for
+        // its forward access session.
+        if (!serviceGrantAccounts.admits(AwsArnUtils.parse(key.getArn()).accountId())) {
+            requireCustomerManaged(key, "kms:CreateGrant");
+        }
         requireNotPendingDeletion(key);
         if (dryRun) {
             throw dryRunOperation();

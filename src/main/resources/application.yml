@@ -828,6 +828,10 @@ floci:
       # grantee or retiring principal in that account as that AWS service principal
       # (FLOCI_SERVICES_KMS_LISTED_GRANTEE_SERVICE_PRINCIPALS).
       # listed-grantee-service-principals:
+      # Account ids, comma-separated, whose own CreateGrant on one of their AWS managed keys is taken as the owning
+      # service's forward access session; every other administration of an AWS managed key stays refused
+      # (FLOCI_SERVICES_KMS_SERVICE_GRANT_ACCOUNTS).
+      # service-grant-accounts:
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

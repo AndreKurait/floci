@@ -2833,6 +2833,17 @@ public interface EmulatorConfig {
          * Empty by default.
          */
         Optional<List<String>> listedGranteeServicePrincipals();
+
+        /**
+         * Account ids whose own CreateGrant on one of their AWS managed keys is taken as the owning service's
+         * forward access session. An AWS managed key's policy allows kms:CreateGrant only through that service
+         * ({@code kms:ViaService} and {@code kms:CallerAccount}); where the service runs outside Floci and calls
+         * KMS with the customer's own credential, Floci cannot tell such a call from a direct one. Every other
+         * administration of an AWS managed key stays refused. Env:
+         * {@code FLOCI_SERVICES_KMS_SERVICE_GRANT_ACCOUNTS}. Empty by default, which refuses every CreateGrant on
+         * an AWS managed key.
+         */
+        Optional<List<String>> serviceGrantAccounts();
     }
 
     interface CognitoServiceConfig {

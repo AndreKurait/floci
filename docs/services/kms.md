@@ -241,6 +241,9 @@ They behave as AWS's keys, not the account's:
   `CancelKeyDeletion`, `PutKeyPolicy`, `UpdateKeyDescription`, `EnableKey`, `DisableKey`,
   `EnableKeyRotation`, `DisableKeyRotation`, `RotateKeyOnDemand`, `TagResource`,
   `UntagResource` and `CreateGrant` (AWS's key policy allows grants only via the owning service).
+  An account listed in `FLOCI_SERVICES_KMS_SERVICE_GRANT_ACCOUNTS` may create a grant on its own AWS
+  managed keys, standing for the owning service's forward access session; every other operation
+  above stays refused for it.
 - The `alias/aws/` namespace is reserved. `CreateAlias` under it is rejected with
   `InvalidAliasNameException`, and `UpdateAlias` or `DeleteAlias` against one of these aliases is
   rejected with `AccessDeniedException`.
@@ -284,6 +287,7 @@ The same check applies when another service asks KMS, as the caller, to use a ke
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_KMS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_KMS_SERVICE_GRANT_ACCOUNTS` | unset | Comma-separated 12-digit account ids. A `CreateGrant` such an account makes on one of its own AWS managed keys is admitted, as if it came through the key's owning service: AWS's AWS managed key policy allows `kms:CreateGrant` only through that service (`kms:ViaService` and `kms:CallerAccount`), and a service that runs outside Floci and calls KMS with the customer's own credential, such as a local OpenSearch Service control plane creating an encrypted domain under `alias/aws/es`, cannot be told apart from a direct call. Every other administration of an AWS managed key stays refused, and other accounts keep the refusal. |
 | `FLOCI_SERVICES_KMS_LISTED_GRANTEE_SERVICE_PRINCIPALS` | unset | Comma-separated `<account-id>=<service principal>` entries. `ListGrants` and `ListRetirableGrants` list a grant's `GranteePrincipal` or `RetiringPrincipal` that is an IAM or STS principal of that account as that service principal, as KMS lists an AWS service's grantees ("if the grantee principal is an AWS service, the `GranteePrincipal` field contains an AWS service principal", GrantListEntry). The grant keeps the principal it was created with; the `GranteePrincipal` filter and authorization use it. |
 
 ## Examples
