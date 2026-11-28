@@ -79,7 +79,7 @@ public class EcrService implements ResourceProvider, Resettable {
             "(?:[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+"
                     + "(?:(?:\\.|_|__|-+)[a-z0-9]+)*)*/?|ROOT)");
     private static final Pattern REGISTRY_ID = Pattern.compile("[0-9]{12}");
-    private static final String REPOSITORY_RESOURCE = "repository/";
+    private static final String REPOSITORY_RESOURCE = EcrResourceType.REPOSITORY.prefix();
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** ECR's imageTag rule, which the service model bounds at 300 characters. */
@@ -357,11 +357,11 @@ public class EcrService implements ResourceProvider, Resettable {
                     fresh.setRepositoryGeneration(UUID.randomUUID().toString());
                     fresh.setRepositoryName(name);
                     fresh.setRegistryId(account);
-                    fresh.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, "repository/" + name).toString());
+                    fresh.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, EcrResourceType.REPOSITORY.prefix() + name).toString());
                     fresh.setCreatedAt(Instant.now());
                     return fresh;
                 });
-                next.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, "repository/" + name).toString());
+                next.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, EcrResourceType.REPOSITORY.prefix() + name).toString());
                 next.setRepositoryUri(uri);
                 if (!namespaced) {
                     next.setRegistryRepositoryName(physical);
@@ -373,7 +373,7 @@ public class EcrService implements ResourceProvider, Resettable {
 
     /** Catalog recovery also preserves older owned rows that predate persisted repository ARNs. */
     private Optional<Repository> catalogRepository(String account, String logical, String region, String name) {
-        String expected = AwsArnUtils.Arn.of("ecr", region, account, "repository/" + name).toString();
+        String expected = AwsArnUtils.Arn.of("ecr", region, account, EcrResourceType.REPOSITORY.prefix() + name).toString();
         return repositoryInAccount(account, logical).filter(repo -> account.equals(repo.getRegistryId())
                 && name.equals(repo.getRepositoryName())
                 && (repo.getRepositoryArn() == null || expected.equals(repo.getRepositoryArn())));
@@ -599,7 +599,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 repo.setRepositoryGeneration(UUID.randomUUID().toString());
                 repo.setRepositoryName(repositoryName);
                 repo.setRegistryId(account);
-                repo.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, "repository/" + repositoryName).toString());
+                repo.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, EcrResourceType.REPOSITORY.prefix() + repositoryName).toString());
                 repo.setRepositoryUri(registryManager.getRepositoryUri(account, region, repositoryName));
                 repo.setCreatedAt(Instant.now());
                 if (imageTagMutability != null && !imageTagMutability.isBlank()) {
@@ -2317,7 +2317,7 @@ public class EcrService implements ResourceProvider, Resettable {
         } else {
             result = repoStore.get(logicalKey);
         }
-        String expected = AwsArnUtils.Arn.of("ecr", region, account, "repository/" + name).toString();
+        String expected = AwsArnUtils.Arn.of("ecr", region, account, EcrResourceType.REPOSITORY.prefix() + name).toString();
         return result.filter(repo -> account.equals(repo.getRegistryId()) && name.equals(repo.getRepositoryName())
                 && expected.equals(repo.getRepositoryArn()));
     }

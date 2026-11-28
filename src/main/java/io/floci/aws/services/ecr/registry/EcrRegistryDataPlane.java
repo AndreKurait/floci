@@ -5,6 +5,7 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.services.ecr.EcrResourceType;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.vertx.core.Vertx;
@@ -794,7 +795,7 @@ public class EcrRegistryDataPlane {
                 .orElseThrow(() -> new AwsException(
                         "NAME_UNKNOWN", "Repository does not exist", 404));
         String arn = AwsArnUtils.Arn.of(
-                "ecr", request.region(), request.accountId(), "repository/" + repository).toString();
+                "ecr", request.region(), request.accountId(), EcrResourceType.REPOSITORY.prefix() + repository).toString();
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         conditions.put("aws:SecureTransport", List.of(Boolean.toString(context.request().isSSL())));
         if (context.request().remoteAddress() != null) {

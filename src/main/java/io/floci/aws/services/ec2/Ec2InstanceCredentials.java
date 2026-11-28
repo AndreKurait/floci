@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -91,14 +92,14 @@ final class Ec2InstanceCredentials {
             return Optional.of(history.getLast());
         }
         String partition = AwsRegions.partitionFor(instance.getRegion());
-        String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId, "role/" + IDENTITY_ROLE_NAME).toString();
+        String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROLE.prefix() + IDENTITY_ROLE_NAME).toString();
         SessionCredential session = new SessionCredential(newAccessKey(accountId), randomString(30), randomString(48),
                 roleArn, now.plusSeconds(3600), null, accountId);
         session.setRoleSessionName(instance.getInstanceId());
         session.setEc2InstanceId(instance.getInstanceId());
         if (instance.getRegion() != null && !instance.getRegion().isBlank()) {
             session.setEc2InstanceArn(AwsArnUtils.Arn.of(
-                    "ec2", instance.getRegion(), accountId, "instance/" + instance.getInstanceId()).toString());
+                    "ec2", instance.getRegion(), accountId, Ec2ResourceType.INSTANCE.prefix() + instance.getInstanceId()).toString());
         }
         session.setAssumedRoleId(accountId + ":" + IDENTITY_ROLE_NAME + ":" + instance.getInstanceId());
         iam.registerEc2InstanceSession(session);
@@ -142,7 +143,7 @@ final class Ec2InstanceCredentials {
         AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
         return role.partition().equals(profileArn.partition()) && "iam".equals(role.service())
                 && role.region().isEmpty() && role.accountId().equals(profileArn.accountId())
-                && role.resource().startsWith("role/");
+                && role.resource().startsWith(IamResourceType.ROLE.prefix());
     }
 
     private Optional<InstanceProfile> heldProfile(String arn) {
@@ -151,7 +152,7 @@ final class Ec2InstanceCredentials {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!"iam".equals(parsed.service()) || !parsed.region().isEmpty()
-                || !parsed.accountId().matches("[0-9]{12}") || !parsed.resource().startsWith("instance-profile/")) {
+                || !parsed.accountId().matches("[0-9]{12}") || !parsed.resource().startsWith(IamResourceType.INSTANCE_PROFILE.prefix())) {
             return Optional.empty();
         }
         return IamService.instanceProfileNamed(iam, parsed.accountId(), arn);
@@ -190,7 +191,7 @@ final class Ec2InstanceCredentials {
         session.setEc2RoleId(role.getRoleId());
         if (instance.getRegion() != null && !instance.getRegion().isBlank()) {
             session.setEc2InstanceArn(AwsArnUtils.Arn.of(
-                    "ec2", instance.getRegion(), account, "instance/" + instance.getInstanceId()).toString());
+                    "ec2", instance.getRegion(), account, Ec2ResourceType.INSTANCE.prefix() + instance.getInstanceId()).toString());
         }
         session.setAssumedRoleId(role.getRoleId() + ":" + instance.getInstanceId());
         iam.registerEc2InstanceSession(session);

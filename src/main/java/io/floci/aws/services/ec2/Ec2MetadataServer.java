@@ -35,6 +35,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -246,7 +247,18 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         pendingContainers.values().stream().map(PendingContainer::instance)
                 .filter(known -> sameInstance(known, instance)).forEach(previous::add);
         for (Instance known : previous) {
+            synchronized (credentialsRevoked) {
+                if (credentialsRevoked.contains(known)) {
+                    credentialsRevoked.add(instance);
+                }
+            }
             credentials.refresh(known, instance);
+            synchronized (dnsSuspendedInstances) {
+                DnsSuspension suspension = dnsSuspendedInstances.get(known);
+                if (suspension != null) {
+                    dnsSuspendedInstances.putIfAbsent(instance, suspension);
+                }
+            }
             if (known != instance && synthesizedProfiles.remove(known)) {
                 synthesizedProfiles.add(instance);
             }
@@ -312,11 +324,21 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     /** Revoke guest authentication independently of its retained Docker address ownership. */
     void revokeInstanceCredentials(Instance instance) {
-        synchronized (instance) {
-            credentialsRevoked.add(instance);
-            credentials.unregister(instance);
-            tokens.values().removeIf(token -> token.instance() == instance);
+        Set<Instance> snapshots = ConcurrentHashMap.newKeySet();
+        snapshots.add(instance);
+        containerIpToInstance.values().stream().filter(known -> sameInstance(known, instance))
+                .forEach(snapshots::add);
+        pendingContainers.values().stream().map(PendingContainer::instance)
+                .filter(known -> sameInstance(known, instance)).forEach(snapshots::add);
+        tokens.values().stream().map(SessionToken::instance)
+                .filter(known -> sameInstance(known, instance)).forEach(snapshots::add);
+        for (Instance snapshot : snapshots) {
+            synchronized (snapshot) {
+                credentialsRevoked.add(snapshot);
+                credentials.unregister(snapshot);
+            }
         }
+        tokens.values().removeIf(token -> sameInstance(token.instance(), instance));
     }
 
     static final class DnsSuspension {
@@ -324,7 +346,20 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     DnsSuspension suspendDns(Instance instance) {
         DnsSuspension suspension = new DnsSuspension();
-        dnsSuspendedInstances.put(instance, suspension);
+        if (instance == null) {
+            return suspension;
+        }
+        synchronized (dnsSuspendedInstances) {
+            Set<Instance> snapshots = new HashSet<>();
+            snapshots.add(instance);
+            containerIpToInstance.values().stream().filter(known -> sameDnsInstance(known, instance))
+                    .forEach(snapshots::add);
+            pendingContainers.values().stream().map(PendingContainer::instance)
+                    .filter(known -> sameDnsInstance(known, instance)).forEach(snapshots::add);
+            dnsSuspendedInstances.keySet().stream().filter(known -> sameDnsInstance(known, instance))
+                    .forEach(snapshots::add);
+            snapshots.forEach(snapshot -> dnsSuspendedInstances.put(snapshot, suspension));
+        }
         return suspension;
     }
 
@@ -346,9 +381,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     }
 
     void resumeDns(Instance instance, DnsSuspension suspension) {
-        if (suspension != null) {
-            dnsSuspendedInstances.remove(instance, suspension);
+        if (instance != null && suspension != null) {
+            synchronized (dnsSuspendedInstances) {
+                dnsSuspendedInstances.entrySet().removeIf(entry -> entry.getValue() == suspension
+                        && sameDnsInstance(entry.getKey(), instance));
+            }
         }
+    }
+
+    private static boolean sameDnsInstance(Instance known, Instance current) {
+        return known != null && (known == current
+                || current.getInstanceId() != null && sameInstance(known, current));
     }
 
     @Override

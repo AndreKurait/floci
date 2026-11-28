@@ -4,11 +4,14 @@ import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
@@ -53,7 +56,7 @@ public class EcsImagePullService {
             throw denied("The task identity is unavailable.");
         }
         AwsArnUtils.Arn source = AwsArnUtils.parse(task.getTaskArn());
-        if (!source.resource().startsWith("task/")) {
+        if (!source.resource().startsWith(EcsResourceType.TASK.prefix())) {
             throw denied("The task identity is unavailable.");
         }
         PullRole role = switch (task.getLaunchType()) {
@@ -90,7 +93,7 @@ public class EcsImagePullService {
             throw denied("The container instance profile is unavailable.");
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(profileArn);
-        if (!parsed.resource().startsWith("instance-profile/") || !parsed.accountId().equals(task.accountId())
+        if (!parsed.resource().startsWith(IamResourceType.INSTANCE_PROFILE.prefix()) || !parsed.accountId().equals(task.accountId())
                 || !parsed.partition().equals(task.partition())) {
             throw denied("The container instance profile is unavailable.");
         }
@@ -104,7 +107,7 @@ public class EcsImagePullService {
         }
         IamRole role = iam.findRole(task.accountId(), profile.getRoleNames().getFirst())
                 .orElseThrow(() -> denied("The container instance role is unavailable."));
-        String source = AwsArnUtils.Arn.of("ec2", task.region(), task.accountId(), "instance/" + instanceId).toString();
+        String source = AwsArnUtils.Arn.of("ec2", task.region(), task.accountId(), Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
         return new PullRole(role.getArn(), ServicePrincipals.of("ec2"), source);
     }
 

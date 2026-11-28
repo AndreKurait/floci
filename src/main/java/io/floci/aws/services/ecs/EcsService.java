@@ -22,6 +22,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudmap.CloudMapResourceType;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -853,7 +854,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = new EcsCluster();
         cluster.setClusterName(name);
-        cluster.setClusterArn(regionResolver.buildArn("ecs", region, "cluster/" + name));
+        cluster.setClusterArn(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + name));
         cluster.setStatus(STATUS_ACTIVE);
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             cluster.setTags(new LinkedHashMap<>(request.getTags()));
@@ -894,7 +895,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 result.add(cluster);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(id)
-                        ? id : regionResolver.buildArn("ecs", region, "cluster/" + id)));
+                        ? id : regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + id)));
             }
         }
         return new DescribeClustersResult(result, failures);
@@ -1773,7 +1774,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (int i = 0; i < count; i++) {
             String taskId = UUID.randomUUID().toString().replace("-", "");
             String taskArn = regionResolver.buildArn("ecs", region,
-                    "task/" + cluster.getClusterName() + "/" + taskId);
+                    EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + taskId);
             Placement placement = placements.get(i);
 
             String placedInstanceArn = containerInstanceArn;
@@ -1937,7 +1938,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 if (e instanceof EcsTaskLaunchException failedLaunch) {
                     retainPendingCleanupHandle(taskArn, failedLaunch.getHandle());
                 }
-                LOG.errorv("Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
+                LOG.errorv(e, "Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
                 // A ResourceInitializationError is already AWS's exact stopped-reason wording
                 // (e.g. a secret that could not be resolved), so pass it through verbatim.
                 // Other start failures keep the generic prefix.
@@ -2025,7 +2026,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             container.setImage(def.getImage());
             container.setLastStatus(status.name());
             container.setContainerArn(regionResolver.buildArn("ecs", region,
-                    "container/" + taskId + "/" + def.getName()));
+                    EcsResourceType.CONTAINER.prefix() + taskId + "/" + def.getName()));
             container.setNetworkBindings(List.of());
             if (def.getCpu() != null) {
                 container.setCpu(String.valueOf(def.getCpu()));
@@ -3001,7 +3002,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref)
                         ? ref
                         : regionResolver.buildArn("ecs", region,
-                                "task/" + cluster.getClusterName() + "/" + ref)));
+                                EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + ref)));
             }
         }
         return new DescribeTasksResult(result, failures);
@@ -3287,7 +3288,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
             EcsServiceModel svc = new EcsServiceModel();
             svc.setServiceArn(regionResolver.buildArn("ecs", region,
-                    "service/" + cluster.getClusterName() + "/" + serviceName));
+                    EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceName));
             svc.setServiceName(serviceName);
             svc.setClusterArn(cluster.getClusterArn());
             svc.setTaskDefinition(taskDefinition);
@@ -3822,7 +3823,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return serviceRef;
         }
         return regionResolver.buildArn("ecs", region,
-                "service/" + cluster.getClusterName() + "/" + serviceRef);
+                EcsResourceType.SERVICE.prefix() + cluster.getClusterName() + "/" + serviceRef);
     }
 
     public List<String> listServices(String clusterRef, String region) {
@@ -3881,7 +3882,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static boolean isNamespaceArn(String value) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-            return "servicediscovery".equals(arn.service()) && arn.resource().startsWith("namespace/");
+            return "servicediscovery".equals(arn.service()) && arn.resource().startsWith(CloudMapResourceType.NAMESPACE.prefix());
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -4000,7 +4001,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             // Kept under its cluster's ARN, which the instance's names: the cluster's name, in the same coordinates.
             case "container-instance" -> idSlash < 0 ? Optional.empty()
                     : Optional.ofNullable(containerInstances.get(containerInstanceKey(new AwsArnUtils.Arn(
-                            parsed.partition(), "ecs", region, account, "cluster/" + id.substring(0, idSlash))
+                            parsed.partition(), "ecs", region, account, EcsResourceType.CLUSTER.prefix() + id.substring(0, idSlash))
                             .toString(), arn))).map(ContainerInstance::getTags);
             default -> Optional.empty();
         };
@@ -4479,7 +4480,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String instanceArn = request.getContainerInstanceArn() != null
                 ? request.getContainerInstanceArn()
                 : regionResolver.buildArn("ecs", region,
-                        "container-instance/" + cluster.getClusterName() + "/" + UUID.randomUUID());
+                        EcsResourceType.CONTAINER_INSTANCE.prefix() + cluster.getClusterName() + "/" + UUID.randomUUID());
 
         checkInstanceProfileAttribute(request.getAttributes(), region);
         ContainerInstance instance = new ContainerInstance();
@@ -4628,7 +4629,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     private String containerInstanceArnFor(EcsCluster cluster, String ref, String region) {
         return regionResolver.buildArn("ecs", region,
-                "container-instance/" + cluster.getClusterName() + "/" + ref);
+                EcsResourceType.CONTAINER_INSTANCE.prefix() + cluster.getClusterName() + "/" + ref);
     }
 
     public List<String> listContainerInstances(String clusterRef, String status, String region) {
@@ -4788,7 +4789,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         CapacityProvider cp = new CapacityProvider();
         cp.setName(name);
-        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, "capacity-provider/" + name));
+        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + name));
         cp.setStatus("ACTIVE");
         cp.setUpdateStatus("CREATE_COMPLETE");
         cp.setType(CAPACITY_PROVIDER_TYPE_EC2);
@@ -4874,7 +4875,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             };
             if (cp == null) {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : regionResolver.buildArn("ecs", region, "capacity-provider/" + ref)));
+                        : regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + ref)));
                 continue;
             }
             found.add(cp);
@@ -4949,7 +4950,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         cp.setName(name);
         cp.setStatus("ACTIVE");
         cp.setType(name);
-        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, "capacity-provider/" + name));
+        cp.setCapacityProviderArn(regionResolver.buildArn("ecs", region, EcsResourceType.CAPACITY_PROVIDER.prefix() + name));
         return cp;
     }
 
@@ -5036,7 +5037,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                String taskDefinition, String region) {
         TaskSet ts = new TaskSet();
         ts.setId(id);
-        ts.setTaskSetArn(regionResolver.buildArn("ecs", region, "task-set/"
+        ts.setTaskSetArn(regionResolver.buildArn("ecs", region, EcsResourceType.TASK_SET.prefix()
                 + cluster.getClusterName() + "/" + svc.getServiceName() + "/" + id));
         ts.setServiceArn(svc.getServiceArn());
         ts.setClusterArn(cluster.getClusterArn());
@@ -5209,7 +5210,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 found.add(match);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : regionResolver.buildArn("ecs", region, "task-set/"
+                        : regionResolver.buildArn("ecs", region, EcsResourceType.TASK_SET.prefix()
                                 + cluster.getClusterName() + "/" + svc.getServiceName() + "/" + ref)));
             }
         }
@@ -6858,7 +6859,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return clusters.computeIfAbsent(key, k -> {
             EcsCluster c = new EcsCluster();
             c.setClusterName(DEFAULT_CLUSTER);
-            c.setClusterArn(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER));
+            c.setClusterArn(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + DEFAULT_CLUSTER));
             c.setStatus("ACTIVE");
             return c;
         });
@@ -6960,7 +6961,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     @Override
     public Optional<String> findDefault(String type, String region) {
         return "cluster".equals(type)
-                ? Optional.of(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER)) : Optional.empty();
+                ? Optional.of(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
     /** The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest. */

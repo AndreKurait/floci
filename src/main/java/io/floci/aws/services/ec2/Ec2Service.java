@@ -14,6 +14,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -2327,7 +2328,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             subnet.setMapPublicIpOnLaunch(true);
             subnet.setOwnerId(ownerAccountId);
             subnet.setRegion(region);
-            subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, "subnet/" + subnetIds[i]).toString());
+            subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, Ec2ResourceType.SUBNET.prefix() + subnetIds[i]).toString());
             subnets.put(key(region, subnetIds[i]), subnet);
             declareSubnetNetwork(region, vpcId, subnetIds[i], cidrBlocks[i]);
         }
@@ -2812,7 +2813,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // AWS-managed lists are owned by AWS itself, not by the calling account.
         list.setOwnerId("AWS");
         list.setPrefixListArn(new AwsArnUtils.Arn(partitionForRegion(region), "ec2", region, "aws",
-                "prefix-list/" + id).toString());
+                Ec2ResourceType.PREFIX_LIST.prefix() + id).toString());
         list.setAddressFamily("IPv4");
         list.setState("create-complete");
         list.setMaxEntries(cidrs.size());
@@ -2852,7 +2853,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         list.setPrefixListId(prefixListId);
         list.setPrefixListName(prefixListName);
         String ownerAccountId = callerAccountId();
-        list.setPrefixListArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, "prefix-list/" + prefixListId).toString());
+        list.setPrefixListArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, Ec2ResourceType.PREFIX_LIST.prefix() + prefixListId).toString());
         list.setAddressFamily(addressFamily);
         list.setMaxEntries(maxEntries);
         list.setOwnerId(ownerAccountId);
@@ -10465,7 +10466,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String ownerAccountId = callerAccountId();
         subnet.setOwnerId(ownerAccountId);
         subnet.setRegion(region);
-        subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, "subnet/" + subnetId).toString());
+        subnet.setSubnetArn(AwsArnUtils.Arn.of("ec2", region, ownerAccountId, Ec2ResourceType.SUBNET.prefix() + subnetId).toString());
         if (ipv6CidrBlock != null && !ipv6CidrBlock.isBlank()) {
             String canonicalIpv6CidrBlock = CidrCanonicalizer.canonicalize(ipv6CidrBlock)
                     .filter(cidr -> cidr.contains(":")).orElse(ipv6CidrBlock);
@@ -13471,7 +13472,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (arn == null || !AwsRegions.partitionFor(region).equals(arn.partition())
                     || !"iam".equals(arn.service()) || !arn.region().isEmpty()
                     || !arn.accountId().matches("\\d{12}")
-                    || !arn.resource().startsWith("instance-profile/") || arn.resource().endsWith("/")) {
+                    || !arn.resource().startsWith(IamResourceType.INSTANCE_PROFILE.prefix()) || arn.resource().endsWith("/")) {
                 throw new AwsException("InvalidIamInstanceProfileArn.Malformed",
                         "Invalid IAM instance profile ARN: " + profile.getArn(), 400);
             }
@@ -13730,7 +13731,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             id = launchTemplateIdByName(region, name);
         }
         return Optional.ofNullable(id).map(found -> AwsArnUtils.Arn.of("ec2", region, callerAccountId(),
-                "launch-template/" + found).toString());
+                Ec2ResourceType.LAUNCH_TEMPLATE.prefix() + found).toString());
     }
 
     private String launchTemplateIdByName(String region, String name) {
@@ -14872,12 +14873,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("instance/") || parsed.accountId().isEmpty()
+        if (!parsed.resource().startsWith(Ec2ResourceType.INSTANCE.prefix()) || parsed.accountId().isEmpty()
                 || !arn.equals(AwsArnUtils.Arn.of("ec2", parsed.region(), parsed.accountId(),
                         parsed.resource()).toString())) {
             return Map.of();
         }
-        String instanceId = parsed.resource().substring("instance/".length());
+        String instanceId = parsed.resource().substring(Ec2ResourceType.INSTANCE.prefix().length());
         if (AccountAwareStorageBackend.readInAccount(instances, parsed.accountId(),
                 key(parsed.region(), instanceId)).isEmpty()) {
             return Map.of();
@@ -15627,7 +15628,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reservation.setOwnerId(ownerAccountId);
             reservation.setRegion(region);
             reservation.setCapacityReservationArn(
-                    AwsArnUtils.Arn.of("ec2", region, ownerAccountId, "capacity-reservation/" + reservation.getCapacityReservationId()).toString());
+                    AwsArnUtils.Arn.of("ec2", region, ownerAccountId, Ec2ResourceType.CAPACITY_RESERVATION.prefix() + reservation.getCapacityReservationId()).toString());
             reservation.setAvailabilityZone(availabilityZone);
             reservation.setAvailabilityZoneId(availabilityZoneId);
             reservation.setInstanceType(instanceType);
@@ -21903,7 +21904,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String instanceId = attached.getAttachment().getInstanceId();
             String interfaceId = attached.getNetworkInterfaceId();
             return List.of(AwsArnUtils.Arn.of("ec2", region, account,
-                            "instance/" + (instanceId == null ? "*" : instanceId)).toString(),
+                            Ec2ResourceType.INSTANCE.prefix() + (instanceId == null ? "*" : instanceId)).toString(),
                     AwsArnUtils.Arn.of("ec2", region, account, "network-interface/" + interfaceId).toString());
         }
     }

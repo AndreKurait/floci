@@ -120,7 +120,7 @@ public class EfsService implements Resettable {
         fs.setCreationToken(token);
         fs.setCreationTime(Instant.now().getEpochSecond());
         fs.setLifeCycleState(LifeCycleState.available.name());
-        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, "file-system/" + fsId));
+        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.FILE_SYSTEM.prefix() + fsId));
         fs.setOwnerId(regionResolver.getAccountId());
         fs.setNumberOfMountTargets(0);
         fs.setPerformanceMode(request.getPerformanceMode() != null ? request.getPerformanceMode().name() : "generalPurpose");
