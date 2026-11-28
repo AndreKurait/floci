@@ -77,7 +77,7 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
     @Override
     public Map<String, String> storedTags(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "lambda").orElse("");
-        if (resource.startsWith("web-function/")) {
+        if (resource.startsWith(LambdaResourceType.WEB_FUNCTION.prefix())) {
             return webFunctions.isResolvable() ? webFunctions.get().storedTags(arn) : Map.of();
         }
         if (LambdaMicrovmsService.taggedResource(arn).isPresent()) {

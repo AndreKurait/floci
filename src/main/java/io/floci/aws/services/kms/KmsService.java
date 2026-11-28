@@ -166,7 +166,7 @@ public class KmsService implements ResourceProvider {
         if (keyStore.get(region + "::" + keyId).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
         }
-        String arn = regionResolver.buildArn("kms", region, "key/" + keyId);
+        String arn = regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId);
 
         KmsKeyUsage effectiveUsage = Optional.ofNullable(keyUsage)
                 .map(KmsKeyUsage::fromString)
@@ -350,7 +350,7 @@ public class KmsService implements ResourceProvider {
 
             KmsKey replica = new KmsKey();
             replica.setKeyId(primary.getKeyId());
-            replica.setArn(regionResolver.buildArn("kms", replicaRegion, "key/" + primary.getKeyId()));
+            replica.setArn(regionResolver.buildArn("kms", replicaRegion, KmsResourceType.KEY.prefix() + primary.getKeyId()));
             replica.setDescription(description == null ? "" : description);
             replica.setKeyUsage(primary.getKeyUsage());
             replica.setKeySpec(primary.getKeySpec());
@@ -1463,7 +1463,7 @@ public class KmsService implements ResourceProvider {
      */
     public Optional<String> foreignKeyOwner(String keyIdOrArn, String callerAccount) {
         if (keyIdOrArn == null || !AwsArnUtils.isArnFor(keyIdOrArn, "kms")
-                || !AwsArnUtils.parse(keyIdOrArn).resource().startsWith("key/")) {
+                || !AwsArnUtils.parse(keyIdOrArn).resource().startsWith(KmsResourceType.KEY.prefix())) {
             return Optional.empty();
         }
         String owner = AwsArnUtils.parse(keyIdOrArn).accountId();
@@ -1672,7 +1672,7 @@ public class KmsService implements ResourceProvider {
                 String keyId = UUID.randomUUID().toString();
                 KmsKey key = new KmsKey();
                 key.setKeyId(keyId);
-                key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
+                key.setArn(regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
                 key.setPolicy("alias/aws/s3".equals(def.aliasName())
@@ -1764,7 +1764,7 @@ public class KmsService implements ResourceProvider {
     // ──────────────────────────── Aliases ────────────────────────────
 
     public void createAlias(String aliasName, String targetKeyId, String region) {
-        if (!aliasName.startsWith("alias/")) {
+        if (!aliasName.startsWith(KmsResourceType.ALIAS.prefix())) {
             throw new AwsException("InvalidAliasNameException", "Alias name must begin with 'alias/'", 400);
         }
         if (AwsManagedKeys.isReservedAlias(aliasName)) {
@@ -2624,7 +2624,7 @@ public class KmsService implements ResourceProvider {
             inRegion = arn.region();
             id = arn.resource();
         }
-        if (id.startsWith("alias/")) {
+        if (id.startsWith(KmsResourceType.ALIAS.prefix())) {
             if (AwsManagedKeys.isReservedAlias(id) && account.equals(regionResolver.getAccountId())) {
                 // AWS's own key under alias/aws/<service> is in every account, read or not, as listKeys finds it.
                 ensureAwsManagedKeys(inRegion);
@@ -2634,8 +2634,8 @@ public class KmsService implements ResourceProvider {
                 return Optional.empty();
             }
             id = target.get();
-        } else if (id.startsWith("key/")) {
-            id = id.substring("key/".length());
+        } else if (id.startsWith(KmsResourceType.KEY.prefix())) {
+            id = id.substring(KmsResourceType.KEY.prefix().length());
         }
         return ofAccount(keyStore, account, inRegion + "::" + id).map(KmsKey::getArn).filter(arn -> !arn.isBlank());
     }
@@ -2662,8 +2662,8 @@ public class KmsService implements ResourceProvider {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
-        return arn.resource().startsWith("key/")
-                ? ofAccount(keyStore, arn.accountId(), arn.region() + "::" + arn.resource().substring("key/".length()))
+        return arn.resource().startsWith(KmsResourceType.KEY.prefix())
+                ? ofAccount(keyStore, arn.accountId(), arn.region() + "::" + arn.resource().substring(KmsResourceType.KEY.prefix().length()))
                 : Optional.empty();
     }
 
@@ -2690,7 +2690,7 @@ public class KmsService implements ResourceProvider {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
-        String keyId = arn.resource().startsWith("key/") ? arn.resource().substring("key/".length()) : "";
+        String keyId = arn.resource().startsWith(KmsResourceType.KEY.prefix()) ? arn.resource().substring(KmsResourceType.KEY.prefix().length()) : "";
         synchronized (backingKeyMaterialLocks.lockFor(keyId)) {
             return keyAt(keyArn).filter(key -> keyArn.equals(key.getArn())).map(key -> {
                 String prefix = arn.region() + "::";
@@ -2775,7 +2775,7 @@ public class KmsService implements ResourceProvider {
             // KMS serves the caller's own keys only, so another account's key is never usable here;
             // without this the store would answer with the caller's own key or alias of that name.
             if (!arn.accountId().equals(regionResolver.getAccountId())) {
-                throw new AwsException("NotFoundException", arn.resource().startsWith("alias/")
+                throw new AwsException("NotFoundException", arn.resource().startsWith(KmsResourceType.ALIAS.prefix())
                         ? "Alias " + keyIdOrArn + " is not found."
                         : "Key '" + keyIdOrArn + "' does not exist", 400);
             }
@@ -2794,7 +2794,7 @@ public class KmsService implements ResourceProvider {
         } else if (AwsArnUtils.isArnFor(id, "kms")) {
             // Key arn
             id = id.substring(id.lastIndexOf("/") + 1);
-        } else if (id.startsWith("alias/")) {
+        } else if (id.startsWith(KmsResourceType.ALIAS.prefix())) {
             // Alias name
             String aliasKey = region + "::" + id;
             id = aliasStore.get(aliasKey)
@@ -2818,7 +2818,7 @@ public class KmsService implements ResourceProvider {
             return new AwsException("NotFoundException", "Invalid keyId " + shown, 400);
         }
         return new AwsException("NotFoundException",
-                "Key '" + regionResolver.buildArn("kms", region, "key/" + keyId) + "' does not exist", 400);
+                "Key '" + regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId) + "' does not exist", 400);
     }
 
     private static void validateKeyIsUsableForCryptoOperations(KmsKey key) {

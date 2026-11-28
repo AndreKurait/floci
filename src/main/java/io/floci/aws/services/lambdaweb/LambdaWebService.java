@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +25,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -1815,7 +1817,7 @@ public class LambdaWebService implements Resettable {
         }
         String callerAccount = regionResolver.getAccountId();
         if (!callerAccount.equals(arn.group(2))) {
-            String user = regionResolver.buildGlobalArn("iam", callerAccount, "user/" + accessKeyId());
+            String user = regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.USER.prefix() + accessKeyId());
             throw new AwsException("AccessDeniedException", AccessDeniedMessages.notAuthorized(user, "lambda:" + action,
                     givenArn, PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:" + action)), 403);
         }
@@ -1844,7 +1846,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private String functionArn(String region, String accountId, String functionName) {
-        return regionResolver.buildArn("lambda", region, accountId, "web-function/" + functionName);
+        return regionResolver.buildArn("lambda", region, accountId, LambdaResourceType.WEB_FUNCTION.prefix() + functionName);
     }
 
     /** A deep copy, so a caller never holds the stored object a later request mutates. */

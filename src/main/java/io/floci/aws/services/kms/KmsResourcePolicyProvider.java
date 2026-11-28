@@ -16,7 +16,7 @@ import java.util.Optional;
 /** Supplies owner-scoped key policies and grants without changing request or storage state. */
 @ApplicationScoped
 public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
-    private static final String KEY_PREFIX = "key/";
+    private static final String KEY_PREFIX = KmsResourceType.KEY.prefix();
     private final ObjectMapper mapper;
     private final KmsService service;
 

@@ -608,7 +608,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
         if (arn != null && !arn.isBlank()) {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             return new AwsArnUtils.Arn(parsed.partition(), "lambda", parsed.region(), parsed.accountId(),
-                    "function:" + fn.getFunctionName()).toString();
+                    LambdaResourceType.FUNCTION.prefix() + fn.getFunctionName()).toString();
         }
         return fn.getFunctionName();
     }

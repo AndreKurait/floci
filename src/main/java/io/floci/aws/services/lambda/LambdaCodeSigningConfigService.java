@@ -88,7 +88,7 @@ public class LambdaCodeSigningConfigService {
         CodeSigningConfig config = new CodeSigningConfig();
         config.setCodeSigningConfigId(id);
         config.setCodeSigningConfigArn(
-                AwsArnUtils.Arn.of("lambda", region, accountId, "code-signing-config:" + id).toString());
+                AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.CODE_SIGNING_CONFIG.prefix() + id).toString());
         config.setDescription(description);
         config.setAllowedPublishers(allowedPublishers);
         config.setCodeSigningPolicies(policies != null ? policies : defaultPolicies());

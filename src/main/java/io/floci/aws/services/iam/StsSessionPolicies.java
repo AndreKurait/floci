@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.List;
@@ -53,7 +54,7 @@ final class StsSessionPolicies {
                 throw new AwsException("MalformedPolicyDocument", "Invalid session policy ARN.", 400);
             }
             if (!partition.equals(parsed.partition()) || !"iam".equals(parsed.service())
-                    || !parsed.region().isEmpty() || !parsed.resource().startsWith("policy/")
+                    || !parsed.region().isEmpty() || !parsed.resource().startsWith(IamResourceType.POLICY.prefix())
                     || (!accountId.equals(parsed.accountId()) && !AwsManagedPolicies.isManagedPolicyArn(arn))) {
                 throw new AwsException("MalformedPolicyDocument", "Session policy must belong to the session account.", 400);
             }

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.RegionResolver;
@@ -18,6 +19,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.common.XmlBuilder;
@@ -846,8 +848,8 @@ public class StsQueryHandler {
                 && "iam".equals(arn.service())
                 && arn.region().isEmpty()
                 && arn.accountId().matches("[0-9]{12}")
-                && arn.resource().startsWith("role/")
-                && arn.resource().length() > "role/".length();
+                && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                && arn.resource().length() > IamResourceType.ROLE.prefix().length();
         if (!validRoleArn) {
             return AwsQueryResponse.error("ValidationError", "RoleArn must be a valid IAM role ARN.",
                     AwsNamespaces.STS, 400);
@@ -881,7 +883,7 @@ public class StsQueryHandler {
         }
         String providerArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
-                "iam", accountId, "oidc-provider/" + stripScheme(issuer)).toString();
+                "iam", accountId, IamResourceType.OIDC_PROVIDER.prefix() + stripScheme(issuer)).toString();
         return iamService.findOpenIDConnectProvider(accountId, providerArn).isPresent();
     }
 
@@ -905,7 +907,7 @@ public class StsQueryHandler {
         String oidcProviderArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(role.map(IamRole::getArn).orElse(roleArn),
                         regionResolver.getPartition()),
-                "iam", roleAccountId, "oidc-provider/" + issuerKeyPrefix).toString();
+                "iam", roleAccountId, IamResourceType.OIDC_PROVIDER.prefix() + issuerKeyPrefix).toString();
         Optional<RSAPublicKey> key = Optional.ofNullable(localIssuerKey);
         List<String> acceptedAudiences = List.of(STS_AUDIENCE);
         // IAM stores a provider's URL without its scheme and accepts only https, so only an https
@@ -1028,7 +1030,7 @@ public class StsQueryHandler {
      */
     private String assumedRoleArn(String roleArn, String accountId, String roleName, String sessionName) {
         return AwsArnUtils.Arn.global(AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
-                "sts", accountId, "assumed-role/" + roleName + "/" + sessionName).toString();
+                "sts", accountId, StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
     }
 
     private Response accessDenied(String roleArn) {
@@ -1200,7 +1202,7 @@ public class StsQueryHandler {
         Instant expiration = clock.instant().plusSeconds(durationSeconds);
         String accountId = regionResolver.getAccountId();
         String federatedUserId = accountId + ":" + name;
-        String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, "federated-user/" + name);
+        String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, StsResourceType.FEDERATED_USER.prefix() + name);
 
         StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, accountId,
                 AwsRegions.partitionFor(regionResolver.getRegion()), iamService);

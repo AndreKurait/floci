@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -187,7 +188,7 @@ public class RoleResourceAccessAuthorizer {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
             String roleName = role.resource().substring(role.resource().lastIndexOf('/') + 1);
-            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
+            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), StsResourceType.ASSUMED_ROLE.prefix() + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {
             // A role ARN that does not parse names no session, so the message names the ARN as given.
