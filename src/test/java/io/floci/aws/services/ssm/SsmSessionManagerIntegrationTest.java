@@ -16,6 +16,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -91,8 +93,9 @@ class SsmSessionManagerIntegrationTest {
         clock.reset();
     }
 
-    @Test
-    void aNonInteractiveSessionStartsOnTheAgentAndRelaysBothWaysUnchanged() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "stock-client"})
+    void aNonInteractiveSessionStartsOnTheAgentAndRelaysBothWaysUnchanged(String clientId) throws Exception {
         Receiver control = new Receiver();
         handshake(openControl(control), controlToken());
         StartSessionResponse started = ssm.startSession(request -> request.target(instance)
@@ -113,8 +116,18 @@ class SsmSessionManagerIntegrationTest {
         assertEquals("printf relayed", task.at("/Parameters/command").asText());
         assertEquals("arn:aws:iam::" + regions.getDefaultAccountId() + ":root", task.path("SessionOwner").asText());
 
+        for (String invalidClientId : List.of("missing", "null", "42", "true", "[]", "{}")) {
+            String clientField = "missing".equals(invalidClientId) ? "" : ",\"ClientId\":" + invalidClientId;
+            String message = given().filter(ROOT).contentType("application/json")
+                    .body("{\"MessageSchemaVersion\":\"1.0\",\"RequestId\":\"" + UUID.randomUUID()
+                            + "\"" + clientField + "}")
+                    .post(dataChannel(sessionId)).then().statusCode(400).extract().xmlPath()
+                    .getString("ValidationException.Message");
+            assertEquals("Invalid data-channel request.", message);
+        }
+
         Receiver agent = new Receiver();
-        attachAgent(sessionId, agent);
+        attachAgent(sessionId, agent, clientId);
         assertEquals("pause_publication", agent.next("pause_publication").type());
         byte[] state = frame("agent_session_state", "{\"SchemaVersion\":1,\"SessionState\":\"Connected\",\"SessionId\":\""
                 + sessionId + "\"}");
@@ -396,9 +409,13 @@ class SsmSessionManagerIntegrationTest {
     }
 
     private void attachAgent(String sessionId, Receiver agent) throws Exception {
+        attachAgent(sessionId, agent, UUID.randomUUID().toString());
+    }
+
+    private void attachAgent(String sessionId, Receiver agent, String clientId) throws Exception {
         String token = given().filter(ROOT).contentType("application/json")
                 .body("{\"MessageSchemaVersion\":\"1.0\",\"RequestId\":\"" + UUID.randomUUID()
-                        + "\",\"ClientId\":\"" + UUID.randomUUID() + "\"}")
+                        + "\",\"ClientId\":\"" + clientId + "\"}")
                 .post(dataChannel(sessionId)).then().statusCode(201).extract().xmlPath()
                 .getString("CreateDataChannelResponse.TokenValue");
         URI uri = URI.create(dataChannel(sessionId).toString().replaceFirst("^http", "ws") + "?role=publish_subscribe");

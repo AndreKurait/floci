@@ -334,8 +334,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -531,8 +531,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -614,6 +614,7 @@ class PostgresProtocolHandlerTest {
             } finally {
                 authThread.await();
                 proxyClient.close();
+                authThread.await();
                 assertFalse(authThread.thread().isAlive(), "authThread did not terminate");
             }
             assertNull(authFailure.get(), "TLS authentication thread failed");
@@ -743,8 +744,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -791,8 +792,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertFalse(authThread.isAlive(), "authThread did not terminate");
 
@@ -886,8 +887,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -960,8 +961,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -1035,8 +1036,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertFalse(authThread.isAlive(), "authThread did not terminate");
 
@@ -1261,8 +1262,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 lookupTask.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
@@ -1652,8 +1653,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 
@@ -1769,8 +1770,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
             }
         }
@@ -1890,8 +1891,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
             }
         }
@@ -2172,8 +2173,8 @@ class PostgresProtocolHandlerTest {
 
                 ourClient.close();
                 authThread.awaitAuthentication();
-                authThread.await();
                 proxyClient.close();
+                authThread.await();
                 backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
 

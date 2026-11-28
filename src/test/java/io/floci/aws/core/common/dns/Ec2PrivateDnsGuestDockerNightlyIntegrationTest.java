@@ -13,6 +13,7 @@ import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -55,7 +56,7 @@ class Ec2PrivateDnsGuestDockerNightlyIntegrationTest {
             return Map.of("floci.services.ec2.mock", "false",
                     "floci.network.security-group-enforcement.enabled", "false",
                     "floci.services.ec2.vpc-networks.enabled", "false",
-                    "floci.docker.resource-namespace", "ec2-private-dns-guest-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 
@@ -171,9 +172,15 @@ class Ec2PrivateDnsGuestDockerNightlyIntegrationTest {
     }
 
     List<String> transportAddresses(Instance instance) {
-        return docker.inspectContainerCmd(instance.getDockerContainerId()).exec()
+        String mode = docker.inspectContainerCmd(instance.getDockerContainerId()).exec()
+                .getHostConfig().getNetworkMode();
+        String owner = mode != null && mode.startsWith("container:")
+                ? mode.substring("container:".length()) : instance.getDockerContainerId();
+        List<String> addresses = docker.inspectContainerCmd(owner).exec()
                 .getNetworkSettings().getNetworks().values().stream()
                 .map(network -> network.getIpAddress()).filter(ip -> ip != null && !ip.isBlank()).toList();
+        assertFalse(addresses.isEmpty(), "Guest network namespace must own a transport address");
+        return addresses;
     }
 
     private void terminateAndAwait(Instance instance) {

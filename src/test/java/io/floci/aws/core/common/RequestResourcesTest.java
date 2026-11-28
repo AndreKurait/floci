@@ -256,7 +256,7 @@ class RequestResourcesTest {
     }
 
     @Test
-    void aConfigurationSessionAuthorizesItsCanonicalApplication() {
+    void aConfigurationSessionAuthorizesItsCanonicalConfiguration() {
         StoredResourceArns stored = new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -265,13 +265,21 @@ class RequestResourcesTest {
 
             @Override
             public Optional<String> find(String type, List<String> names, String region) {
-                assertEquals("application", type);
-                assertEquals(List.of("orders"), names);
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+                assertEquals("configuration", type);
+                assertEquals(Map.of("ApplicationId", "orders", "EnvironmentId", "production",
+                        "ConfigurationProfileId", "settings"), variables);
                 assertEquals("cn-north-1", region);
-                return Optional.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234");
+                return Optional.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234"
+                        + "/environment/env1234/configuration/pro1234");
             }
         };
-        assertEquals(List.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234"),
+        assertEquals(List.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234"
+                        + "/environment/env1234/configuration/pro1234"),
                 RequestResources.of("appconfig:StartConfigurationSession", json("""
                         {"ApplicationIdentifier":"orders","EnvironmentIdentifier":"production",
                          "ConfigurationProfileIdentifier":"settings"}

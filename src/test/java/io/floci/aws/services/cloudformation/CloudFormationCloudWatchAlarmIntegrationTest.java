@@ -27,6 +27,8 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
     private static final String CW_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/monitoring/aws4_request";
 
+    private final String stackName = "cfn-cw-alarm-stack-" + Long.toString(System.nanoTime(), 36);
+
     private final List<String> stacks = new ArrayList<>();
 
     @AfterEach
@@ -39,9 +41,7 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
 
     @Test
     void createStackProvisionsAlarmVisibleToCloudWatch() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String alarmName = "cfn-alarm-" + suffix;
-        String stackName = "cfn-cw-alarm-stack-" + suffix;
+        String alarmName = stackName + "-alarm";
 
         String template = """
                 {
