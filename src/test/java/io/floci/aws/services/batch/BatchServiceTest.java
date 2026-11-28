@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.batch.model.BatchComputeEnvironment;
@@ -33,6 +34,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1231,6 +1233,93 @@ class BatchServiceTest {
         assertEquals("ClientException", unknown.getErrorCode());
         assertThrows(AwsException.class, () -> service.tagResource(queueArn, Map.of()));
         assertThrows(AwsException.class, () -> service.untagResource(queueArn, List.of()));
+    }
+
+    @Test
+    void storedTagsNormalizesNullValuesWithoutMutatingTheResource() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String queueArn = createTaggedQueue(service, "null-tags", Map.of("retained", "value"));
+        service.tagResource(queueArn, Collections.singletonMap("empty", null));
+
+        Map<String, String> snapshot = new BatchStoredResourceArns(service).storedTags(queueArn);
+
+        assertEquals(Map.of("retained", "value", "empty", ""), snapshot);
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.put("added", "value"));
+        assertNull(service.listTagsForResource(queueArn).get("empty"));
+        service.tagResource(queueArn, Map.of("empty", "changed"));
+        assertEquals("", snapshot.get("empty"));
+    }
+
+    @Test
+    void storedJobTagsRejectArnsForAbsentAccountsRegionsPartitionsAndServices() {
+        InMemoryStorage<String, BatchJob> store = new InMemoryStorage<>();
+        BatchJob job = storedJob("scoped-tags", BatchStatus.SUCCEEDED);
+        job.setTags(Map.of("owner", "original"));
+        store.put(job.getJobId(), job);
+        BatchService service = immediateService(store);
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service);
+
+        for (String absentArn : List.of(
+                job.getJobArn().replace(ACCOUNT, "111111111111"),
+                job.getJobArn().replace(REGION, "eu-west-1"),
+                job.getJobArn().replace("arn:aws:", "arn:aws-us-gov:"),
+                job.getJobArn().replace(":batch:", ":other:"))) {
+            assertEquals(Map.of(), lookup.storedTags(absentArn), absentArn);
+            assertThrows(AwsException.class, () -> service.listTagsForResource(absentArn));
+            assertThrows(AwsException.class, () -> service.tagResource(absentArn, Map.of("changed", "value")));
+            assertThrows(AwsException.class, () -> service.untagResource(absentArn, List.of("owner")));
+            assertEquals(Map.of("owner", "original"), job.getTags());
+        }
+        assertEquals(Map.of("owner", "original"), lookup.storedTags(job.getJobArn()));
+    }
+
+    @Test
+    void jobTagsReadAndWriteTheNamedOwnerWithoutChangingTheAmbientAccountsJob() {
+        AccountAwareStorageBackend<BatchJob> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        BatchJob local = storedJob("shared-id", BatchStatus.SUCCEEDED);
+        local.setTags(Map.of("owner", "local"));
+        store.putForAccount(ACCOUNT, local.getJobId(), local);
+        BatchJob foreign = storedJob("shared-id", BatchStatus.SUCCEEDED);
+        foreign.setAccountId("111111111111");
+        foreign.setRegion("eu-west-1");
+        foreign.setJobArn(local.getJobArn().replace(ACCOUNT, foreign.getAccountId())
+                .replace(REGION, foreign.getRegion()));
+        foreign.setTags(Map.of("owner", "foreign"));
+        store.putForAccount(foreign.getAccountId(), foreign.getJobId(), foreign);
+        BatchService service = immediateService(store);
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service);
+
+        assertEquals(Map.of("owner", "foreign"), lookup.storedTags(foreign.getJobArn()));
+        service.tagResource(foreign.getJobArn(), Map.of("added", "value"));
+        assertEquals(Map.of("owner", "foreign", "added", "value"),
+                store.getForAccount(foreign.getAccountId(), foreign.getJobId()).orElseThrow().getTags());
+        service.untagResource(foreign.getJobArn(), List.of("owner"));
+        assertEquals(Map.of("added", "value"), lookup.storedTags(foreign.getJobArn()));
+        assertEquals(Map.of("owner", "local"), lookup.storedTags(local.getJobArn()));
+        assertEquals(local.getJobArn(), store.getForAccount(ACCOUNT, local.getJobId()).orElseThrow().getJobArn());
+    }
+
+    @Test
+    void storedTagsReadsLegacyJobsWithoutMigratingThemOrLeakingTheirOwner() {
+        InMemoryStorage<String, BatchJob> legacy = new InMemoryStorage<>();
+        BatchJob job = storedJob("legacy-tags", BatchStatus.SUCCEEDED);
+        job.setTags(Map.of("owner", "legacy"));
+        legacy.put(job.getJobId(), job);
+        AccountAwareStorageBackend<BatchJob> store = new AccountAwareStorageBackend<>(legacy, null, ACCOUNT);
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(immediateService(store));
+
+        assertEquals(Map.of("owner", "legacy"), lookup.storedTags(job.getJobArn()));
+        assertEquals(Map.of(), lookup.storedTags(job.getJobArn().replace(ACCOUNT, "111111111111")));
+        assertTrue(legacy.get(job.getJobId()).isPresent());
+        assertTrue(store.getForAccount(ACCOUNT, job.getJobId()).isEmpty());
+    }
+
+    @Test
+    void storedTagsOfMissingResourcesRemainEmpty() {
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(
+                immediateService(new InMemoryStorage<String, BatchJob>()));
+        assertEquals(Map.of(), lookup.storedTags("arn:aws:batch:us-east-1:000000000000:job/missing"));
+        assertEquals(Map.of(), lookup.storedTags("invalid"));
     }
 
     private BatchService dockerService(BatchDockerRunner runner) {

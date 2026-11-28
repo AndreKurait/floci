@@ -7,9 +7,11 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -404,12 +406,13 @@ public class BatchService {
     }
 
     private Taggable taggable(String resourceArn) {
-        String resource;
+        Arn arn;
         try {
-            resource = AwsArnUtils.parse(resourceArn).resource();
+            arn = AwsArnUtils.parse(resourceArn);
         } catch (IllegalArgumentException e) {
             throw client("Invalid resource ARN: " + resourceArn);
         }
+        String resource = arn.resource();
         if (resource.startsWith("compute-environment/")) {
             BatchComputeEnvironment env = resolveComputeEnvironment(resourceArn);
             return new Taggable(tagsOf(env.getTags()), tags -> {
@@ -434,10 +437,12 @@ public class BatchService {
         }
         if (resource.startsWith("job/")) {
             String jobId = resource.substring("job/".length());
-            BatchJob job = getJob(jobId).orElseThrow(() -> client("Job not found: " + resourceArn));
+            BatchJob job = AccountAwareStorageBackend.readInAccount(jobStore, arn.accountId(), jobId)
+                    .filter(candidate -> resourceArn.equals(candidate.getJobArn()))
+                    .orElseThrow(() -> client("Job not found: " + resourceArn));
             return new Taggable(tagsOf(job.getTags()), tags -> {
                 job.setTags(tags);
-                jobStore.put(job.getJobId(), job);
+                putJobForAccount(arn.accountId(), job);
             });
         }
         throw client("Resource not found: " + resourceArn);
@@ -453,7 +458,7 @@ public class BatchService {
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            return Map.copyOf(taggable(resourceArn).tags());
+            return Map.copyOf(StoredResourceArns.withEmptyValues(taggable(resourceArn).tags()));
         } catch (AwsException expected) {
             // taggable refuses a resource Batch does not hold, which has no stored tags.
             return Map.of();
