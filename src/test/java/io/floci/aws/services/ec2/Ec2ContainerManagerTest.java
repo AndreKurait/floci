@@ -3486,6 +3486,8 @@ class Ec2ContainerManagerTest {
 
     @Test
     void launchCancelledAfterItsAddressWasPublishedKeepsNoAddress() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 2;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
         try (ExecutorService launchExecutor = Executors.newSingleThreadExecutor()) {
             LaunchHarness harness = launchHarness(launchExecutor, Duration.ofMinutes(30));
             InspectContainerCmd inspect = mock(InspectContainerCmd.class);
@@ -3495,19 +3497,24 @@ class Ec2ContainerManagerTest {
             harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
             Instance instance = instance("i-cancelled-with-address");
             instance.setAssociatePublicIp(true);
-            // Cancellation precedes address publication; the worker must finish its cleanup.
+            AtomicReference<String> publishedAddress = new AtomicReference<>();
+            // The fork prepares the network helper before creating and starting the workload.
             doAnswer(invocation -> {
+                publishedAddress.set(instance.getPublicIpAddress());
                 instance.setState(InstanceState.terminated());
                 return null;
-            }).when(harness.metadataServer).registerContainer(any(), any(), any());
+            }).when(harness.lifecycleManager).startCreated(eq(TEST_CONTAINER_ID), any(ContainerSpec.class));
             harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
 
             launchExecutor.shutdown();
             assertTrue(launchExecutor.awaitTermination(5, TimeUnit.SECONDS), "launch worker should finish");
+            assertEquals("127.0.0.1", publishedAddress.get());
             assertEquals("terminated", instance.getState().getName());
             assertNull(instance.getDockerContainerId());
             assertNull(instance.getPublicIpAddress());
             assertNull(instance.getPublicDnsName());
+            verify(harness.lifecycleManager).removeIfExistsStrict(TEST_CONTAINER_ID);
+            verify(harness.lifecycleManager).removeIfExistsStrict(TEST_HELPER_ID);
         }
     }
 
