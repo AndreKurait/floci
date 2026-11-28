@@ -13,12 +13,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -145,20 +150,79 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     static <T> HttpResponse<T> sendResponse(HttpClient client, HttpRequest request,
                                            HttpResponse.BodyHandler<T> bodyHandler) throws Exception {
         Duration timeout = request.timeout().orElseThrow();
-        CompletableFuture<HttpResponse<T>> response = client.sendAsync(request, bodyHandler);
+        ResponseProgress progress = new ResponseProgress();
+        CompletableFuture<HttpResponse<T>> response = client.sendAsync(request, progress.observe(bodyHandler));
         try {
             return response.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException expired) {
-            HttpTimeoutException failure = new HttpTimeoutException("IMDS response body did not complete within " + timeout);
-            failure.initCause(expired);
-            throw failure;
+            throw progress.timeout(timeout, expired);
         } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof HttpTimeoutException expired) {
+                throw progress.timeout(timeout, expired);
+            }
             if (failure.getCause() instanceof Exception cause) {
                 throw cause;
             }
             throw failure;
         } finally {
             response.cancel(true);
+        }
+    }
+
+    private static final class ResponseProgress {
+        private final AtomicLong bytes = new AtomicLong();
+        private volatile int status;
+        private volatile boolean subscribed;
+        private volatile boolean streamComplete;
+        private volatile boolean bodyComplete;
+
+        <T> HttpResponse.BodyHandler<T> observe(HttpResponse.BodyHandler<T> handler) {
+            return info -> {
+                status = info.statusCode();
+                HttpResponse.BodySubscriber<T> delegate = handler.apply(info);
+                CompletionStage<T> body = delegate.getBody();
+                body.whenComplete((value, failure) -> bodyComplete = true);
+                return new HttpResponse.BodySubscriber<>() {
+                    @Override
+                    public CompletionStage<T> getBody() {
+                        return body;
+                    }
+
+                    @Override
+                    public void onSubscribe(Flow.Subscription subscription) {
+                        subscribed = true;
+                        delegate.onSubscribe(subscription);
+                    }
+
+                    @Override
+                    public void onNext(List<ByteBuffer> buffers) {
+                        for (ByteBuffer buffer : buffers) {
+                            bytes.addAndGet(buffer.remaining());
+                        }
+                        delegate.onNext(buffers);
+                    }
+
+                    @Override
+                    public void onError(Throwable failure) {
+                        delegate.onError(failure);
+                    }
+
+                    @Override
+                    public void onComplete() {
+                        streamComplete = true;
+                        delegate.onComplete();
+                    }
+                };
+            };
+        }
+
+        HttpTimeoutException timeout(Duration timeout, Exception cause) {
+            HttpTimeoutException failure = new HttpTimeoutException(
+                    "IMDS response did not complete within " + timeout
+                            + " [status=" + status + ", subscribed=" + subscribed + ", bytes=" + bytes.get()
+                            + ", streamComplete=" + streamComplete + ", bodyComplete=" + bodyComplete + "]");
+            failure.initCause(cause);
+            return failure;
         }
     }
 

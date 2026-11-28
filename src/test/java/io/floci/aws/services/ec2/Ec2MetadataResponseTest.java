@@ -18,9 +18,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class Ec2MetadataResponseTest {
@@ -47,11 +52,66 @@ class Ec2MetadataResponseTest {
     @Test
     void stalledBodyTimesOutAndCancelsTheExchange() throws Exception {
         try (BodyServer server = new BodyServer(true, false); HttpClient client = HttpClient.newHttpClient()) {
-            assertTimeoutPreemptively(Duration.ofSeconds(8), () ->
+            HttpTimeoutException failure = assertTimeoutPreemptively(Duration.ofSeconds(8), () ->
                     assertThrows(HttpTimeoutException.class, () -> Ec2MetadataTestFixture.sendResponse(
                             client, server.request(), HttpResponse.BodyHandlers.ofString())));
+            assertTrue(failure.getMessage().contains("status=200, subscribed=true, bytes=1"), failure::getMessage);
+            assertTrue(failure.getMessage().contains("streamComplete=false, bodyComplete=false"), failure::getMessage);
             server.headersSent.get(3, TimeUnit.SECONDS);
             server.completed.get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void missingHeadersAreDistinguishedFromAStalledBody() throws Exception {
+        try (BodyServer server = new BodyServer(true, false, true); HttpClient client = HttpClient.newHttpClient()) {
+            HttpTimeoutException failure = assertThrows(HttpTimeoutException.class, () ->
+                    Ec2MetadataTestFixture.sendResponse(client, server.request(), HttpResponse.BodyHandlers.ofString()));
+            assertTrue(failure.getMessage().contains("status=0, subscribed=false, bytes=0"), failure::getMessage);
+            server.completed.get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void completedStreamWithPendingBodyStageIsDistinguished() throws Exception {
+        CompletableFuture<byte[]> body = new CompletableFuture<>();
+        CompletableFuture<Void> streamComplete = new CompletableFuture<>();
+        try (BodyServer server = new BodyServer(false, false); HttpClient client = HttpClient.newHttpClient()) {
+            try {
+                HttpTimeoutException failure = assertThrows(HttpTimeoutException.class, () ->
+                        Ec2MetadataTestFixture.sendResponse(client, server.request(), info -> new HttpResponse.BodySubscriber<byte[]>() {
+                            @Override
+                            public CompletionStage<byte[]> getBody() {
+                                return body;
+                            }
+
+                            @Override
+                            public void onSubscribe(Flow.Subscription subscription) {
+                                subscription.request(Long.MAX_VALUE);
+                            }
+
+                            @Override
+                            public void onNext(List<ByteBuffer> buffers) {
+                                // The diagnostic counts bytes without depending on the subscriber consuming them.
+                            }
+
+                            @Override
+                            public void onError(Throwable cause) {
+                                body.completeExceptionally(cause);
+                            }
+
+                            @Override
+                            public void onComplete() {
+                                streamComplete.complete(null);
+                            }
+                        }));
+                streamComplete.get(3, TimeUnit.SECONDS);
+                assertTrue(failure.getMessage().contains("bytes=16384, streamComplete=true, bodyComplete=false"),
+                        failure::getMessage);
+                server.completed.get(3, TimeUnit.SECONDS);
+            } finally {
+                body.cancel(true);
+            }
         }
     }
 
@@ -99,9 +159,13 @@ class Ec2MetadataResponseTest {
         private final Thread thread;
 
         BodyServer(boolean partial, boolean closeEarly) throws IOException {
+            this(partial, closeEarly, false);
+        }
+
+        BodyServer(boolean partial, boolean closeEarly, boolean withholdHeaders) throws IOException {
             listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
             listener.setSoTimeout(5000);
-            thread = Thread.ofPlatform().start(() -> serve(partial, closeEarly));
+            thread = Thread.ofPlatform().start(() -> serve(partial, closeEarly, withholdHeaders));
         }
 
         HttpRequest request() {
@@ -113,7 +177,7 @@ class Ec2MetadataResponseTest {
                     .timeout(timeout).GET().build();
         }
 
-        private void serve(boolean partial, boolean closeEarly) {
+        private void serve(boolean partial, boolean closeEarly, boolean withholdHeaders) {
             try (Socket socket = listener.accept()) {
                 accepted.set(socket);
                 socket.setSoTimeout(10000);
@@ -123,10 +187,12 @@ class Ec2MetadataResponseTest {
                     line = input.readLine();
                 } while (line != null && !line.isEmpty());
                 OutputStream output = socket.getOutputStream();
-                output.write("HTTP/1.1 200 OK\r\nContent-Length: 16384\r\nConnection: close\r\n\r\n"
+                if (!withholdHeaders) {
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: 16384\r\nConnection: close\r\n\r\n"
                         .getBytes(StandardCharsets.US_ASCII));
-                output.write(new byte[partial ? 1 : 16384]);
-                output.flush();
+                    output.write(new byte[partial ? 1 : 16384]);
+                    output.flush();
+                }
                 headersSent.complete(null);
                 if (partial && !closeEarly) {
                     try {
