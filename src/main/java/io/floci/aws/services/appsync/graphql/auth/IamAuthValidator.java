@@ -7,6 +7,7 @@ import io.floci.aws.core.common.auth.SessionTokenCheck;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -322,11 +323,11 @@ public class IamAuthValidator {
     }
 
     static String requestArn(String region, String accountId, String apiId) {
-        return appsyncArn(region, accountId, "apis/" + apiId + "/*");
+        return appsyncArn(region, accountId, AppSyncResourceType.API_RESOURCES.resource(apiId));
     }
 
     public static String fieldArn(String region, String accountId, String apiId, String typeName, String fieldName) {
-        return appsyncArn(region, accountId, "apis/" + apiId + "/types/" + typeName + "/fields/" + fieldName);
+        return appsyncArn(region, accountId, AppSyncResourceType.FIELD.resource(apiId, typeName, fieldName));
     }
 
     /**

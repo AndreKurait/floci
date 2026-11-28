@@ -2,6 +2,7 @@ package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
@@ -53,8 +54,8 @@ public class AppConfigS3Source {
             throw invalid("An S3 configuration requires an IAM RetrievalRoleArn.");
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(role);
-        if (!arn.region().isEmpty() || !arn.accountId().matches("\\d{12}") || !arn.resource().startsWith("role/")
-                || arn.resource().length() <= "role/".length()) {
+        if (!arn.region().isEmpty() || !arn.accountId().matches("\\d{12}") || !arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                || arn.resource().length() <= IamResourceType.ROLE.prefix().length()) {
             throw invalid("RetrievalRoleArn must name an IAM role.");
         }
     }

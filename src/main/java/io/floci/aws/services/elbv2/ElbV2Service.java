@@ -470,7 +470,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
         String typePrefix = lbTypePrefix(lbType);
         String id = randomHex16();
-        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "loadbalancer/" + typePrefix + "/" + name + "/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LOAD_BALANCER.prefix() + typePrefix + "/" + name + "/" + id).toString();
         String dnsName = loadBalancerDnsName(name, id, lbType, lbScheme, region);
         requireSubnets(region, lbType, subnets);
         String vpcId = resolveSubnetVpcId(region, lbType, subnets);
@@ -765,12 +765,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return Set.of();
         }
         String resource = parsed.resource();
-        if (resource.startsWith("listener/")) {
+        if (resource.startsWith(ElbResourceType.LISTENER.prefix())) {
             String[] parts = resource.split("/");
             if (parts.length < 5) {
                 return Set.of();
             }
-            arn = arn.substring(0, arn.indexOf(resource)) + "loadbalancer/" + parts[1] + "/" + parts[2] + "/" + parts[3];
+            arn = arn.substring(0, arn.indexOf(resource)) + ElbResourceType.LOAD_BALANCER.prefix() + parts[1] + "/" + parts[2] + "/" + parts[3];
         }
         Map<String, LoadBalancer> regionLbs = loadBalancerStore == null ? loadBalancers.get(parsed.region())
                 : loadBalancerStore.getForAccount(parsed.accountId(), parsed.region()).orElse(null);
@@ -1270,7 +1270,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String typePrefix = lbTypePrefix(lbType);
         String lbId = arnId(lbArn);
         String listenerId = randomHex16();
-        String listenerArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId).toString();
+        String listenerArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId).toString();
 
         Listener listener = new Listener();
         listener.setListenerArn(listenerArn);
@@ -1545,7 +1545,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbId = arnId(listener.getLoadBalancerArn());
         String listenerId = arnId(listenerArn);
         String ruleId = randomHex16();
-        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener-rule/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
+        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER_RULE.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
 
         Rule rule = new Rule();
         rule.setRuleArn(ruleArn);
@@ -2597,7 +2597,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbType = lb.getType() != null ? lb.getType() : "application";
         String typePrefix = lbTypePrefix(lbType);
         String ruleId = randomHex16();
-        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener-rule/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
+        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER_RULE.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
 
         Rule rule = new Rule();
         rule.setRuleArn(ruleArn);

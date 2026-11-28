@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -189,11 +191,11 @@ public class AssumeRolePolicyEvaluator {
     /** The principal {@code principalArn} names, as it calls: a role through a session of it. */
     private static IamService.CallerArns callerNamed(String principalArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(principalArn);
-        if (!arn.resource().startsWith("role/")) {
+        if (!arn.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return new IamService.CallerArns(principalArn, principalArn);
         }
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
-        String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), "assumed-role/" + roleName)
+        String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), StsResourceType.ASSUMED_ROLE.prefix() + roleName)
                 .toString();
         return new IamService.CallerArns(session, principalArn, IamService.CallerArns.TYPE_ASSUMED_ROLE, null, null);
     }

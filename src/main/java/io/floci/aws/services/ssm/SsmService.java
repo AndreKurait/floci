@@ -24,8 +24,10 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -61,8 +63,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
     private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
-    private static final String DOCUMENT_PREFIX = "document/";
-    private static final String PARAMETER_PREFIX = "parameter/";
+    private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
+    private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
     private static final String ASSOCIATION_PREFIX = "association/";
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
@@ -504,7 +506,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             return secretsManager.describeSecret(secretId, region).getArn();
         } catch (AwsException expected) {
             // No such secret: check the name instead, so the caller is refused either way.
-            return regionResolver.buildArn("secretsmanager", region, "secret:" + secretId);
+            return regionResolver.buildArn("secretsmanager", region, SecretsManagerResourceType.SECRET.prefix() + secretId);
         }
     }
 
@@ -1556,7 +1558,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             return resourceId;
         }
         return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "parameter/" + name).toString();
+                SsmResourceType.PARAMETER.prefix() + name).toString();
     }
 
     private String parameterName(String nameOrArn, String region, boolean parameterRead) {
@@ -1564,7 +1566,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
                 if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
-                    if (parameterRead && (!arn.resource().startsWith("parameter/")
+                    if (parameterRead && (!arn.resource().startsWith(SsmResourceType.PARAMETER.prefix())
                             || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
                             || !arn.accountId().equals(regionResolver.getAccountId())
                             || !arn.region().equals(region)
@@ -2398,7 +2400,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
         if ("ssm:SendCommand".equals(operation) && "document".equals(type) && isAwsCommandDocument(name)) {
             return Optional.of(new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "ssm", region,
-                    "", "document/" + name).toString());
+                    "", SsmResourceType.DOCUMENT.prefix() + name).toString());
         }
         return Optional.empty();
     }
@@ -2422,6 +2424,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
             return List.of();
         }
-        return List.of(regionResolver.buildArn("ec2", region, "instance/" + value));
+        return List.of(regionResolver.buildArn("ec2", region, Ec2ResourceType.INSTANCE.prefix() + value));
     }
 }

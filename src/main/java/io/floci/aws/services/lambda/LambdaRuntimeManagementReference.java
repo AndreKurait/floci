@@ -36,7 +36,7 @@ public record LambdaRuntimeManagementReference(String name, String qualifier, St
         }
         String selected = parsed.qualifier() != null ? parsed.qualifier() : qualifier;
         return new LambdaRuntimeManagementReference(parsed.name(), selected,
-                AwsArnUtils.Arn.of("lambda", region, account, "function:" + parsed.name()).toString());
+                AwsArnUtils.Arn.of("lambda", region, account, LambdaResourceType.FUNCTION.prefix() + parsed.name()).toString());
     }
 
     /** Qualified policies match the selector the request names, including an alias. */

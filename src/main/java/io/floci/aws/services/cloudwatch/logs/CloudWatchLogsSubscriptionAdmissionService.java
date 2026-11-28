@@ -68,7 +68,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
     }
 
     private String sourceArn(String group, String region, String account) {
-        return regions.buildArn("logs", region, account, "log-group:" + group + ":*");
+        return regions.buildArn("logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + group + ":*");
     }
 
     private static AwsArnUtils.Arn parse(String value) {

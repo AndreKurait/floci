@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -74,7 +75,7 @@ public class ServiceRoleAuthorizer {
         } catch (IllegalArgumentException e) {
             return Optional.of("The role " + roleArn + " is not a valid ARN.");
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.of("The role " + roleArn + " is not an IAM role.");
         }
         if (!accountId.equals(parsed.accountId())) {

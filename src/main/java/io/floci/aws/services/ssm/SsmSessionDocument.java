@@ -124,7 +124,7 @@ record SsmSessionDocument(String name, JsonNode content) {
             try {
                 stored = documents.getDocument(name, region);
             } catch (AwsException missing) {
-                if (DEFAULT_DOCUMENT.equals(name)) {
+                if (DEFAULT_DOCUMENT.equals(name) && (requested == null || requested.isBlank())) {
                     return new SsmSessionDocument(name, parse(mapper, STANDARD_STREAM));
                 }
                 throw invalidDocument();

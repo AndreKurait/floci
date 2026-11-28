@@ -7,10 +7,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Persistent definitions. Recording coverage and compliance evaluation are not inferred from a saved definition. */
 @ApplicationScoped
-public class BackupFrameworkService implements StoredResourceArns {
+public class BackupFrameworkService {
 
     private static final String INVALID = "InvalidParameterValueException";
     private static final int MAX_FRAMEWORKS = 15;
@@ -238,17 +238,8 @@ public class BackupFrameworkService implements StoredResourceArns {
         return result;
     }
 
-    @Override
-    public String namespace() {
-        return "backup";
-    }
-
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
-        if (!"framework".equals(type) || names.size() != 1) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(catalog(region).frameworks().get(names.getFirst())).map(Framework::arn);
+    Optional<String> findFrameworkArn(String name, String region) {
+        return Optional.ofNullable(catalog(region).frameworks().get(name)).map(Framework::arn);
     }
 
     public static boolean isFrameworkArn(String arn) {
@@ -455,7 +446,7 @@ public class BackupFrameworkService implements StoredResourceArns {
             }
             for (String principal : principals) {
                 if (AwsArnUtils.resourceIfArnFor(principal.trim(), "iam")
-                        .filter(resource -> resource.startsWith("role/") && resource.length() > 5).isEmpty()) {
+                        .filter(resource -> resource.startsWith(IamResourceType.ROLE.prefix()) && resource.length() > 5).isEmpty()) {
                     throw invalid("principalArnList must contain IAM role ARNs.");
                 }
             }

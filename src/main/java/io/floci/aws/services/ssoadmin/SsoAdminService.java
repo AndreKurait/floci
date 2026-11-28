@@ -2114,7 +2114,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         }
         String partition = AwsArnUtils.parse(value).partition();
         return provisionedAccounts(value).stream()
-                .map(accountId -> AwsArnUtils.Arn.global(partition, "sso", "", "account/" + accountId).toString())
+                .map(accountId -> AwsArnUtils.Arn.global(partition, "sso", "", SsoResourceType.ACCOUNT.prefix() + accountId).toString())
                 .toList();
     }
 
@@ -2728,7 +2728,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static String instanceArnForPermissionSet(String permissionSetArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(permissionSetArn);
         String instanceId = arn.resource().split("/", 3)[1];
-        return AwsArnUtils.Arn.global(arn.partition(), "sso", "", "instance/" + instanceId).toString();
+        return AwsArnUtils.Arn.global(arn.partition(), "sso", "", SsoResourceType.INSTANCE.prefix() + instanceId).toString();
     }
 
     static String applicationAccessScopeKey(String applicationArn, String scope) {

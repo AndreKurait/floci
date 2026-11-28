@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -466,7 +467,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ApiKey", key.getId());
         r.getAttributes().put("ApiKeyId", key.getId());
         r.getAttributes().put("Arn", AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
-                "apis/" + apiId + "/apikeys/" + key.getId()).toString());
+                AppSyncResourceType.API_KEY.resource(apiId, key.getId())).toString());
         r.getAttributes().put("ApiId", apiId);
     }
 

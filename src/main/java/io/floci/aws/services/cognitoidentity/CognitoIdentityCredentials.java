@@ -8,7 +8,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.iam.IamService;
@@ -188,7 +190,7 @@ public class CognitoIdentityCredentials {
             throw new AwsException("InvalidIdentityPoolConfigurationException", "A valid IAM role must be configured.", 400);
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-        if (!"iam".equals(parsed.service()) || !parsed.region().isEmpty() || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.region().isEmpty() || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new AwsException("InvalidIdentityPoolConfigurationException", "A valid IAM role must be configured.", 400);
         }
         String name = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
@@ -250,7 +252,7 @@ public class CognitoIdentityCredentials {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(role.getArn());
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
         String assumedArn = AwsArnUtils.Arn.global(parsed.partition(), "sts", parsed.accountId(),
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
         String assumedId = role.getRoleId() + ":" + sessionName;
         StringBuilder accessKeySuffix = new StringBuilder();
         String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";

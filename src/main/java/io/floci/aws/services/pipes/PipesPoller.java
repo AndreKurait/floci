@@ -16,6 +16,7 @@ import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.pipes.model.DesiredState;
@@ -985,7 +986,7 @@ public class PipesPoller implements Resettable {
      */
     static String kinesisStreamName(String source) {
         String resource = AwsArnUtils.resourceIfArnFor(source, "kinesis").orElse(source);
-        String name = resource.startsWith("stream/") ? resource.substring("stream/".length()) : resource;
+        String name = resource.startsWith(KinesisResourceType.STREAM.prefix()) ? resource.substring(KinesisResourceType.STREAM.prefix().length()) : resource;
         int slash = name.indexOf('/');
         return slash >= 0 ? name.substring(0, slash) : name;
     }

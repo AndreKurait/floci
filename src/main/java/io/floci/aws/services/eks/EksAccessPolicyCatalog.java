@@ -59,7 +59,7 @@ public final class EksAccessPolicyCatalog {
         }
         List<AccessPolicy> policies = POLICY_NAMES.stream()
                 .map(name -> new AccessPolicy(AwsArnUtils.Arn.global(
-                        partition, "eks", "aws", "cluster-access-policy/" + name).toString(), name)) // partition-literal: AWS-owned policy account.
+                        partition, "eks", "aws", EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + name).toString(), name)) // partition-literal: AWS-owned policy account.
                 .toList();
         return Pagination.paginate(policies, AccessPolicy::name, maxResults == null ? 100 : maxResults,
                 nextToken, "eks:access-policies:v1:" + partition,

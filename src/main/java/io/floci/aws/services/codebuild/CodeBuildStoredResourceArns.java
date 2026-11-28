@@ -54,7 +54,7 @@ public class CodeBuildStoredResourceArns implements StoredResourceArns {
         List<Project> projects = codeBuild.batchGetProjects(region, List.of(build.getProjectName()));
         // Deleting a project retains its builds. Their project permission must still name the original project.
         return projects.isEmpty()
-                ? regionResolver.buildArn("codebuild", region, "project/" + build.getProjectName())
+                ? regionResolver.buildArn("codebuild", region, CodeBuildResourceType.PROJECT.prefix() + build.getProjectName())
                 : projects.getFirst().getArn();
     }
 

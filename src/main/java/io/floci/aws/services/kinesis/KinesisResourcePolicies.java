@@ -186,7 +186,7 @@ final class KinesisResourcePolicies {
             throw invalid("ResourceARN must name a stream or consumer");
         }
         String account = regions.getAccountId();
-        String parent = regions.buildArn("kinesis", region, account, "stream/" + match.group(1));
+        String parent = regions.buildArn("kinesis", region, account, KinesisResourceType.STREAM.prefix() + match.group(1));
         Target target = new Target(resourceArn, parent, region, account, region + "::" + match.group(1),
                 match.group(2) != null);
         if (!account.equals(arn.accountId()) || !region.equals(arn.region())

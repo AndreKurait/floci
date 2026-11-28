@@ -128,7 +128,7 @@ public class ConnectService implements TagHandler {
         String instanceId = UUID.randomUUID().toString();
         ConnectInstance instance = new ConnectInstance();
         instance.setId(instanceId);
-        instance.setArn(regionResolver.buildArn("connect", region, "instance/" + instanceId));
+        instance.setArn(regionResolver.buildArn("connect", region, ConnectResourceType.INSTANCE.prefix() + instanceId));
         instance.setIdentityManagementType(identityManagementType);
         instance.setInstanceAlias(instanceAlias);
         instance.setDirectoryId(directoryId);

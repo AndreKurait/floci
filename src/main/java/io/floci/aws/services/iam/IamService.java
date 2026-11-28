@@ -13,6 +13,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -23,6 +24,7 @@ import io.floci.aws.core.common.SessionAccountLookup;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SshPublicKeyException;
 import io.floci.aws.core.common.SshPublicKeys;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -32,6 +34,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -124,8 +127,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final Logger LOG = Logger.getLogger(IamService.class);
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String TEMPORARY_ACCESS_KEY_PREFIX = "ASIA";
-    private static final String FEDERATED_USER_PREFIX = "federated-user/";
-    private static final String ASSUMED_ROLE_PREFIX = "assumed-role/";
+    private static final String FEDERATED_USER_PREFIX = StsResourceType.FEDERATED_USER.prefix();
+    private static final String ASSUMED_ROLE_PREFIX = StsResourceType.ASSUMED_ROLE.prefix();
     private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
@@ -998,7 +1001,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         IamUser user = users.get(DEFAULT_DEPLOYER_USER)
                 .orElseGet(() -> {
                     String userId = "AIDA" + randomId(16);
-                    String arn = iamArn("user", "/", DEFAULT_DEPLOYER_USER);
+                    String arn = iamArn(IamResourceType.USER, "/", DEFAULT_DEPLOYER_USER);
                     IamUser seededUser = new IamUser(userId, DEFAULT_DEPLOYER_USER, "/", arn);
                     users.put(DEFAULT_DEPLOYER_USER, seededUser);
                     LOG.infov("Seeded default IAM deployer user: {0}", DEFAULT_DEPLOYER_USER);
@@ -1041,7 +1044,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
         if (permissionsBoundaryArn != null) {
             permissionsBoundaryArn =
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
         }
         synchronized (resourceNameLock) {
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
@@ -1050,7 +1053,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             String userId = "AIDA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("user", normalizedPath, userName);
+            String arn = iamArn(IamResourceType.USER, normalizedPath, userName);
             IamUser user = new IamUser(userId, userName, normalizedPath, arn);
             user.setPermissionsBoundaryArn(permissionsBoundaryArn);
             users.put(userName, user);
@@ -1212,7 +1215,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                                 if (newPath != null) {
                                     user.setPath(normalizePath(newPath));
                                 }
-                                user.setArn(iamArnBeside(user.getArn(), "user", user.getPath(), newUserName));
+                                user.setArn(iamArnBeside(user.getArn(), IamResourceType.USER, user.getPath(), newUserName));
                                 users.put(newUserName, user);
                                 for (VirtualMfaDevice device : mfaDevicesForUser(userName)) {
                                     device.setUserName(newUserName);
@@ -1262,7 +1265,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             } else {
                 if (newPath != null) {
                     user.setPath(normalizePath(newPath));
-                    user.setArn(iamArnBeside(user.getArn(), "user", user.getPath(), userName));
+                    user.setArn(iamArnBeside(user.getArn(), IamResourceType.USER, user.getPath(), userName));
                 }
                 users.put(userName, user);
             }
@@ -1301,7 +1304,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             String groupId = "AGPA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("group", normalizedPath, groupName);
+            String arn = iamArn(IamResourceType.GROUP, normalizedPath, groupName);
             IamGroup group = new IamGroup(groupId, groupName, normalizedPath, arn);
             groups.put(groupName, group);
             LOG.infov("Created IAM group: {0}", groupName);
@@ -1349,7 +1352,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 if (newPath != null) {
                     group.setPath(normalizePath(newPath));
                 }
-                group.setArn(iamArnBeside(group.getArn(), "group", group.getPath(), newGroupName));
+                group.setArn(iamArnBeside(group.getArn(), IamResourceType.GROUP, group.getPath(), newGroupName));
                 groups.put(newGroupName, group);
                 // Keep member references in sync so group policies still resolve after a rename.
                 for (String memberName : group.getUserNames()) {
@@ -1362,7 +1365,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             } else {
                 if (newPath != null) {
                     group.setPath(normalizePath(newPath));
-                    group.setArn(iamArnBeside(group.getArn(), "group", group.getPath(), groupName));
+                    group.setArn(iamArnBeside(group.getArn(), IamResourceType.GROUP, group.getPath(), groupName));
                 }
                 groups.put(groupName, group);
             }
@@ -1457,7 +1460,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             String boundTrust = bindTrustPolicy(assumeRolePolicyDocument, regionResolver.getPartition());
             String roleId = "AROA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("role", normalizedPath, roleName);
+            String arn = iamArn(IamResourceType.ROLE, normalizedPath, roleName);
             IamRole role = new IamRole(roleId, roleName, normalizedPath, arn, boundTrust);
             role.setDescription(description);
             role.setPermissionsBoundaryArn(permissionsBoundaryArn);
@@ -1513,7 +1516,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             AwsArnUtils.Arn requested = AwsArnUtils.parse(principal);
             if (!"iam".equals(requested.service())
-                    || !(requested.resource().startsWith("role/") || requested.resource().startsWith("user/"))) {
+                    || !(requested.resource().startsWith(IamResourceType.ROLE.prefix()) || requested.resource().startsWith(IamResourceType.USER.prefix()))) {
                 return principal;
             }
             if (requested.region().isEmpty() && requested.partition().equals(partition)) {
@@ -1756,17 +1759,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.of(principalArn);
         }
         String name = resource.substring(resource.lastIndexOf('/') + 1);
-        if (resource.startsWith("role/")) {
-            return findRole(arn.accountId(), name).map(role -> heldArn(arn, "role", role.getPath(), role.getRoleName()));
+        if (resource.startsWith(IamResourceType.ROLE.prefix())) {
+            return findRole(arn.accountId(), name).map(role -> heldArn(arn, IamResourceType.ROLE, role.getPath(), role.getRoleName()));
         }
-        if (resource.startsWith("user/")) {
-            return findUser(arn.accountId(), name).map(user -> heldArn(arn, "user", user.getPath(), user.getUserName()));
+        if (resource.startsWith(IamResourceType.USER.prefix())) {
+            return findUser(arn.accountId(), name).map(user -> heldArn(arn, IamResourceType.USER, user.getPath(), user.getUserName()));
         }
         return Optional.empty();
     }
 
-    private static String heldArn(AwsArnUtils.Arn named, String type, String path, String name) {
-        return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type + normalizePath(path) + name)
+    private static String heldArn(AwsArnUtils.Arn named, IamResourceType type, String path, String name) {
+        return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type.resource(normalizePath(path), name))
                 .toString();
     }
 
@@ -2195,7 +2198,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         IamPolicyDocuments.checkManagedPolicy(document);
         synchronized (resourceNameLock) {
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("policy", normalizedPath, policyName);
+            String arn = iamArn(IamResourceType.POLICY, normalizedPath, policyName);
             boolean nameTaken = resourcesInCurrentAccount(policies)
                     .filter(existing -> existing.getArn() == null
                             || !AwsManagedPolicies.isManagedPolicyArn(existing.getArn()))
@@ -2203,7 +2206,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     .anyMatch(existingName -> existingName != null && existingName.equalsIgnoreCase(policyName));
             if (nameTaken) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Policy " + arn + " already exists.", 409);
+                        "A policy called " + policyName
+                                + " already exists. Duplicate names are not allowed.", 409);
             }
             String policyId = "ANPA" + randomId(16);
             IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document);
@@ -2228,19 +2232,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * The two sentences IAM answers for a managed policy ARN it cannot resolve. They are not
+     * The three sentences IAM answers for a managed policy ARN it cannot resolve. They are not
      * interchangeable and the operation decides which it answers, each recorded against a real
      * account: {@code GetPolicy} and {@code TagPolicy} answer {@link #PLAIN}, recorded 2026-10-26,
      * as do the three detach operations, recorded 2026-10-29, while the attach family answers
      * {@link #ATTACHABLE}, recorded on {@code ListEntitiesForPolicy} 2026-10-25 and on
      * {@code CreatePolicyVersion}, {@code GetPolicyVersion} and {@code ListPolicyVersions}
-     * 2026-10-29. The clause is what tells the two apart: one says the ARN names nothing, the
-     * other that it names nothing this call could attach, and AWS answers the second for both of
-     * its own cases deliberately, so a caller cannot tell them apart either.
+     * 2026-10-29. The clause is what tells the first two apart: one says the ARN names nothing,
+     * the other that it names nothing this call could attach, and AWS answers the second for both
+     * of its own cases deliberately, so a caller cannot tell them apart either. {@link #BOUNDARY}
+     * is the third, answered for a permissions boundary on a user or role, and a version id that
+     * names nothing on a policy that exists is named inside {@link #ATTACHABLE}; the AWS Emulator
+     * Evaluation Suite asserts both wordings.
      *
      * <p>The operations no recording covers answer with their own family, which is this emulator's
-     * reading rather than a measurement: the tag readers with {@code TagPolicy}, the remaining
-     * version operations and a permissions boundary with the attach family.
+     * reading rather than a measurement: the tag readers with {@code TagPolicy}, and
+     * {@code DeletePolicy} with {@code GetPolicy}.
      * {@code docs/services/iam.md} records which is which and what a later recording moves.
      */
     private enum PolicyNotFound {
@@ -2249,7 +2256,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         PLAIN("Policy %s was not found."),
 
         /** {@code Policy <arn> does not exist or is not attachable.} */
-        ATTACHABLE("Policy %s does not exist or is not attachable.");
+        ATTACHABLE("Policy %s does not exist or is not attachable."),
+
+        /** {@code Scope ARN: <arn> does not exist or is not attachable.}, a permissions boundary. */
+        BOUNDARY("Scope ARN: %s does not exist or is not attachable.");
 
         private final String template;
 
@@ -2352,7 +2362,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private String requireBoundaryPolicy(String permissionsBoundaryArn) {
         return registeredPartnerBoundary(permissionsBoundaryArn)
                 ? permissionsBoundaryArn
-                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
     }
 
     private int managedPolicyAttachmentCount(String policyArn) {
@@ -2719,8 +2729,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .orElseThrow(() -> PolicyNotFound.ATTACHABLE.of(policyArn, versionId));
         PolicyVersion version = policy.getVersions().get(versionId);
         if (version == null) {
-            throw new AwsException("NoSuchEntity",
-                    "Policy version " + versionId + " does not exist.", 404);
+            throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
         }
         return version;
     }
@@ -2736,8 +2745,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             Map<String, PolicyVersion> versions = policy.getVersions();
             synchronized (versions) {
                 if (!versions.containsKey(versionId)) {
-                    throw new AwsException("NoSuchEntity",
-                            "Policy version " + versionId + " does not exist.", 404);
+                    throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
                 versions.remove(versionId);
             }
@@ -2760,8 +2768,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             Map<String, PolicyVersion> versions = policy.getVersions();
             synchronized (versions) {
                 if (!versions.containsKey(versionId)) {
-                    throw new AwsException("NoSuchEntity",
-                            "Policy version " + versionId + " does not exist.", 404);
+                    throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
                 versions.values().forEach(v -> v.setDefaultVersion(false));
                 versions.get(versionId).setDefaultVersion(true);
@@ -2913,7 +2920,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     .map(arn -> requirePolicy(arn, PolicyNotFound.ATTACHABLE))
                     .map(IamPolicy::getArn).distinct().toList();
             if (boundaryArn != null) {
-                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY).getArn();
             }
             Map<String, String> checkedInline = new LinkedHashMap<>();
             for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
@@ -2970,7 +2977,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = user.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for user " + userName + ".", 404);
+                    "The user policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -2980,7 +2987,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamUser user = getUser(userName);
             if (user.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for user " + userName + ".", 404);
+                        "The user policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("User", user.getUserId(), policyName);
             users.put(userName, user);
@@ -3015,7 +3022,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = group.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for group " + groupName + ".", 404);
+                    "The group policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -3025,7 +3032,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamGroup group = getGroup(groupName);
             if (group.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for group " + groupName + ".", 404);
+                        "The group policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("Group", group.getGroupId(), policyName);
             groups.put(groupName, group);
@@ -3238,7 +3245,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = role.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for role " + roleName + ".", 404);
+                    "The role policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -3250,7 +3257,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             requireNotServiceLinked(role, roleName);
             if (role.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for role " + roleName + ".", 404);
+                        "The role policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("Role", role.getRoleId(), policyName);
             roles.put(roleName, role);
@@ -3388,11 +3395,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (containsNameIgnoreCase(
                     instanceProfiles, InstanceProfile::getInstanceProfileName, instanceProfileName)) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Instance profile " + instanceProfileName + " already exists.", 409);
+                        "Instance Profile " + instanceProfileName + " already exists.", 409);
             }
             String profileId = "AIPA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("instance-profile", normalizedPath, instanceProfileName);
+            String arn = iamArn(IamResourceType.INSTANCE_PROFILE, normalizedPath, instanceProfileName);
             InstanceProfile profile = new InstanceProfile(profileId, instanceProfileName, normalizedPath, arn);
             instanceProfiles.put(instanceProfileName, profile);
             LOG.infov("Created instance profile: {0}", instanceProfileName);
@@ -3428,7 +3435,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public InstanceProfile getInstanceProfile(String instanceProfileName) {
         return instanceProfiles.get(instanceProfileName)
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "Instance profile " + instanceProfileName + " cannot be found.", 404));
+                        "Instance Profile " + instanceProfileName + " cannot be found.", 404));
     }
 
     public void deleteInstanceProfile(String instanceProfileName) {
@@ -4305,7 +4312,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         stored.setServerCertificateName(name);
         stored.setServerCertificateId("ASCA" + randomId(16));
         stored.setPath(normalizedPath);
-        stored.setArn(iamArn("server-certificate", normalizedPath, name));
+        stored.setArn(iamArn(IamResourceType.SERVER_CERTIFICATE, normalizedPath, name));
         stored.setCertificateBody(certificateBody);
         stored.setPrivateKey(privateKeyPem);
         stored.setCertificateChain(certificateChain);
@@ -4416,7 +4423,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             existing.setServerCertificateName(targetName);
             String previousArn = existing.getArn();
-            existing.setArn(iamArnBeside(previousArn, "server-certificate",
+            existing.setArn(iamArnBeside(previousArn, IamResourceType.SERVER_CERTIFICATE,
                     existing.getPath(), targetName));
             if (!previousArn.equals(existing.getArn()) && !existing.getFormerArns().contains(previousArn)) {
                 existing.getFormerArns().add(previousArn);
@@ -5164,7 +5171,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         // The serial number is the ARN, and the ARN embeds the path, so two devices of the same
         // name under different paths are genuinely different devices, as AWS says: "Use with
         // path to uniquely identify a virtual MFA device."
-        String serialNumber = iamArn("mfa", normalizedPath, name);
+        String serialNumber = iamArn(IamResourceType.MFA, normalizedPath, name);
         // AWS's own model leaves a gap here: virtualMFADeviceName has no maximum length, but the
         // serial number it mints is a serialNumberType, capped at 256. A long-but-valid name would
         // therefore produce a device whose serial every other MFA operation rejects, so it could
@@ -5607,7 +5614,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     "Cannot exceed quota for ClientIdsPerOpenIdConnectProvider: " + MAX_OIDC_CLIENT_IDS, 409);
         }
 
-        String arn = iamArn("oidc-provider", "/", normalizedUrl);
+        String arn = iamArn(IamResourceType.OIDC_PROVIDER, "/", normalizedUrl);
         OpenIDConnectProvider provider = new OpenIDConnectProvider();
         provider.setArn(arn);
         provider.setUrl(normalizedUrl);
@@ -5799,7 +5806,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .map(SessionCredential::getRoleArn)
                 .filter(AwsArnUtils::isArn)
                 .map(AwsArnUtils::parse)
-                .filter(arn -> "iam".equals(arn.service()) && arn.resource().startsWith("role/"))
+                .filter(arn -> "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix()))
                 .isPresent();
     }
 
@@ -5877,7 +5884,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             try {
                 AwsArnUtils.Arn instance = AwsArnUtils.parse(session.getEc2InstanceArn());
                 return instance.service().equals("ec2") && !instance.region().isEmpty()
-                        && instance.resource().equals("instance/" + session.getEc2InstanceId())
+                        && instance.resource().equals(Ec2ResourceType.INSTANCE.prefix() + session.getEc2InstanceId())
                         && instance.accountId().equals(session.getOriginAccountId())
                         && session.getEc2InstanceId().equals(session.getRoleSessionName())
                         && (instance.accountId() + ":aws:ec2-instance:" + session.getEc2InstanceId())
@@ -7035,7 +7042,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** The IAM user an approver ARN names, and only where it names one at all. */
     private Optional<IamUser> delegatedApproverUser(String approverArn) {
-        return approverArn != null && AwsArnUtils.parse(approverArn).resource().startsWith("user/")
+        return approverArn != null && AwsArnUtils.parse(approverArn).resource().startsWith(IamResourceType.USER.prefix())
                 ? userFromArnOrName(approverArn) : Optional.empty();
     }
 
@@ -7054,7 +7061,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return parts.length < 2 ? Optional.empty()
                     : findRole(AwsArnUtils.accountOrDefault(approverArn, regionResolver.getAccountId()), parts[1]);
         }
-        return resource.startsWith("role/") ? roleFromArnOrName(approverArn) : Optional.empty();
+        return resource.startsWith(IamResourceType.ROLE.prefix()) ? roleFromArnOrName(approverArn) : Optional.empty();
     }
 
     /** Whether an ARN names an account root, the one principal whose resource is a bare word. */
@@ -7734,7 +7741,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         // a later call is signed for.
         String partition = AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition());
         String sessionArn = AwsArnUtils.Arn.global(partition, "sts", accountId,
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
         IamRole role = roleFromArnOrName(roleArn).orElse(null);
         return Optional.of(new CallerArns(sessionArn, roleArn, CallerArns.TYPE_ASSUMED_ROLE,
                 sessionUserId(session).orElse(null), null,
@@ -7893,7 +7900,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         String partition = AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "sts", accountId,
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
     }
 
     private Optional<String> sessionUserId(SessionCredential session) {
@@ -8297,7 +8304,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         String resources = owned.stream()
                 .map(id -> "\"" + regionResolver.buildGlobalArn("iam", accountId,
-                        "delegation-request/" + id) + "\"")
+                        IamResourceType.DELEGATION_REQUEST.prefix() + id) + "\"")
                 .collect(Collectors.joining(","));
         return Optional.of(DELEGATION_OWNER_GRANT.formatted(resources, ownerArn));
     }
@@ -8472,15 +8479,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * created in: AWS never has to choose, since an account belongs to one partition, but Floci
      * keys IAM by account and serves every partition from one process.
      */
-    private String iamArn(String resourceType, String path, String name) {
-        return regionResolver.buildGlobalArn("iam", resourceType + path + name);
+    private String iamArn(IamResourceType resourceType, String path, String name) {
+        return regionResolver.buildGlobalArn("iam", resourceType.resource(path, name));
     }
 
     /** Re-mints a renamed or moved resource's ARN in the partition its current ARN names. */
-    private String iamArnBeside(String currentArn, String resourceType, String path, String name) {
+    private String iamArnBeside(String currentArn, IamResourceType resourceType, String path, String name) {
         String partition = AwsArnUtils.partitionOrDefault(currentArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "iam", regionResolver.getAccountId(),
-                resourceType + path + name).toString();
+                resourceType.resource(path, name)).toString();
     }
 
     private static <T> boolean containsNameIgnoreCase(StorageBackend<String, T> storage,

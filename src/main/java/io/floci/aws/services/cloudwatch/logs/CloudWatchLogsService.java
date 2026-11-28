@@ -1611,7 +1611,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public String buildArn(String groupName, String region) {
-        return regionResolver.buildArn("logs", region, "log-group:" + groupName);
+        return regionResolver.buildArn("logs", region, CloudWatchLogsResourceType.LOG_GROUP.prefix() + groupName);
     }
 
     private static String groupKeyPrefix(String region) {
@@ -1717,7 +1717,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             String region = key.substring(0, separator);
             resources.add(new ExplorerResource(
                     AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(),
-                            "log-group:" + group.getLogGroupName() + ":*").toString(),
+                            CloudWatchLogsResourceType.LOG_GROUP.prefix() + group.getLogGroupName() + ":*").toString(),
                     "logs:log-group", "logs",
                     region, regionResolver.getAccountId(),
                     group.getCreatedTime() > 0 ? Instant.ofEpochMilli(group.getCreatedTime()) : Instant.ofEpochMilli(clock.getAsLong()),

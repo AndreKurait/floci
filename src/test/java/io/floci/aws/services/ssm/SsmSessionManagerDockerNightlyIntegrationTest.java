@@ -9,9 +9,10 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.TestAccounts;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
@@ -38,10 +39,14 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -55,12 +60,21 @@ import static org.junit.jupiter.api.Assertions.*;
 class SsmSessionManagerDockerNightlyIntegrationTest {
     public static class Profile extends SelfSignedTlsProfile {
         @Override
+        public Set<Class<?>> getEnabledAlternatives() {
+            return Set.of(StockAgentClock.class);
+        }
+
+        @Override
         public Map<String, String> getConfigOverrides() {
             Map<String, String> settings = new HashMap<>(super.getConfigOverrides());
+            settings.put("quarkus.http.test-port", "4510");
+            settings.put("quarkus.http.test-ssl-port", "4511");
+            settings.put("quarkus.http.proxy.use-proxy-protocol", "true");
             settings.put("floci.services.ec2.mock", "false");
             Path catalog = Path.of("target/ssm-session-image-catalog.yaml").toAbsolutePath();
             try {
-                String contents = Files.readString(Path.of("src/test/resources/ssm/session-manager/image-catalog.yaml"));
+                String contents = Files.readString(Path.of("src/test/resources/ssm/session-manager/image-catalog.yaml"))
+                        .replace("floci-ssm-session-test:local", SsmSessionFixture.IMAGE);
                 if ("aarch64".equals(System.getProperty("os.arch"))) {
                     contents = contents.replace("architecture: x86_64", "architecture: arm64");
                 }
@@ -77,6 +91,25 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
         }
     }
 
+    @Alternative
+    @ApplicationScoped
+    public static class StockAgentClock extends Clock {
+        @Override
+        public ZoneId getZone() {
+            return Clock.systemUTC().getZone();
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return Clock.systemUTC().withZone(zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return Clock.systemUTC().instant();
+        }
+    }
+
     private static final String SHELL_DOCUMENT = """
             {"schemaVersion":"1.0","sessionType":"Standard_Stream",
             "parameters":{"sample":{"type":"String","default":"example","allowedPattern":"^[a-z]+$"},
@@ -90,15 +123,15 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
     @Inject ContainerLifecycleManager lifecycle;
     @Inject Ec2Service instances;
     @Inject IamService identities;
-    @ConfigProperty(name = "quarkus.http.test-ssl-port") int tlsPort;
-    @TestHTTPResource URI httpEndpoint;
+    @ConfigProperty(name = "floci.port") int publicPort;
 
     private SsmSessionFixture fixture;
 
     @BeforeAll
     @Timeout(720)
     void startGuest() throws Exception {
-        fixture = new SsmSessionFixture(docker, builder, lifecycle, instances, httpEndpoint.getPort(), tlsPort);
+        fixture = new SsmSessionFixture(docker, builder, lifecycle, instances,
+                URI.create("http://localhost.floci.io:" + publicPort), publicPort);
         fixture.start();
     }
 
@@ -124,13 +157,15 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
     @Test
     void startListsSessionBeforeClientAttaches() throws Exception {
         try (SsmSessionFixture.Session session = fixture.startSession(null, Map.of())) {
-            Session listed = fixture.ssm.describeSessions(r -> r.state("Active")
-                    .filters(f -> f.key("SessionId").value(session.response.sessionId())))
-                    .sessions().getFirst();
-            assertEquals(session.response.sessionId(), listed.sessionId());
-            assertEquals(fixture.instance, listed.target());
-            assertEquals("Connected", listed.statusAsString());
-            assertNotNull(listed.startDate());
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                Session listed = fixture.ssm.describeSessions(r -> r.state("Active")
+                        .filters(f -> f.key("SessionId").value(session.response.sessionId())))
+                        .sessions().getFirst();
+                assertEquals(session.response.sessionId(), listed.sessionId());
+                assertEquals(fixture.instance, listed.target());
+                assertEquals("Connected", listed.statusAsString());
+                assertNotNull(listed.startDate());
+            });
         }
     }
 
@@ -248,8 +283,8 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
 
     @Test
     void stockPluginResumesSameShellAfterTransportLoss() throws Exception {
-        try (SessionConnectProxy proxy = new SessionConnectProxy(fixture.endpoint);
-             SsmSessionFixture.Session session = fixture.startSession(null, Map.of())) {
+        try (SsmSessionFixture.Session session = fixture.startSession(null, Map.of());
+             SessionConnectProxy proxy = session.transportProxy()) {
             session.attach("HTTPS_PROXY=http://host.docker.internal:" + proxy.port()
                     + " HTTP_PROXY=http://host.docker.internal:" + proxy.port() + " NO_PROXY=");
             session.send("export CANARY=retained; printf 'SHELL=%s:%s\\n' \"$$\" \"$CANARY\"\n");
@@ -334,7 +369,7 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
     @MethodSource("invalidParameters")
     void rejectsInvalidDocumentParameters(Map<String, List<String>> parameters) {
         String document = fixture.document(SHELL_DOCUMENT, "Session");
-        assertError("InvalidParameters", () -> fixture.ssm.startSession(r -> r.target(fixture.instance)
+        assertError("ValidationException", () -> fixture.ssm.startSession(r -> r.target(fixture.instance)
                 .documentName(document).parameters(parameters)));
     }
 

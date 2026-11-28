@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -63,7 +64,7 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.network.security-group-enforcement.enabled", "false",
                     "floci.services.ecs.shared-task-network", "true",
-                    "floci.docker.resource-namespace", "ecs-shared-netns-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 
@@ -80,12 +81,12 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
     DockerClient dockerClient;
 
     @BeforeEach
-    void requireDocker() throws InterruptedException {
+    void requireDocker() throws Exception {
         assumeTrue(DockerAvailability.isAvailable(), "Docker must be available for the shared task network test");
     }
 
     @Test
-    void containersOfATaskReachEachOtherOnLocalhostAndAllAnswerAtTheEniAddress() throws InterruptedException {
+    void containersOfATaskReachEachOtherOnLocalhostAndAllAnswerAtTheEniAddress() throws Exception {
         String clusterName = unique("shared-netns");
         ecsService.createCluster(clusterName, REGION);
         EcsTask task = ecsService.runTask(clusterName, registerFrontAndBackend().getTaskDefinitionArn(), 1,
@@ -136,12 +137,16 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
                     "a peer on the VPC network must reach backend at " + address);
 
             ecsService.stopTask(clusterName, task.getTaskArn(), "shared task network test", REGION);
+            ecsService.awaitPendingStop(task.getTaskArn());
+            assertEquals("STOPPED", ecsService.describeTasks(clusterName, List.of(task.getTaskArn()), REGION)
+                    .getFirst().getLastStatus());
             task = null;
             assertThrows(NotFoundException.class, () -> dockerClient.inspectContainerCmd(helperId).exec(),
                     "a stopped task's helper must be removed");
         } finally {
             if (task != null) {
                 ecsService.stopTask(clusterName, task.getTaskArn(), "test teardown", REGION);
+                ecsService.awaitPendingStop(task.getTaskArn());
             }
             if (probe != null) {
                 dockerClient.removeContainerCmd(probe).withForce(true).exec();
@@ -166,7 +171,8 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
         container.setName(name);
         container.setImage(TestImages.BUSYBOX);
         container.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name
-                + " > /www/index.html && exec httpd -f -p " + port + " -h /www"));
+                + " > /www/index.html; httpd -f -p " + port + " -h /www & server=$!; "
+                + "trap 'kill \"$server\"; wait \"$server\"; exit 0' TERM INT; wait \"$server\""));
         return container;
     }
 

@@ -11,8 +11,10 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
@@ -309,8 +311,8 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             LOG.warnv("Cannot deliver to Kinesis; service not available: {0}", arn);
             return;
         }
-        String streamName = arn.resource().startsWith("stream/")
-                ? arn.resource().substring("stream/".length()) : arn.resource();
+        String streamName = arn.resource().startsWith(KinesisResourceType.STREAM.prefix())
+                ? arn.resource().substring(KinesisResourceType.STREAM.prefix().length()) : arn.resource();
         String partitionKey = "Random".equalsIgnoreCase(filter.getDistribution())
                 ? UUID.randomUUID().toString()
                 : (logStreamName != null ? logStreamName : "");
@@ -324,8 +326,8 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             LOG.warnv("Cannot deliver to Firehose; service not available: {0}", arn);
             return;
         }
-        String streamName = arn.resource().startsWith("deliverystream/")
-                ? arn.resource().substring("deliverystream/".length()) : arn.resource();
+        String streamName = arn.resource().startsWith(FirehoseResourceType.DELIVERY_STREAM.prefix())
+                ? arn.resource().substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length()) : arn.resource();
         Record record = new Record(gzippedBytes);
         firehoseService.putRecord(targetAccount, targetRegion, streamName, record);
         LOG.debugv("Subscription filter delivered to Firehose delivery stream: {0}", streamName);

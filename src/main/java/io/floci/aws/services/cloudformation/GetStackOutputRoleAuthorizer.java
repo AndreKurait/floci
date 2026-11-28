@@ -4,8 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -123,7 +125,7 @@ public class GetStackOutputRoleAuthorizer {
             throw new AwsException("ValidationError", "Role " + roleArn + " is invalid or cannot be assumed.", 400);
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !accountId.equals(parsed.accountId()) || !partition.equals(parsed.partition())) {
             throw new AwsException("ValidationError", "Role " + roleArn + " is invalid or cannot be assumed.", 400);
         }
@@ -206,7 +208,7 @@ public class GetStackOutputRoleAuthorizer {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
         String session = AwsArnUtils.Arn.global(partition, "sts", arn.accountId(),
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
         IamRole role = role(roleArn, partition).orElse(null);
         CallerContext policies = role == null ? CallerContext.of(List.of())
                 : iamService.resolvePrincipalContext(roleArn);
@@ -234,7 +236,7 @@ public class GetStackOutputRoleAuthorizer {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
         if (!"iam".equals(arn.service()) || !partition.equals(arn.partition())
-                || !arn.resource().startsWith("role/")) {
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);

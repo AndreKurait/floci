@@ -276,7 +276,7 @@ public class IotService {
         Instant now = Instant.now();
         Thing thing = new Thing();
         thing.setThingName(thingName);
-        thing.setThingArn(regionResolver.buildArn("iot", region, "thing/" + thingName));
+        thing.setThingArn(regionResolver.buildArn("iot", region, IotResourceType.THING.prefix() + thingName));
         thing.setThingId(UUID.randomUUID().toString());
         thing.setAttributes(attributes);
         thing.setThingTypeName(blankToNull(thingTypeName));
@@ -397,7 +397,7 @@ public class IotService {
         } else {
             issueFromCsr(certificate, certificateSigningRequest);
         }
-        certificate.setCertificateArn(regionResolver.buildArn("iot", region, "cert/" + certificate.getCertificateId()));
+        certificate.setCertificateArn(regionResolver.buildArn("iot", region, IotResourceType.CERTIFICATE.prefix() + certificate.getCertificateId()));
         certificate.setStatus(setAsActive ? "ACTIVE" : "INACTIVE");
         certificate.setCreationDate(Instant.now());
         certificateStore.put(certificateKey(region, certificate.getCertificateId()), withoutPrivateKey(certificate));
@@ -421,7 +421,7 @@ public class IotService {
             throw new AwsException("InternalFailureException", "Could not read device certificate: " + e.getMessage(), 500);
         }
         String key = certificateKey(region, certificate.getCertificateId());
-        certificate.setCertificateArn(regionResolver.buildArn("iot", region, "cert/" + certificate.getCertificateId()));
+        certificate.setCertificateArn(regionResolver.buildArn("iot", region, IotResourceType.CERTIFICATE.prefix() + certificate.getCertificateId()));
         certificate.setStatus(effectiveStatus);
         certificate.setCertificateMode("SNI_ONLY");
         certificate.setCreationDate(Instant.now());
@@ -598,7 +598,7 @@ public class IotService {
         if (clientId == null || clientId.isBlank() || !"ACTIVE".equals(certificate.getStatus()) || !isWithinValidity(certificate)) {
             return false;
         }
-        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), "iot:Connect", IotResourceType.CLIENT.prefix() + clientId);
     }
 
     /**
@@ -607,7 +607,7 @@ public class IotService {
      * variables do not resolve.
      */
     public boolean isConnectAllowedBy(List<String> documents, String clientId, String sourceIp, String domainName) {
-        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), "iot:Connect", IotResourceType.CLIENT.prefix() + clientId);
     }
 
     /**
@@ -726,7 +726,7 @@ public class IotService {
         }
         IotPolicy policy = new IotPolicy();
         policy.setPolicyName(policyName);
-        policy.setPolicyArn(regionResolver.buildArn("iot", region, "policy/" + policyName));
+        policy.setPolicyArn(regionResolver.buildArn("iot", region, IotResourceType.POLICY.prefix() + policyName));
         policy.setPolicyDocument(policyDocument);
         policy.setDefaultVersionId("1");
         policy.setCreationDate(Instant.now());
@@ -1354,7 +1354,7 @@ public class IotService {
         }
         IotThingGroup group = new IotThingGroup();
         group.setThingGroupName(thingGroupName);
-        group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
+        group.setThingGroupArn(regionResolver.buildArn("iot", region, IotResourceType.THING_GROUP.prefix() + thingGroupName));
         group.setThingGroupId(UUID.randomUUID().toString());
         group.setCreationDate(Instant.now());
         updateThingGroupProperties(group, properties);
@@ -1436,7 +1436,7 @@ public class IotService {
             Instant now = Instant.now();
             IotJob job = new IotJob();
             job.setJobId(jobId);
-            job.setJobArn(regionResolver.buildArn("iot", region, "job/" + jobId));
+            job.setJobArn(regionResolver.buildArn("iot", region, IotResourceType.JOB.prefix() + jobId));
             job.setDocument(request.path("document").asText(null));
             job.setDocumentSource(request.path("documentSource").asText(null));
             job.setDescription(request.path("description").asText(null));
@@ -1656,7 +1656,7 @@ public class IotService {
     private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, String region, Instant createdAt) {
         IotTopicRule rule = new IotTopicRule();
         rule.setRuleName(ruleName);
-        rule.setRuleArn(regionResolver.buildArn("iot", region, "rule/" + ruleName));
+        rule.setRuleArn(regionResolver.buildArn("iot", region, IotResourceType.RULE.prefix() + ruleName));
         rule.setSql(payload.path("sql").asText());
         rule.setDescription(payload.path("description").asText(null));
         rule.setRuleDisabled(payload.path("ruleDisabled").asBoolean(false));
@@ -2366,8 +2366,8 @@ public class IotService {
     private TaggableResource taggableForArn(String resourceArn) {
         String resource = resourceFromArn(resourceArn);
         String region = regionFromArn(resourceArn);
-        if (resource.startsWith("thing/")) {
-            String thingName = resource.substring("thing/".length());
+        if (resource.startsWith(IotResourceType.THING.prefix())) {
+            String thingName = resource.substring(IotResourceType.THING.prefix().length());
             Thing thing = thingStore.get(thingKey(region, thingName))
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 404));
             return new TaggableResource(thing.getTags(), tags -> {
@@ -2375,24 +2375,24 @@ public class IotService {
                 thingStore.put(thingKey(region, thingName), thing);
             });
         }
-        if (resource.startsWith("cert/")) {
-            String certificateId = resource.substring("cert/".length());
+        if (resource.startsWith(IotResourceType.CERTIFICATE.prefix())) {
+            String certificateId = resource.substring(IotResourceType.CERTIFICATE.prefix().length());
             IotCertificate certificate = describeCertificate(certificateId, region);
             return new TaggableResource(certificate.getTags(), tags -> {
                 certificate.setTags(tags);
                 certificateStore.put(certificateKey(region, certificateId), certificate);
             });
         }
-        if (resource.startsWith("policy/")) {
-            String policyName = resource.substring("policy/".length());
+        if (resource.startsWith(IotResourceType.POLICY.prefix())) {
+            String policyName = resource.substring(IotResourceType.POLICY.prefix().length());
             IotPolicy policy = getPolicy(policyName, region);
             return new TaggableResource(policy.getTags(), tags -> {
                 policy.setTags(tags);
                 policyStore.put(policyKey(region, policyName), policy);
             });
         }
-        if (resource.startsWith("rule/")) {
-            String ruleName = resource.substring("rule/".length());
+        if (resource.startsWith(IotResourceType.RULE.prefix())) {
+            String ruleName = resource.substring(IotResourceType.RULE.prefix().length());
             IotTopicRule rule = getTopicRule(ruleName, region);
             return new TaggableResource(rule.getTags(), tags -> {
                 rule.setTags(tags);
@@ -2418,13 +2418,13 @@ public class IotService {
 
     private Set<String> thingNamesForJobTarget(String target, String region) {
         String resource = AwsArnUtils.looksLikeArn(target) ? resourceFromArn(target) : target;
-        if (resource.startsWith("thing/")) {
-            String thingName = resource.substring("thing/".length());
+        if (resource.startsWith(IotResourceType.THING.prefix())) {
+            String thingName = resource.substring(IotResourceType.THING.prefix().length());
             describeThing(thingName, region);
             return Set.of(thingName);
         }
-        if (resource.startsWith("thinggroup/")) {
-            String thingGroupName = resource.substring("thinggroup/".length());
+        if (resource.startsWith(IotResourceType.THING_GROUP.prefix())) {
+            String thingGroupName = resource.substring(IotResourceType.THING_GROUP.prefix().length());
             return listThingsInThingGroup(thingGroupName, region);
         }
         throw new AwsException("ResourceNotFoundException", "Unsupported or missing job target: " + target, 404);

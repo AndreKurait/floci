@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
@@ -922,7 +923,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /** The ARN resource is {@code loadbalancer/<type>/<name>/<id>}; the full name drops the prefix. */
     private static String loadBalancerFullName(String lbArn) {
         String resource = AwsArnUtils.parse(lbArn).resource();
-        String prefix = "loadbalancer/";
+        String prefix = ElbResourceType.LOAD_BALANCER.prefix();
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : resource;
     }
 

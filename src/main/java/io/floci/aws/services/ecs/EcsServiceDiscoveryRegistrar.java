@@ -607,8 +607,8 @@ public class EcsServiceDiscoveryRegistrar {
     /** The service id in a Cloud Map service ARN, {@code ...:service/srv-xxxxxxxx}; null for any other value. */
     private static String serviceIdOf(String serviceArn) {
         String serviceId = AwsArnUtils.resourceIfArnFor(serviceArn, "servicediscovery")
-                .filter(resource -> resource.startsWith("service/"))
-                .map(resource -> resource.substring("service/".length()))
+                .filter(resource -> resource.startsWith(EcsResourceType.SERVICE.prefix()))
+                .map(resource -> resource.substring(EcsResourceType.SERVICE.prefix().length()))
                 .orElse("");
         return serviceId.isEmpty() || serviceId.contains("/") ? null : serviceId;
     }

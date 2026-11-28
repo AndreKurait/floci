@@ -212,7 +212,7 @@ public class Route53ResolverService {
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
         list.put("Id", id);
-        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "firewall-domain-list/" + id).toString());
+        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString());
         list.put("Name", name);
         list.put("DomainCount", 0);
         list.put("Status", "COMPLETE");
@@ -1247,7 +1247,7 @@ public class Route53ResolverService {
     private static FirewallDomainList managedList(String region, String name) {
         String id = "rslvr-fdl-" + deterministicHex(region + "|" + name, 17);
         // Managed lists are AWS-owned: their ARNs carry no account id.
-        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", "firewall-domain-list/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString();
         return new FirewallDomainList(id, arn, name, MANAGED_OWNER_NAME);
     }
 

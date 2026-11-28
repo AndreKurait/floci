@@ -18,6 +18,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.Processing
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -59,7 +60,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(FirehoseService.class);
     private static final String DEFAULT_BUCKET = "floci-firehose-results";
     /** The resource part of a delivery stream's ARN, before its name. */
-    private static final String STREAM_RESOURCE = "deliverystream/";
+    private static final String STREAM_RESOURCE = FirehoseResourceType.DELIVERY_STREAM.prefix();
     private static final int DEFAULT_BUFFERING_INTERVAL_SECONDS = 300;
     private static final int DEFAULT_REDSHIFT_RETRY_SECONDS = 3600;
     // AWS retries a failed Redshift load every 5 minutes.
@@ -1038,8 +1039,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private void pollKinesisSource(String streamKey, String accountId, String deliveryStreamName,
                                    KinesisStreamSource source) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(source.getKinesisStreamArn());
-        String sourceName = arn.resource().startsWith("stream/")
-                ? arn.resource().substring("stream/".length())
+        String sourceName = arn.resource().startsWith(KinesisResourceType.STREAM.prefix())
+                ? arn.resource().substring(KinesisResourceType.STREAM.prefix().length())
                 : arn.resource();
         String region = arn.region() == null || arn.region().isBlank()
                 ? regionResolver.getDefaultRegion() : arn.region();

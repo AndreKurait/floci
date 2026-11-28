@@ -591,7 +591,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = new LambdaFunction();
         fn.setAccountId(regionResolver.getAccountId());
         fn.setFunctionName(functionName);
-        fn.setFunctionArn(regionResolver.buildArn("lambda", region, "function:" + functionName));
+        fn.setFunctionArn(regionResolver.buildArn("lambda", region, LambdaResourceType.FUNCTION.prefix() + functionName));
         fn.setRuntime(runtime);
         fn.setRole(role);
         fn.setHandler(handler);
@@ -715,7 +715,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public String getFunctionRecursionConfig(String region, String functionName) {
         String account = regionResolver.getAccountId();
         String name = recursionFunctionName(region, account, functionName);
-        String arn = AwsArnUtils.Arn.of("lambda", region, account, "function:" + name).toString();
+        String arn = AwsArnUtils.Arn.of("lambda", region, account, LambdaResourceType.FUNCTION.prefix() + name).toString();
         synchronized (lockForConcurrencyOp(arn)) {
             return recursionFunction(account, region, name).getRecursiveLoop();
         }
@@ -725,7 +725,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public Map<String, String> recursionResourceTags(String region, String functionName) {
         String accountId = regionResolver.getAccountId();
         String name = recursionFunctionName(region, accountId, functionName);
-        String arn = AwsArnUtils.Arn.of("lambda", region, accountId, "function:" + name).toString();
+        String arn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + name).toString();
         synchronized (lockForConcurrencyOp(arn)) {
             Map<String, String> tags = recursionFunction(accountId, region, name).getTags();
             return tags == null ? Map.of() : new HashMap<>(tags);
@@ -736,7 +736,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateRecursiveLoop(recursiveLoop);
         String account = regionResolver.getAccountId();
         String name = recursionFunctionName(region, account, functionName);
-        String arn = AwsArnUtils.Arn.of("lambda", region, account, "function:" + name).toString();
+        String arn = AwsArnUtils.Arn.of("lambda", region, account, LambdaResourceType.FUNCTION.prefix() + name).toString();
         synchronized (lockForConcurrencyOp(arn)) {
             LambdaFunction function = recursionFunction(account, region, name);
             String previous = function.getRecursiveLoop();
@@ -859,7 +859,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private LambdaFunction updateFunctionCodeSigningConfig(String region, String functionName,
                                                            String codeSigningConfigArn) {
         String name = codeSigningFunctionName(region, functionName);
-        String functionArn = regionResolver.buildArn("lambda", region, "function:" + name);
+        String functionArn = regionResolver.buildArn("lambda", region, LambdaResourceType.FUNCTION.prefix() + name);
         synchronized (lockForConcurrencyOp(functionArn)) {
             LambdaFunction function = getFunctionForCodeSigningConfig(region, functionName);
             function.setAccountId(regionResolver.getAccountId());

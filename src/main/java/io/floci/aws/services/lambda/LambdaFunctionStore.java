@@ -218,7 +218,7 @@ public class LambdaFunctionStore implements Resettable {
                 .filter(fn -> functionName.equals(fn.getFunctionName()) && version.equals(fn.getVersion()))
                 .filter(fn -> {
                     String expected = AwsArnUtils.Arn.of("lambda", region, accountId,
-                            "function:" + functionName).toString();
+                            LambdaResourceType.FUNCTION.prefix() + functionName).toString();
                     return ("$LATEST".equals(version) ? expected : expected + ":" + version)
                             .equals(fn.getFunctionArn());
                 });

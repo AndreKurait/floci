@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -494,7 +495,7 @@ public class EksAddonService {
                 arns.add(created.associationArn());
             } else {
                 String assocId = "a-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
-                arns.add(childArn(cluster, "podidentityassociation/" + cluster.getName() + "/" + assocId));
+                arns.add(childArn(cluster, EksResourceType.POD_IDENTITY_ASSOCIATION.prefix() + cluster.getName() + "/" + assocId));
             }
         }
         return arns;
@@ -584,7 +585,7 @@ public class EksAddonService {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || arn.resource().startsWith("role/aws-service-role/")
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || arn.resource().startsWith("role/aws-service-role/")
                 || roleArn.endsWith("/")) {
             throw new AwsException("InvalidParameterException", fieldName + " must identify an IAM role", 400);
         }

@@ -414,7 +414,8 @@ public class DataSyncService implements StoredResourceArns {
                 String fileSystemId = fsxFileSystemId(svmArn);
                 if (!fileSystemId.isEmpty()) {
                     configuration.put("FsxFilesystemArn", AwsArnUtils.Arn.of("fsx", AwsArnUtils.regionOrDefault(svmArn, region),
-                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()), "file-system/" + fileSystemId).toString());
+                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()),
+                            FsxResourceType.FILE_SYSTEM.prefix() + fileSystemId).toString());
                 }
             }
             case HDFS -> {

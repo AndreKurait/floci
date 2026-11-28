@@ -46,6 +46,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsAgentLabels;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -1875,9 +1876,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (allRemoved) {
             removeTaskVolumes(handle);
             try {
-                removeNamespaceHelper(handle);
                 cleanupProtectedNetwork(handle);
+                removeNamespaceHelper(handle);
             } catch (RuntimeException e) {
+                handle.recordNamespaceHelperPending(true);
                 // The handle now says the helper is pending, so the caller keeps it and the removal is
                 // retried; its address stays reserved until then, the cheaper mistake.
                 LOG.warnv(e, "Could not remove the network namespace helper of ECS task {0}", handle.getTaskArn());
@@ -3041,7 +3043,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             container.setMemoryReservation(String.valueOf(def.getMemoryReservation()));
         }
         container.setContainerArn(regionResolver.buildArn("ecs", region,
-                "container/" + extractTaskId(taskArn) + "/" + def.getName()));
+                EcsResourceType.CONTAINER.prefix() + extractTaskId(taskArn) + "/" + def.getName()));
         applyLaunchTimestamps(container, dockerId);
         return container;
     }

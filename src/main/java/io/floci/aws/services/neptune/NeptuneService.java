@@ -169,7 +169,7 @@ public class NeptuneService {
             cluster.setReaderEndpoint(endpointHost);
             cluster.setPort(proxyPort);
             cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            cluster.setDbClusterArn(regionResolver.buildArn("neptune", region, "cluster:" + id));
+            cluster.setDbClusterArn(regionResolver.buildArn("neptune", region, NeptuneResourceType.CLUSTER.prefix() + id));
             cluster.setDbClusterResourceId("cluster-" + UUID.randomUUID().toString()
                     .replace("-", "").substring(0, 24).toUpperCase());
             cluster.setCreatedAt(Instant.now());
@@ -653,7 +653,7 @@ public class NeptuneService {
     }
 
     private Object clusterLock(String identity) {
-        return locks.computeIfAbsent("cluster:" + identity, ignored -> new Object());
+        return locks.computeIfAbsent(NeptuneResourceType.CLUSTER.prefix() + identity, ignored -> new Object());
     }
 
     private Object instanceLock(String identity) {

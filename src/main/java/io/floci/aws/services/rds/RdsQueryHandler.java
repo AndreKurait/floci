@@ -4054,7 +4054,7 @@ public class RdsQueryHandler {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(), parsed.accountId(),
-                "subgrp:" + name).toString();
+                RdsResourceType.DB_SUBNET_GROUP.prefix() + name).toString();
     }
 
     private String paramGroupInnerXml(DbParameterGroup g) {

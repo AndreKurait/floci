@@ -19,7 +19,7 @@ final class SeededLandingZoneFactory {
 
     static LandingZone create(String accountId, String region) {
         String arn = AwsArnUtils.Arn.of("controltower", region, accountId,
-                "landingzone/" + ControlTowerService.LANDING_ZONE_ID).toString();
+                ControlTowerResourceType.LANDING_ZONE.prefix() + ControlTowerService.LANDING_ZONE_ID).toString();
         return new LandingZone(
                 arn,
                 ControlTowerService.LANDING_ZONE_VERSION,

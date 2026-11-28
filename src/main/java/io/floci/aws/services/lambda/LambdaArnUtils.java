@@ -40,7 +40,7 @@ public final class LambdaArnUtils {
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern QUALIFIER_PATTERN = Pattern.compile("\\$LATEST|[a-zA-Z0-9-_]+");
 
-    private static final String EVENT_SOURCE_MAPPING_PREFIX = "event-source-mapping:";
+    private static final String EVENT_SOURCE_MAPPING_PREFIX = LambdaResourceType.EVENT_SOURCE_MAPPING.prefix();
 
     /** The pattern AWS validates a durable execution ARN with, and quotes in its ValidationException. */
     public static final Pattern DURABLE_EXECUTION_ARN = Pattern.compile(
@@ -83,8 +83,8 @@ public final class LambdaArnUtils {
             return reference;
         }
         String resource = ref.qualifier() == null
-                ? "function:" + ref.name()
-                : "function:" + ref.name() + ":" + ref.qualifier();
+                ? LambdaResourceType.FUNCTION.prefix() + ref.name()
+                : LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + ref.qualifier();
         String account = ref.account() != null ? ref.account() : defaultAccount;
         return new AwsArnUtils.Arn(partition, "lambda", region, account, resource).toString();
     }

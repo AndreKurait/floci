@@ -2,6 +2,8 @@ package io.floci.aws.services.iam;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.iam.model.IamRole;
@@ -223,7 +225,7 @@ public class IssuedSessionVerifier {
         }
         if (!arn.partition().matches(AwsArnUtils.PARTITION_REGEX) || !arn.service().equals("iam")
                 || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/")) {
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return null;
         }
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
@@ -239,7 +241,7 @@ public class IssuedSessionVerifier {
             return null;
         }
         String principalArn = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
         return new Snapshot(ec2 ? "EC2_INSTANCE_PROFILE" : "ASSUMED_ROLE",
                 session.getAccessKeyId(), session.getSecretAccessKey(), session.getSessionToken(),
                 arn.accountId(), session.getOriginAccountId(), role.getArn(), role.getRoleId(),

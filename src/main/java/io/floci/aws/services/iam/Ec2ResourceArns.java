@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Ec2LaunchAuthorization;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import jakarta.ws.rs.container.ContainerRequestContext;
 
@@ -69,7 +70,7 @@ final class Ec2ResourceArns {
             if (id == null) {
                 break;
             }
-            resources.add(new AwsArnUtils.Arn(partition, "ec2", region, account, "instance/" + id).toString());
+            resources.add(new AwsArnUtils.Arn(partition, "ec2", region, account, Ec2ResourceType.INSTANCE.prefix() + id).toString());
         }
         return resources.isEmpty() ? List.of("*") : List.copyOf(resources);
     }

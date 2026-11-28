@@ -861,6 +861,13 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /** Keep a group's Query response consistent with its reconciler and API mutations. */
+    void withGroupDescriptionLock(AutoScalingGroup asg, Runnable description) {
+        synchronized (lockFor(asgKey(asg.getRegion(), asg.getAutoScalingGroupName()))) {
+            description.run();
+        }
+    }
+
     private Object lockFor(String key) {
         return groupLocks.computeIfAbsent(regionResolver.getAccountId() + "::" + key, ignored -> new Object());
     }

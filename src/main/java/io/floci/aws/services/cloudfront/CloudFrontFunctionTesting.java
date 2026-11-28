@@ -101,7 +101,7 @@ public class CloudFrontFunctionTesting {
             }
             String code = code(function);
             return new CloudFrontFunctionSnapshot(account, partition,
-                    AwsArnUtils.Arn.global(partition, "cloudfront", account, "function/" + name).toString(),
+                    AwsArnUtils.Arn.global(partition, "cloudfront", account, CloudFrontResourceType.FUNCTION.prefix() + name).toString(),
                     name, stage, function.getEtag(), function.getCreatedTime(), function.getLastModifiedTime(),
                     function.getStatus(), function.getRuntime() == null ? "cloudfront-js-2.0" : function.getRuntime(),
                     function.getComment() == null ? "" : function.getComment(), code,
@@ -117,7 +117,7 @@ public class CloudFrontFunctionTesting {
             if (find(account, name, "DEVELOPMENT").isEmpty() && find(account, name, "LIVE").isEmpty()) {
                 return Map.of();
             }
-            String arn = AwsArnUtils.Arn.global(partition, "cloudfront", account, "function/" + name).toString();
+            String arn = AwsArnUtils.Arn.global(partition, "cloudfront", account, CloudFrontResourceType.FUNCTION.prefix() + name).toString();
             Map<String, String> current = tags.getForAccount(account, arn)
                     .or(() -> tags.getLegacyForAccount(account, arn)).orElse(Map.of());
             if (current.entrySet().stream().anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {

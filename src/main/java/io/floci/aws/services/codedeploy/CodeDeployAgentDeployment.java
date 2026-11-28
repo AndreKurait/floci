@@ -11,6 +11,7 @@ import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -183,7 +184,7 @@ public class CodeDeployAgentDeployment {
                 ? traffic.prepare(account, region, group) : null;
         List<String> ids = automaticInstance == null ? selectInstances(region, group) : List.of(automaticInstance);
         Map<String, String> hosts = new LinkedHashMap<>();
-        ids.forEach(id -> hosts.put(id, AwsArnUtils.Arn.of("ec2", region, account, "instance/" + id).toString()));
+        ids.forEach(id -> hosts.put(id, AwsArnUtils.Arn.of("ec2", region, account, Ec2ResourceType.INSTANCE.prefix() + id).toString()));
         return new Prepared(account, region, group.getDeploymentGroupId(), effectiveConfig,
                 Map.copyOf(source), Map.copyOf(hosts), List.copyOf(ids), fileExistsBehavior, trafficPlan);
     }

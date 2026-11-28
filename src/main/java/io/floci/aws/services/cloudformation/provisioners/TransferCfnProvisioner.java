@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.transfer.TransferResourceType;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
 import io.floci.aws.services.transfer.model.Server;
@@ -195,10 +196,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             return physicalId;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(physicalId);
-        if (!"transfer".equals(arn.service()) || !arn.resource().startsWith("server/")) {
+        if (!"transfer".equals(arn.service()) || !arn.resource().startsWith(TransferResourceType.SERVER.prefix())) {
             throw new AwsException("ValidationError", "Invalid Transfer server ARN: " + physicalId, 400);
         }
-        return arn.resource().substring("server/".length());
+        return arn.resource().substring(TransferResourceType.SERVER.prefix().length());
     }
 
     private void reconcileTags(String arn, List<String> managedKeys, Map<String, String> desired) {
@@ -473,8 +474,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static UserRef parseUserArn(String physicalId) {
         if (AwsArnUtils.isArn(physicalId)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(physicalId);
-            if ("transfer".equals(arn.service()) && arn.resource().startsWith("user/")) {
-                String[] parts = arn.resource().substring("user/".length()).split("/", 2);
+            if ("transfer".equals(arn.service()) && arn.resource().startsWith(TransferResourceType.USER.prefix())) {
+                String[] parts = arn.resource().substring(TransferResourceType.USER.prefix().length()).split("/", 2);
                 if (parts.length == 2) {
                     return new UserRef(parts[0], parts[1]);
                 }

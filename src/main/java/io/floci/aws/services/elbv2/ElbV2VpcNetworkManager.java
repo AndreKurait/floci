@@ -170,7 +170,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 NetworkInterface eni = interfaces.remove(zone.getSubnetId());
                 if (eni == null) {
                     eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
-                            "ELB " + AwsArnUtils.parse(arn).resource().substring("loadbalancer/".length()),
+                            "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
                             null, List.of(), balancer.getSecurityGroups(), List.of());
                     balancer.getBackendNetworkInterfaceIds().add(eni.getNetworkInterfaceId());
                     persist.run();

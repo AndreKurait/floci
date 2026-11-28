@@ -162,6 +162,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static final List<String> JSONPATH_PAYLOAD_TEMPLATES = List.of(
             "Parameters", "ResultSelector", "ItemSelector", "Assign", "Credentials",
             "ItemBatcher/BatchInput", "ItemReader/Parameters", "ResultWriter/Parameters");
+    // The fields the Developer Guide lists for ItemReader. A List, for the same fixed emission order
+    // the field lists above commit to.
+    private static final List<String> ITEM_READER_FIELDS = List.of(
+            "Resource", "Parameters", "Arguments", "ReaderConfig");
     private static final Set<String> ITEM_READER_INPUT_TYPES = Set.of(
             "MANIFEST", "JSON", "CSV", "JSONL", "PARQUET");
     private static final Set<String> RESULT_WRITER_TRANSFORMATIONS = Set.of("NONE", "COMPACT", "FLATTEN");
@@ -400,7 +404,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 ? copyNode(tracingConfiguration) : defaultTracingConfiguration();
         JsonNode effectiveEncryptionConfiguration = encryptionConfiguration != null
                 ? copyNode(encryptionConfiguration) : defaultEncryptionConfiguration();
-        String arn = regionResolver.buildArn("states", region, "stateMachine:" + name);
+        String arn = regionResolver.buildArn("states", region, StepFunctionsResourceType.STATE_MACHINE.prefix() + name);
         Optional<StateMachine> existing = stateMachineStore.get(arn);
         if (existing.isPresent()) {
             StateMachine stateMachine = existing.get();
@@ -852,7 +856,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         String arn = express
                 ? regionResolver.buildArn("states", region,
                         "express:" + sm.getName() + ":" + execName + ":" + UUID.randomUUID())
-                : regionResolver.buildArn("states", region, "execution:" + sm.getName() + ":" + execName);
+                : regionResolver.buildArn("states", region, StepFunctionsResourceType.EXECUTION.prefix() + sm.getName() + ":" + execName);
 
         Execution exec;
         ExecutionHistory history;
@@ -1352,7 +1356,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public synchronized Activity createActivity(String name, String region, Map<String, String> tags) {
         validateActivityName(name);
-        String arn = regionResolver.buildArn("states", region, "activity:" + name);
+        String arn = regionResolver.buildArn("states", region, StepFunctionsResourceType.ACTIVITY.prefix() + name);
         if (activityStore.get(arn).isPresent()) {
             throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
         }
@@ -1698,12 +1702,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
         String resource = parsed.resource();
-        if (resource.startsWith("activity:")) {
+        if (resource.startsWith(StepFunctionsResourceType.ACTIVITY.prefix())) {
             return AccountAwareStorageBackend.readInAccount(activityStore, account, arn)
                     .map(activity -> Map.copyOf(activity.getTags()))
                     .orElse(Map.of());
         }
-        if (resource.startsWith("execution:")) {
+        if (resource.startsWith(StepFunctionsResourceType.EXECUTION.prefix())) {
             return AccountAwareStorageBackend.readInAccount(executionStore, account, arn)
                     .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
                     .orElse(Map.of());
@@ -2304,8 +2308,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String resource = parsed.resource();
-            String name = resource != null && resource.startsWith("stateMachine:")
-                    ? resource.substring("stateMachine:".length())
+            String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                    ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                     : null;
             if (!"states".equals(parsed.service())
                     || parsed.region().isBlank()
@@ -2329,8 +2333,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String resource = parsed.resource();
-            String name = resource != null && resource.startsWith("stateMachine:")
-                    ? resource.substring("stateMachine:".length())
+            String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                    ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                     : null;
             if ("states".equals(parsed.service())
                     && name != null
@@ -2369,8 +2373,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             try {
                 AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                 String resource = parsed.resource();
-                String name = resource != null && resource.startsWith("stateMachine:")
-                        ? resource.substring("stateMachine:".length())
+                String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                        ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                         : null;
                 int qualifierSeparator = name != null ? name.indexOf('/') : -1;
                 if ("states".equals(parsed.service())
@@ -3363,6 +3367,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private void validateItemReader(String statePath, JsonNode stateDef, boolean jsonata,
                                     List<String> errors) {
         JsonNode itemReader = stateDef.get("ItemReader");
+        itemReader.fieldNames().forEachRemaining(field -> {
+            if (!ITEM_READER_FIELDS.contains(field)) {
+                errors.add(EXPLICIT_LOCATION_MARKER + "Field '" + field + "' is not supported"
+                        + MARKER_PAYLOAD_SEPARATOR + statePath + "/ItemReader");
+            }
+        });
         String resource = itemReader.path("Resource").asText(null);
         if (resource != null && !isItemReaderResource(resource)) {
             errors.add("The field 'Resource' does not match any of the allowed values. Examples: "

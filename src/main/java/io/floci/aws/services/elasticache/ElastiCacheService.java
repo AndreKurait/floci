@@ -1850,7 +1850,7 @@ public class ElastiCacheService implements ResourceProvider {
             cluster.setServerlessCacheName(cacheName);
             cluster.setOwnerAccountId(accountId);
             cluster.setUserGroupId(userGroupId);
-            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
+            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), ElastiCacheResourceType.CLUSTER.prefix() + clusterId));
             cluster.setCacheParameterGroupName(request.cacheParameterGroupName());
             cluster.setCacheSubnetGroupName(request.cacheSubnetGroupName());
             applyCacheClusterSettings(cluster, request);
@@ -2472,7 +2472,7 @@ public class ElastiCacheService implements ResourceProvider {
                 passwords != null ? passwords : List.of(),
                 accessString != null ? accessString : "on ~* +@all",
                 normalizedEngine, "active", Instant.now());
-        user.setArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(), "user:" + userId));
+        user.setArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(), ElastiCacheResourceType.USER.prefix() + userId));
         user.setTags(tags);
 
         users.put(userId, user);
@@ -2605,7 +2605,7 @@ public class ElastiCacheService implements ResourceProvider {
             CacheSubnetGroup group = subnetGroups.get(ref.id()).orElseThrow(() ->
                     new AwsException("CacheSubnetGroupNotFoundFault", "Cache subnet group " + ref.id() + " not found.", 400));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
-                    "subnetgroup:" + ref.id()).toString(), ref.resourceArn(),
+                    ElastiCacheResourceType.SUBNET_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
                     "CacheSubnetGroupNotFoundFault", ref.id(), 400);
             group.getTags().putAll(tags);
             subnetGroups.put(ref.id(), group);
@@ -2618,7 +2618,7 @@ public class ElastiCacheService implements ResourceProvider {
             CacheSubnetGroup group = subnetGroups.get(ref.id()).orElseThrow(() ->
                     new AwsException("CacheSubnetGroupNotFoundFault", "Cache subnet group " + ref.id() + " not found.", 400));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
-                    "subnetgroup:" + ref.id()).toString(), ref.resourceArn(),
+                    ElastiCacheResourceType.SUBNET_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
                     "CacheSubnetGroupNotFoundFault", ref.id(), 400);
             tagKeys.forEach(group.getTags()::remove);
             subnetGroups.put(ref.id(), group);
@@ -2645,7 +2645,7 @@ public class ElastiCacheService implements ResourceProvider {
             CacheParameterGroup group = parameterGroups.get(parameterGroupKey(ref.id())).orElseThrow(() ->
                     new AwsException("CacheParameterGroupNotFound", "Cache parameter group " + ref.id() + " not found.", 404));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
-                    "parametergroup:" + ref.id()).toString(), ref.resourceArn(),
+                    ElastiCacheResourceType.PARAMETER_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
                     "CacheParameterGroupNotFound", ref.id());
             group.getTags().putAll(tags);
             parameterGroups.put(parameterGroupKey(ref.id()), group);
@@ -2658,7 +2658,7 @@ public class ElastiCacheService implements ResourceProvider {
             CacheParameterGroup group = parameterGroups.get(parameterGroupKey(ref.id())).orElseThrow(() ->
                     new AwsException("CacheParameterGroupNotFound", "Cache parameter group " + ref.id() + " not found.", 404));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
-                    "parametergroup:" + ref.id()).toString(), ref.resourceArn(),
+                    ElastiCacheResourceType.PARAMETER_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
                     "CacheParameterGroupNotFound", ref.id());
             tagKeys.forEach(group.getTags()::remove);
             parameterGroups.put(parameterGroupKey(ref.id()), group);
@@ -2694,7 +2694,7 @@ public class ElastiCacheService implements ResourceProvider {
                 ElastiCacheUser user = new ElastiCacheUser(DEFAULT_USER_ID, DEFAULT_USER_ID, AuthMode.NO_AUTH,
                         List.of(), "on ~* +@all", "redis", "active", Instant.now());
                 user.setArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
-                        "user:" + DEFAULT_USER_ID));
+                        ElastiCacheResourceType.USER.prefix() + DEFAULT_USER_ID));
                 users.put(DEFAULT_USER_ID, user);
             }
         }
@@ -2749,7 +2749,7 @@ public class ElastiCacheService implements ResourceProvider {
         if (!DEFAULT_USER_ID.equals(user.getUserId())) {
             return regionResolver.inRequestRegion(user.getArn()) ? Optional.of(user) : Optional.empty();
         }
-        String arn = regionResolver.buildArn("elasticache", regionResolver.getRegion(), "user:" + DEFAULT_USER_ID);
+        String arn = regionResolver.buildArn("elasticache", regionResolver.getRegion(), ElastiCacheResourceType.USER.prefix() + DEFAULT_USER_ID);
         if (arn.equals(user.getArn())) {
             return Optional.of(user);
         }

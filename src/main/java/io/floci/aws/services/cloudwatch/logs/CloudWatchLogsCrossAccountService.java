@@ -99,7 +99,7 @@ public class CloudWatchLogsCrossAccountService {
         destination.setDestinationName(destinationName);
         destination.setTargetArn(targetArn);
         destination.setRoleArn(roleArn);
-        destination.setArn(AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(), "destination:" + destinationName).toString());
+        destination.setArn(AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(), CloudWatchLogsResourceType.DESTINATION.prefix() + destinationName).toString());
         if (destination.getCreationTime() == 0) {
             destination.setCreationTime(clock.millis());
             destination.setTags(tags);
@@ -114,7 +114,7 @@ public class CloudWatchLogsCrossAccountService {
             return false;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return "logs".equals(parsed.service()) && parsed.resource().startsWith("destination:");
+        return "logs".equals(parsed.service()) && parsed.resource().startsWith(CloudWatchLogsResourceType.DESTINATION.prefix());
     }
 
     private static AwsException destinationNotFound() {
@@ -147,7 +147,7 @@ public class CloudWatchLogsCrossAccountService {
                 || !regionResolver.partitionForRegion(region).equals(parsed.partition())) {
             throw destinationNotFound();
         }
-        String name = parsed.resource().substring("destination:".length());
+        String name = parsed.resource().substring(CloudWatchLogsResourceType.DESTINATION.prefix().length());
         return destinations.get(destinationKey(region, name))
                 .filter(destination -> arn.equals(destination.getArn()))
                 .orElseThrow(CloudWatchLogsCrossAccountService::destinationNotFound);
@@ -170,7 +170,7 @@ public class CloudWatchLogsCrossAccountService {
             throw destinationNotFound();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String name = parsed.resource().substring("destination:".length());
+        String name = parsed.resource().substring(CloudWatchLogsResourceType.DESTINATION.prefix().length());
         if (!region.equals(parsed.region()) || !parsed.accountId().matches("[0-9]{12}")
                 || !regionResolver.partitionForRegion(region).equals(parsed.partition())
                 || !DESTINATION_NAME.matcher(name).matches()) {
@@ -205,7 +205,7 @@ public class CloudWatchLogsCrossAccountService {
         List<LogDestination> values = destinations.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(value -> prefix == null || value.getDestinationName().startsWith(prefix))
                 .filter(value -> regionResolver.buildArn("logs", region, account,
-                        "destination:" + value.getDestinationName()).equals(value.getArn()))
+                        CloudWatchLogsResourceType.DESTINATION.prefix() + value.getDestinationName()).equals(value.getArn()))
                 .map(CloudWatchLogsCrossAccountService::copyDestination).toList();
         String scope = "logs-destinations\n" + account + "\n" + region + "\n" + (prefix == null ? "" : prefix);
         return Pagination.paginateExpiring(values, LogDestination::getDestinationName,
@@ -215,7 +215,7 @@ public class CloudWatchLogsCrossAccountService {
 
     public synchronized void deleteDestination(String name, String region) {
         validateDestinationName(name);
-        String arn = regionResolver.buildArn("logs", region, "destination:" + name);
+        String arn = regionResolver.buildArn("logs", region, CloudWatchLogsResourceType.DESTINATION.prefix() + name);
         resolveDestination(arn, region);
         destinations.delete(destinationKey(region, name));
     }

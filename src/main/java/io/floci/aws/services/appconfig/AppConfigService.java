@@ -77,7 +77,7 @@ public class AppConfigService implements Resettable {
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
     private static final int MAX_MONITORS = 5;
     private static final int MAX_ARN_LENGTH = 2048;
-    private static final String APPLICATION_RESOURCE = "application/";
+    private static final String APPLICATION_RESOURCE = AppConfigResourceType.APPLICATION.segment();
     private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/.*");
 
     public AppConfigService(StorageFactory storageFactory, RegionResolver regions) {
@@ -1537,12 +1537,12 @@ public class AppConfigService implements Resettable {
             if (parts.length == 2) {
                 resource = application;
             } else if (parts.length == 4 && "environment".equals(parts[2])) {
-                resource = application + "/environment/" + resolveEnvironment(appId, parts[3]).getId();
+                resource = application + AppConfigResourceType.ENVIRONMENT.segment() + resolveEnvironment(appId, parts[3]).getId();
             } else if (parts.length == 4 && "configurationprofile".equals(parts[2])) {
-                resource = application + "/configurationprofile/" + resolveConfigurationProfile(appId, parts[3]).getId();
+                resource = application + AppConfigResourceType.CONFIGURATION_PROFILE.segment() + resolveConfigurationProfile(appId, parts[3]).getId();
             } else if (parts.length == 6 && "environment".equals(parts[2]) && "configuration".equals(parts[4])) {
-                resource = application + "/environment/" + resolveEnvironment(appId, parts[3]).getId()
-                        + "/configuration/" + resolveConfigurationProfile(appId, parts[5]).getId();
+                resource = application + AppConfigResourceType.ENVIRONMENT.segment() + resolveEnvironment(appId, parts[3]).getId()
+                        + AppConfigResourceType.CONFIGURATION.segment() + resolveConfigurationProfile(appId, parts[5]).getId();
             } else {
                 return Optional.empty();
             }

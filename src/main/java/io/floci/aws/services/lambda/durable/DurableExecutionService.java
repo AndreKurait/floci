@@ -15,6 +15,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.DurableInvocationResult;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.ResolvedDurableTarget;
 import io.floci.aws.services.lambda.durable.model.DurableCheckpointReplay;
@@ -889,7 +890,7 @@ public class DurableExecutionService implements Resettable {
             }
             String qualifier = ref.qualifier() != null ? ref.qualifier() : "$LATEST";
             throw new AwsException("ResourceNotFoundException", "Function not found: "
-                    + AwsArnUtils.Arn.of("lambda", region, accountId, "function:" + ref.name() + ":" + qualifier), 404);
+                    + AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + qualifier), 404);
         }
         if (target.durable() && ref.qualifier() == null) {
             throw new AwsException("InvalidParameterValueException",

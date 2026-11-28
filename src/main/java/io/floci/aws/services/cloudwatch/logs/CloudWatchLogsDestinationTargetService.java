@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,7 +60,7 @@ public class CloudWatchLogsDestinationTargetService {
     public void deliver(LogDestination destination, String sourceAccount, String sourceArn,
                         byte[] payload, String partitionKey) {
         AwsArnUtils.Arn target = requireTarget(destination, sourceAccount, sourceArn);
-        kinesis.putRecordForAccount(target.accountId(), target.resource().substring("stream/".length()),
+        kinesis.putRecordForAccount(target.accountId(), target.resource().substring(KinesisResourceType.STREAM.prefix().length()),
                 payload, partitionKey, target.region());
     }
 
@@ -79,7 +81,7 @@ public class CloudWatchLogsDestinationTargetService {
                     + "in the destination's partition.");
         }
         if (!"iam".equals(role.service()) || !role.region().isEmpty()
-                || !role.resource().startsWith("role/") || !role.accountId().equals(logical.accountId())
+                || !role.resource().startsWith(IamResourceType.ROLE.prefix()) || !role.accountId().equals(logical.accountId())
                 || !role.partition().equals(logical.partition())) {
             throw invalid("roleArn must name an IAM role in the destination account and partition.");
         }
@@ -91,7 +93,7 @@ public class CloudWatchLogsDestinationTargetService {
         KinesisStream stream;
         try {
             stream = kinesis.describeStreamForAccount(target.accountId(),
-                    target.resource().substring("stream/".length()), target.region());
+                    target.resource().substring(KinesisResourceType.STREAM.prefix().length()), target.region());
         } catch (AwsException failure) {
             throw invalid("The destination stream does not exist.");
         }

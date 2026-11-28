@@ -163,7 +163,7 @@ public class ElastiCacheMemcachedService {
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
                     ? request.preferredAvailabilityZone() : regionResolver.getRegion() + "a");
-            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
+            cluster.setArn(regionResolver.buildArn("elasticache", request.region(), ElastiCacheResourceType.CLUSTER.prefix() + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {
                 cluster.setContainerId(handle.getContainerId());

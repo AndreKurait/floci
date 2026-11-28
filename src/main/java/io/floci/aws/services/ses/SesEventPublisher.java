@@ -229,7 +229,7 @@ public class SesEventPublisher {
     }
 
     private static String configurationSetArn(String configurationSetName, String accountId, String region) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + configurationSetName).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.prefix() + configurationSetName).toString();
     }
 
     /** Whether the topic's policy lets SES publish to it for {@code sourceArn}, owned by {@code sourceAccount}. */

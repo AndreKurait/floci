@@ -314,10 +314,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Organization organization = new Organization();
         organization.setId(organizationId);
-        organization.setArn(arn(callerAccountId, "organization/" + organizationId));
+        organization.setArn(arn(callerAccountId, OrganizationsResourceType.ORGANIZATION.prefix() + organizationId));
         organization.setFeatureSet(resolvedFeatureSet);
         organization.setMasterAccountId(callerAccountId);
-        organization.setMasterAccountArn(arn(callerAccountId, "account/" + organizationId + "/" + callerAccountId));
+        organization.setMasterAccountArn(arn(callerAccountId, OrganizationsResourceType.ACCOUNT.prefix() + organizationId + "/" + callerAccountId));
         organization.setMasterAccountEmail(managementAccountEmail != null
                 ? managementAccountEmail
                 : "master@" + callerAccountId + ".example.com");
@@ -325,7 +325,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Root root = new Root();
         root.setId(rootId);
-        root.setArn(arn(callerAccountId, "root/" + organizationId + "/" + rootId));
+        root.setArn(arn(callerAccountId, OrganizationsResourceType.ROOT.prefix() + organizationId + "/" + rootId));
         root.setName("Root");
         // A new root has no policy types enabled, whatever the feature set: callers enable SCPs with
         // EnablePolicyType, and Terraform's enabled_policy_types does exactly that right after
@@ -431,7 +431,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         OrganizationalUnit unit = new OrganizationalUnit();
         unit.setId(ouId);
-        unit.setArn(arn(organization.getMasterAccountId(), "ou/" + organization.getId() + "/" + ouId));
+        unit.setArn(arn(organization.getMasterAccountId(), OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix() + organization.getId() + "/" + ouId));
         unit.setName(name);
         unit.setOrganizationId(organization.getId());
         unit.setParentId(parentId);
@@ -1376,7 +1376,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             String policyId = "rp-" + randomId(8);
             organization.setResourcePolicyId(policyId);
             organization.setResourcePolicyArn(
-                    arn(organization.getMasterAccountId(), "resourcepolicy/" + organization.getId() + "/" + policyId));
+                    arn(organization.getMasterAccountId(), OrganizationsResourceType.RESOURCE_POLICY.prefix() + organization.getId() + "/" + policyId));
             if (tags != null) {
                 organization.getResourcePolicyTags().putAll(tags);
             }
@@ -2000,7 +2000,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         OrganizationAccount account = new OrganizationAccount();
         account.setId(accountId);
         account.setArn(arn(organization.getMasterAccountId(),
-                "account/" + organization.getId() + "/" + accountId));
+                OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + accountId));
         account.setEmail(email);
         account.setName(name);
         account.setStatus(STATUS_ACTIVE);

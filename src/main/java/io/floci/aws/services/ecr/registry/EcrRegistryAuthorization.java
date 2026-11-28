@@ -6,16 +6,20 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ecr.EcrResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
@@ -116,8 +120,8 @@ public class EcrRegistryAuthorization {
         if (!"emr-serverless".equals(source.service()) || !source.resource().startsWith("/applications/")
                 || source.resource().substring("/applications/".length()).isBlank()
                 || source.resource().substring("/applications/".length()).contains("/")
-                || !"ecr".equals(resource.service()) || !resource.resource().startsWith("repository/")
-                || resource.resource().equals("repository/") || resource.region().isBlank()
+                || !"ecr".equals(resource.service()) || !resource.resource().startsWith(EcrResourceType.REPOSITORY.prefix())
+                || resource.resource().equals(EcrResourceType.REPOSITORY.prefix()) || resource.region().isBlank()
                 || !source.region().equals(resource.region()) || !source.partition().equals(resource.partition())
                 || registryAddress == null || registryAddress.isBlank()) {
             throw deniedPull();
@@ -141,16 +145,16 @@ public class EcrRegistryAuthorization {
         AwsArnUtils.Arn source = checkedArn(sourceArn);
         AwsArnUtils.Arn principal = checkedArn(roleArn);
         AwsArnUtils.Arn resource = checkedArn(resourceArn);
-        if (!"iam".equals(principal.service()) || !principal.resource().startsWith("role/")
+        if (!"iam".equals(principal.service()) || !principal.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !principal.accountId().equals(source.accountId())
                 || !principal.partition().equals(source.partition())
-                || !"ecr".equals(resource.service()) || !resource.resource().startsWith("repository/")
+                || !"ecr".equals(resource.service()) || !resource.resource().startsWith(EcrResourceType.REPOSITORY.prefix())
                 || resource.region().isBlank() || !principal.partition().equals(resource.partition())
                 || registryAddress == null || registryAddress.isBlank()) {
             throw deniedPull();
         }
-        if (lambdaPull && (!"lambda".equals(source.service()) || !source.resource().startsWith("function:")
-                || source.resource().equals("function:") || !source.region().equals(resource.region()))) {
+        if (lambdaPull && (!"lambda".equals(source.service()) || !source.resource().startsWith(LambdaResourceType.FUNCTION.prefix())
+                || source.resource().equals(LambdaResourceType.FUNCTION.prefix()) || !source.region().equals(resource.region()))) {
             throw deniedPull();
         }
         IamRole role = currentRole(roleArn);
@@ -500,7 +504,7 @@ public class EcrRegistryAuthorization {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(role.getArn());
         String sessionArn = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
-                "assumed-role/" + role.getRoleName() + "/ecr-image-pull").toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + role.getRoleName() + "/ecr-image-pull").toString();
         CallerContext policies = iam.resolvePrincipalContext(role.getArn())
                 .withScpLevels(iam.effectiveScpLevels(arn.accountId()));
         IamService.CallerArns caller = new IamService.CallerArns(sessionArn, role.getArn(), "Role",

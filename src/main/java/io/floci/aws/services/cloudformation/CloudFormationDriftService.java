@@ -258,7 +258,7 @@ public class CloudFormationDriftService {
             valid = account.equals(record.accountId()) && region.equals(record.region())
                     && account.equals(arn.accountId()) && region.equals(arn.region())
                     && AwsRegions.partitionFor(region).equals(arn.partition())
-                    && "cloudformation".equals(arn.service()) && arn.resource().startsWith("stack/")
+                    && "cloudformation".equals(arn.service()) && arn.resource().startsWith(CloudFormationResourceType.STACK.prefix())
                     && key.equals(key(region, record.stackId())) && record.revision() >= 0
                     && record.resources().entrySet().stream().allMatch(entry ->
                             entry.getKey().equals(entry.getValue().logicalId())

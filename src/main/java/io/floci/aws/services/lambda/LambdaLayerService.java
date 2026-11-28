@@ -162,7 +162,7 @@ public class LambdaLayerService {
             String codeSha256 = zip.sha256();
 
             // Build the layer version
-            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, "layer:" + layerName).toString();
+            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
             String layerVersionArn = layerArn + ":" + nextVersion;
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();

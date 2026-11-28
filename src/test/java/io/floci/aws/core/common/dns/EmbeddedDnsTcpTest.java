@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.net.BindException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -235,7 +236,7 @@ class EmbeddedDnsTcpTest {
     @Test
     void udpBindFailureClosesTcpAndDoesNotAdvertiseResolver() throws Exception {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
-        try (DatagramSocket occupied = new DatagramSocket(0, InetAddress.getByName(ADDRESS))) {
+        try (DatagramSocket occupied = occupyUdpOnAvailableTcpPort()) {
             int port = occupied.getLocalPort();
             assertThrows(ExecutionException.class, () -> dns.listenAll(vertx, ADDRESS, port)
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
@@ -247,6 +248,21 @@ class EmbeddedDnsTcpTest {
                         }
                     });
         }
+    }
+
+    /** A UDP-selected ephemeral port may already belong to another TCP listener. */
+    private static DatagramSocket occupyUdpOnAvailableTcpPort() throws IOException {
+        InetAddress address = InetAddress.getByName(ADDRESS);
+        for (int attempt = 0; attempt < 100; attempt++) {
+            try (ServerSocket tcp = new ServerSocket(0, 1, address)) {
+                try {
+                    return new DatagramSocket(tcp.getLocalPort(), address);
+                } catch (BindException ignored) {
+                    // Select another pair while holding each TCP reservation through the UDP bind.
+                }
+            }
+        }
+        throw new IOException("Could not reserve a UDP port with an available TCP listener");
     }
 
     @Test
