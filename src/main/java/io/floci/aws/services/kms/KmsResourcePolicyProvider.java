@@ -44,9 +44,6 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String scope, String action, String resource) {
-        if (action == null || !action.startsWith("kms:")) {
-            return List.of();
-        }
         List<ResourcePolicy> policies = new ArrayList<>(getResourcePolicies(scope, resource));
         if ("kms:CreateGrant".equals(action) && kms.admitsManagedKeyGrant(resource)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
