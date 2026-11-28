@@ -44,11 +44,9 @@ AWS::ApiGatewayV2::Api	IpAddressType	accepted and ignored
 AWS::ApiGatewayV2::Api	RouteKey	accepted and ignored
 AWS::ApiGatewayV2::Api	Target	accepted and ignored
 AWS::ApiGatewayV2::Api	Version	accepted and ignored
-AWS::ApiGatewayV2::Authorizer	AuthorizerCredentialsArn	accepted and ignored
 AWS::ApiGatewayV2::Authorizer	IdentityValidationExpression	accepted and ignored
 AWS::ApiGatewayV2::Deployment	StageName	accepted and ignored
 AWS::ApiGatewayV2::Integration	ContentHandlingStrategy	accepted and ignored
-AWS::ApiGatewayV2::Integration	CredentialsArn	accepted and ignored
 AWS::ApiGatewayV2::Integration	Description	accepted and ignored
 AWS::ApiGatewayV2::Integration	PassthroughBehavior	accepted and ignored
 AWS::ApiGatewayV2::Integration	TlsConfig	accepted and ignored
@@ -370,7 +368,6 @@ AWS::KMS::Key	RotationPeriodInDays	accepted and ignored
 AWS::Kinesis::Stream	DesiredShardLevelMetrics	accepted and ignored
 AWS::Kinesis::Stream	MaxRecordSizeInKiB	accepted and ignored
 AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
-AWS::Kinesis::Stream	StreamEncryption	accepted and ignored
 AWS::Kinesis::Stream	WarmThroughputMiBps	accepted and ignored
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	AmazonopensearchserviceDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
@@ -604,8 +601,6 @@ AWS::S3::Bucket	LoggingConfiguration	silently dropped, as the S3CfnProvisioner j
 AWS::S3::Bucket	MetadataConfiguration	accepted and ignored
 AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
-AWS::S3::Bucket	ObjectLockConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
-AWS::S3::Bucket	ObjectLockEnabled	accepted and ignored
 AWS::S3::Bucket	ReplicationConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	WebsiteConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::SES::ConfigurationSet	ArchivingOptions	explicitly rejected; only the Name property is currently provisioned
