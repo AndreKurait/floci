@@ -11,6 +11,9 @@ it. `SERVICES` names, for each namespace, the keys read and where:
   AssociateAccessPolicy request with its policy and each namespace of its scope, as the Service Authorization
   Reference gives them (`CONDITION_SOURCES`); `eks:accessScope`, a structure the page does not say which value of
   holds the key, and a member the request carries in its path are not read.
+
+- `account`: EnableRegion, DisableRegion and GetRegionOptStatus carry account:TargetRegion in RegionName.
+  ListRegions has no such condition key.
 - `lambda`: a Lambda Web Functions request is checked with the endpoint's authType as
   `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`,
   the one the endpoint has before the request, read from the stored endpoint.
@@ -39,6 +42,8 @@ it. `SERVICES` names, for each namespace, the keys read and where:
   `RoleSessionName` too, but is not signed, so no identity-based policy is evaluated for it.
   `sts:SourceIdentity`, `sts:TransitiveTagKeys` and the session tags are not read: Floci does not model source
   identity or session tags.
+
+- `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
 
@@ -108,6 +113,15 @@ SERVICES = {
         "stored": (),
         "not_in_request": {},
     },
+
+    "ssm": {
+        "model": "ssm",
+        "request": {"ssm:SyncType": "SyncType"},
+        "stored": (),
+        "not_in_request": {},
+    },
+    "account": {"model": "account", "request": {"account:TargetRegion": "RegionName"},
+                "stored": (), "not_in_request": {}},
     "lambda": {
         "model": "lambda-web",
         "request": {"lambda:Request/WebFunctionAuthType": "authType"},
