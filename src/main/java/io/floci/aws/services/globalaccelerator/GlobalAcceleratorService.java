@@ -11,6 +11,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.AcceleratorAttributes;
 import io.floci.aws.services.globalaccelerator.model.EndpointDescription;
@@ -525,7 +526,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                     : 128);
             description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
                     ? configuration.get("ClientIPPreservationEnabled").asBoolean()
-                    : endpointId.contains(":loadbalancer/app/"));
+                    : endpointId.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix()));
             description.setHealthState(HEALTH_STATE_HEALTHY);
             descriptions.add(description);
         }

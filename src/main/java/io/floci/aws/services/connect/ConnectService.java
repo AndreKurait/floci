@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TagHandler;
@@ -134,7 +135,7 @@ public class ConnectService implements TagHandler {
         instance.setDirectoryId(directoryId);
         instance.setCreatedTime(Instant.now());
         instance.setServiceRole(regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of("connect") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("connect") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("connect")).orElseThrow()
                         + "_" + instanceId));
         instance.setInboundCallsEnabled(inboundCallsEnabled);

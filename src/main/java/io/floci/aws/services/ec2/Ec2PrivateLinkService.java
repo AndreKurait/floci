@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import io.floci.aws.services.ec2.model.VpcEndpointServicePermission;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -518,7 +519,7 @@ public class Ec2PrivateLinkService {
         String kind = network ? "Network" : "Gateway";
         AwsArnUtils.Arn parsed = parsedArn(arn);
         if (parsed == null || !"elasticloadbalancing".equals(parsed.service())
-                || !parsed.resource().startsWith(network ? "loadbalancer/net/" : "loadbalancer/gwy/")) {
+                || !parsed.resource().startsWith(network ? ElbResourceType.NETWORK_LOAD_BALANCER.prefix() : ElbResourceType.GATEWAY_LOAD_BALANCER.prefix())) {
             throw new AwsException(malformed, "The " + kind + " Load Balancer ARN '" + arn + "' is malformed.", 400);
         }
         if (elbV2Services != null && !elbV2Services.isUnsatisfied() && loadBalancer(region, arn).isEmpty()) {

@@ -839,7 +839,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (!"elasticloadbalancing".equals(parsed.service())
                 || !parsed.accountId().matches("[0-9]{12}")
-                || !parsed.resource().matches("loadbalancer/app/[A-Za-z0-9-]{1,32}/[0-9a-f]{16}")
+                || !parsed.resource().matches(ElbResourceType.APPLICATION_LOAD_BALANCER.resource("[A-Za-z0-9-]{1,32}/[0-9a-f]{16}"))
                 || !region.equals(parsed.region())
                 // Match createLoadBalancer's ARN derivation, including persisted custom-region ARNs.
                 || !AwsRegions.partitionFor(region).equals(parsed.partition())) {

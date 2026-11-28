@@ -5,7 +5,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 import java.util.regex.Pattern;
 
 /** Path prefixes used to build and parse EMR Serverless resource ARNs. */
-enum EmrServerlessResourceType implements ArnResourcePrefix {
+public enum EmrServerlessResourceType implements ArnResourcePrefix {
     APPLICATION("/applications/"),
     JOB_RUN("/jobruns/"),
     SESSION("/sessions/");

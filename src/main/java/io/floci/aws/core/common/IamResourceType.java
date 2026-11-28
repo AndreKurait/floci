@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 /** IAM ARN resource kinds shared by management APIs and service consumers. */
 public enum IamResourceType implements ArnResourcePrefix {
     ROLE("role"),
+    SERVICE_LINKED_ROLE("role/aws-service-role"),
     USER("user"),
     GROUP("group"),
     POLICY("policy"),

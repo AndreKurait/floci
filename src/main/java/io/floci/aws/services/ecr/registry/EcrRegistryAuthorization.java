@@ -13,6 +13,7 @@ import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.EcrResourceType;
+import io.floci.aws.services.emrserverless.EmrServerlessResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestPrincipal;
@@ -117,9 +118,10 @@ public class EcrRegistryAuthorization {
                                      Map<String, List<String>> observedContext, String registryAddress) {
         AwsArnUtils.Arn source = checkedArn(sourceArn);
         AwsArnUtils.Arn resource = checkedArn(resourceArn);
-        if (!"emr-serverless".equals(source.service()) || !source.resource().startsWith("/applications/")
-                || source.resource().substring("/applications/".length()).isBlank()
-                || source.resource().substring("/applications/".length()).contains("/")
+        String applicationPrefix = EmrServerlessResourceType.APPLICATION.prefix();
+        if (!"emr-serverless".equals(source.service()) || !source.resource().startsWith(applicationPrefix)
+                || source.resource().substring(applicationPrefix.length()).isBlank()
+                || source.resource().substring(applicationPrefix.length()).contains("/")
                 || !"ecr".equals(resource.service()) || !resource.resource().startsWith(EcrResourceType.REPOSITORY.prefix())
                 || resource.resource().equals(EcrResourceType.REPOSITORY.prefix()) || resource.region().isBlank()
                 || !source.region().equals(resource.region()) || !source.partition().equals(resource.partition())
