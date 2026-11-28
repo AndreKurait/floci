@@ -6,6 +6,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
@@ -144,7 +145,7 @@ public class SdkComputeTaskInvoker {
 
     private AwsArnUtils.Arn authorize(StateMachine machine, AwsArnUtils.Arn owner, String credentialsRoleArn) {
         AwsArnUtils.Arn role = AwsArnUtils.parse(machine.getRoleArn());
-        if (!"iam".equals(role.service()) || !role.region().isEmpty() || !role.resource().startsWith("role/")
+        if (!"iam".equals(role.service()) || !role.region().isEmpty() || !role.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !owner.accountId().equals(role.accountId()) || !owner.partition().equals(role.partition())) {
             throw new AslExecutor.FailStateException("States.Permissions",
                     "The execution role must belong to the state machine account and partition");
@@ -166,7 +167,7 @@ public class SdkComputeTaskInvoker {
         }
         AwsArnUtils.Arn selected = AwsArnUtils.parse(credentialsRoleArn);
         if (!"iam".equals(selected.service()) || !selected.region().isEmpty()
-                || !selected.resource().startsWith("role/") || !owner.partition().equals(selected.partition())) {
+                || !selected.resource().startsWith(IamResourceType.ROLE.prefix()) || !owner.partition().equals(selected.partition())) {
             throw new AslExecutor.FailStateException("States.Permissions", "Invalid task role");
         }
         String name = selected.resource().substring(selected.resource().lastIndexOf('/') + 1);

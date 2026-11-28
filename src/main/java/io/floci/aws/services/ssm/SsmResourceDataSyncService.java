@@ -383,7 +383,7 @@ public class SsmResourceDataSyncService implements Resettable {
         BucketPolicyInfo policy = s3.findBucketPolicyInfo(destination.get("BucketName").asText())
                 .orElseThrow(() -> new AwsException("NoSuchBucket", "The destination bucket does not exist.", 404));
         String sourceArn = AwsArnUtils.Arn.of("ssm", sync.get("Region").asText(), account,
-                "resource-data-sync/" + sync.get("SyncName").asText()).toString();
+                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + sync.get("SyncName").asText()).toString();
         String resourceArn = AwsArnUtils.Arn.global(AwsRegions.partitionFor(destination.get("Region").asText()),
                 "s3", "", resource).toString();
         // Managed service requests use SigV4; their network authorization context is redacted.

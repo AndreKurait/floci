@@ -7,6 +7,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -175,7 +176,7 @@ public class ApiGatewayTaskInvoker {
         }
         AwsArnUtils.Arn executionRole = AwsArnUtils.parse(machine.getRoleArn());
         if (!"iam".equals(executionRole.service()) || !executionRole.region().isEmpty()
-                || !executionRole.resource().startsWith("role/")
+                || !executionRole.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !executionRole.accountId().equals(owner.accountId())
                 || !executionRole.partition().equals(owner.partition())) {
             throw failure(403, "Execution role must belong to the state machine account");

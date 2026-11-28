@@ -1573,6 +1573,12 @@ public class AslExecutor {
             return invokeNonIntegrationResource(resource, input, taskToken);
         }
 
+        // AWS SDK integrations support Request Response and .waitForTaskToken only, never Run a Job,
+        // so a .sync or .sync:2 form is refused before anything is called.
+        if (integration.sdk() && integration.suffix().startsWith(".sync")) {
+            throw OptimizedIntegrations.unsupported(integration);
+        }
+
         if (iamEnforcementEnabled()) {
             authorizeTask(integration, input, sm, credentials, taskToken, taskAccount);
         }
@@ -4196,14 +4202,14 @@ public class AslExecutor {
         // NONE: emit an execution record per child, mirroring the AWS export format. The child
         // executions run under a derived state machine "<parentName>/<mapRunLabel>".
         String childSmArn = AwsArnUtils.Arn.of("states", region, account,
-                "stateMachine:" + smName + "/" + mapRunLabel).toString();
+                StepFunctionsResourceType.STATE_MACHINE.prefix() + smName + "/" + mapRunLabel).toString();
         for (int i = 0; i < results.size(); i++) {
             String childId = UUID.randomUUID().toString();
             long start = childTimings != null && i < childTimings.size() ? childTimings.get(i)[0] : 0L;
             long stop = childTimings != null && i < childTimings.size() ? childTimings.get(i)[1] : 0L;
             ObjectNode record = out.addObject();
             record.put("ExecutionArn", AwsArnUtils.Arn.of("states", region, account,
-                    "execution:" + smName + "/" + mapRunLabel + ":" + childId).toString());
+                    StepFunctionsResourceType.EXECUTION.prefix() + smName + "/" + mapRunLabel + ":" + childId).toString());
             record.put("Input", stringifyResult(childInputs != null && i < childInputs.size()
                     ? childInputs.get(i) : NullNode.getInstance()));
             record.putObject("InputDetails").put("Included", true);
@@ -4230,12 +4236,12 @@ public class AslExecutor {
                                            String smName, String mapRunLabel) {
         ArrayNode out = objectMapper.createArrayNode();
         String childSmArn = AwsArnUtils.Arn.of("states", region, account,
-                "stateMachine:" + smName + "/" + mapRunLabel).toString();
+                StepFunctionsResourceType.STATE_MACHINE.prefix() + smName + "/" + mapRunLabel).toString();
         for (FailedChild child : failedChildren) {
             String childId = UUID.randomUUID().toString();
             ObjectNode record = out.addObject();
             record.put("ExecutionArn", AwsArnUtils.Arn.of("states", region, account,
-                    "execution:" + smName + "/" + mapRunLabel + ":" + childId).toString());
+                    StepFunctionsResourceType.EXECUTION.prefix() + smName + "/" + mapRunLabel + ":" + childId).toString());
             record.put("Input", stringifyResult(child.input()));
             record.putObject("InputDetails").put("Included", true);
             record.put("Name", childId);
@@ -4319,13 +4325,15 @@ public class AslExecutor {
         JsonNode resolvedParameters = resolveItemReaderParameters(itemReader, input, context, jsonata, variables);
         String bucket = resolvedParameters.path("Bucket").asText(null);
         String key = resolvedParameters.path("Key").asText(null);
-        authorizeMapS3(sm, "States.ItemReaderFailed", TaskPermissions.itemReaderGetObject(bucket, key, sm));
+        String versionId = resolvedParameters.path("VersionId").asText(null);
+        authorizeMapS3(sm, "States.ItemReaderFailed",
+                TaskPermissions.itemReaderGetObject(bucket, key, versionId, sm));
         if (bucket == null || key == null) {
             throw new FailStateException("States.Runtime", "ItemReader Parameters must include Bucket and Key");
         }
 
         try {
-            S3Object object = s3Service.getObject(bucket, key);
+            S3Object object = s3Service.getObject(bucket, key, versionId);
             if ("JSONL".equals(inputType)) {
                 return new ResolvedMapItems(applyMaxItems(maxItems, readJsonLines(object.getData())),
                         MapItemsSource.ITEM_READER_ARRAY);
