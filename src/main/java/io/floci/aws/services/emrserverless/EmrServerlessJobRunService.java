@@ -801,14 +801,16 @@ public class EmrServerlessJobRunService implements Resettable {
         record.setWorkers(workers(app, run));
         record.setContainerRun(sparkRunner != null);
         keepDriverLogs(record, app);
-        stateChanged(run, null);
         // A refused run fails from SUBMITTED.
         if (!refuseExecution) {
             run.setState(queued ? STATE_QUEUED : sparkRunner != null ? STATE_SCHEDULED : STATE_RUNNING);
-            stateChanged(run, STATE_SUBMITTED);
         }
         store.put(jobRunId, record);
         indexRun(run);
+        if (events != null) {
+            events.jobRunStateChange(run, STATE_SUBMITTED, null);
+            stateChanged(run, STATE_SUBMITTED);
+        }
         return record;
     }
 
@@ -1922,7 +1924,7 @@ public class EmrServerlessJobRunService implements Resettable {
     // Sends the run's change from previousState, null for a run just submitted, unless its state is unchanged.
     private void stateChanged(JobRun run, String previousState) {
         if (events != null && !run.getState().equals(previousState)) {
-            events.jobRunStateChange(run, previousState);
+            events.jobRunStateChange(run, run.getState(), previousState);
         }
     }
 

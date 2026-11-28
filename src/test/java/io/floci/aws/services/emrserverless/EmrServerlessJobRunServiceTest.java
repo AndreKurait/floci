@@ -60,7 +60,9 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -1410,6 +1412,7 @@ class EmrServerlessJobRunServiceTest {
         String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1));
         String first = start(service, app, null);
         String second = start(service, app, null);
+        Instant admitted = service.getJobRun(app, first, null).getCreatedAt();
         assertEquals("QUEUED", service.getJobRun(app, second, null).getState());
         published.clear();
 
@@ -1417,8 +1420,11 @@ class EmrServerlessJobRunServiceTest {
         service.getJobRun(app, first, null);
 
         assertEquals(List.of("SUCCESS<-RUNNING", "RUNNING<-QUEUED", "SUCCESS<-RUNNING"), transitions());
-        assertEquals(second, published.get(1).path("detail").path("jobRunId").asText());
-        assertEquals(second, published.get(2).path("detail").path("jobRunId").asText());
+        assertEquals(List.of(first, second, second),
+                published.stream().map(event -> event.at("/detail/jobRunId").asText()).toList());
+        assertEquals(List.of(MICROSECONDS.format(admitted.plusSeconds(600)),
+                        MICROSECONDS.format(admitted.plusSeconds(600)), MICROSECONDS.format(admitted.plusSeconds(1200))),
+                published.stream().map(event -> event.at("/detail/updatedAt").asText()).toList());
         published.clear();
         service.getJobRun(app, second, null);
         assertTrue(published.isEmpty());
@@ -1453,10 +1459,11 @@ class EmrServerlessJobRunServiceTest {
 
     @Test
     void aRunStillQueuedAtTheQueueTimeoutIsCancelled() {
-        EmrServerlessJobRunService service = service(0);
+        EmrServerlessJobRunService service = publishingService(0, null, false);
         String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1, "queueTimeoutMinutes", 15));
         start(service, app, "STREAMING");
         String queued = start(service, app, null);
+        published.clear();
 
         clock.advance(Duration.ofMinutes(15));
         JobRun run = service.getJobRun(app, queued, null);
@@ -1466,6 +1473,8 @@ class EmrServerlessJobRunServiceTest {
         assertNull(run.getStartedAt());
         assertEquals(0, run.getTotalExecutionDurationSeconds());
         assertTrue(run.getStateDetails().contains("15 minutes"), run.getStateDetails());
+        assertEquals(List.of("CANCELLED<-QUEUED"), transitions());
+        assertEquals(queued, published.getFirst().at("/detail/jobRunId").asText());
     }
 
     @Test
@@ -2036,6 +2045,17 @@ class EmrServerlessJobRunServiceTest {
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr-serverless");
         }
+    }
+
+    @Test
+    void refusedStoragePublishesNoAdmissionEvents() {
+        store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        doThrow(new IllegalStateException("storage refused")).when(store).put(anyString(), any());
+        EmrServerlessJobRunService service = publishingService(0, null, false);
+
+        assertThrows(IllegalStateException.class, () -> service.startJobRun(applicationId, request(null, null)));
+
+        assertTrue(published.isEmpty());
     }
 
     @Test
