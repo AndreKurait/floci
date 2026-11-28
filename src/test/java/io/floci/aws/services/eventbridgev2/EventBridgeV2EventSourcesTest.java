@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -55,6 +56,7 @@ class EventBridgeV2EventSourcesTest {
     private static final String STATIC_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\"}}";
     private static final String BASIC_AUTH = "{\"BasicHttpAuthConfiguration\":{}}";
 
+    private AccountAwareStorageBackend<EventSourceV2> sources;
     private SecretsManagerService secrets;
     private TlsCertificateManager certificateManager;
     private EventBridgeV2Service service;
@@ -77,8 +79,9 @@ class EventBridgeV2EventSourcesTest {
         certificateManager = mock(TlsCertificateManager.class);
         eventBridge = mock(EventBridgeService.class);
         kms = mock(KmsService.class);
+        sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
+                sources, secrets, regionResolver, clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
@@ -967,6 +970,76 @@ class EventBridgeV2EventSourcesTest {
         EventSourceV2 updated = service.updateEventSource(updateWithKey(source, null), REGION);
         verify(secrets).updateSecret(source.getSecretArn(), null, "", REGION);
         assertFalse(updated.getConfiguration().get("WebhookEventsConfiguration").has("KmsKeyIdentifier"));
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresThePreviousCustomerKey() {
+        assertFailedKeyUpdateRestores("alias/one", "alias/two");
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresTheDefaultKey() {
+        assertFailedKeyUpdateRestores(null, "alias/two");
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresTheKeyAfterADefaultReset() {
+        assertFailedKeyUpdateRestores("alias/one", null);
+    }
+
+    private void assertFailedKeyUpdateRestores(String previousKey, String nextKey) {
+        customerKey("alias/one");
+        customerKey("alias/two");
+        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), previousKey), REGION);
+        Secret secret = new Secret();
+        secret.setKmsKeyId(previousKey);
+        when(secrets.updateSecret(eq(source.getSecretArn()), isNull(), any(), eq(REGION))).thenAnswer(call -> {
+            String key = call.getArgument(2);
+            secret.setKmsKeyId(key.isEmpty() ? null : key);
+            return secret;
+        });
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        doThrow(failure).when(sources).put(any(), any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.updateEventSource(updateWithKey(source, nextKey), REGION)));
+        assertEquals(previousKey, secret.getKmsKeyId());
+        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
+                .getConfiguration());
+
+        doCallRealMethod().when(sources).put(any(), any());
+        service.updateEventSource(updateWithKey(source, previousKey), REGION);
+        assertEquals(previousKey, secret.getKmsKeyId());
+        service.updateEventSource(updateWithKey(source, nextKey), REGION);
+        assertEquals(nextKey, secret.getKmsKeyId());
+    }
+
+    @Test
+    void failedKeyRollbackPreservesBothFailures() {
+        customerKey("alias/one");
+        customerKey("alias/two");
+        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/one"), REGION);
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        IllegalStateException rollbackFailure = new IllegalStateException("key restoration failed");
+        doThrow(failure).when(sources).put(any(), any());
+        doThrow(rollbackFailure).when(secrets).updateSecret(source.getSecretArn(), null, "alias/one", REGION);
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.updateEventSource(updateWithKey(source, "alias/two"), REGION)));
+        assertEquals(List.of(rollbackFailure), List.of(failure.getSuppressed()));
+        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
+                .getConfiguration());
+    }
+
+    @Test
+    void failedDescriptionPersistenceDoesNotChangeTheSecretKey() {
+        EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        doThrow(failure).when(sources).put(any(), any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> service.updateEventSource(
+                json("{\"EventSourceArn\":\"" + source.getArn() + "\",\"Description\":\"new\"}"), REGION)));
+        verify(secrets, never()).updateSecret(any(), any(), any(), any());
     }
 
     @Test

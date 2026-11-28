@@ -327,8 +327,10 @@ public class EventBridgeV2EventSources implements Resettable {
         if (newKey != null) {
             refuseAwsManagedKey(newKey, requireKey(newKey, region), region);
         }
-        if (webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
-                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)))) {
+        String previousKey = WebhookEventsConfigurations.keyIdentifier(
+                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK));
+        boolean keyChanged = webhook != null && !Objects.equals(newKey, previousKey);
+        if (keyChanged) {
             secrets.updateSecret(source.getSecretArn(), null, newKey == null ? "" : newKey, region);
         }
 
@@ -338,7 +340,18 @@ public class EventBridgeV2EventSources implements Resettable {
         changed.setConfiguration(webhook == null ? source.getConfiguration()
                 : WebhookEventsConfigurations.echo(webhook));
         changed.setLastModifiedTime(clock.instant());
-        sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
+        try {
+            sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
+        } catch (RuntimeException failure) {
+            if (keyChanged) {
+                try {
+                    secrets.updateSecret(source.getSecretArn(), null, previousKey == null ? "" : previousKey, region);
+                } catch (RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
+            throw failure;
+        }
         return changed;
     }
 
