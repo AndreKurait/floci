@@ -5,8 +5,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.kms.KmsOpenSearchGrants;
+import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
+import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +58,7 @@ class OpenSearchServiceTest {
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
+    private KmsOpenSearchGrants kmsGrants;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
 
     @BeforeEach
@@ -69,7 +73,8 @@ class OpenSearchServiceTest {
 
         RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
+        kmsGrants = mock(KmsOpenSearchGrants.class);
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, kmsGrants);
     }
 
     @Test
@@ -742,4 +747,23 @@ class OpenSearchServiceTest {
         domainStore.putForAccount(account, region + "::" + name, domain);
         return domain;
     }
+    @Test
+    void failedEncryptedDomainStartupRetiresOnlyItsNewGrantAndPreservesTheOriginalFailure() {
+        EncryptionAtRestOptions encryption = new EncryptionAtRestOptions();
+        encryption.setEnabled(true);
+        KmsGrant grant = new KmsGrant();
+        grant.setGrantId("new-domain-grant");
+        grant.setKeyArn("arn:aws:kms:us-east-1:000000000000:key/domain-key");
+        when(kmsGrants.create(any(), any(), any())).thenReturn(grant);
+        RuntimeException failure = new IllegalStateException("container startup failed");
+        when(domainManager.tryStartDomain(any())).thenThrow(failure);
+        RuntimeException actual = assertThrows(RuntimeException.class, () -> service.createDomain(
+                "encrypted-failure", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, null, encryption, null, null), US_EAST_1));
+        assertSame(failure, actual);
+        verify(kmsGrants).retire(grant.getKeyArn(), grant.getGrantId(),
+                "arn:aws:es:us-east-1:000000000000:domain/encrypted-failure", US_EAST_1);
+        assertThrows(AwsException.class, () -> service.describeDomain("encrypted-failure", US_EAST_1));
+    }
+
 }

@@ -58,6 +58,10 @@ public class Domain {
     @JsonProperty("EncryptionAtRestOptions")
     private EncryptionAtRestOptions encryptionAtRestOptions;
 
+    /** The service grant this domain owns; persisted internally, absent from the AWS response projection. */
+    @JsonProperty("KmsGrantId")
+    private String kmsGrantId;
+
     @JsonProperty("NodeToNodeEncryptionOptions")
     private NodeToNodeEncryptionOptions nodeToNodeEncryptionOptions;
 
@@ -123,6 +127,15 @@ public class Domain {
     private Instant createdAt;
 
     public Domain() {}
+
+    public String getKmsGrantId() {
+        return kmsGrantId;
+    }
+
+    public void setKmsGrantId(String kmsGrantId) {
+        this.kmsGrantId = kmsGrantId;
+    }
+
 
     public Map<String, String> getAdvancedOptions() {
         return advancedOptions;
