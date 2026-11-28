@@ -64,6 +64,9 @@ on:
       - 'tools/aws/sources/batch-roles.json'
       - 'tools/aws/fetch_batch_roles.py'
       - 'tools/aws/test_fetch_batch_roles.py'
+      - 'tools/aws/sources/backup-roles.json'
+      - 'tools/aws/fetch_backup_roles.py'
+      - 'tools/aws/test_fetch_backup_roles.py'
       - 'src/main/resources/aws/iam-passed-network-connectors.json'
       - 'tools/aws/regen_iam_passed_network_connectors.py'
       - 'tools/aws/test_regen_iam_passed_network_connectors.py'
@@ -145,7 +148,7 @@ jobs:
         run: pip install -r tools/aws/requirements.txt
 
       # A pull request checks the files it changes; the weekly and manual runs check every file. A
-      # diff that cannot be read leaves CHANGED empty, which checks every file too.
+      # unreadable diff fails the step; an empty manifest checks every file too.
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}

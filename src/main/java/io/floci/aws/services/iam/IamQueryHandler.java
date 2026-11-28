@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.*;
 import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -32,6 +33,7 @@ import io.floci.aws.services.iam.model.ServiceSpecificCredential;
 import io.floci.aws.services.iam.model.SigningCertificate;
 import io.floci.aws.services.iam.model.SshPublicKey;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.services.ssoadmin.SsoResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -827,8 +829,8 @@ public class IamQueryHandler {
             return false;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return "sso".equals(parsed.service()) && parsed.resource().startsWith("instance/")
-                && parsed.resource().length() > "instance/".length();
+        return "sso".equals(parsed.service()) && parsed.resource().startsWith(SsoResourceType.INSTANCE.prefix())
+                && parsed.resource().length() > SsoResourceType.INSTANCE.prefix().length();
     }
 
     // The response carries no ARN: AWS echoes back the scheme-less Url, and the caller already
@@ -1773,7 +1775,7 @@ public class IamQueryHandler {
                 .elem("RoleId", r.getRoleId())
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
@@ -2535,7 +2537,8 @@ public class IamQueryHandler {
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
         List<IamPolicyEvaluator.SimulationReport> reports = resourceArns.stream()
-                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn, context))
+                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn,
+                        resourceSimulationContext(context, resourceArn)))
                 .toList();
         IamPolicyEvaluator.SimulationDecision decision = mostRestrictive(
                 reports.stream().map(IamPolicyEvaluator.SimulationReport::decision).toList());
@@ -2566,6 +2569,20 @@ public class IamQueryHandler {
             xml.end("ResourceSpecificResults");
         }
         xml.end("member");
+    }
+
+    private static Map<String, List<String>> resourceSimulationContext(
+            Map<String, List<String>> context, String resourceArn) {
+        Map<String, List<String>> resourceContext = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        context.forEach((key, values) -> {
+            // The ARN alias accepts overrides only in the lowercase aws: namespace.
+            if (!key.equalsIgnoreCase("aws:ARN") || key.startsWith("aws:")) {
+                resourceContext.put(key, values);
+            }
+        });
+        resourceContext.putIfAbsent("aws:ResourceArn", List.of(resourceArn));
+        resourceContext.putIfAbsent("aws:ARN", List.of(resourceArn));
+        return resourceContext;
     }
 
     /**
@@ -3666,7 +3683,7 @@ public class IamQueryHandler {
             throw new AwsException("NoSuchEntity", "The ARN " + arn + " cannot be found.", 404);
         }
         String resource = parsed.resource();
-        if (awsManaged && !resource.startsWith("policy/")) {
+        if (awsManaged && !resource.startsWith(IamResourceType.POLICY.prefix())) {
             throw new AwsException("InvalidInput", "The ARN " + arn + " is not a valid IAM ARN.", 400);
         }
         int slash = resource.indexOf('/');
@@ -3815,7 +3832,7 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")
                 .raw(detailed ? tagsElement(r.getTags()) : "")

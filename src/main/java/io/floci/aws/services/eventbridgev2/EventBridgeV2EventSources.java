@@ -23,6 +23,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RotationRequest;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -197,7 +198,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private String sourceArn(String region, String kind, String name) {
         return regionResolver.buildArn("events", region,
-                "event-sourcev2/" + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
+                EventBridgeV2ResourceType.EVENT_SOURCE.prefix() + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
     }
 
     private void checkPartnerSource(JsonNode partner, String region) {
@@ -327,12 +328,8 @@ public class EventBridgeV2EventSources implements Resettable {
         if (newKey != null) {
             refuseAwsManagedKey(newKey, requireKey(newKey, region), region);
         }
-        String previousKey = WebhookEventsConfigurations.keyIdentifier(
-                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK));
-        boolean keyChanged = webhook != null && !Objects.equals(newKey, previousKey);
-        if (keyChanged) {
-            secrets.updateSecret(source.getSecretArn(), null, newKey == null ? "" : newKey, region);
-        }
+        boolean changesKey = webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
+                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)));
 
         EventSourceV2 changed = copyOf(source);
         changed.setDescription(request.hasNonNull("Description") ? request.get("Description").textValue()
@@ -340,17 +337,24 @@ public class EventBridgeV2EventSources implements Resettable {
         changed.setConfiguration(webhook == null ? source.getConfiguration()
                 : WebhookEventsConfigurations.echo(webhook));
         changed.setLastModifiedTime(clock.instant());
-        try {
-            sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
-        } catch (RuntimeException failure) {
-            if (keyChanged) {
+        String storageKey = EventBridgeV2Service.storageKey(region, source.getName());
+        if (changesKey) {
+            secrets.updateManagedSecretKey(source.getSecretArn(), newKey == null ? "" : newKey, region, () -> {
                 try {
-                    secrets.updateSecret(source.getSecretArn(), null, previousKey == null ? "" : previousKey, region);
-                } catch (RuntimeException rollbackFailure) {
-                    failure.addSuppressed(rollbackFailure);
+                    sources.put(storageKey, changed);
+                } catch (RuntimeException failure) {
+                    try {
+                        sources.put(storageKey, source);
+                    } catch (RuntimeException rollbackFailure) {
+                        if (rollbackFailure != failure) {
+                            failure.addSuppressed(rollbackFailure);
+                        }
+                    }
+                    throw failure;
                 }
-            }
-            throw failure;
+            });
+        } else {
+            sources.put(storageKey, changed);
         }
         return changed;
     }
@@ -676,7 +680,7 @@ public class EventBridgeV2EventSources implements Resettable {
         if (!kms.isAwsManagedKey(key.getArn())) {
             return;
         }
-        boolean alias = keyIdentifier.startsWith("alias/") || keyIdentifier.contains(":alias/");
+        boolean alias = keyIdentifier.startsWith(KmsResourceType.ALIAS.prefix()) || keyIdentifier.contains(":alias/");
         String shown = !alias ? key.getArn()
                 : AwsArnUtils.looksLikeArn(keyIdentifier) ? keyIdentifier
                 : regionResolver.buildArn("kms", region, keyIdentifier);

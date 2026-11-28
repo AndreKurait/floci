@@ -25,6 +25,10 @@ public class BatchStoredResourceArns implements StoredResourceArns {
         this.definitions = definitions;
     }
 
+    public BatchStoredResourceArns(BatchService batch) {
+        this(batch, null);
+    }
+
     @Override
     public String namespace() {
         return "batch";
@@ -43,7 +47,8 @@ public class BatchStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
         return "job-definition-revision".equals(type) && names.size() == 1
-                ? definitions.resolve(names.getFirst(), region) : Optional.empty();
+                ? definitions == null ? batch.jobDefinitionArn(names.getFirst())
+                : definitions.resolve(names.getFirst(), region) : Optional.empty();
     }
 
     @Override
