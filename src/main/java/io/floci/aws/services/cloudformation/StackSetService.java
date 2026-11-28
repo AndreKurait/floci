@@ -1006,7 +1006,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (!stacks.isEmpty() && stacks.get(0).getStackId() != null) {
             return stacks.get(0).getStackId();
         }
-        return AwsArnUtils.Arn.of("cloudformation", region, account, "stack/" + stackName).toString();
+        return AwsArnUtils.Arn.of("cloudformation", region, account, CloudFormationResourceType.STACK.prefix() + stackName).toString();
     }
 
     private StackSetOperation recordOperation(String stackSetName, String action, String status) {

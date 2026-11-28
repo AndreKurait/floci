@@ -16,6 +16,7 @@ import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
 import io.floci.aws.services.datasync.model.DataSyncTaggable;
 import io.floci.aws.services.datasync.model.DataSyncTask;
+import io.floci.aws.services.fsx.FsxResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -414,7 +415,7 @@ public class DataSyncService implements StoredResourceArns {
                 String fileSystemId = fsxFileSystemId(svmArn);
                 if (!fileSystemId.isEmpty()) {
                     configuration.put("FsxFilesystemArn", AwsArnUtils.Arn.of("fsx", AwsArnUtils.regionOrDefault(svmArn, region),
-                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()), "file-system/" + fileSystemId).toString());
+                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()), FsxResourceType.FILE_SYSTEM.prefix() + fileSystemId).toString());
                 }
             }
             case HDFS -> {

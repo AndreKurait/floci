@@ -24,6 +24,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
@@ -776,7 +777,7 @@ public class CloudWatchMetricsService implements Resettable {
     private Set<String> alarmReferences(CompositeAlarm alarm, String region) {
         return CompositeAlarmRule.parse(alarm.getAlarmRule()).references().stream()
                 .map(reference -> AwsArnUtils.isArn(reference) ? reference
-                        : regionResolver.buildArn("cloudwatch", region, "alarm:" + reference))
+                        : regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + reference))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
@@ -812,7 +813,7 @@ public class CloudWatchMetricsService implements Resettable {
             alarm.setStateTransitionedTimestamp(alarm.getStateUpdatedTimestamp());
         }
         if (alarm.getAlarmArn() == null) {
-            alarm.setAlarmArn(regionResolver.buildArn("cloudwatch", region, "alarm:" + name));
+            alarm.setAlarmArn(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name));
         }
         alarm.setRegion(region);
         alarm.setAlarmConfigurationUpdatedTimestamp(clock.instant().getEpochSecond());
@@ -987,7 +988,7 @@ public class CloudWatchMetricsService implements Resettable {
 
     /** The composite alarms whose rules name the alarm, by name or ARN, whether or not it still exists. */
     private DescribedAlarms parentsOf(String name, String region) {
-        String arn = regionResolver.buildArn("cloudwatch", region, "alarm:" + name);
+        String arn = regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name);
         return byKind(alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> alarm instanceof CompositeAlarm composite && !composite.getAlarmName().equals(name)
                         && alarmReferences(composite, region).contains(arn))
@@ -1037,7 +1038,7 @@ public class CloudWatchMetricsService implements Resettable {
         Map<String, Alarm> alarms = alarmIndex(region);
         Set<String> changed = new HashSet<>(changedAlarmNames);
         for (String name : changedAlarmNames) {
-            changed.add(regionResolver.buildArn("cloudwatch", region, "alarm:" + name));
+            changed.add(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name));
         }
         Map<String, CompositeAlarmRule.Rule> candidates = new HashMap<>();
         for (Alarm alarm : new HashSet<>(alarms.values())) {

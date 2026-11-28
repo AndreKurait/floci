@@ -11,6 +11,7 @@ import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.elb.ElbClassicHealthChecker;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -126,7 +127,7 @@ public class CodeDeployClassicTraffic {
 
     private void authorizeWrite(Plan plan, String action, ClassicLoadBalancer loadBalancer) {
         String arn = AwsArnUtils.Arn.of("elasticloadbalancing", plan.region(), plan.account(),
-                "loadbalancer/" + loadBalancer.getLoadBalancerName()).toString();
+                ElbResourceType.LOAD_BALANCER.prefix() + loadBalancer.getLoadBalancerName()).toString();
         Map<String, List<String>> tags = new HashMap<>();
         loadBalancer.getTags().forEach((key, value) -> {
             tags.put("aws:ResourceTag/" + key, List.of(value));
