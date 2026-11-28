@@ -85,8 +85,8 @@ public class AthenaService {
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
     private static final long MIN_BYTES_SCANNED_CUTOFF_PER_QUERY = 10_000_000L;
-    private static final String WORKGROUP_RESOURCE = "workgroup/";
-    private static final String DATA_CATALOG_RESOURCE = "datacatalog/";
+    private static final String WORKGROUP_RESOURCE = AthenaResourceType.WORKGROUP.prefix();
+    private static final String DATA_CATALOG_RESOURCE = AthenaResourceType.DATA_CATALOG.prefix();
     private static final Set<String> CATALOG_TYPES = Set.of("LAMBDA", "GLUE", "HIVE", "FEDERATED");
     private static final Set<String> CONNECTION_TYPES = Set.of(
             "DYNAMODB", "MYSQL", "POSTGRESQL", "REDSHIFT", "ORACLE", "SYNAPSE", "SQLSERVER", "DB2",

@@ -658,7 +658,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith("certificate/")) {
+                || !parsed.resource().startsWith(AcmResourceType.CERTIFICATE.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(store, parsed.accountId(),
@@ -1169,7 +1169,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     private String buildCertificateArn(String region, String certId) {
         String accountId = regionResolver.getAccountId();
-        return AwsArnUtils.Arn.of("acm", region, accountId, "certificate/" + certId).toString();
+        return AwsArnUtils.Arn.of("acm", region, accountId, AcmResourceType.CERTIFICATE.prefix() + certId).toString();
     }
 
     private String regionKey(String region, String certId) {

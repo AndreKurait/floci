@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -455,7 +456,7 @@ public class BackupFrameworkService implements StoredResourceArns {
             }
             for (String principal : principals) {
                 if (AwsArnUtils.resourceIfArnFor(principal.trim(), "iam")
-                        .filter(resource -> resource.startsWith("role/") && resource.length() > 5).isEmpty()) {
+                        .filter(resource -> resource.startsWith(IamResourceType.ROLE.prefix()) && resource.length() > 5).isEmpty()) {
                     throw invalid("principalArnList must contain IAM role ARNs.");
                 }
             }

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -76,13 +77,13 @@ public class AppConfigLambdaValidator implements Resettable {
         long deadline = nanoTime.getAsLong() + budget.toNanos();
         if (!AwsArnUtils.isArn(functionArn)
                 || !"lambda".equals(AwsArnUtils.parse(functionArn).service())
-                || !AwsArnUtils.parse(functionArn).resource().startsWith("function:")) {
+                || !AwsArnUtils.parse(functionArn).resource().startsWith(LambdaResourceType.FUNCTION.prefix())) {
             throw invalid("A Lambda validator must name a Lambda function ARN.");
         }
         String sourceAccount = regions.getAccountId();
         String sourceRegion = regions.getRegion();
         String sourceArn = new AwsArnUtils.Arn(regions.getPartition(), "appconfig", sourceRegion, sourceAccount,
-                "application/" + profile.getApplicationId() + "/configurationprofile/" + profile.getId()).toString();
+                AppConfigResourceType.CONFIGURATION_PROFILE.resource(profile.getApplicationId(), profile.getId())).toString();
         byte[] payload;
         try {
             payload = MAPPER.writeValueAsBytes(Map.of(

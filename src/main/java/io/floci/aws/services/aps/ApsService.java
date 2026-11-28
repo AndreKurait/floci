@@ -39,8 +39,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final int MAX_NAMESPACE_NAME_LENGTH = 128;
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
-    private static final String WORKSPACE_PREFIX = "workspace/";
-    private static final String NAMESPACE_PREFIX = "rulegroupsnamespace/";
+    private static final String WORKSPACE_PREFIX = ApsResourceType.WORKSPACE.prefix();
+    private static final String NAMESPACE_PREFIX = ApsResourceType.RULE_GROUPS_NAMESPACE.prefix();
 
     private final StorageBackend<String, PrometheusWorkspace> storage;
     private final StorageBackend<String, RuleGroupsNamespace> namespaceStorage;
@@ -81,7 +81,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         String workspaceId = "ws-" + UUID.randomUUID();
-        String arn = regionResolver.buildArn("aps", region, "workspace/" + workspaceId);
+        String arn = regionResolver.buildArn("aps", region, ApsResourceType.WORKSPACE.prefix() + workspaceId);
 
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(workspaceId);
@@ -172,7 +172,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         namespace.setName(name);
         namespace.setWorkspaceId(workspaceId);
         namespace.setArn(regionResolver.buildArn("aps", region,
-                "rulegroupsnamespace/" + workspaceId + "/" + name));
+                ApsResourceType.RULE_GROUPS_NAMESPACE.prefix() + workspaceId + "/" + name));
         namespace.setStatus("ACTIVE");
         namespace.setEncodedData(encodedData);
         Instant now = Instant.now();

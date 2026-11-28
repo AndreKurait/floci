@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmFilter;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.DescribedAlarms;
@@ -82,11 +83,11 @@ public class AppConfigAlarmMonitor {
         AwsArnUtils.Arn id = AwsArnUtils.parse(arn);
         if (!id.accountId().equals(regions.getAccountId()) || !id.region().equals(regions.getRegion())
                 || !id.partition().equals(regions.getPartition())
-                || !id.resource().startsWith("alarm:") || id.resource().length() <= "alarm:".length()) {
+                || !id.resource().startsWith(CloudWatchResourceType.ALARM.prefix()) || id.resource().length() <= CloudWatchResourceType.ALARM.prefix().length()) {
             throw unavailable(arn, "the alarm must belong to the deployment account, region and partition");
         }
         DescribedAlarms described = cloudWatch.describeAlarms(new AlarmFilter(
-                List.of(id.resource().substring("alarm:".length())), null,
+                List.of(id.resource().substring(CloudWatchResourceType.ALARM.prefix().length())), null,
                 List.of("MetricAlarm", "CompositeAlarm"), null, null, null, null), id.region());
         List<Alarm> alarms = new ArrayList<>(described.metricAlarms());
         alarms.addAll(described.compositeAlarms());

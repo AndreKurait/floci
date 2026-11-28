@@ -66,7 +66,7 @@ public class AthenaBatchQueryService {
             QueryExecution execution = athenaService.findBatchQueryExecutionForAuthorization(region, id);
             if (execution != null) {
                 String group = Objects.requireNonNullElse(execution.getWorkGroup(), "primary");
-                String arn = regionResolver.buildArn("athena", region, account, "workgroup/" + group);
+                String arn = regionResolver.buildArn("athena", region, account, AthenaResourceType.WORKGROUP.prefix() + group);
                 Map<String, List<String>> context = new LinkedHashMap<>();
                 for (WorkGroupTag tag : athenaService.batchWorkGroupTags(region, group)) {
                     if (tag.getKey() != null && tag.getValue() != null) {
@@ -100,7 +100,7 @@ public class AthenaBatchQueryService {
             }
             group = Objects.requireNonNullElse(execution.getWorkGroup(), "primary");
         }
-        String resource = regionResolver.buildArn("athena", region, account, "workgroup/" + group);
+        String resource = regionResolver.buildArn("athena", region, account, AthenaResourceType.WORKGROUP.prefix() + group);
         Map<String, List<String>> context = new LinkedHashMap<>();
         for (WorkGroupTag tag : athenaService.batchWorkGroupTags(region, group)) {
             if (tag.getKey() != null && tag.getValue() != null) {

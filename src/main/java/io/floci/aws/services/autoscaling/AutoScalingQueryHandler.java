@@ -292,9 +292,11 @@ public class AutoScalingQueryHandler {
                   .start("DescribeAutoScalingGroupsResult")
                     .start("AutoScalingGroups");
         for (AutoScalingGroup asg : groups) {
-            xml.start("member");
-            appendAsgXml(xml, asg);
-            xml.end("member");
+            service.withGroupDescriptionLock(asg, () -> {
+                xml.start("member");
+                appendAsgXml(xml, asg);
+                xml.end("member");
+            });
         }
         xml.end("AutoScalingGroups")
            .end("DescribeAutoScalingGroupsResult")

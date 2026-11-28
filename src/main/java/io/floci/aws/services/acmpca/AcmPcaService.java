@@ -84,7 +84,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
                 }
             }
         }
-        String arn = regionResolver.buildArn("acm-pca", region, "certificate-authority/" + id);
+        String arn = regionResolver.buildArn("acm-pca", region, AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix() + id);
         if (authorities(region).stream().anyMatch(existing -> existing.arn().equals(arn))) {
             throw invalid("A certificate authority with id " + id + " already exists");
         }
@@ -466,7 +466,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith("certificate-authority/")
+                || !parsed.resource().startsWith(AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix())
                 || !parsed.partition().equals(regionResolver.partitionForRegion(parsed.region()))) {
             return Map.of();
         }

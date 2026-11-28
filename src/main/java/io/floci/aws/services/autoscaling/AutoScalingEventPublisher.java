@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import jakarta.annotation.PostConstruct;
@@ -188,7 +189,7 @@ public class AutoScalingEventPublisher {
         detail.put("Origin", launch ? "EC2" : "AutoScalingGroup");
         detail.put("Destination", launch ? "AutoScalingGroup" : "EC2");
         String instanceArn = AwsArnUtils.Arn.of("ec2", group.region(), group.account(),
-                "instance/" + instanceId).toString();
+                Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
         Event event = new Event(group, instanceArn, launch ? LAUNCH : TERMINATE, detail.toString(), completed);
         if (stopping || !pending.offer(event)) {
             LOG.warnv("Dropping Auto Scaling event for {0}: publisher is stopping or its queue is full", instanceId);
