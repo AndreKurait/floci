@@ -121,7 +121,7 @@ class Ec2QueryHandlerTest {
         if (timestamp) {
             attachment.setAttachTime(instance.getLaunchTime());
         }
-        when(service.describeInstances("us-east-1", List.of(), List.of())).thenReturn(List.of(reservation));
+        when(service.describeInstances("us-east-1", List.of(), List.of(), false)).thenReturn(List.of(reservation));
         when(service.instanceVolumeAttachments(List.of(instance))).thenReturn(Map.of("i-test", List.of(attachment)));
 
         Response response = handler(service).handle("DescribeInstances", new MultivaluedHashMap<>(), "us-east-1");
@@ -853,7 +853,7 @@ class Ec2QueryHandlerTest {
         node.getNetworkInterfaces().add(eni);
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
-        when(service.describeInstances(eq("us-east-1"), anyList(), anyList())).thenReturn(List.of(reservation));
+        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean())).thenReturn(List.of(reservation));
 
         String prefixSet = "<ipv4PrefixSet><item><ipv4Prefix>10.60.0.224/28</ipv4Prefix></item>"
                 + "<item><ipv4Prefix>10.60.0.208/28</ipv4Prefix></item></ipv4PrefixSet>";
