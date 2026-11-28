@@ -147,6 +147,24 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
+    void zeroAndAncientTtlItemsSurviveTheSweepAndRestart() {
+        service.updateTimeToLive("Nodes", "expires", true, REGION);
+        ObjectNode unset = item("unset", "beat-1");
+        unset.set("expires", mapper.createObjectNode().put("N", "0"));
+        ObjectNode ancient = item("ancient", "beat-1");
+        ancient.set("expires", mapper.createObjectNode().put("N",
+                String.valueOf(Instant.now().minusSeconds(366L * 6 * 86400).getEpochSecond())));
+        service.putItem("Nodes", unset, REGION);
+        service.putItem("Nodes", ancient, REGION);
+
+        service.deleteExpiredItems();
+
+        DynamoDbService restarted = restart();
+        assertNotNull(restarted.getItem("Nodes", key("unset"), REGION));
+        assertNotNull(restarted.getItem("Nodes", key("ancient"), REGION));
+    }
+
+    @Test
     void aWriteRightAfterTheSweeperRemovesAnItemSurvivesARestart() {
         DynamoDbStreamService streams = mock(DynamoDbStreamService.class);
         DynamoDbService swept = new DynamoDbService(tableStore, openItemStore(), resolver, streams, null);

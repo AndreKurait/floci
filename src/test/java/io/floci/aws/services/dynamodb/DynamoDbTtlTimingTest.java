@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 
@@ -100,6 +101,19 @@ class DynamoDbTtlTimingTest {
         assertNotNull(stored("ancient"), "more than five years in the past: not considered for expiry");
         assertNull(stored("fiveYears"), "exactly five years in the past is still considered");
         assertNull(stored("recent"));
+    }
+
+    @Test
+    void theFiveYearBoundaryUsesUtcCalendarYearsAcrossLeapDays() {
+        time.advanceTo(Instant.parse("2028-02-29T23:59:59Z"));
+        long oldest = Instant.parse("2023-02-28T23:59:59Z").getEpochSecond();
+        putWithTtl("ancient", oldest - 1);
+        putWithTtl("boundary", oldest);
+
+        service.deleteExpiredItems();
+
+        assertNotNull(stored("ancient"));
+        assertNull(stored("boundary"));
     }
 
     @Test

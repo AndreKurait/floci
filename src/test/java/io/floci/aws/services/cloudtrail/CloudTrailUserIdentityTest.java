@@ -128,4 +128,23 @@ class CloudTrailUserIdentityTest {
         assertEquals("arn:aws:iam::" + ACCOUNT + ":user/anonymous", identity.path("arn").asText());
         assertTrue(identity.path("sessionContext").isMissingNode(), identity.toString());
     }
+
+    @Test
+    void theSessionMfaStateIsRecordedAsCloudTrailsStringAttribute() {
+        when(iam.resolveCallerArns(SESSION_KEY)).thenReturn(Optional.of(new IamService.CallerArns(
+                SESSION_ARN, ROLE_ARN, IamService.CallerArns.TYPE_ASSUMED_ROLE, ROLE_ID + ":reader", null,
+                false, Map.of(), new IamService.CallerArns.SessionMfa(true, 12), null, ISSUED)));
+        assertEquals("true", managementIdentity(SESSION_KEY).path("sessionContext").path("attributes")
+                .path("mfaAuthenticated").asText());
+    }
+
+    @Test
+    void theLegacyRootStandInKeepsItsExistingIdentity() {
+        JsonNode identity = managementIdentity("test");
+        assertEquals("IAMUser", identity.path("type").asText());
+        assertEquals("root", identity.path("userName").asText());
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":root", identity.path("arn").asText());
+        assertTrue(identity.path("sessionContext").isMissingNode());
+        verify(iam, never()).resolveCallerArns("test");
+    }
 }

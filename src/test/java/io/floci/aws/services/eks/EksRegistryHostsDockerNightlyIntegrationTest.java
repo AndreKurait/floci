@@ -214,16 +214,12 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath),
                 "the user data's hosts.toml must be in the container's certs.d via the symlink");
 
-        // Verify hosts.toml survives container restart
+        awaitNodeInitialized(node, Instant.EPOCH);
         dockerClient.restartContainerCmd(node.containerId()).exec();
         Instant restartCompletedAt = Instant.now();
         waitUntilReady(cluster);
-        await("hosts.toml after the restart").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(1))
-                .ignoreExceptions()
-                .untilAsserted(() -> assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath),
-                        "hosts.toml must survive container restart"));
-
         awaitNodeInitialized(node, restartCompletedAt);
+        assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath), "hosts.toml must survive container restart");
         assertEquals(suffix, node.kubectl("--request-timeout=2s", "get", "configmap",
                 "storage-continuity", "-o", "jsonpath={.data.value}").stdout().trim(),
                 "the named data volume must survive capacity replacement and container restart");
@@ -254,25 +250,27 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         }
     }
 
-    private static void awaitNodeInitialized(EksTestNode node, Instant renewedAfter) {
-        await("serviceaccount and initialized Ready nodes with renewed Leases").atMost(Duration.ofSeconds(30))
-                .pollInterval(Duration.ofSeconds(1))
-                .until(() -> {
-                    ContainerExec.Result initializing = node.kubectl("--request-timeout=2s", "get", "nodes", "-o",
-                            "jsonpath={.items[*].spec.taints[?(@.key==\"node.cloudprovider.kubernetes.io/uninitialized\")].key}");
-                    return node.kubectl("--request-timeout=2s", "get", "serviceaccount", "default").exitCode() == 0
-                            && node.kubectl("--request-timeout=2s", "wait", "--for=condition=Ready", "nodes", "--all",
-                                    "--timeout=1s").exitCode() == 0
-                            && leasesRenewedAfter(node, renewedAfter)
-                            && initializing.exitCode() == 0 && initializing.stdout().isBlank();
-                });
-    }
-
     private List<String> containerVolumes(String containerId) {
         return dockerClient.inspectContainerCmd(containerId).exec().getMounts().stream()
                 .map(mount -> mount.getName())
                 .filter(name -> name != null && !name.isBlank())
                 .toList();
+    }
+
+    private static void awaitNodeInitialized(EksTestNode node, Instant renewedAfter) {
+        await("serviceaccount and initialized Ready nodes with renewed Leases").atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofSeconds(1))
+                .until(() -> node.kubectl("--request-timeout=2s", "get", "serviceaccount", "default").exitCode() == 0
+                        && node.kubectl("--request-timeout=2s", "wait", "--for=condition=Ready", "nodes", "--all",
+                                "--timeout=1s").exitCode() == 0
+                        && leasesRenewedAfter(node, renewedAfter)
+                        && cloudProviderInitialized(node));
+    }
+
+    private static boolean cloudProviderInitialized(EksTestNode node) {
+        ContainerExec.Result result = node.kubectl("--request-timeout=2s", "get", "nodes", "-o",
+                "jsonpath={.items[*].spec.taints[?(@.key==\"node.cloudprovider.kubernetes.io/uninitialized\")].key}");
+        return result.exitCode() == 0 && result.stdout().isBlank();
     }
 
     /** Whether every node's Lease was renewed after {@code restart}. */
