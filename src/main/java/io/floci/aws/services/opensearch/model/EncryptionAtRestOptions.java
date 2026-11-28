@@ -5,10 +5,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
- * Encryption-at-rest control-plane options. The native OpenSearch service establishes an authorized,
- * domain-constrained KMS grant and retains the selected key ARN. The underlying Docker volume is not
- * encrypted; real AWS backs the domain with encrypted storage. Once enabled, encryption cannot be disabled
- * or switched to another key.
+ * Encryption-at-rest options. Round-tripped only — the underlying Docker
+ * volume is not actually encrypted. Real AWS would back the domain by an
+ * encrypted EBS volume and refuse to disable encryption once turned on; we
+ * accept whatever was last set so SDK clients can confirm their config.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
