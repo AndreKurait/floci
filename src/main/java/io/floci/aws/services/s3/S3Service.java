@@ -34,6 +34,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -640,7 +641,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         if (!receipt.accountId().equals(source.accountId()) || !receipt.region().equals(source.region())
-                || !source.resource().startsWith("log-group:")) {
+                || !source.resource().startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
             throw logExportDestinationError("Invalid export source scope.");
         }
         String principal = "logs." + receipt.region() + "." + AwsRegions.dnsSuffixFor(receipt.region());

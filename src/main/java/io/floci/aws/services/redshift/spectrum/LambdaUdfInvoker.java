@@ -15,9 +15,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -106,7 +108,7 @@ public class LambdaUdfInvoker {
         String functionArn = functionArn(function, session.accountId(), region);
         requireAuthorized(function, session.accountId(), functionArn);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
-                session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
+                session.accountId(), RedshiftResourceType.CLUSTER.prefix() + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
         for (List<ArrayNode> batch : batches(function, rows)) {
             ObjectNode request = request(function, session, clusterArn, user, queryId, batch);
@@ -289,7 +291,7 @@ public class LambdaUdfInvoker {
             } catch (IllegalArgumentException e) {
                 throw notAFunctionArn(reference);
             }
-            if (!"lambda".equals(arn.service()) || !arn.resource().startsWith("function:")) {
+            if (!"lambda".equals(arn.service()) || !arn.resource().startsWith(LambdaResourceType.FUNCTION.prefix())) {
                 throw notAFunctionArn(reference);
             }
             return reference;
@@ -301,7 +303,7 @@ public class LambdaUdfInvoker {
                     reference.substring(0, separator), reference.substring(separator + 1)).toString();
         }
         return new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "lambda", region, accountId,
-                "function:" + reference).toString();
+                LambdaResourceType.FUNCTION.prefix() + reference).toString();
     }
 
     private static SpectrumSqlException notAFunctionArn(String reference) {

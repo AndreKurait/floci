@@ -15,6 +15,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -480,6 +481,31 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         });
         LOG.infov("Updated secret metadata: {0}", secret.getName());
         return secret;
+    }
+
+    /** Updates a service-owned secret's key and its owner's record together, restoring the secret on failure. */
+    public void updateManagedSecretKey(String secretId, String kmsKeyId, String region, Runnable storeOwner) {
+        Secret secret = resolveSecret(secretId, region);
+        synchronized (lockFor(secret.getArn())) {
+            Secret current = resolveSecret(secretId, region);
+            if (current.getOwningService() == null) {
+                throw new IllegalArgumentException("A managed secret must have an owning service");
+            }
+            Secret snapshot = objectMapper.copy().findAndRegisterModules().convertValue(current, Secret.class);
+            try {
+                updateSecret(secretId, null, kmsKeyId, region);
+                storeOwner.run();
+            } catch (RuntimeException failure) {
+                try {
+                    restoreManagedSecret(snapshot, region);
+                } catch (RuntimeException rollbackFailure) {
+                    if (rollbackFailure != failure) {
+                        failure.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw failure;
+            }
+        }
     }
 
     /**
@@ -2244,7 +2270,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     private void validateKmsKey(String kmsKeyId, String region) {
         if (kmsService == null || kmsKeyId == null || kmsKeyId.isBlank()
-                || AWS_MANAGED_KEY.equals(kmsKeyId) || ("alias/" + AWS_MANAGED_KEY).equals(kmsKeyId)) {
+                || AWS_MANAGED_KEY.equals(kmsKeyId) || (KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY).equals(kmsKeyId)) {
             return;
         }
 
@@ -2353,7 +2379,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     private String buildSecretArn(String region, String name) {
         String suffix = randomSuffix();
-        return regionResolver.buildArn("secretsmanager", region, "secret:" + name + "-" + suffix);
+        return regionResolver.buildArn("secretsmanager", region, SecretsManagerResourceType.SECRET.prefix() + name + "-" + suffix);
     }
 
     /** {@link AwsArnUtils#parse} result, or {@code null} when the value is not an ARN. */
@@ -2370,7 +2396,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * second split because a name may itself contain colons, or {@code null} for any other ARN.
      */
     private static String secretNameOrNull(AwsArnUtils.Arn arn) {
-        String secretResourcePrefix = "secret:";
+        String secretResourcePrefix = SecretsManagerResourceType.SECRET.prefix();
         if (arn == null || !"secretsmanager".equals(arn.service())
                 || !arn.resource().startsWith(secretResourcePrefix)) {
             return null;

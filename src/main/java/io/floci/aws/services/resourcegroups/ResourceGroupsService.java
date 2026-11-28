@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
@@ -77,7 +78,7 @@ public class ResourceGroupsService implements Resettable {
             throw bad("A resource group with this name already exists.");
         }
         ResourceGroup group = new ResourceGroup(name,
-                AwsArnUtils.Arn.of("resource-groups", region, account, "group/" + name).toString(),
+                AwsArnUtils.Arn.of("resource-groups", region, account, ResourceGroupsResourceType.GROUP.prefix() + name).toString(),
                 description, tags, configuration, List.of(), UUID.randomUUID().toString());
         groups.putForAccount(account, key, group);
         return group;
@@ -141,7 +142,7 @@ public class ResourceGroupsService implements Resettable {
     private String reservationFailure(String region, String account, String resource) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
         if (!arn.partition().equals(AwsRegions.partitionFor(region)) || !arn.service().equals("ec2")
-                || !arn.resource().startsWith("capacity-reservation/")) {
+                || !arn.resource().startsWith(Ec2ResourceType.CAPACITY_RESERVATION.prefix())) {
             return "ResourceArnValidationException";
         }
         if (!arn.region().equals(region)) {
@@ -154,7 +155,7 @@ public class ResourceGroupsService implements Resettable {
         List<CapacityReservation> found;
         try {
             found = ec2.describeCapacityReservations(region,
-                    List.of(arn.resource().substring("capacity-reservation/".length())), Map.of());
+                    List.of(arn.resource().substring(Ec2ResourceType.CAPACITY_RESERVATION.prefix().length())), Map.of());
         } catch (AwsException error) {
             if ("InvalidCapacityReservationId.NotFound".equals(error.getErrorCode())) {
                 return "ResourceGroupsValidationException";
@@ -298,15 +299,15 @@ public class ResourceGroupsService implements Resettable {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
             if (!arn.partition().equals(AwsRegions.partitionFor(region)) || !arn.service().equals("resource-groups")
                     || !arn.region().equals(region) || !arn.accountId().equals(account)
-                    || !arn.resource().startsWith("group/")) {
+                    || !arn.resource().startsWith(ResourceGroupsResourceType.GROUP.prefix())) {
                 throw bad("The group ARN must belong to the calling account and region.");
             }
-            name = arn.resource().substring("group/".length());
+            name = arn.resource().substring(ResourceGroupsResourceType.GROUP.prefix().length());
         }
         validName(name);
         ResourceGroup group = groups.getForAccount(account, key(region, name))
                 .orElseThrow(() -> new AwsException("NotFoundException", "The resource group was not found.", 404));
-        String expected = AwsArnUtils.Arn.of("resource-groups", region, account, "group/" + name).toString();
+        String expected = AwsArnUtils.Arn.of("resource-groups", region, account, ResourceGroupsResourceType.GROUP.prefix() + name).toString();
         if (!group.arn().equals(expected)) {
             throw new AwsException("InternalServerErrorException", "Stored group identity is inconsistent.", 500);
         }
@@ -402,11 +403,11 @@ public class ResourceGroupsService implements Resettable {
      */
     Map<String, String> groupTagsInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("group/")) {
+        if (!parsed.resource().startsWith(ResourceGroupsResourceType.GROUP.prefix())) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(groups, account,
-                        key(parsed.region(), parsed.resource().substring("group/".length())))
+                        key(parsed.region(), parsed.resource().substring(ResourceGroupsResourceType.GROUP.prefix().length())))
                 .filter(group -> arn.equals(group.arn()))
                 .map(ResourceGroup::tags).orElse(Map.of());
     }

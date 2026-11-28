@@ -356,7 +356,7 @@ public class SesService {
     // ARN of the caller's own account, or one that names no SES identity, changes nothing.
     private static boolean isAnotherAccountsIdentity(String identityArn, String accountId) {
         return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
-                .filter(resource -> resource.startsWith("identity/"))
+                .filter(resource -> resource.startsWith(SesResourceType.IDENTITY.prefix()))
                 .isPresent()
                 && AwsArnUtils.isForeignAccount(AwsArnUtils.parse(identityArn), accountId);
     }
@@ -706,7 +706,7 @@ public class SesService {
         String sourceArn = (source == null || source.isBlank())
                 ? null
                 : AwsArnUtils.Arn.of("ses", region, sendingAccountId,
-                        "identity/" + extractEmailAddress(source)).toString();
+                        SesResourceType.IDENTITY.prefix() + extractEmailAddress(source)).toString();
 
         // One event per (type, cause): a message that bounces both at the simulator and on the
         // suppression list publishes two BOUNCE events, each naming only its own recipients.
@@ -725,7 +725,7 @@ public class SesService {
             IdentityNotificationTarget target = identityTargets.get(event.eventType());
             if (target != null) {
                 String identityArn = AwsArnUtils.Arn.of("ses", region, sendingAccountId,
-                        "identity/" + target.identity()).toString();
+                        SesResourceType.IDENTITY.prefix() + target.identity()).toString();
                 boolean allowed = eventPublisher.publishIdentityNotification(target.topicArn(), identityArn,
                         target.includeHeaders(), event, messageId, source, sourceArn, sendingAccountId,
                         publishedSubject, toAddresses, ccAddresses, bccAddresses, envelope,
@@ -784,7 +784,7 @@ public class SesService {
         String accountId = callerAccountId();
         identityService.setIdentityNotificationTopic(identityValue, notificationType, snsTopic, region,
                 topicArn -> eventPublisher == null || eventPublisher.mayNotifyIdentityTopic(topicArn,
-                        AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityValue).toString(),
+                        AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityValue).toString(),
                         accountId, region));
     }
 
@@ -1233,18 +1233,18 @@ public class SesService {
             String identityName = sendIdentityName(source, region);
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_IDENTITY, identityName,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityName).toString()));
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityName).toString()));
         }
         if (effectiveConfigSet != null && !effectiveConfigSet.isBlank()) {
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_CONFIGURATION_SET, effectiveConfigSet,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + effectiveConfigSet)
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.prefix() + effectiveConfigSet)
                             .toString()));
         }
         if (templateName != null && !templateName.isBlank()) {
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_TEMPLATE, templateName,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "template/" + templateName).toString()));
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.TEMPLATE.prefix() + templateName).toString()));
         }
         tenantService.requireResourcesAssociated(tenant, used, region);
     }
