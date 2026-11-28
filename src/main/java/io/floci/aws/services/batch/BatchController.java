@@ -27,12 +27,15 @@ public class BatchController {
     private final BatchService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final BatchJobDefinitionSelection definitions;
 
     @Inject
-    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper,
+                           BatchJobDefinitionSelection definitions) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.definitions = definitions;
     }
 
     @POST
@@ -116,7 +119,7 @@ public class BatchController {
     @Path("/v1/submitjob")
     public Response submitJob(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.submitJob(request, region)).build());
+                Response.ok(service.submitJob(request, region, definitions)).build());
     }
 
     @POST

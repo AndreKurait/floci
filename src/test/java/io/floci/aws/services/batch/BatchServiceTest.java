@@ -1241,7 +1241,7 @@ class BatchServiceTest {
         String queueArn = createTaggedQueue(service, "null-tags", Map.of("retained", "value"));
         service.tagResource(queueArn, Collections.singletonMap("empty", null));
 
-        Map<String, String> snapshot = new BatchStoredResourceArns(service).storedTags(queueArn);
+        Map<String, String> snapshot = new BatchStoredResourceArns(service, null).storedTags(queueArn);
 
         assertEquals(Map.of("retained", "value", "empty", ""), snapshot);
         assertThrows(UnsupportedOperationException.class, () -> snapshot.put("added", "value"));
@@ -1257,7 +1257,7 @@ class BatchServiceTest {
         job.setTags(Map.of("owner", "original"));
         store.put(job.getJobId(), job);
         BatchService service = immediateService(store);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service);
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service, null);
 
         for (String absentArn : List.of(
                 job.getJobArn().replace(ACCOUNT, "111111111111"),
@@ -1287,7 +1287,7 @@ class BatchServiceTest {
         foreign.setTags(Map.of("owner", "foreign"));
         store.putForAccount(foreign.getAccountId(), foreign.getJobId(), foreign);
         BatchService service = immediateService(store);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service);
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service, null);
 
         assertEquals(Map.of("owner", "foreign"), lookup.storedTags(foreign.getJobArn()));
         service.tagResource(foreign.getJobArn(), Map.of("added", "value"));
@@ -1306,7 +1306,7 @@ class BatchServiceTest {
         job.setTags(Map.of("owner", "legacy"));
         legacy.put(job.getJobId(), job);
         AccountAwareStorageBackend<BatchJob> store = new AccountAwareStorageBackend<>(legacy, null, ACCOUNT);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(immediateService(store));
+        BatchStoredResourceArns lookup = new BatchStoredResourceArns(immediateService(store), null);
 
         assertEquals(Map.of("owner", "legacy"), lookup.storedTags(job.getJobArn()));
         assertEquals(Map.of(), lookup.storedTags(job.getJobArn().replace(ACCOUNT, "111111111111")));
@@ -1317,9 +1317,28 @@ class BatchServiceTest {
     @Test
     void storedTagsOfMissingResourcesRemainEmpty() {
         BatchStoredResourceArns lookup = new BatchStoredResourceArns(
-                immediateService(new InMemoryStorage<String, BatchJob>()));
+                immediateService(new InMemoryStorage<String, BatchJob>()), null);
         assertEquals(Map.of(), lookup.storedTags("arn:aws:batch:us-east-1:000000000000:job/missing"));
         assertEquals(Map.of(), lookup.storedTags("invalid"));
+    }
+
+    @Test
+    void authorizedMissingDefinitionPreservesEarlierSubmissionValidation() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        BatchJobDefinitionSelection selection = new BatchJobDefinitionSelection(service,
+                new RegionResolver(REGION, ACCOUNT));
+        assertTrue(selection.resolve("missing", REGION).isEmpty());
+        for (String body : List.of(
+                "{\"jobDefinition\":\"missing\",\"dependsOn\":[]}",
+                "{\"jobDefinition\":\"missing\",\"jobName\":\"invalid name\"}",
+                "{\"jobDefinition\":\"missing\",\"jobName\":\"valid\",\"jobQueue\":\"missing\"}")) {
+            JsonNode request = json(body);
+            AwsException original = assertThrows(AwsException.class, () -> service.submitJob(request, REGION));
+            AwsException selected = assertThrows(AwsException.class,
+                    () -> service.submitJob(request, REGION, selection));
+            assertEquals(original.getErrorCode(), selected.getErrorCode());
+            assertEquals(original.getMessage(), selected.getMessage());
+        }
     }
 
     private BatchService dockerService(BatchDockerRunner runner) {

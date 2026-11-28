@@ -220,7 +220,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String prefixed = pathed.substring(pathed.indexOf(":role") + ":role".length());
         String unmanaged = "{\"computeEnvironmentName\":\"passrole-batch-pathed-" + suffix() + "\",\"type\":"
                 + "\"UNMANAGED\",\"serviceRole\":\"" + prefixed + "\"}";
-        user.policy(create + "," + passRole(service, "batch.amazonaws.com"));
+        user.policy(create + "," + passRole(pathed.replace("/team/", "/"), "batch.amazonaws.com"));
         denied(user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then());
         user.policy(create + "," + passRole(pathed, "batch.amazonaws.com"));
         String created = user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then().statusCode(200)

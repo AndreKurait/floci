@@ -595,6 +595,10 @@ public class BatchService {
     }
 
     public ObjectNode submitJob(JsonNode request, String region) {
+        return submitJob(request, region, null);
+    }
+
+    ObjectNode submitJob(JsonNode request, String region, BatchJobDefinitionSelection selection) {
         rejectUnsupportedSubmitFields(request);
         String jobName = requiredText(request, "jobName");
         validateJobName(jobName);
@@ -602,7 +606,9 @@ public class BatchService {
         if (!"ENABLED".equals(queue.getState()) || !"VALID".equals(queue.getStatus())) {
             throw client("Job queue is not enabled and valid: " + queue.getJobQueueName());
         }
-        BatchJobDefinition def = resolveJobDefinition(requiredText(request, "jobDefinition"), false);
+        String reference = requiredText(request, "jobDefinition");
+        BatchJobDefinition def = resolveJobDefinition(
+                selection == null ? reference : selection.forSubmission(reference, region), false);
         if (!"ACTIVE".equals(def.getStatus())) {
             throw client("Job definition is not ACTIVE: " + def.getJobDefinitionArn());
         }

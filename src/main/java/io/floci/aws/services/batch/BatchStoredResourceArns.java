@@ -17,10 +17,12 @@ import java.util.Optional;
 public class BatchStoredResourceArns implements StoredResourceArns {
 
     private final BatchService batch;
+    private final BatchJobDefinitionSelection definitions;
 
     @Inject
-    public BatchStoredResourceArns(BatchService batch) {
+    public BatchStoredResourceArns(BatchService batch, BatchJobDefinitionSelection definitions) {
         this.batch = batch;
+        this.definitions = definitions;
     }
 
     @Override
@@ -41,7 +43,7 @@ public class BatchStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
         return "job-definition-revision".equals(type) && names.size() == 1
-                ? batch.jobDefinitionArn(names.getFirst()) : Optional.empty();
+                ? definitions.resolve(names.getFirst(), region) : Optional.empty();
     }
 
     @Override
