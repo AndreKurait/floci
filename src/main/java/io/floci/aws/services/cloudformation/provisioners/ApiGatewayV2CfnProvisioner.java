@@ -55,6 +55,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
 
+    private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
     private static final String BODY_AUTHORIZER_IDS_ATTR = "__FlociApiGatewayV2BodyAuthorizerIds";
@@ -246,7 +247,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     childPhysicalId(result.previousPhysicalId()), result.attempts(), result.failureReason());
         }
         if (!result.applicable()
-                && resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR)) {
+                && (resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
+                        || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR))) {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
         return result;
@@ -256,6 +258,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(API_REPLACEMENT_BODY_IDS_ATTR);
         resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
@@ -274,11 +277,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 resource.setPhysicalId(childPhysicalId(cleanup.getPhysicalId()));
             }
         }
-        if (VPC_LINK.equals(resource.getResourceType())) {
-            return rollbackVpcLinkUpdate(resource);
-        }
         if (AUTHORIZER.equals(resource.getResourceType())) {
             return rollbackAuthorizerUpdate(resource);
+        }
+        if (VPC_LINK.equals(resource.getResourceType())) {
+            return rollbackVpcLinkUpdate(resource);
         }
         if (INTEGRATION.equals(resource.getResourceType())) {
             return rollbackIntegrationConnection(resource);
@@ -289,13 +292,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         if (AUTHORIZER.equals(previous.getResourceType())) {
-            String authorizerSnapshot = attempted.getAttributes().get(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
-            if (authorizerSnapshot != null) {
-                previous.getAttributes().put(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR, authorizerSnapshot);
-            }
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, AUTHORIZER_SNAPSHOT);
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
             return;
         }
-
         // Only the Api carries body-generated sub-resource ids; keep any the failed attempt created
         // so the restored resource still owns them for the next cleanup or stack delete.
         if (!API.equals(previous.getResourceType())) {
@@ -1045,77 +1045,68 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("jwtConfiguration", jwtConfig);
         }
 
+        r.getAttributes().remove(AUTHORIZER_SNAPSHOT);
         r.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
-        Authorizer authorizer;
-        if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
-            authorizer = apiGatewayV2Service.createAuthorizer(region, apiId, req);
+        String authorizerId;
+        if (ctx.isUpdate() && !replacingChild(r, apiId, ctx)) {
+            authorizerId = ctx.priorPhysicalId();
+            Set<String> dropped = ctx.droppedProperties(props);
+            rememberAuthorizer(r, region, apiId, authorizerId);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackAuthorizerUpdate(r),
+                    () -> updateAuthorizer(region, apiId, authorizerId, req, dropped));
         } else {
-            Authorizer prior = apiGatewayV2Service.getAuthorizer(region, apiId, ctx.priorPhysicalId());
-            ObjectNode snapshot = objectMapper.createObjectNode();
-            snapshot.put("region", region);
-            snapshot.put("apiId", apiId);
-            snapshot.set("authorizer", objectMapper.valueToTree(prior));
-            r.getAttributes().put(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-            try {
-                authorizer = apiGatewayV2Service.updateAuthorizer(region, apiId, ctx.priorPhysicalId(), req);
-                Set<String> dropped = ctx.droppedProperties(props);
-                if (dropped.contains("AuthorizerUri") || dropped.contains("AuthorizerPayloadFormatVersion")
-                        || dropped.contains("JwtConfiguration") || dropped.contains("AuthorizerResultTtlInSeconds")
-                        || dropped.contains("EnableSimpleResponses")) {
-                    // UpdateAuthorizer keeps a field it is not given, so a dropped one is cleared here and
-                    // the others keep what the update left, a value set outside the stack included.
-                    boolean requestAuthorizer = "REQUEST".equals(authorizer.getAuthorizerType());
-                    boolean httpRequestAuthorizer = requestAuthorizer
-                            && "HTTP".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
-                    boolean jwtAuthorizer = "JWT".equals(authorizer.getAuthorizerType());
-                    authorizer = apiGatewayV2Service.replaceAuthorizerSettings(region, apiId, ctx.priorPhysicalId(),
-                            dropped.contains("AuthorizerUri") && !requestAuthorizer
-                                    ? null : authorizer.getAuthorizerUri(),
-                            dropped.contains("AuthorizerPayloadFormatVersion") && !httpRequestAuthorizer
-                                    ? null : authorizer.getAuthorizerPayloadFormatVersion(),
-                            dropped.contains("JwtConfiguration") && !jwtAuthorizer
-                                    ? null : authorizer.getJwtConfiguration(),
-                            dropped.contains("AuthorizerResultTtlInSeconds")
-                                    ? null : authorizer.getAuthorizerResultTtlInSeconds(),
-                            dropped.contains("EnableSimpleResponses")
-                                    ? null : authorizer.getEnableSimpleResponses());
-                }
-                if (req.get("authorizerCredentialsArn") == null) {
-                    apiGatewayV2Service.replaceAuthorizerCredentials(region, apiId, ctx.priorPhysicalId(), null);
-                }
-            } catch (RuntimeException failure) {
-                try {
-                    rollbackAuthorizerUpdate(r);
-                } catch (RuntimeException restoreFailure) {
-                    r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                            "Could not restore authorizer " + ctx.priorPhysicalId() + ": "
-                                    + restoreFailure.getMessage());
-                    if (restoreFailure != failure) {
-                        failure.addSuppressed(restoreFailure);
-                    }
-                }
-                throw failure;
-            }
+            authorizerId = apiGatewayV2Service.createAuthorizer(region, apiId, req).getAuthorizerId();
         }
-        r.setPhysicalId(authorizer.getAuthorizerId());
-        r.getAttributes().put("AuthorizerId", authorizer.getAuthorizerId());
-        // ApiId is needed by delete() to scope deleteAuthorizer; the id-only delete path has none.
+        r.setPhysicalId(authorizerId);
+        r.getAttributes().put("AuthorizerId", authorizerId);
         r.getAttributes().put("ApiId", apiId);
     }
 
+    private void rememberAuthorizer(StackResource resource, String region, String apiId, String authorizerId) {
+        Authorizer prior = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.set("authorizer", objectMapper.valueToTree(prior));
+        resource.getAttributes().put(AUTHORIZER_SNAPSHOT, snapshot.toString());
+    }
+
+    private void updateAuthorizer(String region, String apiId, String authorizerId, Map<String, Object> req,
+                                  Set<String> dropped) {
+        Authorizer authorizer = apiGatewayV2Service.updateAuthorizer(region, apiId, authorizerId, req);
+        if (dropped.contains("AuthorizerUri") || dropped.contains("AuthorizerPayloadFormatVersion")
+                || dropped.contains("JwtConfiguration") || dropped.contains("AuthorizerResultTtlInSeconds")
+                || dropped.contains("EnableSimpleResponses") || dropped.contains("AuthorizerCredentialsArn")) {
+            // UpdateAuthorizer keeps a field it is not given, so a dropped one is cleared here and
+            // the others keep what the update left, a value set outside the stack included.
+            boolean requestAuthorizer = "REQUEST".equals(authorizer.getAuthorizerType());
+            boolean httpRequestAuthorizer = requestAuthorizer
+                    && "HTTP".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
+            boolean jwtAuthorizer = "JWT".equals(authorizer.getAuthorizerType());
+            apiGatewayV2Service.replaceAuthorizerSettings(region, apiId, authorizerId,
+                    dropped.contains("AuthorizerUri") && !requestAuthorizer ? null : authorizer.getAuthorizerUri(),
+                    dropped.contains("AuthorizerPayloadFormatVersion") && !httpRequestAuthorizer
+                            ? null : authorizer.getAuthorizerPayloadFormatVersion(),
+                    dropped.contains("JwtConfiguration") && !jwtAuthorizer ? null : authorizer.getJwtConfiguration(),
+                    dropped.contains("AuthorizerResultTtlInSeconds")
+                            ? null : authorizer.getAuthorizerResultTtlInSeconds(),
+                    dropped.contains("EnableSimpleResponses")
+                            ? null : authorizer.getEnableSimpleResponses(),
+                    dropped.contains("AuthorizerCredentialsArn") ? null : authorizer.getAuthorizerCredentialsArn());
+        }
+    }
+
     private boolean rollbackAuthorizerUpdate(StackResource resource) {
-        String raw = resource.getAttributes().get(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
-        if (raw == null) {
+        String snapshotKey = resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
+                ? AUTHORIZER_SNAPSHOT : CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, snapshotKey);
+        if (snapshot == null) {
             return false;
         }
-        try {
-            JsonNode snapshot = objectMapper.readTree(raw);
-            apiGatewayV2Service.restoreAuthorizer(snapshot.path("region").asText(), snapshot.path("apiId").asText(),
-                    objectMapper.treeToValue(snapshot.path("authorizer"), Authorizer.class));
-        } catch (JsonProcessingException failure) {
-            throw new IllegalStateException("Could not read authorizer update snapshot", failure);
-        }
-        resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
+        apiGatewayV2Service.restoreAuthorizer(snapshot.required("region").asText(),
+                snapshot.required("apiId").asText(), prior);
+        resource.getAttributes().remove(snapshotKey);
         return true;
     }
 
@@ -1208,7 +1199,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
             r.getAttributes().put(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR,
                     integrationConnectionSnapshot(region, apiId, prior, req));
-            // Change the connection first; restore the tracked connection and credentials if a later call fails.
+            // Restore the tracked fields if a later part of this update fails.
             try {
                 // A connection removed from the template is removed here too. INTERNET is the AWS default.
                 apiGatewayV2Service.replaceIntegrationConnection(region, apiId, r.getPhysicalId(),
@@ -1223,7 +1214,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
                 }
                 integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                if (req.get("credentialsArn") == null) {
+                if (ctx.droppedProperties(props).contains("CredentialsArn")) {
                     apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
                 }
             } catch (RuntimeException failure) {
@@ -1247,7 +1238,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The connection, the five settings and the subtype the integration had before this update, and
+     * The connection, settings, subtype and credentials the integration had before this update, and
      * whether the update also changes another field. UpdateIntegration keeps a field the request
      * leaves out, so only a value that is set and differs counts as a change.
      */
@@ -1278,9 +1269,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts the connection, settings and credentials back from the snapshot taken before the update.
-     * Answers true only when the update changed nothing else: this provisioner keeps no copy of the
-     * other fields, so the stack must still report that their rollback is not implemented.
+     * Puts the connection, settings and credentials back from the snapshot taken before the update. Answers
+     * true only when the update changed nothing else: this provisioner keeps no copy of the other
+     * fields, so the stack must still report that their rollback is not implemented.
      */
     private boolean rollbackIntegrationConnection(StackResource resource) {
         String raw = resource.getAttributes().get(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);

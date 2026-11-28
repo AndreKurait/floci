@@ -56,7 +56,8 @@ class ApiGatewayV2AuthorizerRollbackTest {
         resource.getAttributes().put("ApiId", apiId);
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any(JsonNode.class))).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asText());
-        context = new ProvisionContext(engine, REGION, "000000000000", "stack", authorizerId);
+        context = new ProvisionContext(engine, REGION, "000000000000", "stack", authorizerId,
+                event -> { }, mapper.createObjectNode().put("AuthorizerCredentialsArn", ROLE));
         provisioner = new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper);
     }
 
@@ -82,7 +83,8 @@ class ApiGatewayV2AuthorizerRollbackTest {
     void ownFailureAfterCredentialRemovalRestoresOriginal() {
         IllegalStateException failure = new IllegalStateException("after credential removal");
         doAnswer(invocation -> { invocation.callRealMethod(); throw failure; }).when(service)
-                .replaceAuthorizerCredentials(eq(REGION), eq(apiId), eq(authorizerId), isNull());
+                .replaceAuthorizerSettings(eq(REGION), eq(apiId), eq(authorizerId), any(), any(), any(), any(), any(),
+                        isNull());
         assertSame(failure, assertThrows(IllegalStateException.class, this::update));
         assertOriginal();
         assertFalse(provisioner.rollbackUpdate(resource));

@@ -1041,13 +1041,10 @@ HTTP targets. OpenAPI import and CloudFormation API `Body` map the integration
 `credentials` and authorizer `authorizerCredentials` extensions to these fields.
 Integration copies and authorizer restore paths retain them too.
 
-This models credential selection; execution-role assumption and credential-based
-Lambda invocation authorization are not implemented by this change.
-
-CloudFormation V2 integrations and authorizers retain their credential role properties.
-Updating a template replaces credentials in place; removing the property clears the role
-and selects resource-based permissions. Integration connection rollback also restores
-credentials. This models credential selection, not invocation authorization or role assumption.
+CloudFormation accepts `CredentialsArn` on integrations and `AuthorizerCredentialsArn` on
+request authorizers. Updating a credential role preserves the resource ID. Removing the
+property clears the role if the stack previously set it. If a stack update fails, rollback
+restores the previous integration and authorizer roles, including an absent role.
 
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566/v2/apis/...`
