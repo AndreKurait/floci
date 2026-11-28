@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.batch.model.BatchJob;
+import io.floci.aws.services.batch.model.BatchJobDefinition;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
@@ -40,6 +41,7 @@ class BatchStoredTagsIntegrationTest {
     BatchStoredResourceArns lookup;
 
     private AccountAwareStorageBackend<BatchJob> jobs;
+    private final List<String> seededDefinitions = new ArrayList<>();
     private final List<BatchJob> seededJobs = new ArrayList<>();
 
     @BeforeEach
@@ -50,6 +52,9 @@ class BatchStoredTagsIntegrationTest {
     @AfterEach
     void cleanUp() {
         seededJobs.forEach(job -> jobs.deleteForAccount(job.getAccountId(), job.getJobId()));
+        AccountAwareStorageBackend<BatchJobDefinition> definitions = storageFactory.create(
+                "batch", "batch-job-definitions.json", new TypeReference<Map<String, BatchJobDefinition>>() {});
+        seededDefinitions.forEach(arn -> definitions.deleteForAccount(ACCOUNT, arn));
     }
 
     @Test
@@ -89,6 +94,48 @@ class BatchStoredTagsIntegrationTest {
                     request.resourceArn(local.getJobArn())).tags());
             assertEquals(local.getJobArn(), jobs.getForAccount(ACCOUNT, id).orElseThrow().getJobArn());
         }
+    }
+
+    @Test
+    void sdkRejectsForeignDefinitionTagsAndPreservesLatestAndInactiveRevisions() {
+        try (BatchClient client = client()) {
+            String name = "account-tags-" + UUID.randomUUID();
+            String first = registerDefinition(client, name);
+            String second = registerDefinition(client, name);
+            client.deregisterJobDefinition(request -> request.jobDefinition(first));
+            String latest = second.substring(0, second.lastIndexOf(':'));
+            for (String reference : List.of(first, latest)) {
+                String foreign = reference.replace(ACCOUNT, OTHER_ACCOUNT);
+                assertEquals(Map.of(), lookup.storedTags(foreign));
+                assertEquals(400, assertThrows(ClientException.class,
+                        () -> client.listTagsForResource(request -> request.resourceArn(foreign))).statusCode());
+                assertEquals(400, assertThrows(ClientException.class,
+                        () -> client.tagResource(request -> request.resourceArn(foreign)
+                                .tags(Map.of("owner", "changed")))).statusCode());
+                assertEquals(400, assertThrows(ClientException.class,
+                        () -> client.untagResource(request -> request.resourceArn(foreign)
+                                .tagKeys("owner"))).statusCode());
+                assertEquals(Map.of("owner", ACCOUNT), client.listTagsForResource(request ->
+                        request.resourceArn(reference)).tags());
+            }
+            client.tagResource(request -> request.resourceArn(first).tags(Map.of("revision", "inactive")));
+            client.tagResource(request -> request.resourceArn(latest).tags(Map.of("revision", "latest")));
+            assertEquals("inactive", client.listTagsForResource(request -> request.resourceArn(first))
+                    .tags().get("revision"));
+            assertEquals("latest", client.listTagsForResource(request -> request.resourceArn(second))
+                    .tags().get("revision"));
+            client.untagResource(request -> request.resourceArn(latest).tagKeys("revision"));
+            assertEquals(Map.of("owner", ACCOUNT), client.listTagsForResource(request ->
+                    request.resourceArn(second)).tags());
+        }
+    }
+
+    private String registerDefinition(BatchClient client, String name) {
+        String arn = client.registerJobDefinition(request -> request.jobDefinitionName(name).type("container")
+                .containerProperties(properties -> properties.image("example/job").vcpus(1).memory(128))
+                .tags(Map.of("owner", ACCOUNT))).jobDefinitionArn();
+        seededDefinitions.add(arn);
+        return arn;
     }
 
     private BatchJob seed(String account, Region region, String id) {

@@ -1236,6 +1236,57 @@ class BatchServiceTest {
     }
 
     @Test
+    void jobDefinitionTagsRejectForeignAccountReadsAndIamSnapshots() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = taggedDefinition(service);
+        for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
+            String foreign = reference.replace(ACCOUNT, "111111111111");
+            assertEquals("ClientException", assertThrows(AwsException.class,
+                    () -> service.listTagsForResource(foreign)).getErrorCode());
+            assertEquals(Map.of(), new BatchStoredResourceArns(service, null).storedTags(foreign));
+            assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
+        }
+    }
+
+    @Test
+    void jobDefinitionTagsRejectForeignAccountWritesWithoutMutation() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = taggedDefinition(service);
+        for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
+            String foreign = reference.replace(ACCOUNT, "111111111111");
+            assertEquals("ClientException", assertThrows(AwsException.class,
+                    () -> service.tagResource(foreign, Map.of("owner", "foreign"))).getErrorCode());
+            assertEquals("ClientException", assertThrows(AwsException.class,
+                    () -> service.untagResource(foreign, List.of("owner"))).getErrorCode());
+            assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
+        }
+    }
+
+    @Test
+    void jobDefinitionTagsRetainLatestAndExplicitInactiveRevisionResolution() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String first = taggedDefinition(service);
+        String second = taggedDefinition(service);
+        service.deregisterJobDefinition(json("{\"jobDefinition\":\"" + first + "\"}"));
+        service.tagResource(first, Map.of("revision", "inactive"));
+        String latest = second.substring(0, second.lastIndexOf(':'));
+        service.tagResource(latest, Map.of("revision", "latest"));
+        assertEquals(Map.of("owner", "local", "revision", "inactive"), service.listTagsForResource(first));
+        assertEquals(Map.of("owner", "local", "revision", "latest"), service.listTagsForResource(second));
+        assertEquals(service.listTagsForResource(second), service.storedTags(latest));
+        service.untagResource(latest, List.of("revision"));
+        assertEquals(Map.of("owner", "local"), service.listTagsForResource(second));
+        assertEquals("inactive", service.listTagsForResource(first).get("revision"));
+    }
+
+    private String taggedDefinition(BatchService service) throws Exception {
+        return service.registerJobDefinition(json("""
+                {"jobDefinitionName":"account-tags","type":"container","tags":{"owner":"local"},
+                 "containerProperties":{"image":"example/job"}}
+                """), REGION).path("jobDefinitionArn").asText();
+    }
+
+    @Test
     void storedTagsNormalizesNullValuesWithoutMutatingTheResource() throws Exception {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         String queueArn = createTaggedQueue(service, "null-tags", Map.of("retained", "value"));

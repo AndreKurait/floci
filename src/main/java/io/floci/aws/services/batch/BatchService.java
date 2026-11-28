@@ -430,6 +430,9 @@ public class BatchService {
         }
         if (resource.startsWith("job-definition/")) {
             BatchJobDefinition def = resolveJobDefinition(resourceArn, true);
+            if (!arn.accountId().equals(AwsArnUtils.parse(def.getJobDefinitionArn()).accountId())) {
+                throw client("Job definition not found: " + resourceArn);
+            }
             return new Taggable(tagsOf(def.getTags()), tags -> {
                 def.setTags(tags);
                 putJobDefinition(def);
