@@ -509,7 +509,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        "cluster/" + clusterName).toString();
+                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -946,7 +946,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -1796,7 +1796,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
             return account.equals(arn.accountId()) && region.equals(arn.region())
-                    && regionResolver.getPartition().equals(arn.partition()) && ("cluster/" + name).equals(arn.resource());
+                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
         };
         Optional<Cluster> found;
         if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {

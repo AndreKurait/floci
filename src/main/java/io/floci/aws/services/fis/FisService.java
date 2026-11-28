@@ -671,7 +671,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             case "experiment" -> AccountAwareStorageBackend.readInAccount(stores.experiments, account,
                             experimentKey(region, id))
                     .filter(experiment -> arn.equals(experiment.getArn())).map(Experiment::getTags).orElse(null);
-            case "action" -> arn.equals(regionResolver.buildArn(SERVICE, region, "action/" + id))
+            case "action" -> arn.equals(regionResolver.buildArn(SERVICE, region, FisResourceType.ACTION.prefix() + id))
                     ? AccountAwareStorageBackend.readInAccount(stores.actionTags, account, actionTagsKey(region, id))
                             .orElse(null)
                     : null;

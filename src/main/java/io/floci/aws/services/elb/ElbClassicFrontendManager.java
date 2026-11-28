@@ -34,6 +34,7 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
@@ -271,7 +272,7 @@ public class ElbClassicFrontendManager implements ContainerTeardown {
             List<ElbClassicProxyConfig.Backend> backends = addresses.entrySet().stream()
                     .map(entry -> new ElbClassicProxyConfig.Backend(entry.getKey(), entry.getValue())).toList();
             String owner = AwsArnUtils.Arn.of("elasticloadbalancing", region, account,
-                    "loadbalancer/" + loadBalancer.getLoadBalancerName()).toString();
+                    ElbResourceType.LOAD_BALANCER.prefix() + loadBalancer.getLoadBalancerName()).toString();
             ElbClassicProxyConfig.Rendered rendered = ElbClassicProxyConfig.render(loadBalancer,
                     eni.getPrivateIpAddress(), backends,
                     reference -> certificates.publishedMaterial(owner, region, reference));

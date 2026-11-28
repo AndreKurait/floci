@@ -13,6 +13,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -139,7 +140,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
     // The resource of a cluster's ARN, before its id.
-    static final String CLUSTER_RESOURCE = "cluster/";
+    static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
     static final String SESSION_SEGMENT = "/session/";
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
@@ -547,7 +548,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
-            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, "cluster/" + id));
+            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, EmrResourceType.CLUSTER.prefix() + id));
             if (cluster.getReleaseLabel() == null) {
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
@@ -4290,7 +4291,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (profile != null && !profile.isBlank()) {
             instance.setIamInstanceProfileArn(AwsArnUtils.looksLikeArn(profile) ? profile
                     : AwsArnUtils.Arn.global(regionResolver.partitionForRegion(cluster.getRegion()), "iam", accountId,
-                            "instance-profile/" + profile).toString());
+                            IamResourceType.INSTANCE_PROFILE.prefix() + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
         }

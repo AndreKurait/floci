@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
@@ -188,7 +189,7 @@ final class IamBootstrapPrincipals {
     private record Principal(String accountId, String partition, String userName,
                              String accessKeyId, String secretAccessKey) {
         String arn() {
-            return AwsArnUtils.Arn.global(partition, "iam", accountId, "user/" + userName).toString();
+            return AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.USER.prefix() + userName).toString();
         }
 
         String policyArn() {
