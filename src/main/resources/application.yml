@@ -775,6 +775,10 @@ floci:
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
+      # AWS-compatible default. Set false only to allow ordinary KMS CreateGrant on the caller's own
+      # AWS-managed keys in this emulator (FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS).
+      # IAM authorization and other managed-key restrictions still apply.
+      block-aws-managed-key-grants: true
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com

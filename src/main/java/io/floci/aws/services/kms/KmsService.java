@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -68,6 +69,7 @@ public class KmsService implements ResourceProvider {
     private final RegionResolver regionResolver;
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
+    private final boolean blockAwsManagedKeyGrants;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -79,15 +81,25 @@ public class KmsService implements ResourceProvider {
     private final Object awsManagedKeyLock = new Object();
     private final Object aliasCreateLock = new Object();
 
-    @Inject
+    /** As the injected constructor, with AWS-compatible managed-key grant behavior. */
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory, regionResolver, true);
+    }
+
+    @Inject
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config) {
+        this(storageFactory, regionResolver, config.services().kms().blockAwsManagedKeyGrants());
+    }
+
+    private KmsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                       boolean blockAwsManagedKeyGrants) {
         this(storageFactory.create("kms", "kms-keys.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-aliases.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-grants.json",
                         new TypeReference<>() {}),
-                regionResolver);
+                regionResolver, new SecureRandom(), blockAwsManagedKeyGrants);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
@@ -102,12 +114,22 @@ public class KmsService implements ResourceProvider {
                StorageBackend<String, KmsGrant> grantStore,
                RegionResolver regionResolver,
                SecureRandom secureRandom) {
+        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, true);
+    }
+
+    KmsService(StorageBackend<String, KmsKey> keyStore,
+               StorageBackend<String, KmsAlias> aliasStore,
+               StorageBackend<String, KmsGrant> grantStore,
+               RegionResolver regionResolver,
+               SecureRandom secureRandom,
+               boolean blockAwsManagedKeyGrants) {
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
         this.regionResolver = regionResolver;
         this.secureRandom = secureRandom;
         this.keyTypes = new KmsKeyTypes(secureRandom);
+        this.blockAwsManagedKeyGrants = blockAwsManagedKeyGrants;
     }
 
     public byte[] generateRandom(int numberOfBytes) {
@@ -519,9 +541,12 @@ public class KmsService implements ResourceProvider {
         validateGrantConstraints(constraints);
 
         KmsKey key = resolveKey(keyId, region);
-        // An AWS managed key's policy allows kms:CreateGrant only through the service that owns
-        // it (a kms:ViaService condition), never to the account directly.
-        requireCustomerManaged(key, "kms:CreateGrant");
+        // Direct CreateGrant on an AWS-managed key is denied by default. The explicit emulator-only
+        // override applies only when this caller owns the key; it never supplies AWS service provenance.
+        String keyAccount = AwsArnUtils.parse(key.getArn()).accountId();
+        if (blockAwsManagedKeyGrants || !regionResolver.getAccountId().equals(keyAccount)) {
+            requireCustomerManaged(key, "kms:CreateGrant");
+        }
         requireNotPendingDeletion(key);
         if (dryRun) {
             throw dryRunOperation();
@@ -2431,6 +2456,16 @@ public class KmsService implements ResourceProvider {
             id = id.substring("key/".length());
         }
         return ofAccount(keyStore, account, inRegion + "::" + id).map(KmsKey::getArn).filter(arn -> !arn.isBlank());
+    }
+
+    /** Explicit emulator exception, limited to this caller's own managed key. No service context is inferred. */
+    boolean admitsManagedKeyGrant(String keyArn) {
+        if (!AwsArnUtils.isArnFor(keyArn, "kms")) {
+            return false;
+        }
+        String owner = AwsArnUtils.parse(keyArn).accountId();
+        return !blockAwsManagedKeyGrants && regionResolver.getAccountId().equals(owner)
+                && isAwsManagedKey(keyArn);
     }
 
     /**

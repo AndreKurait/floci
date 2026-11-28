@@ -311,3 +311,15 @@ aws kms generate-data-key \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 `CreateKey` also accepts a reserved creation-time tag key, `floci:override-id`, when tests need a deterministic `KeyId`. Floci uses the tag value as the created key id, strips the reserved tag from stored resource tags, and rejects attempts to add `floci:*` tags later via `TagResource`.
+
+### Managed-key grant compatibility flag
+
+`FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS` defaults to `true`, preserving the refusal of direct
+`CreateGrant` on AWS-managed keys. Set it to `false` only when a local client needs an explicit emulator-only
+exception. Normal KMS clients can then create grants on their own managed keys, including `DryRun` requests.
+IAM authorization, explicit denials, grant validation, account and Region isolation, and other managed-key
+administration restrictions still apply. Customer-managed keys are unaffected.
+
+This flag does not change alias creation rules or infer AWS service identity. On AWS, use a customer-managed
+key and its key policy; AWS does not provide this exception. The flag is deployment configuration, not a KMS
+request parameter.

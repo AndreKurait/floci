@@ -2694,6 +2694,14 @@ public interface EmulatorConfig {
     interface KmsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Refuse direct CreateGrant on AWS-managed keys, matching AWS. Set false only for an explicit emulator
+         * compatibility exception. IAM authorization and other managed-key restrictions still apply.
+         * Env: {@code FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS}.
+         */
+        @WithDefault("true")
+        boolean blockAwsManagedKeyGrants();
     }
 
     interface CognitoServiceConfig {
