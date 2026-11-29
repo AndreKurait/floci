@@ -162,6 +162,11 @@ public final class TestTime {
         return new TimelineScheduler();
     }
 
+    /** Deadline callbacks must fail the advancing test, unlike ordinary scheduled work. */
+    ScheduledExecutorService newDeadlineScheduler() {
+        return new TimelineScheduler(true);
+    }
+
     /**
      * Parks the calling thread until the timeline has moved {@code duration} on, the way
      * {@code Thread.sleep} would on a real clock. Returns at once for a zero or negative duration.
@@ -556,15 +561,41 @@ public final class TestTime {
      * Whether {@code thread} has stopped running somewhere other than on its way onto this timeline.
      * Queued for the timeline's own lock, a thread is entering its next sleep, wait or schedule: it
      * looks parked but has not come to rest. Read with the lock held, it cannot leave that queue
-     * between the two checks. For the fixtures of this package that settle a thread they woke.
+     * between the two checks.
      */
-    boolean blockedOffTheTimeline(Thread thread) {
+    private boolean blockedOffTheTimeline(Thread thread) {
         lock.lock();
         try {
             return ThreadStates.PARKED_OR_DONE.contains(thread.getState()) && !lock.hasQueuedThread(thread);
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Waits for a woken thread to rest, retaining one bound across the caller's wake and settle phases. */
+    boolean settle(Thread thread, BooleanSupplier atRest, long deadline) {
+        int parkedSamples = 0;
+        while (thread.isAlive()) {
+            boolean blockedElsewhere;
+            lock.lock();
+            try {
+                if (atRest.getAsBoolean()) {
+                    return true;
+                }
+                blockedElsewhere = blockedOffTheTimeline(thread);
+            } finally {
+                lock.unlock();
+            }
+            parkedSamples = blockedElsewhere ? parkedSamples + 1 : 0;
+            if (parkedSamples >= SETTLED_SAMPLES) {
+                return true;
+            }
+            if (System.nanoTime() - deadline > 0) {
+                return false;
+            }
+            LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+        }
+        return true;
     }
 
     /**
@@ -623,6 +654,9 @@ public final class TestTime {
             long deadline = System.nanoTime() + settleTimeout.toNanos();
             lock.lock();
             try {
+                if (returned) {
+                    return;
+                }
                 woken = true;
                 if (interrupts) {
                     thread.interrupt();
@@ -641,26 +675,8 @@ public final class TestTime {
             } finally {
                 lock.unlock();
             }
-            int parkedSamples = 0;
-            while (thread.isAlive()) {
-                boolean blockedElsewhere;
-                lock.lock();
-                try {
-                    if (isParked(thread)) {
-                        return;
-                    }
-                    blockedElsewhere = blockedOffTheTimeline(thread);
-                } finally {
-                    lock.unlock();
-                }
-                parkedSamples = blockedElsewhere ? parkedSamples + 1 : 0;
-                if (parkedSamples >= SETTLED_SAMPLES) {
-                    return;
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    throw stillRunning();
-                }
-                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+            if (!settle(thread, () -> isParked(thread), deadline)) {
+                throw stillRunning();
             }
         }
 
@@ -701,6 +717,16 @@ public final class TestTime {
             } catch (Throwable failure) {
                 // What a real scheduler does: the failure goes to the future and a periodic task stops.
                 result.completeExceptionally(failure);
+                if (owner.propagateFailures) {
+                    owner.finished(this);
+                    if (failure instanceof Error error) {
+                        throw error;
+                    }
+                    if (failure instanceof RuntimeException exception) {
+                        throw exception;
+                    }
+                    throw new AssertionError("deadline callback failed", failure);
+                }
             }
             lock.lock();
             try {
@@ -774,6 +800,15 @@ public final class TestTime {
         /** Tasks queued or running; guarded by {@link TestTime#lock}. */
         private final Set<Task<?>> tasks = new HashSet<>();
         private volatile boolean shutdown;
+        private final boolean propagateFailures;
+
+        TimelineScheduler() {
+            this(false);
+        }
+
+        TimelineScheduler(boolean propagateFailures) {
+            this.propagateFailures = propagateFailures;
+        }
 
         @Override
         public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
