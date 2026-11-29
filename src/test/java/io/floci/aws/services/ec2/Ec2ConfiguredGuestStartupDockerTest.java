@@ -30,6 +30,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -153,7 +155,7 @@ class Ec2ConfiguredGuestStartupDockerTest {
         instance.setRegion("us-east-1");
         String helper = null;
         try (Ec2MetadataTestFixture metadata = new Ec2MetadataTestFixture()) {
-            metadata.startUnregistered(guestConfig);
+            metadata.startUnregistered(guestConfig, localDockerBridge());
             Ec2ContainerManager manager = new Ec2ContainerManager(builder, lifecycle,
                     mock(ContainerLogStreamer.class), mock(ContainerDetector.class), hostResolver, docker,
                     ports, guestConfig, metadata.server(), mock(Ec2PortForwardManager.class), regions,
@@ -226,7 +228,7 @@ class Ec2ConfiguredGuestStartupDockerTest {
         instance.setOwnerId(config.defaultAccountId());
         instance.setRegion("us-east-1");
         try (Ec2MetadataTestFixture metadata = new Ec2MetadataTestFixture()) {
-            metadata.startUnregistered(guestConfig);
+            metadata.startUnregistered(guestConfig, localDockerBridge());
             Ec2ContainerManager manager = new Ec2ContainerManager(builder, guestLifecycle,
                     mock(ContainerLogStreamer.class), mock(ContainerDetector.class), hostResolver, docker,
                     ports, guestConfig, metadata.server(), mock(Ec2PortForwardManager.class), regions,
@@ -270,6 +272,15 @@ class Ec2ConfiguredGuestStartupDockerTest {
         assertEquals(endpoint, result.path("endpoint").asText());
         assertEquals(config.defaultAccountId(), result.path("account").asText());
         assertFalse(result.path("input").asText().contains("must not succeed"));
+    }
+
+    private InetAddress localDockerBridge() throws Exception {
+        String gateway = docker.inspectNetworkCmd().withNetworkId("bridge").exec()
+                .getIpam().getConfig().getFirst().getGateway();
+        InetAddress address = InetAddress.getByName(gateway);
+        assertFalse(address.isAnyLocalAddress());
+        assertNotNull(NetworkInterface.getByInetAddress(address), "The Docker bridge must be on this test host");
+        return address;
     }
 
     private static EmulatorConfig.Ec2ServiceConfig.GuestReadOnlyBind bind(Path source, String target) {

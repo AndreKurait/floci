@@ -10,6 +10,7 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
 import io.vertx.core.net.NetServer;
+import io.vertx.core.net.SocketAddress;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -26,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -104,13 +106,19 @@ class EmbeddedDnsServerAddressTest {
         when(containerDetector.isRunningInContainer()).thenReturn(inContainer);
         CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
         when(currentContainer.resolveContainerIp()).thenReturn(Optional.of("172.19.0.2"));
+        AtomicInteger listeningPort = new AtomicInteger();
+        when(vertx.createDatagramSocket(any())).thenReturn(socket);
+        when(socket.close()).thenReturn(Future.succeededFuture());
+        when(socket.localAddress()).thenAnswer(invocation -> SocketAddress.inetSocketAddress(
+                listeningPort.get(), "127.0.0.1"));
         when(vertx.createNetServer(any())).thenReturn(tcp);
+        when(tcp.connectHandler(any())).thenReturn(tcp);
+        when(tcp.close()).thenReturn(Future.succeededFuture());
+        when(tcp.actualPort()).thenAnswer(invocation -> listeningPort.get());
         when(tcp.listen(anyInt(), anyString())).thenAnswer(invocation -> {
-            when(tcp.actualPort()).thenReturn(invocation.getArgument(0));
+            listeningPort.set(invocation.getArgument(0));
             return Future.succeededFuture(tcp);
         });
-        when(tcp.close()).thenReturn(Future.succeededFuture());
-        when(vertx.createDatagramSocket(any())).thenReturn(socket);
         return new EmbeddedDnsServer(config, containerDetector, vertx, mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), currentContainer, dockerBridge);
     }
@@ -139,6 +147,7 @@ class EmbeddedDnsServerAddressTest {
         EmbeddedDnsServer server = server(config(OptionalInt.empty(), true), false);
 
         assertEquals(Optional.of("172.17.0.1"), server.getServerIp());
+        verify(tcp).listen(53, "172.17.0.1");
     }
 
     // Catches: the host listener handed to containers, which cannot reach the host's loopback.
@@ -211,5 +220,34 @@ class EmbeddedDnsServerAddressTest {
         server(config(OptionalInt.of(70000), false), false);
 
         verify(socket, never()).listen(anyInt(), anyString());
+    }
+    @Test
+    void usesReachableContainerAddressInsteadOfSystemHostname() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        when(resolver.resolveContainerIp()).thenReturn(Optional.of("172.26.0.2"));
+
+        assertEquals("172.26.0.2", EmbeddedDnsServer.resolveServerIp(config, resolver));
+    }
+
+    @Test
+    void explicitNetworkCannotSilentlyFallBackToAnotherHostInterface() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dockerNetwork()).thenReturn(Optional.of("services-network"));
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        when(resolver.resolveContainerIp()).thenReturn(Optional.empty());
+
+        assertThrows(IllegalStateException.class, () -> EmbeddedDnsServer.resolveServerIp(config, resolver));
+    }
+
+    @Test
+    void unconfiguredStandaloneContainerRetainsHostnameFallback() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+        when(resolver.resolveContainerIp()).thenReturn(Optional.empty());
+
+        assertEquals(InetAddress.getLocalHost().getHostAddress(),
+                EmbeddedDnsServer.resolveServerIp(config, resolver));
     }
 }

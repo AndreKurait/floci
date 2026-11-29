@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.lang.reflect.Field;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -157,11 +158,14 @@ class PublicApiDnsForwardingTest {
         private final int upstreamPort;
         private final AtomicInteger forwards = new AtomicInteger();
 
-        RelayDns(boolean managedVpc, List<String> authorities, int upstreamPort) {
+        RelayDns(boolean managedVpc, List<String> authorities, int upstreamPort) throws ReflectiveOperationException {
             super(List.of(), List.of(), List.of(), List.of(address -> managedVpc
                     ? Optional.of(new DnsClientVpcSource.ClientVpc("111122223333", "us-east-1", "vpc-peer"))
-                    : Optional.empty()), true, List.of(), authorities, UPSTREAM);
+                    : Optional.empty()), true, List.of(), UPSTREAM);
             this.upstreamPort = upstreamPort;
+            Field suffixes = EmbeddedDnsServer.class.getDeclaredField("authoritativeSuffixes");
+            suffixes.setAccessible(true);
+            suffixes.set(this, authorities);
         }
 
         @Override

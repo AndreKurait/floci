@@ -50,6 +50,7 @@ class DnsAnswerTest {
         assertEquals(List.of("10.0.0.1"), answer.addresses());
         assertThrows(UnsupportedOperationException.class, () -> answer.addresses().add("10.0.0.3"));
     }
+
     @Test
     void upstreamTransportRequiresResolvedAddressesAndSurvivesAuthority() {
         DnsAnswer answer = DnsAnswer.records(List.of("192.0.2.7"), 30).viaUpstream();
@@ -61,5 +62,4 @@ class DnsAnswerTest {
         assertThrows(IllegalArgumentException.class,
                 () -> DnsAnswer.nxDomain().viaUpstream());
     }
-
 }
