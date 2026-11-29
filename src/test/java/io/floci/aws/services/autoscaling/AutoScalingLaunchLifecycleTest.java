@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LaunchLifecycleAction;
@@ -72,7 +73,7 @@ class AutoScalingLaunchLifecycleTest {
         reservation.setInstances(List.of(instance));
         when(ec2.describeInstances(eq(REGION), eq(List.of(INSTANCE)), isNull()))
                 .thenReturn(List.of(reservation));
-        when(ec2.isInstanceContainerRunning(INSTANCE)).thenReturn(true);
+        when(ec2.instanceContainerLiveness(INSTANCE)).thenReturn(ContainerLiveness.RUNNING);
     }
 
     @AfterEach
