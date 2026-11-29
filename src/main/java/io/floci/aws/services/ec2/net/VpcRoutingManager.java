@@ -259,7 +259,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         // Internal bridges cannot carry the routed API destination, so retain their managed transport.
         String apiNetwork = internal ? transportNetwork : nativeNetwork;
         endpoint.publicAddress = new NativePublicAddress(VpcRouteSelection.ipv4(publicIp),
-                transportNetwork, null, null, true, apiNetwork, null, null);
+                transportNetwork, null, null, true, apiNetwork, null, null, nativeNetwork);
         try {
             if (docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values().stream()
                     .noneMatch(value -> transportNetwork.equals(value.getNetworkID()))) {
@@ -269,7 +269,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             String publicDevice = deviceFor(helper, transport);
             String nativeDevice = deviceFor(helper, publicIp);
             endpoint.publicAddress = new NativePublicAddress(publicIp, transportNetwork, publicDevice,
-                    transport, true, apiNetwork, internal ? publicDevice : nativeDevice, nativeDevice);
+                    transport, true, apiNetwork, internal ? publicDevice : nativeDevice, nativeDevice, nativeNetwork);
             reconcile();
         } catch (RuntimeException failure) {
             try {
@@ -490,7 +490,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     reconcilePresentNamespaces();
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
-                        | RoutingCommandException unavailable) {
+                        | RoutingCommandException | UnavailableNamespaceException unavailable) {
                     boolean retired;
                     try {
                         retired = withdrawUnavailableNamespaces();
@@ -521,6 +521,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private void reconcilePresentNamespaces() {
+        for (Endpoint endpoint : activeEndpoints()) {
+            validateNativePublicInterface(endpoint);
+        }
         for (Endpoint endpoint : activeEndpoints()) {
             RequestScopes.runAs(endpoint.identity.accountId(), endpoint.identity.region(), () -> {
                 Topology topology = topology(endpoint.identity.region());
@@ -562,6 +565,24 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
+    private void validateNativePublicInterface(Endpoint endpoint) {
+        NativePublicAddress address = endpoint.publicAddress;
+        if (address == null) {
+            return;
+        }
+        InspectContainerResponse inspection = docker.inspectContainerCmd(endpoint.helper).exec();
+        if (namespaceStopped(inspection)) {
+            throw new UnavailableNamespaceException();
+        }
+        long matches = inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> address.address().equals(network.getIpAddress())
+                        && address.addressNetwork().equals(network.getNetworkID()))
+                .count();
+        if (matches != 1) {
+            throw new InvalidPublicInterfaceException();
+        }
+    }
+
     /** Docker-confirmed absent or stopped namespaces lose routes, but retain owner cleanup and reservations. */
     private boolean withdrawUnavailableNamespaces() {
         Set<String> helpers = new HashSet<>();
@@ -582,11 +603,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     private boolean namespaceUnavailable(String helper) {
         try {
-            InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
-            return Boolean.FALSE.equals(inspection.getState().getRunning());
+            return namespaceStopped(docker.inspectContainerCmd(helper).exec());
         } catch (NotFoundException absent) {
             return true;
         }
+    }
+
+    private static boolean namespaceStopped(InspectContainerResponse inspection) {
+        return inspection.getState() != null && Boolean.FALSE.equals(inspection.getState().getRunning());
     }
 
     private void forgetUnownedNamespaces() {
@@ -730,8 +754,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions));
             }
         }
+        List<String> publicIngressDevices = nativeAddress == null ? List.of()
+                : List.of(nativeAddress.device(), nativeAddress.nativeDevice());
         VpcPublicInstanceIngress instanceIngress = nativeAddress == null ? null : new VpcPublicInstanceIngress(
-                nativeAddress.address(), identity.logicalAddress(), nativeAddress.nativeDevice(),
+                nativeAddress.address(), identity.logicalAddress(), publicIngressDevices,
                 VpcFrontendIngress.decisions(vpc, routes, topology.gateways));
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
@@ -740,9 +766,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
-                    hops.stream().filter(hop -> address.device().equals(hop.device())
-                                    || address.apiDevice().equals(hop.device()))
-                            .filter(hop -> !hop.replyOnly()).toList());
+                    publicIngressDevices, hops.stream().filter(hop -> address.device().equals(hop.device())
+                            || address.apiDevice().equals(hop.device())).toList());
         }
         if (nativeAddress != null) {
             script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
@@ -991,11 +1016,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         try {
             run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
         } catch (RuntimeException guardFailure) {
-            failure.addSuppressed(guardFailure);
+            if (guardFailure != failure) {
+                failure.addSuppressed(guardFailure);
+            }
             try {
                 docker.stopContainerCmd(helper).withTimeout(0).exec();
             } catch (RuntimeException stopFailure) {
-                failure.addSuppressed(stopFailure);
+                if (stopFailure != failure) {
+                    failure.addSuppressed(stopFailure);
+                }
                 LOG.errorv(stopFailure, "Could not quarantine VPC namespace {0}", helper);
             }
         }
@@ -1105,6 +1134,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
+    private static final class UnavailableNamespaceException extends IllegalStateException {
+        private UnavailableNamespaceException() {
+            super("A native public routing namespace is stopped");
+        }
+    }
+
     private static final class RoutingCommandException extends IllegalStateException {
         private RoutingCommandException(String summary) {
             super("Cannot reconcile native VPC routing: " + summary);
@@ -1117,7 +1152,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     private record NativePublicAddress(String address, String network, String device, String transport,
                                        boolean separateTransport, String apiNetwork, String apiDevice,
-                                       String nativeDevice) {}
+                                       String nativeDevice, String addressNetwork) {}
 
     private static final class Endpoint {
         final SecurityGroupNftCompiler.Endpoint identity;

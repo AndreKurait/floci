@@ -38,6 +38,7 @@ import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -87,7 +88,8 @@ public class EcrService implements ResourceProvider, Resettable {
     /** The OCI distribution spec's tag grammar, which the backing registry's manifest URL takes. */
     private static final Pattern REGISTRY_IMAGE_TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9._-]{0,127}");
     private static final Pattern CREDENTIAL_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":secretsmanager:[a-zA-Z0-9-:]+:secret:ecr-pullthroughcache/"
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":secretsmanager:[a-zA-Z0-9-:]+:"
+                    + SecretsManagerResourceType.SECRET.prefix() + "ecr-pullthroughcache/"
                     + "[a-zA-Z0-9/_+=.@-]+");
     private static final Set<String> UPSTREAM_REGISTRIES = Set.of(
             "ecr", "ecr-public", "quay", "k8s", "docker-hub",

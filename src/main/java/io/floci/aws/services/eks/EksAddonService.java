@@ -558,7 +558,8 @@ public class EksAddonService {
     }
 
     private static String generateAddonArn(Cluster cluster, String addonName) {
-        return childArn(cluster, "addon/" + cluster.getName() + "/" + addonName + "/" + UUID.randomUUID());
+        return childArn(cluster, EksResourceType.ADDON.prefix() + cluster.getName() + "/" + addonName + "/"
+                + UUID.randomUUID());
     }
 
     /** An EKS resource in the cluster's partition, region and account. */
