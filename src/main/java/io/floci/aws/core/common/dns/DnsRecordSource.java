@@ -62,7 +62,7 @@ public interface DnsRecordSource {
         return resolveAliasTargetInVpc(name, hostedZoneId, type, origin);
     }
 
-    /** Empty from a scoped provider can mean denial; only inherited legacy defaults permit listener fallback. */
+    /** Only providers without a VPC override can use their legacy listener-specific answer. */
     private boolean hasOriginScopedAliasResolver() {
         try {
             Class<?> originType = DnsClientVpcSource.ClientVpc.class;
@@ -71,7 +71,6 @@ public interface DnsRecordSource {
                     || getClass().getMethod("resolveAliasTarget", String.class, String.class, int.class, originType)
                     .getDeclaringClass() != DnsRecordSource.class;
         } catch (ReflectiveOperationException failure) {
-            // An uninspectable provider retains scoped lookup rather than gaining an unscoped fallback.
             return true;
         }
     }

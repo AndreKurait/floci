@@ -3,6 +3,8 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.config.TlsConfigSource;
+import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -42,15 +44,15 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.SequencedSet;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -60,8 +62,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Embedded UDP/TCP DNS server on port 53 that runs inside the Floci container and is injected
- * into every spawned container (Lambda, RDS, ElastiCache) as their DNS resolver.
+ * Embedded UDP/TCP DNS server that is injected into every spawned container (Lambda, RDS,
+ * ElastiCache) as their DNS resolver.
  *
  * Resolves *.{floci.hostname} (and any configured extra-suffixes) to Floci's own
  * Docker network IP so virtual-hosted S3 URLs (my-bucket.floci:4566) work from
@@ -95,9 +97,6 @@ import java.util.regex.Pattern;
 @Startup
 public class EmbeddedDnsServer {
 
-    private Vertx listenerVertx;
-    private final Map<String, Listeners> networkListeners = new LinkedHashMap<>();
-
     private static final Logger LOG = Logger.getLogger(EmbeddedDnsServer.class);
     static final int DNS_PORT = 53;
     static final String LOOPBACK = "127.0.0.1";
@@ -118,6 +117,9 @@ public class EmbeddedDnsServer {
     private static final int FORWARD_POOL_SIZE = 8;
     public static final String DEFAULT_SUFFIX = "localhost.floci.io";
     public static final String LOCALSTACK_SUFFIX = "localhost.localstack.cloud";
+    private static final Pattern EC2_PUBLIC_DNS_NAME =
+            Pattern.compile("^ec2-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})\\.(?:compute-1|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.[a-z0-9.-]+$",
+                    Pattern.CASE_INSENSITIVE);
     private static final Pattern EC2_PRIVATE_DNS_NAME =
             Pattern.compile("^ip-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})\\.(?:ec2|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.internal$",
                     Pattern.CASE_INSENSITIVE);
@@ -130,16 +132,20 @@ public class EmbeddedDnsServer {
     public static final List<String> BUILTIN_SUFFIXES = List.of(DEFAULT_SUFFIX, LOCALSTACK_SUFFIX);
 
     private volatile String serverIp;
-    private Listeners listeners;
+    private int primaryListenerPort = -1;
     private final SequencedSet<String> suffixes = new LinkedHashSet<>();
     private List<String> authoritativeSuffixes = List.of();
     private volatile List<String> upstreamDnsServers = List.of();
     private volatile WorkerExecutor forwardPool;
+    private final List<Listeners> listeners = new CopyOnWriteArrayList<>();
+    private final SequencedSet<String> networkResolverIps = new LinkedHashSet<>();
+    private final Vertx listenerVertx;
     // Held as the Iterable a CDI Instance already is, so iterating resolves the beans lazily on
     // the packet path rather than at startup, where a source's storage must not be touched yet.
     private final Iterable<DnsRecordSource> recordSources;
     private final Iterable<DnsForwardingRuleSource> forwardingRuleSources;
     private final Iterable<DnsClientVpcSource> clientVpcSources;
+
     private boolean publicAwsApi;
     private List<String> publicApiHosts = List.of();
     private PublicApiDnsResponse publicApiDnsResponse;
@@ -181,19 +187,12 @@ public class EmbeddedDnsServer {
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
                       Iterable<DnsForwardingRuleSource> forwardingRuleSources,
                       Iterable<DnsClientVpcSource> clientVpcSources) {
+        this.listenerVertx = null;
         this.suffixes.addAll(BUILTIN_SUFFIXES);
         this.suffixes.addAll(suffixes);
         this.recordSources = recordSources;
         this.forwardingRuleSources = forwardingRuleSources;
         this.clientVpcSources = clientVpcSources;
-    }
-
-    EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
-                      Iterable<DnsForwardingRuleSource> forwardingRuleSources,
-                      Iterable<DnsClientVpcSource> clientVpcSources, List<String> authoritativeSuffixes) {
-        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources);
-        this.authoritativeSuffixes = authoritativeSuffixes.stream()
-                .map(EmbeddedDnsServer::authoritativeSuffix).distinct().toList();
     }
 
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
@@ -205,31 +204,14 @@ public class EmbeddedDnsServer {
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
                       Iterable<DnsForwardingRuleSource> forwardingRuleSources,
                       Iterable<DnsClientVpcSource> clientVpcSources, boolean publicAwsApi, List<String> publicApiHosts) {
-        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources, publicAwsApi,
-                publicApiHosts, List.of());
-    }
-
-    EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
-                      Iterable<DnsForwardingRuleSource> forwardingRuleSources,
-                      Iterable<DnsClientVpcSource> clientVpcSources, boolean publicAwsApi,
-                      List<String> publicApiHosts, List<String> authoritativeSuffixes) {
-        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources, publicAwsApi,
-                publicApiHosts, authoritativeSuffixes, null);
+        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources, publicAwsApi, publicApiHosts, null);
     }
 
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
                       Iterable<DnsForwardingRuleSource> forwardingRuleSources,
                       Iterable<DnsClientVpcSource> clientVpcSources, boolean publicAwsApi,
                       List<String> publicApiHosts, String publicUpstream) {
-        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources, publicAwsApi,
-                publicApiHosts, List.of(), publicUpstream);
-    }
-
-    EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
-                      Iterable<DnsForwardingRuleSource> forwardingRuleSources,
-                      Iterable<DnsClientVpcSource> clientVpcSources, boolean publicAwsApi,
-                      List<String> publicApiHosts, List<String> authoritativeSuffixes, String publicUpstream) {
-        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources, authoritativeSuffixes);
+        this(suffixes, recordSources, forwardingRuleSources, clientVpcSources);
         this.publicAwsApi = publicAwsApi;
         this.publicApiHosts = publicApiHosts.stream().map(EmbeddedDnsServer::publicEndpointHost).distinct().toList();
         if (publicAwsApi) {
@@ -243,19 +225,36 @@ public class EmbeddedDnsServer {
                              Instance<DnsRecordSource> recordSources,
                              Instance<DnsForwardingRuleSource> forwardingRuleSources,
                              Instance<DnsClientVpcSource> clientVpcSources,
-                             CurrentContainerNetworkResolver currentContainer,
-                             DockerBridgeAddress dockerBridge) {
+                             CurrentContainerNetworkResolver networkResolver, DockerBridgeAddress dockerBridge) {
         this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
-                currentContainer, dockerBridge, DNS_PORT);
+                networkResolver, dockerBridge, DNS_PORT);
+    }
+
+    public EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
+                             Instance<DnsRecordSource> recordSources,
+                             Instance<DnsForwardingRuleSource> forwardingRuleSources,
+                             Instance<DnsClientVpcSource> clientVpcSources,
+                             CurrentContainerNetworkResolver networkResolver) {
+        this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
+                networkResolver, new DockerBridgeAddress(), DNS_PORT);
     }
 
     EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
                       Iterable<DnsRecordSource> recordSources,
                       Iterable<DnsForwardingRuleSource> forwardingRuleSources,
                       Iterable<DnsClientVpcSource> clientVpcSources,
-                      CurrentContainerNetworkResolver currentContainer,
-                      DockerBridgeAddress dockerBridge, int port) {
-        listenerVertx = vertx;
+                      CurrentContainerNetworkResolver networkResolver, int port) {
+        this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
+                networkResolver, null, port);
+    }
+
+    private EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
+                               Iterable<DnsRecordSource> recordSources,
+                               Iterable<DnsForwardingRuleSource> forwardingRuleSources,
+                               Iterable<DnsClientVpcSource> clientVpcSources,
+                               CurrentContainerNetworkResolver networkResolver, DockerBridgeAddress dockerBridge,
+                               int port) {
+        this.listenerVertx = vertx;
         this.recordSources = recordSources;
         this.forwardingRuleSources = forwardingRuleSources;
         this.clientVpcSources = clientVpcSources;
@@ -265,22 +264,25 @@ public class EmbeddedDnsServer {
         try {
             if (explicit) {
                 prepare(config);
-                String address = resolveServerIp(config, currentContainer);
-                listeners = startListeners(vertx, address, port);
-                LOG.infov("Embedded DNS UDP and TCP servers started on {0}:{1}", address, port);
+                startListeners(vertx, resolveServerIp(config, networkResolver), port);
                 return;
             }
             if (containerDetector.isRunningInContainer()) {
                 prepare(config);
                 if (config.dns().hostPort().isPresent()) {
                     LOG.info("floci.dns.host-port only applies when Floci runs natively; "
-                            + "publish ports 53/udp and 53/tcp of the Floci container instead");
+                            + "publish port 53/udp and 53/tcp of the Floci container instead");
                 }
-                listenForContainers(vertx, ownAddress(currentContainer), false);
+                if (port == DNS_PORT) {
+                    listenForContainers(vertx, ownAddress(networkResolver), false);
+                } else {
+                    startListeners(vertx, resolveServerIp(config, networkResolver), port);
+                }
                 return;
             }
             OptionalInt hostPort = config.dns().hostPort();
-            Optional<String> bridge = config.dns().bridgeListenerEnabled() ? dockerBridge.resolve() : Optional.empty();
+            Optional<String> bridge = config.dns().bridgeListenerEnabled() && dockerBridge != null
+                    ? dockerBridge.resolve() : Optional.empty();
             if (hostPort.isEmpty() && bridge.isEmpty()) {
                 return;
             }
@@ -299,6 +301,44 @@ public class EmbeddedDnsServer {
             }
             LOG.warnv("Failed to initialize embedded DNS server: {0}", e.getMessage());
         }
+    }
+
+    int listenerPort() {
+        return listeners.isEmpty() ? -1 : listeners.getFirst().udp().localAddress().port();
+    }
+
+    private Listeners startListeners(Vertx vertx, String address, int port) throws Exception {
+        Future<Listeners> opening = listenAll(vertx, address, port);
+        try {
+            return opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        } catch (Exception failure) {
+            opening.onSuccess(bound -> {
+                serverIp = null;
+                listeners.remove(bound);
+                bound.close();
+            });
+            throw failure;
+        }
+    }
+
+    static String resolveServerIp(EmulatorConfig config, CurrentContainerNetworkResolver networkResolver)
+            throws UnknownHostException {
+        Optional<String> configured = config.dns().listenAddress();
+        if (configured.isPresent()) {
+            InetAddress address = InetAddress.ofLiteral(configured.get());
+            if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress()) {
+                throw new IllegalArgumentException("floci.dns.listen-address must be a concrete local IPv4 address");
+            }
+            return address.getHostAddress();
+        }
+        Optional<String> address = networkResolver.resolveContainerIp();
+        if (address.isPresent()) {
+            return address.get();
+        }
+        if (config.services().dockerNetwork().isPresent()) {
+            throw new IllegalStateException("Cannot resolve the configured services Docker network for DNS");
+        }
+        return InetAddress.getLocalHost().getHostAddress();
     }
 
     private void prepare(EmulatorConfig config) {
@@ -324,10 +364,8 @@ public class EmbeddedDnsServer {
 
     private void listenForContainers(Vertx vertx, String address, boolean onDockerBridge) {
         Future<Listeners> bound = listenAll(vertx, address, DNS_PORT)
-                .onSuccess(boundListeners -> {
-                    listeners = boundListeners;
-                    LOG.infov("Embedded DNS server started on {0}:53, resolving {1} → {0}", address, suffixes);
-                })
+                .onSuccess(socket -> LOG.infov(
+                        "Embedded DNS server started on {0}:53, resolving {1} → {0}", address, suffixes))
                 .onFailure(error -> {
                     if (onDockerBridge) {
                         LOG.infov("Embedded DNS server could not listen on the Docker bridge at {0}:53 ({1}), so "
@@ -346,7 +384,7 @@ public class EmbeddedDnsServer {
      * Holds startup until the bind succeeds or fails: until then {@link #getServerIp()} is empty, and a container
      * launched in that window would be created without Floci's resolver and never be given it.
      */
-    private static void awaitBind(Future<?> bound, String address) {
+    private static void awaitBind(Future<Listeners> bound, String address) {
         try {
             bound.toCompletionStage().toCompletableFuture().get(CONTAINER_LISTENER_WAIT_SECONDS, TimeUnit.SECONDS);
         } catch (ExecutionException ignored) {
@@ -372,82 +410,21 @@ public class EmbeddedDnsServer {
                         LOOPBACK, String.valueOf(port), error.getMessage()));
     }
 
-    int listenerPort() {
-        return listeners == null ? -1 : listeners.udp().localAddress().port();
-    }
-
-    private Listeners startListeners(Vertx vertx, String address, int port) throws Exception {
-        Future<Listeners> opening = listenAll(vertx, address, port);
-        try {
-            return opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
-        } catch (Exception failure) {
-            opening.onSuccess(bound -> {
-                serverIp = null;
-                bound.close();
-            });
-            throw failure;
-        }
-    }
-
-    @PreDestroy
-    synchronized void stop() {
-        serverIp = null;
-        List<Listeners> closing = new ArrayList<>(networkListeners.values());
-        if (listeners != null) {
-            closing.add(listeners);
-        }
-        try {
-            closeListeners(closing).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
-            networkListeners.clear();
-            listeners = null;
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while stopping the embedded DNS listeners", failure);
-        } catch (Exception failure) {
-            throw new IllegalStateException("Cannot stop the embedded DNS listeners", failure);
-        } finally {
-            if (forwardPool != null) {
-                forwardPool.close();
-            }
-        }
-    }
-
-    static Future<Void> closeListeners(List<Listeners> closing) {
-        List<Future<Void>> closed = new ArrayList<>();
-        for (Listeners listener : closing) {
-            closed.add(listener.close());
-        }
-        return Future.join(closed).mapEmpty();
-    }
-
-    static String resolveServerIp(EmulatorConfig config, CurrentContainerNetworkResolver networkResolver)
-            throws UnknownHostException {
-        Optional<String> configured = config.dns().listenAddress();
-        if (configured.isPresent()) {
-            InetAddress address = InetAddress.ofLiteral(configured.get());
-            if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress()) {
-                throw new IllegalArgumentException("floci.dns.listen-address must be a concrete local IPv4 address");
-            }
-            return address.getHostAddress();
-        }
-        return ownAddress(networkResolver);
-    }
-
     public Optional<String> getServerIp() {
         return Optional.ofNullable(serverIp);
     }
 
-    /** Only addresses whose additional UDP and TCP listeners completed their bind. */
+    /** Addresses with both transports bound on an attached workload network. */
     public synchronized List<String> networkResolverIps() {
-        return List.copyOf(networkListeners.keySet());
+        return List.copyOf(networkResolverIps);
     }
 
-    /** Serve a connected container network without replacing the primary advertised resolver. */
+    /** Adds a listener on Floci's own address on an internal Docker network. */
     public synchronized String resolverOnLocalAddress(String address) {
-        if (serverIp == null || listeners == null || listenerVertx == null) {
+        if (serverIp == null || primaryListenerPort < 0 || listenerVertx == null) {
             throw new IllegalStateException("The embedded DNS resolver is not listening");
         }
-        if (serverIp.equals(address)) {
+        if (serverIp.equals(address) || networkResolverIps.contains(address)) {
             return address;
         }
         try {
@@ -456,22 +433,19 @@ public class EmbeddedDnsServer {
                     || NetworkInterface.getByInetAddress(local) == null) {
                 throw new IllegalArgumentException("A network resolver must use an owned local IPv4 address");
             }
-            if (!networkListeners.containsKey(address)) {
-                Future<Listeners> opening = bindAll(listenerVertx, address, listenerPort(), true);
-                Listeners bound;
-                try {
-                    bound = opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
-                } catch (Exception failure) {
-                    opening.onSuccess(Listeners::close);
-                    throw failure;
-                }
-                networkListeners.put(address, bound);
+            Future<Listeners> opening = openListeners(listenerVertx, address, primaryListenerPort, true);
+            try {
+                listeners.add(opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS));
+            } catch (Exception failure) {
+                opening.onSuccess(Listeners::close);
+                throw failure;
             }
+            networkResolverIps.add(address);
             return address;
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while binding a network DNS resolver", failure);
-        } catch (Exception failure) {
+        } catch (IOException | IllegalArgumentException | ExecutionException | TimeoutException failure) {
             throw new IllegalStateException("Cannot serve DNS on connected network address " + address, failure);
         }
     }
@@ -495,7 +469,7 @@ public class EmbeddedDnsServer {
             bound.handler(packet -> handleQuery(vertx, bound, packet.data().getBytes(),
                     packet.sender().host(), packet.sender().port(), address, forwardsUnknownNames));
             return bound;
-        });
+        }).onFailure(error -> socket.close());
     }
 
     record Listeners(DatagramSocket udp, NetServer tcp) {
@@ -505,19 +479,48 @@ public class EmbeddedDnsServer {
     }
 
     Future<Listeners> listenAll(Vertx vertx, String address, int port) {
-        return bindAll(vertx, address, port, true).map(listeners -> {
+        return bindAll(vertx, address, port, true).map(bound -> {
+            primaryListenerPort = bound.udp().localAddress().port();
             serverIp = address;
-            return listeners;
+            return bound;
         });
     }
 
-    /** Binds both transports, retaining the native host listener's refusal of unknown names. */
     Future<Listeners> bindAll(Vertx vertx, String address, int port, boolean forwardsUnknownNames) {
+        return openListeners(vertx, address, port, forwardsUnknownNames).map(bound -> {
+            listeners.add(bound);
+            return bound;
+        });
+    }
+
+    private Future<Listeners> openListeners(Vertx vertx, String address, int port, boolean forwardsUnknownNames) {
         return DnsTcpListener.listen(vertx, address, port,
                         (query, sender) -> answerQuery(vertx, query, sender, address, true, forwardsUnknownNames))
                 .compose(tcp -> bind(vertx, address, tcp.actualPort(), forwardsUnknownNames)
                         .map(udp -> new Listeners(udp, tcp))
                         .recover(error -> tcp.close().compose(ignored -> Future.failedFuture(error))));
+    }
+
+    @PreDestroy
+    synchronized void stop() {
+        serverIp = null;
+        networkResolverIps.clear();
+        try {
+            Future.join(listeners.stream().map(Listeners::close).toList())
+                    .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            listeners.clear();
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while stopping the embedded DNS listeners", failure);
+        } catch (ExecutionException failure) {
+            throw new CompletionException("Cannot stop the embedded DNS listeners", failure.getCause());
+        } catch (TimeoutException failure) {
+            throw new CompletionException("Timed out stopping the embedded DNS listeners", failure);
+        } finally {
+            if (forwardPool != null) {
+                forwardPool.close();
+            }
+        }
     }
 
     // ── packet handling ───────────────────────────────────────────────────────
@@ -536,8 +539,7 @@ public class EmbeddedDnsServer {
         }).onFailure(error -> LOG.warnv("DNS query failed: {0}", error.getMessage()));
     }
 
-    private Future<byte[]> answerQuery(Vertx vertx, byte[] data, String senderHost, String myIp, boolean tcp,
-                                        boolean forwardsUnknownNames) {
+    private Future<byte[]> answerQuery(Vertx vertx, byte[] data, String senderHost, String myIp, boolean tcp, boolean forwardsUnknownNames) {
         try {
             ByteBuffer buf = ByteBuffer.wrap(data);
             short txId = buf.getShort();
@@ -577,8 +579,8 @@ public class EmbeddedDnsServer {
                             records = DnsAnswer.refused();
                         }
                         byte[] response = records.isPublicAuthorityAnswer() || plan.reservedAuthority()
-                                ? buildPublicResponse(data, txId, questionOffset, questionEnd, records,
-                                        tcp, plan.reservedAuthority())
+                                ? buildPublicResponse(data, txId, questionOffset, questionEnd, records, tcp,
+                                        plan.reservedAuthority())
                                 : !records.isEmpty()
                                 ? buildAResponse(data, txId, questionOffset, questionEnd, records, tcp)
                                 : buildEmptyResponse(data, txId, questionOffset, questionEnd,
@@ -592,6 +594,31 @@ public class EmbeddedDnsServer {
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * The address this server answers for a name it spoofs, as a client in {@code origin} receives it
+     * (the routed public AWS API address for a VPC client when that routing is on), or empty when the
+     * server does not own the name or does not know its own address. An EC2 public DNS name answers
+     * with the address it carries.
+     */
+    public Optional<String> emulatorAddress(String name, DnsClientVpcSource.ClientVpc origin) {
+        Optional<String> publicInstance = resolveEc2PublicDnsName(name);
+        if (publicInstance.isPresent()) {
+            return publicInstance;
+        }
+        if (!matchesSuffix(name)) {
+            return Optional.empty();
+        }
+        if (publicAwsApi && origin != null && isUsableOrigin(origin) && isAwsEndpointName(name)) {
+            return Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
+        }
+        return getServerIp();
+    }
+
+    private static boolean isAwsEndpointName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return TlsConfigSource.awsEndpointSuffixes().stream().anyMatch(suffix -> DomainNames.isWithin(lower, suffix));
+    }
 
     boolean matchesSuffix(String name) {
         if (name == null || name.isEmpty()) {
@@ -701,21 +728,36 @@ public class EmbeddedDnsServer {
         });
     }
 
-    /** Public API aliases use the same VPC routing rules as ordinary API queries. */
-    public Optional<String> publicApiAddress(String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
-        if (publicAwsApi && origin != null && isUsableOrigin(origin)) {
-            return Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
+    /**
+     * What the record sources answer for a name, ahead of spoofing and upstream DNS, as a direct
+     * query from origin resolves it: stored records first, and the whole answer under an
+     * authoritative suffix. Empty when no source owns the name.
+     */
+    public Optional<DnsAnswer> resolveOwnedName(String name, int type, DnsClientVpcSource.ClientVpc origin) {
+        return resolveOwnedName(name, type, getServerIp().orElse(null), origin);
+    }
+
+    public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
+                                                DnsClientVpcSource.ClientVpc origin) {
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin);
+        if (hasAuthoritativeSuffix(name)) {
+            return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false, listenerAddress, origin))
+                    .or(() -> ec2PublicAnswer(name, type))));
         }
-        return listenerAddress != null && !listenerAddress.isBlank()
-                ? Optional.of(listenerAddress) : getServerIp();
+        return stored;
     }
 
-    /** Preserves origin selection while using this server's address for non-VPC callers. */
+    /** The owned API listener remains subject to the caller's ordinary public routing. */
     public Optional<String> publicApiAddress(DnsClientVpcSource.ClientVpc origin) {
-        return publicApiAddress(null, origin);
+        return publicApiAddress(getServerIp().orElse(null), origin);
     }
 
-    /** Native public ALB traffic has a distinct TLS transport from an external API front door. */
+    public Optional<String> publicApiAddress(String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
+        return publicAwsApi && origin != null && isUsableOrigin(origin)
+                ? Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS) : Optional.ofNullable(listenerAddress);
+    }
+
+    /** A native public ALB keeps its own TLS transport when API traffic uses an external front door. */
     public Optional<String> publicAlbHttpsAddress(DnsClientVpcSource.ClientVpc origin) {
         return publicAwsApi && origin != null && isUsableOrigin(origin)
                 ? Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS) : getServerIp();
@@ -724,7 +766,8 @@ public class EmbeddedDnsServer {
     private Optional<DnsAnswer> resolveRecordWithOwnership(String name, String myIp, int type) {
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp);
         if (hasAuthoritativeSuffix(name)) {
-            return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type))));
+            return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false, myIp))
+                    .or(() -> ec2PublicAnswer(name, type))));
         }
         if (stored.isPresent()) {
             return stored;
@@ -739,34 +782,42 @@ public class EmbeddedDnsServer {
      * which leaves it to the upstream resolvers.
      */
     record QueryPlan(Optional<DnsAnswer> answer, List<DnsForwardingRule.Target> ruleTargets,
-                     boolean reservedAuthority, boolean routedUpstream) {
+                     boolean routedUpstream, boolean reservedAuthority) {
 
-        static final QueryPlan UPSTREAM = new QueryPlan(Optional.empty(), List.of(), false, false);
-        static final QueryPlan ROUTED_UPSTREAM = new QueryPlan(Optional.empty(), List.of(), false, true);
+        QueryPlan(Optional<DnsAnswer> answer, List<DnsForwardingRule.Target> ruleTargets, boolean routedUpstream) {
+            this(answer, ruleTargets, routedUpstream, false);
+        }
+
+        static final QueryPlan UPSTREAM = new QueryPlan(Optional.empty(), List.of(), false);
+        static final QueryPlan ROUTED_UPSTREAM = new QueryPlan(Optional.empty(), List.of(), true);
 
         static QueryPlan answering(DnsAnswer answer) {
-            return new QueryPlan(Optional.of(answer), List.of(), false, false);
+            return new QueryPlan(Optional.of(answer), List.of(), false);
         }
 
         static QueryPlan answeringReservedAuthority(DnsAnswer answer) {
-            return new QueryPlan(Optional.of(answer), List.of(), true, false);
+            return new QueryPlan(Optional.of(answer), List.of(), false, true);
         }
 
         static QueryPlan forwardingTo(List<DnsForwardingRule.Target> targets) {
-            return new QueryPlan(Optional.empty(), targets, false, false);
+            return new QueryPlan(Optional.empty(), targets, false);
         }
     }
 
-    QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
-        return planQuery(name, clientAddress, myIp, type, true);
-    }
-
     /**
+     * Deployment-owned native dependencies answer only the exact currently admitted endpoint.
+     * These explicit pins are authoritative over stored records and resolver forwarding rules.
+     *
+     * <p>
      * Stored public authority answers take precedence over broad emulator suffix spoofing.
      * Other names the emulator itself owns come first, whatever the rules say. Route 53 Resolver does
      * the same for the AWS-internal domains it autodefines system rules for, so that a rule for a
      * broad domain (or for "." itself) cannot send the platform's own names off to a resolver that
      * knows nothing about them.
+     *
+     * <p>The one exception is an AWS endpoint name that a private zone associated with the querying
+     * VPC covers: on AWS that zone answers the VPC ahead of public resolution, which emulator spoofing
+     * stands in for. Floci's own names and EC2 internal names are not affected.
      *
      * <p>A forwarding rule associated with the querying VPC is then applied before Floci resolves
      * the name from a record source, because a Resolver rule takes precedence over a private
@@ -775,6 +826,10 @@ public class EmbeddedDnsServer {
      * the emulator's own name, unless the packet has a shape the zone refuses on its own: more
      * than one question, a class other than IN, or a non-standard opcode or flag.
      */
+    QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
+        return planQuery(name, clientAddress, myIp, type, true);
+    }
+
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type, boolean standardQuery) {
         ClientOrigin clientOrigin = originForClient(clientAddress);
         if (clientOrigin.conflicting()) {
@@ -795,14 +850,17 @@ public class EmbeddedDnsServer {
         }
         DnsClientVpcSource.ClientVpc origin = clientOrigin.vpc();
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin);
-        boolean authoritative = hasAuthoritativeSuffix(name);
-        boolean awsEndpointName = TlsConfigSource.awsEndpointSuffixes().stream()
-                .anyMatch(suffix -> DomainNames.isWithin(name.toLowerCase(Locale.ROOT), suffix));
+        boolean awsEndpointName = isAwsEndpointName(name);
         boolean routedApi = publicAwsApi && origin != null && awsEndpointName;
         boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
-        Optional<DnsAnswer> emulatorName = authoritative || externalPeer ? Optional.empty() : resolveEmulatorName(name,
+        boolean authoritative = hasAuthoritativeSuffix(name);
+        Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
+            // Spoofing stands in for public resolution. A private zone associated with the querying
+            // VPC answers ahead of public resolution on AWS, including for an AWS endpoint name (how a
+            // VPC is pointed at a centralized endpoint), so it answers here too, and only for that VPC.
+            // Resolver forwarding rules still do not steer an emulator-owned name, as before.
             Optional<DnsAnswer> vpcScoped = origin == null || !awsEndpointName ? Optional.empty()
                     : firstAnswer(name, source -> source.resolvePrivate(name, type, origin));
             return QueryPlan.answering(vpcScoped.orElseGet(emulatorName::orElseThrow));
@@ -813,34 +871,25 @@ public class EmbeddedDnsServer {
         if (rule.isPresent() && rule.orElseThrow().forwards()) {
             return QueryPlan.forwardingTo(rule.orElseThrow().targets());
         }
-        if (authoritative) {
-            return QueryPlan.answeringReservedAuthority(authoritativeAnswer(stored.or(
-                    () -> resolveFromRecordSources(name, type, false, myIp, origin))));
-        }
-        if (standardQuery && !externalPeer && matchesSuffix(name) && (type == 1 || type == 28)
-                && stored.filter(answer -> answer.responseCode() == 5).isPresent()) {
+        if (standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
+                && emulatorName.isPresent() && stored.filter(answer -> answer.responseCode() == 5).isPresent()) {
             return QueryPlan.answering(emulatorName.orElseThrow());
+        }
+        Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false, myIp, origin));
+        if (authoritative) {
+            // An EC2 public DNS name is backed by the address it carries, so it still answers inside a scope.
+            return QueryPlan.answeringReservedAuthority(authoritativeAnswer(resource.or(() -> ec2PublicAnswer(name, type))));
         }
         QueryPlan upstream = publicApiDnsResponse != null && origin != null ? QueryPlan.ROUTED_UPSTREAM
                 : QueryPlan.UPSTREAM;
-        return stored.or(() -> resolveFromRecordSources(name, type, false, myIp, origin))
+        return resource
                 .or(() -> publicAwsApi && origin != null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT))
                         ? Optional.of(type == 1 ? DnsAnswer.records(
                                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                                 DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())
                         : Optional.empty())
-                .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer)).orElse(upstream);
-    }
-
-    /** Resolve a stored resource before wildcard endpoint spoofing or upstream lookup. */
-    public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
-                                               DnsClientVpcSource.ClientVpc origin) {
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin);
-        if (hasAuthoritativeSuffix(name)) {
-            return Optional.of(authoritativeAnswer(stored.or(
-                    () -> resolveFromRecordSources(name, type, false, listenerAddress, origin))));
-        }
-        return stored.or(() -> resolveFromRecordSources(name, type, false, listenerAddress, origin));
+                .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
+                .orElse(upstream);
     }
 
     private boolean hasAuthoritativeSuffix(String name) {
@@ -852,9 +901,23 @@ public class EmbeddedDnsServer {
         return authoritativeSuffixes.stream().anyMatch(suffix -> DomainNames.isWithin(query, suffix));
     }
 
+    /** An EC2 public DNS name's own address, in the exact form AwsEndpoints.ec2PublicDns gives it, or empty. */
+    private Optional<DnsAnswer> ec2PublicAnswer(String name, int type) {
+        return resolveEc2PublicDnsName(name).map(address -> type == 1
+                ? DnsAnswer.records(List.of(address), DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData());
+    }
+
     private static DnsAnswer authoritativeAnswer(Optional<DnsAnswer> resource) {
         return resource.map(answer -> answer.upstream() ? DnsAnswer.refused() : answer)
                 .orElseGet(DnsAnswer::nxDomain);
+    }
+
+    private static String authoritativeSuffix(String value) {
+        try {
+            return publicEndpointHost(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("floci.dns.authoritative-suffixes requires exact DNS suffixes", invalid);
+        }
     }
 
     private static String publicEndpointHost(String value) {
@@ -876,26 +939,13 @@ public class EmbeddedDnsServer {
         return host;
     }
 
-    private static String authoritativeSuffix(String value) {
-        if (value == null) {
-            throw new IllegalArgumentException("floci.dns.authoritative-suffixes requires exact DNS suffixes");
-        }
-        String host = value.toLowerCase(Locale.ROOT);
-        if (host.endsWith(".")) {
-            host = host.substring(0, host.length() - 1);
-        }
-        if (host.length() > 253
-                || !host.matches("[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?"
-                        + "(?:\\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*")
-                || NetUtil.isValidIpV4Address(host)
-                || Arrays.stream(host.split("\\.")).anyMatch(label ->
-                        label.length() > 63 || label.startsWith("-") || label.endsWith("-"))) {
-            throw new IllegalArgumentException("floci.dns.authoritative-suffixes requires exact DNS suffixes");
-        }
-        return host;
-    }
-
     private Optional<DnsAnswer> resolveEmulatorName(String name, String myIp, int type) {
+        // An instance's public DNS name answers with its own address, ahead of any spoofed AWS suffix.
+        Optional<String> publicInstance = resolveEc2PublicDnsName(name);
+        if (publicInstance.isPresent()) {
+            return Optional.of(type == 1 ? DnsAnswer.records(List.of(publicInstance.orElseThrow()),
+                    DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData());
+        }
         if (matchesSuffix(name)) {
             return Optional.of(type == 1 ? DnsAnswer.records(List.of(myIp), DnsAnswer.DEFAULT_TTL_SECONDS)
                     : DnsAnswer.noData());
@@ -989,13 +1039,12 @@ public class EmbeddedDnsServer {
     }
 
     private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
-                                                         String listenerAddress,
-                                                         DnsClientVpcSource.ClientVpc origin) {
+                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
         return firstAnswer(name, source -> authoritative
                 ? source.resolveAuthoritative(name, type, listenerAddress, origin) : source.resolve(name, type, origin));
     }
 
-    private Optional<DnsAnswer> firstAnswer(String name, Function<DnsRecordSource, Optional<DnsAnswer>> lookup) {
+    private Optional<DnsAnswer> firstAnswer(String name, Function<DnsRecordSource, Optional<DnsAnswer>> query) {
         if (recordSources == null) {
             return Optional.empty();
         }
@@ -1006,7 +1055,7 @@ public class EmbeddedDnsServer {
         Optional<DnsAnswer> empty = Optional.empty();
         for (DnsRecordSource source : recordSources) {
             try {
-                Optional<DnsAnswer> answer = lookup.apply(source);
+                Optional<DnsAnswer> answer = query.apply(source);
                 if (answer != null && answer.isPresent()) {
                     if (answer.get().isEmpty()) {
                         if (empty.isEmpty() || (!empty.get().nameExists() && answer.get().nameExists())) {
@@ -1053,11 +1102,33 @@ public class EmbeddedDnsServer {
         return response.array();
     }
 
+    /**
+     * The address in an EC2 public DNS name exactly as {@link AwsEndpoints#ec2PublicDns} forms it
+     * ({@code ec2-a-b-c-d.compute-1.amazonaws.com} in us-east-1), as {@code a.b.c.d}.
+     */
+    Optional<String> resolveEc2PublicDnsName(String name) {
+        Matcher matcher = name == null ? null : EC2_PUBLIC_DNS_NAME.matcher(name);
+        if (matcher == null || !matcher.matches()) {
+            return Optional.empty();
+        }
+        String region = matcher.group(5) == null ? "us-east-1" : matcher.group(5); // partition-literal: compute-1 is us-east-1's zone
+        // Only the vendored region catalog owns these names; new regions require a catalog update.
+        if (!AwsRegions.isRegionId(region)) {
+            return Optional.empty();
+        }
+        return addressOf(EC2_PUBLIC_DNS_NAME, name)
+                .filter(address -> AwsEndpoints.ec2PublicDns(address, region).equalsIgnoreCase(name));
+    }
+
     Optional<String> resolveEc2PrivateDnsName(String name) {
+        return addressOf(EC2_PRIVATE_DNS_NAME, name);
+    }
+
+    private static Optional<String> addressOf(Pattern pattern, String name) {
         if (name == null || name.isEmpty()) {
             return Optional.empty();
         }
-        Matcher matcher = EC2_PRIVATE_DNS_NAME.matcher(name);
+        Matcher matcher = pattern.matcher(name);
         if (!matcher.matches()) {
             return Optional.empty();
         }
@@ -1155,8 +1226,7 @@ public class EmbeddedDnsServer {
 
         // header
         resp.putShort(txId);
-        int flags = answer.authority() == null && !reservedAuthority
-                ? 0x8180 : 0x8400 | (query[2] & 1) << 8;
+        int flags = answer.authority() == null && !reservedAuthority ? 0x8180 : 0x8400 | (query[2] & 1) << 8;
         resp.putShort((short) (flags | (truncated ? 0x0200 : 0)));
         resp.putShort((short) 1);           // qdcount
         resp.putShort((short) answerCount); // ancount

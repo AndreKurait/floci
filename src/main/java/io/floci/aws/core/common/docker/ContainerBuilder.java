@@ -56,6 +56,7 @@ public class ContainerBuilder {
     private final ContainerEngineDetector containerEngineDetector;
     private final GelfLogListener gelfLogListener;
 
+
     @Inject
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
@@ -81,7 +82,14 @@ public class ContainerBuilder {
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
                             CurrentContainerNetworkResolver currentContainerNetworkResolver) {
-        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null);
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, GelfLogListener.disabled());
+    }
+
+    public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
+                            EmbeddedDnsServer embeddedDnsServer,
+                            CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                            GelfLogListener gelfLogListener) {
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, gelfLogListener);
     }
 
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -253,6 +261,9 @@ public class ContainerBuilder {
         private LogConfig logConfig;
         private boolean privileged;
         private String cgroupnsMode;
+        private String pidMode;
+        private String apparmorProfile;
+        private String stopSignal;
         private String user;
         private final List<String> groupAdd = new ArrayList<>();
         private final List<String> dnsServers = new ArrayList<>();
@@ -269,6 +280,8 @@ public class ContainerBuilder {
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
+        private Long pidsLimit;
+        private boolean noNewPrivileges;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -406,6 +419,12 @@ public class ContainerBuilder {
          */
         public Builder withInit() {
             this.init = true;
+            return this;
+        }
+
+        /** Selects the signal Docker sends before enforcing its stop deadline. */
+        public Builder withStopSignal(String stopSignal) {
+            this.stopSignal = stopSignal;
             return this;
         }
 
@@ -673,6 +692,16 @@ public class ContainerBuilder {
             return this;
         }
 
+        public Builder withPidMode(String pidMode) {
+            this.pidMode = pidMode;
+            return this;
+        }
+
+        public Builder withApparmorProfile(String profile) {
+            this.apparmorProfile = profile;
+            return this;
+        }
+
         /**
          * Sets the user the container process runs as, formatted {@code "uid[:gid]"}
          * (Docker's top-level container user). Null or blank leaves the image {@code USER}
@@ -789,6 +818,11 @@ public class ContainerBuilder {
             return this;
         }
 
+        public Builder withNetworkSysctl(String name, String value) {
+            this.networkSysctls.put(name, value);
+            return this;
+        }
+
         /**
          * Adds a capability to the daemon's default set ({@code --cap-add}), named without the
          * {@code CAP_} prefix, or {@code ALL}.
@@ -798,10 +832,6 @@ public class ContainerBuilder {
             return this;
         }
 
-        public Builder withNetworkSysctl(String name, String value) {
-            this.networkSysctls.put(name, value);
-            return this;
-        }
 
         /**
          * Drops a capability from the daemon's default set ({@code --cap-drop}), named without the
@@ -853,6 +883,21 @@ public class ContainerBuilder {
          */
         public Builder withMemorySwappiness(long memorySwappiness) {
             this.memorySwappiness = memorySwappiness;
+            return this;
+        }
+
+        /** Caps the container's processes and threads. */
+        public Builder withPidsLimit(long limit) {
+            if (limit < 1) {
+                throw new IllegalArgumentException("The PID limit must be positive");
+            }
+            this.pidsLimit = limit;
+            return this;
+        }
+
+        /** Prevents exec from granting privileges through setuid or file capabilities. */
+        public Builder withNoNewPrivileges() {
+            this.noNewPrivileges = true;
             return this;
         }
 
@@ -954,7 +999,8 @@ public class ContainerBuilder {
                     Map.copyOf(portBindingHostIps),
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
-                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness, networkSysctls),
+                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness,
+                            networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
