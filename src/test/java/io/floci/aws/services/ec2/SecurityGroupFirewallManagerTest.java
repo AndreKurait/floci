@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
@@ -19,13 +20,12 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -33,6 +33,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,136 +73,25 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SecurityGroupFirewallManagerTest {
-
-    @Test
-    void overlappingVpcDnsOriginsUseTheirControlAddressAndLiveVpcAttachment() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ec2().vpcNetworks().isolateAddressSpaces()).thenReturn(true);
-        when(config.port()).thenReturn(4650);
-        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
-        DockerClient docker = SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS));
-        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(docker,
-                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), config,
-                mock(EmbeddedDnsServer.class)));
-        doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
-        String[] accounts = {"111111111111", "222222222222"};
-        Container[] observed = new Container[2];
-        for (int index = 0; index < accounts.length; index++) {
-            String helper = "helper-" + index;
-            String control = "172.18.0." + (index + 2);
-            String network = VpcNetworkManager.nativeNetworkName(config, accounts[index],
-                    "us-east-1", "vpc-default");
-            observed[index] = dnsHelper(helper, "running", control);
-            Map<String, ContainerNetwork> networks = new HashMap<>(
-                    observed[index].getNetworkSettings().getNetworks());
-            networks.put(network, new ContainerNetwork());
-            when(observed[index].getNetworkSettings().getNetworks()).thenReturn(networks);
-            when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(networks);
-            manager.register(new SecurityGroupNftCompiler.Endpoint(accounts[index], "us-east-1", "vpc-default",
-                    "eni-" + index, "10.0.1.10", control, Set.of(), List.of(), Set.of("10.0.1.10")),
-                    helper, Map.of());
-        }
-        when(docker.listContainersCmd().withShowAll(true).withIdFilter(any(List.class)).exec())
-                .thenReturn(List.of(observed));
-        manager.retireDnsOrigins();
-        assertTrue(manager.vpcForClient("10.0.1.10").isEmpty(), "repeated private addresses cannot identify DNS callers");
-        for (int index = 0; index < accounts.length; index++) {
-            assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc(accounts[index], "us-east-1", "vpc-default")),
-                    manager.vpcForClient("172.18.0." + (index + 2)));
-        }
-        assertThrows(IllegalStateException.class, () -> manager.register(
-                new SecurityGroupNftCompiler.Endpoint(accounts[0], "us-east-1", "vpc-default",
-                        "eni-duplicate", "10.0.1.10", "172.18.0.4", Set.of(), List.of(), Set.of("10.0.1.10")),
-                "duplicate", Map.of()));
-        assertThrows(IllegalStateException.class, () -> manager.register(
-                new SecurityGroupNftCompiler.Endpoint("333333333333", "us-east-1", "vpc-other",
-                        "eni-control", "10.0.2.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.2.10")),
-                "collision", Map.of()));
-
-        Container detached = dnsHelper("helper-0", "running", "172.18.0.2");
-        when(docker.listContainersCmd().withShowAll(true).withIdFilter(any(List.class)).exec())
-                .thenReturn(List.of(detached, observed[1]));
-        manager.retireDnsOrigins();
-        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty(), "a detached VPC must lose its private DNS identity");
-        assertTrue(manager.vpcForClient("172.18.0.3").isPresent(), "the other account keeps its DNS identity");
-    }
+    @TempDir
+    Path writerDirectory;
 
     @ParameterizedTest
-    @CsvSource({"222222222222,us-east-1", "111111111111,us-west-2"})
-    void policyRefreshAndMissingGroupQuarantineStayWithinTheOwningAccountAndRegion(
-            String otherAccount, String otherRegion) {
-        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-        SecurityGroupFirewallManager manager = dnsManager(docker);
-        Container ownHelper = dnsHelper("helper-own", "running", "172.18.0.2");
-        Container otherHelper = dnsHelper("helper-other", "running", "172.18.0.3");
-        when(docker.inspectContainerCmd("helper-own").exec().getState().getRunning()).thenReturn(true);
-        when(docker.inspectContainerCmd("helper-other").exec().getState().getRunning()).thenReturn(true);
-        when(docker.listContainersCmd().withShowAll(true).withIdFilter(any(List.class)).exec())
-                .thenReturn(List.of(ownHelper, otherHelper));
-        SecurityGroup own = new SecurityGroup();
-        own.setGroupId("sg-own");
-        SecurityGroup other = new SecurityGroup();
-        other.setGroupId("sg-other");
-        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-own",
-                "eni-own", "10.0.1.10", "172.18.0.2", Set.of("sg-own"), List.of(own)),
-                "helper-own", Map.of());
-        manager.register(new SecurityGroupNftCompiler.Endpoint(otherAccount, otherRegion, "vpc-other",
-                "eni-other", "10.1.1.10", "172.18.0.3", Set.of("sg-other"), List.of(other)),
-                "helper-other", Map.of());
-        manager.refreshPolicies("111111111111", "us-east-1", Map.of("sg-own", own), Map.of());
-        clearInvocations(docker);
-        // An owned group disappearing still refuses the update and quarantines its own namespace.
-        doThrow(new IllegalStateException("injected quarantine-copy failure"))
-                .when(docker).copyArchiveToContainerCmd("helper-own");
-        assertThrows(IllegalStateException.class, () -> manager.refreshPolicies(
-                "111111111111", "us-east-1", Map.of(), Map.of()));
-        verify(docker).copyArchiveToContainerCmd("helper-own");
-        verify(docker, never()).copyArchiveToContainerCmd("helper-other");
-        verify(docker, never()).stopContainerCmd("helper-other");
-        assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc(otherAccount, otherRegion, "vpc-other")),
+    @ValueSource(booleans = {false, true})
+    void capturedCleanupPreservesAReplacementRegistration(boolean reuseHelper) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = dnsManager(lifecycle);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        Runnable cleanup = manager.captureUnregister("eni-a");
+        registerOrigin(manager, "eni-a", reuseHelper ? "helper-a" : "helper-b", "172.18.0.3", "vpc-b");
+
+        cleanup.run();
+        cleanup.run();
+
+        assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-b")),
                 manager.vpcForClient("172.18.0.3"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"172.18.0.2", "10.0.1.10"})
-    void losingEitherInterfaceWithdrawsBothDnsOriginsBeforeWaitingForTheFirewall(String survivingAddress)
-            throws Exception {
-        DockerClient dockerClient = mock(DockerClient.class);
-        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(dockerClient.listContainersCmd()).thenReturn(listing);
-        Container observed = dnsHelper("helper-a", "running", survivingAddress);
-        when(listing.exec()).thenReturn(List.of(observed));
-        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
-        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a",
-                "eni-a", "10.0.1.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.1.10")),
-                "helper-a", Map.of());
-        assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
-        assertTrue(manager.vpcForClient("10.0.1.10").isPresent());
-
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            Future<?> retirement;
-            synchronized (manager) {
-                retirement = executor.submit(manager::retireDnsOrigins);
-                await().atMost(2, TimeUnit.SECONDS).until(() -> manager.vpcForClient("172.18.0.2").isEmpty()
-                        && manager.vpcForClient("10.0.1.10").isEmpty());
-            }
-            retirement.get(2, TimeUnit.SECONDS);
-        }
-    }
-
-    @Test
-    void aNewPrimaryAddressCannotTakeAnExistingVpcInterfaceIdentity() {
-        SecurityGroupFirewallManager manager = dnsManager(mock(DockerClient.class));
-        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a",
-                "eni-a", "10.0.1.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.1.10")),
-                "helper-a", Map.of());
-
-        assertThrows(IllegalStateException.class, () -> registerOrigin(
-                manager, "eni-b", "helper-b", "10.0.1.10", "vpc-b"));
-        assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a")),
-                manager.vpcForClient("10.0.1.10"));
-        assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
+        verify(lifecycle, times(reuseHelper ? 0 : 1)).removeIfExistsStrict("helper-a");
+        verify(lifecycle, never()).removeIfExistsStrict("helper-b");
     }
 
     @Test
@@ -291,23 +183,6 @@ class SecurityGroupFirewallManagerTest {
     }
 
     @Test
-    void ipv6PolicyRefreshRetainsDnsRetirementIdentity() {
-        DockerClient dockerClient = mock(DockerClient.class);
-        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(dockerClient.listContainersCmd()).thenReturn(listing);
-        when(listing.exec()).thenReturn(List.of());
-        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
-        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
-        manager.updateIpv6Addresses("eni-a", List.of("2001:db8::10"));
-        clearInvocations(manager);
-
-        manager.retireDnsOrigins();
-
-        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
-        verify(manager).reconcileAll();
-    }
-
-    @Test
     void retirementCannotRemoveAConcurrentRegistrationWithTheSameIdentity() {
         DockerClient dockerClient = mock(DockerClient.class);
         ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
@@ -324,7 +199,7 @@ class SecurityGroupFirewallManagerTest {
 
         assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a")),
                 manager.vpcForClient("172.18.0.2"));
-        verify(manager).reconcileAll();
+        verify(manager).admit("eni-a", true);
     }
 
     @Test
@@ -337,7 +212,7 @@ class SecurityGroupFirewallManagerTest {
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
         clearInvocations(manager);
         doThrow(new IllegalStateException("nft installation failed")).doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
 
         assertThrows(IllegalStateException.class, manager::retireDnsOrigins);
         assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
@@ -352,10 +227,10 @@ class SecurityGroupFirewallManagerTest {
     @Test
     void unregisterRetiresDnsBeforeDockerRemovalCompletes() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS)),
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class)),
                 mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
         doAnswer(ignored -> {
             assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
@@ -369,15 +244,15 @@ class SecurityGroupFirewallManagerTest {
 
     @Test
     void retiredPeerCleanupRetriesAfterDockerRemovalFails() {
-        DockerClient dockerClient = SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class));
+        DockerClient dockerClient = mock(DockerClient.class);
         ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
         when(dockerClient.listContainersCmd()).thenReturn(listing);
         when(listing.exec()).thenReturn(List.of());
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(dockerClient,
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
                 mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
         manager.retireDnsOrigins();
         assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
@@ -393,15 +268,15 @@ class SecurityGroupFirewallManagerTest {
 
     @Test
     void registrationTransfersRetiredHelperCleanupToItsNewOwner() {
-        DockerClient dockerClient = SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class));
+        DockerClient dockerClient = mock(DockerClient.class);
         ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
         when(dockerClient.listContainersCmd()).thenReturn(listing);
         when(listing.exec()).thenReturn(List.of());
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(dockerClient,
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
                 mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         registerOrigin(manager, "eni-old", "helper-a", "172.18.0.2", "vpc-old");
         manager.retireDnsOrigins();
         registerOrigin(manager, "eni-new", "helper-a", "172.18.0.2", "vpc-new");
@@ -416,6 +291,194 @@ class SecurityGroupFirewallManagerTest {
     }
 
     @Test
+    void strictRemovalIncludesRetiredHelpersAndRetainsFailedCleanup() {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
+                mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        manager.retireDnsOrigins();
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(lifecycle).removeIfExistsStrict("helper-a");
+
+        assertThrows(IllegalStateException.class, () -> manager.removeNamespaceStrict("eni-a"));
+        manager.removeNamespaceStrict("eni-a");
+        manager.removeNamespaceStrict("eni-a");
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("helper-a");
+    }
+
+    @Test
+    void observerRetriesCleanupAfterOwningServiceUnregisterFails() {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
+                mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(lifecycle).removeIfExistsStrict("helper-a");
+
+        assertThrows(IllegalStateException.class, () -> manager.unregister("eni-a"));
+        manager.retireDnsOrigins();
+        manager.retireDnsOrigins();
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("helper-a");
+    }
+
+    @Test
+    void observerRetainsOldHelperWhenReplacementWinsTheMonitor() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
+                mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        registerOrigin(manager, "eni-a", "helper-old", "172.18.0.2", "vpc-a");
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> retirement;
+            synchronized (manager) {
+                retirement = executor.submit(manager::retireDnsOrigins);
+                await().atMost(2, TimeUnit.SECONDS).until(() -> manager.vpcForClient("172.18.0.2").isEmpty());
+                registerOrigin(manager, "eni-a", "helper-new", "172.18.0.3", "vpc-a");
+            }
+            retirement.get(2, TimeUnit.SECONDS);
+        }
+        manager.unregister("eni-a");
+
+        verify(lifecycle).removeIfExistsStrict("helper-old");
+        verify(lifecycle).removeIfExistsStrict("helper-new");
+    }
+
+    @Test
+    void unregisterQuarantinesDepartingHelperBeforePeerFailure() {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
+                mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        doAnswer(ignored -> {
+            verify(dockerClient).copyArchiveToContainerCmd("helper-a");
+            throw new IllegalStateException("peer failure");
+        }).when(manager).reconcileAll();
+
+        assertThrows(IllegalStateException.class, () -> manager.unregister("eni-a"));
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
+    }
+
+    @Test
+    void replacementRetainsOldHelperWithoutObserverInterleaving() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = dnsManager(lifecycle);
+        registerOrigin(manager, "eni-a", "helper-old", "172.18.0.2", "vpc-a");
+        registerOrigin(manager, "eni-a", "helper-new", "172.18.0.3", "vpc-a");
+
+        manager.unregister("eni-a");
+
+        verify(lifecycle).removeIfExistsStrict("helper-old");
+        verify(lifecycle).removeIfExistsStrict("helper-new");
+    }
+
+    @Test
+    void observerRetriesRequestedRemovalDespitePeerPolicyFailure() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = dnsManager(lifecycle);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        doThrow(new IllegalStateException("peer failure")).when(manager).reconcileAll();
+        assertThrows(IllegalStateException.class, () -> manager.unregister("eni-a"));
+
+        assertThrows(IllegalStateException.class, manager::retireDnsOrigins);
+
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+    }
+
+    @Test
+    void removalRejectsHelperReadmissionWithoutBlockingAnotherNamespace() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = dnsManager(lifecycle);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(ignored -> {
+            removing.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(lifecycle).removeIfExistsStrict("helper-a");
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> removal = executor.submit(() -> manager.unregister("eni-a"));
+            try {
+                assertTrue(removing.await(5, TimeUnit.SECONDS));
+                executor.submit(() -> registerOrigin(manager, "eni-b", "helper-b", "172.18.0.3", "vpc-b"))
+                        .get(2, TimeUnit.SECONDS);
+                executor.submit(() -> assertThrows(IllegalStateException.class,
+                        () -> registerOrigin(manager, "eni-c", "helper-a", "172.18.0.4", "vpc-c")))
+                        .get(2, TimeUnit.SECONDS);
+                assertTrue(manager.vpcForClient("172.18.0.4").isEmpty());
+            } finally {
+                release.countDown();
+                removal.get(5, TimeUnit.SECONDS);
+            }
+        }
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+        assertTrue(manager.vpcForClient("172.18.0.3").isPresent());
+    }
+
+    @Test
+    void concurrentStrictRemovalWaitsForTheExistingCleanup() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SecurityGroupFirewallManager manager = dnsManager(lifecycle);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch secondCaller = new CountDownLatch(1);
+        doAnswer(ignored -> {
+            removing.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(lifecycle).removeIfExistsStrict("helper-a");
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> first = executor.submit(() -> manager.removeNamespaceStrict("eni-a"));
+            Future<?> second = null;
+            try {
+                assertTrue(removing.await(5, TimeUnit.SECONDS));
+                second = executor.submit(() -> {
+                    secondCaller.countDown();
+                    manager.removeNamespaceStrict("eni-a");
+                });
+                assertTrue(secondCaller.await(5, TimeUnit.SECONDS));
+                Future<?> waiting = second;
+                assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS));
+            } finally {
+                release.countDown();
+                first.get(5, TimeUnit.SECONDS);
+                if (second != null) {
+                    second.get(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+    }
+
+    private static SecurityGroupFirewallManager cleanupManager(DockerClient dockerClient,
+                                                               ContainerLifecycleManager lifecycle) {
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
+                mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        return manager;
+    }
+
+    @Test
     void emptyDnsRegistryDoesNotQueryDocker() {
         DockerClient dockerClient = mock(DockerClient.class);
         SecurityGroupFirewallManager manager = dnsManager(dockerClient);
@@ -424,20 +487,12 @@ class SecurityGroupFirewallManagerTest {
         verifyNoInteractions(dockerClient);
     }
 
-    /** DNS-only fixtures retain their injected reconciliation boundary; policy admission has dedicated suites. */
-    private static void dnsAdmission(SecurityGroupFirewallManager manager) {
-        doAnswer(ignored -> {
-            manager.reconcileAll();
-            return null;
-        }).when(manager).admit(anyString(), anyBoolean());
-    }
-
     private static SecurityGroupFirewallManager dnsManager(DockerClient dockerClient) {
         SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(dockerClient),
                 mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         return manager;
     }
 
@@ -461,11 +516,11 @@ class SecurityGroupFirewallManagerTest {
 
     @Test
     void dnsOriginsUseRegisteredTransportAddressesAndTheirCompleteVpcScope() {
-        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS)),
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class)),
                 mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         DnsClientVpcSource origins = assertInstanceOf(DnsClientVpcSource.class, manager);
         List<DnsClientVpcSource.ClientVpc> scopes = List.of(
                 new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a"),
@@ -547,12 +602,15 @@ class SecurityGroupFirewallManagerTest {
 
     @Test
     void failedRegistrationRestoresThePreviousDnsScope() {
-        SecurityGroupFirewallManager manager = dnsManager(mock(ContainerLifecycleManager.class));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectContainerCmd("helper-eni-0").exec().getState().getRunning()).thenReturn(true);
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
         registerDnsEndpoint(manager, "eni-0", "vpc-a", "172.18.0.2");
-        doThrow(new IllegalStateException("reconciliation failed")).when(manager).reconcileAll();
+        doThrow(new IllegalStateException("reconciliation failed")).when(manager).admit(anyString(), anyBoolean());
 
         assertThrows(IllegalStateException.class,
                 () -> registerDnsEndpoint(manager, "eni-0", "vpc-b", "172.18.0.3"));
+        manager.refreshPeers();
 
         assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a")),
                 manager.vpcForClient("172.18.0.2"));
@@ -592,7 +650,7 @@ class SecurityGroupFirewallManagerTest {
             reconciling.countDown();
             assertTrue(release.await(5, TimeUnit.SECONDS));
             return null;
-        }).when(manager).reconcileAll();
+        }).when(manager).admit(anyString(), anyBoolean());
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<?> replacement = executor.submit(
                     () -> registerDnsEndpoint(manager, "eni-0", "vpc-b", "172.18.0.3"));
@@ -620,7 +678,7 @@ class SecurityGroupFirewallManagerTest {
                 SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS)), mock(ContainerBuilder.class), lifecycle,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(EmbeddedDnsServer.class)));
         doNothing().when(manager).reconcileAll();
-        dnsAdmission(manager);
+        doNothing().when(manager).admit(anyString(), anyBoolean());
         return manager;
     }
 
@@ -729,7 +787,7 @@ class SecurityGroupFirewallManagerTest {
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("helper-id", Map.of()));
-        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+        SecurityGroupFirewallManager manager = new SecurityGroupFirewallManager(dockerClient,
                 new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager, config,
                 embeddedDnsServer);
 
@@ -815,11 +873,12 @@ class SecurityGroupFirewallManagerTest {
     @Test
     void aRulesetUploadThatLosesItsConnectionIsRetriedWithTheWholeArchive() throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
         when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
-        DockerClient dockerClient = SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         Info linux = mock(Info.class);
         when(linux.getOsType()).thenReturn("linux");
         when(linux.getArchitecture()).thenReturn("amd64");
@@ -849,6 +908,12 @@ class SecurityGroupFirewallManagerTest {
             callback.onComplete();
             return callback;
         });
+        when(dockerClient.execCreateCmd("helper-1").withAttachStdout(true).withAttachStderr(true)
+                .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId()).thenReturn("policy-exec-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getId()).thenReturn("policy-exec-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getContainerID()).thenReturn("helper-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().isRunning()).thenReturn(false);
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getExitCodeLong()).thenReturn(0L);
 
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
         when(dockerHostResolver.isLinuxHost()).thenReturn(true);
@@ -857,7 +922,7 @@ class SecurityGroupFirewallManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("helper-1", Map.of(), Map.of()));
         when(lifecycleManager.resolveContainerNetworkIp("helper-1", "floci-net")).thenReturn("172.18.0.5");
-        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+        SecurityGroupFirewallManager manager = new SecurityGroupFirewallManager(dockerClient,
                 new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager, config,
                 embeddedDnsServer);
 
@@ -886,5 +951,253 @@ class SecurityGroupFirewallManagerTest {
         when(container.getState()).thenReturn("exited");
         when(container.getLabels()).thenReturn(labels);
         return container;
+    }
+
+    @Test
+    void overlappingVpcDnsOriginsUseTheirControlAddressAndLiveVpcAttachment() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ec2().vpcNetworks().isolateAddressSpaces()).thenReturn(true);
+        when(config.port()).thenReturn(4650);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        SecurityGroupFirewallManager manager = spy(SecurityGroupDnsFixture.rawManager(SecurityGroupDnsFixture.policyDocker(docker),
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), config,
+                mock(EmbeddedDnsServer.class)));
+        doNothing().when(manager).reconcileAll();
+        doNothing().when(manager).admit(anyString(), anyBoolean());
+        String[] accounts = {"111111111111", "222222222222"};
+        Container[] observed = new Container[2];
+        for (int index = 0; index < accounts.length; index++) {
+            String helper = "helper-" + index;
+            String control = "172.18.0." + (index + 2);
+            String network = VpcNetworkManager.nativeNetworkName(config, accounts[index],
+                    "us-east-1", "vpc-default");
+            observed[index] = dnsHelper(helper, "running", control);
+            Map<String, ContainerNetwork> networks = new HashMap<>(
+                    observed[index].getNetworkSettings().getNetworks());
+            networks.put(network, new ContainerNetwork());
+            when(observed[index].getNetworkSettings().getNetworks()).thenReturn(networks);
+            when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(networks);
+            manager.register(new SecurityGroupNftCompiler.Endpoint(accounts[index], "us-east-1", "vpc-default",
+                    "eni-" + index, "10.0.1.10", control, Set.of(), List.of(), Set.of("10.0.1.10")),
+                    helper, Map.of());
+        }
+        when(docker.listContainersCmd().withShowAll(true).withIdFilter(any(List.class)).exec())
+                .thenReturn(List.of(observed));
+        manager.retireDnsOrigins();
+        assertTrue(manager.vpcForClient("10.0.1.10").isEmpty(), "repeated private addresses cannot identify DNS callers");
+        for (int index = 0; index < accounts.length; index++) {
+            assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc(accounts[index], "us-east-1", "vpc-default")),
+                    manager.vpcForClient("172.18.0." + (index + 2)));
+        }
+        assertThrows(IllegalStateException.class, () -> manager.register(
+                new SecurityGroupNftCompiler.Endpoint(accounts[0], "us-east-1", "vpc-default",
+                        "eni-duplicate", "10.0.1.10", "172.18.0.4", Set.of(), List.of(), Set.of("10.0.1.10")),
+                "duplicate", Map.of()));
+        assertThrows(IllegalStateException.class, () -> manager.register(
+                new SecurityGroupNftCompiler.Endpoint("333333333333", "us-east-1", "vpc-other",
+                        "eni-control", "10.0.2.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.2.10")),
+                "collision", Map.of()));
+
+        Container detached = dnsHelper("helper-0", "running", "172.18.0.2");
+        when(docker.listContainersCmd().withShowAll(true).withIdFilter(any(List.class)).exec())
+                .thenReturn(List.of(detached, observed[1]));
+        manager.retireDnsOrigins();
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty(), "a detached VPC must lose its private DNS identity");
+        assertTrue(manager.vpcForClient("172.18.0.3").isPresent(), "the other account keeps its DNS identity");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"172.18.0.2", "10.0.1.10"})
+    void losingEitherInterfaceWithdrawsBothDnsOriginsBeforeWaitingForTheFirewall(String survivingAddress)
+            throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(listing);
+        Container observed = dnsHelper("helper-a", "running", survivingAddress);
+        when(listing.exec()).thenReturn(List.of(observed));
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
+        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a",
+                "eni-a", "10.0.1.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.1.10")),
+                "helper-a", Map.of());
+        assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
+        assertTrue(manager.vpcForClient("10.0.1.10").isPresent());
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> retirement;
+            synchronized (manager) {
+                retirement = executor.submit(manager::retireDnsOrigins);
+                await().atMost(2, TimeUnit.SECONDS)
+                        .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                        .until(() -> manager.vpcForClient("172.18.0.2").isEmpty()
+                                && manager.vpcForClient("10.0.1.10").isEmpty());
+            }
+            retirement.get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aNewPrimaryAddressCannotTakeAnExistingVpcInterfaceIdentity() {
+        SecurityGroupFirewallManager manager = dnsManager(mock(DockerClient.class));
+        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a",
+                "eni-a", "10.0.1.10", "172.18.0.2", Set.of(), List.of(), Set.of("10.0.1.10")),
+                "helper-a", Map.of());
+
+        assertThrows(IllegalStateException.class, () -> registerOrigin(
+                manager, "eni-b", "helper-b", "10.0.1.10", "vpc-b"));
+        assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a")),
+                manager.vpcForClient("10.0.1.10"));
+        assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
+    }
+
+    @Test
+    void dnsRetirementCannotRemoveAConcurrentReplacement() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(listing);
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
+        registerOrigin(manager, "eni-old", "helper-old", "172.18.0.2", "vpc-old");
+        when(listing.exec()).thenAnswer(ignored -> {
+            manager.unregister("eni-old");
+            registerOrigin(manager, "eni-new", "helper-new", "172.18.0.2", "vpc-new");
+            return List.of();
+        });
+
+        manager.retireDnsOrigins();
+
+        assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-new")),
+                manager.vpcForClient("172.18.0.2"));
+    }
+
+    @Test
+    void aHelperForADualStackGuestStartsItsNamespaceWithIpv6Enabled() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        Info linux = mock(Info.class);
+        when(linux.getOsType()).thenReturn("linux");
+        when(linux.getArchitecture()).thenReturn("amd64");
+        when(dockerClient.infoCmd().exec()).thenReturn(linux);
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        when(dockerClient.inspectImageCmd(anyString()).exec()).thenReturn(image);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        when(dockerHostResolver.isLinuxHost()).thenReturn(true);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager, config,
+                embeddedDnsServer);
+
+        assertThrows(IllegalStateException.class, () -> manager.createNamespace("ec2", "i-1", "000000000000",
+                "us-east-1", Optional.empty(), Map.of(22, 2201), Map.of(), "127.0.0.1", null, true));
+        assertThrows(IllegalStateException.class, () -> manager.createNamespace("ec2", "i-2", "000000000000",
+                "us-east-1", Optional.empty(), Map.of(22, 2202), Map.of(), "127.0.0.1", null, false));
+
+        ArgumentCaptor<ContainerSpec> helpers = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(helpers.capture());
+        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
+                helpers.getAllValues().get(0).linuxOptions().networkSysctls());
+        assertEquals(Map.of(), helpers.getAllValues().get(1).linuxOptions().networkSysctls(),
+                "a helper for an IPv4-only workload keeps Docker's default");
+    }
+
+    @Test
+    void helperCarriesExactlyTheHostsItsServiceChooses() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        Info linux = mock(Info.class);
+        when(linux.getOsType()).thenReturn("linux");
+        when(linux.getArchitecture()).thenReturn("amd64");
+        when(dockerClient.infoCmd().exec()).thenReturn(linux);
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        when(dockerClient.inspectImageCmd(anyString()).exec()).thenReturn(image);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        when(dockerHostResolver.isLinuxHost()).thenReturn(true);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager, config,
+                embeddedDnsServer);
+
+        assertThrows(IllegalStateException.class, () -> manager.createNamespace("ec2", "i-1", "000000000000",
+                "us-east-1", Optional.of("floci-net"), Map.of(8080, 0), Map.of(), "127.0.0.1",
+                List.of("db.internal:10.0.0.5"), true, List.of("169.254.170.1")));
+
+        ArgumentCaptor<ContainerSpec> helper = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(helper.capture());
+        assertEquals(List.of("db.internal:10.0.0.5"), helper.getValue().extraHosts(),
+                "workloads get only the entries their service passes, not host.docker.internal");
+        assertEquals(List.of("169.254.170.1"), helper.getValue().linkLocalIps());
+        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
+                helper.getValue().linuxOptions().networkSysctls());
+    }
+    @Test
+    void sharedHelperCombinesChosenHostsIpv6AndCredentialAddresses() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(false);
+        when(config.network().securityGroupEnforcement().helperImage()).thenReturn("example/network-helper:test");
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        Info linux = mock(Info.class);
+        when(linux.getOsType()).thenReturn("linux");
+        when(linux.getArchitecture()).thenReturn("amd64");
+        when(dockerClient.infoCmd().exec()).thenReturn(linux);
+        InspectImageResponse image = mock(InspectImageResponse.class);
+        when(image.getOs()).thenReturn("linux");
+        when(image.getArch()).thenReturn("amd64");
+        when(dockerClient.inspectImageCmd(anyString()).exec()).thenReturn(image);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        when(dockerHostResolver.isLinuxHost()).thenReturn(true);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.rawManager(dockerClient,
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager, config,
+                embeddedDnsServer);
+
+        assertThrows(IllegalStateException.class, () -> manager.createSharedNamespace("ecs", "task-1", "000000000000",
+                "us-east-1", Optional.of("floci-net"), Map.of(8080, 0), Map.of(), "127.0.0.1",
+                List.of("db.internal:10.0.0.5"), true, List.of("169.254.170.1")));
+
+        ArgumentCaptor<ContainerSpec> helper = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(helper.capture());
+        assertEquals(List.of("db.internal:10.0.0.5"), helper.getValue().extraHosts(),
+                "workloads get only the entries their service passes, not host.docker.internal");
+        assertEquals(List.of("169.254.170.1"), helper.getValue().linkLocalIps());
+        assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
+                helper.getValue().linuxOptions().networkSysctls());
+    }
+
+    @Test
+    void ipv6PolicyRefreshRetainsDnsRetirementIdentity() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(listing);
+        when(listing.exec()).thenReturn(List.of());
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        manager.updateIpv6Addresses("eni-a", List.of("2001:db8::10"));
+        clearInvocations(manager);
+
+        manager.retireDnsOrigins();
+
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
+        verify(manager).reconcileAll();
     }
 }

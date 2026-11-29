@@ -43,8 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(ElbClassicLambdaNatPacketIntegrationTest.LambdaRouting.class)
 class ElbClassicLambdaNatPacketIntegrationTest extends ElbClassicPublicNatPacketIntegrationTest {
     public static class LambdaRouting extends PublicRouting {
-        private static final String NAMESPACE = System.getProperty("floci.docker.resource-namespace",
-                "classic-lambda-nat-" + UUID.randomUUID()) + "-classic-lambda-nat";
+        private static final String NAMESPACE = "classic-lambda-nat-" + UUID.randomUUID();
 
         @Override
         public Map<String, String> getConfigOverrides() {

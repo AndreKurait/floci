@@ -7,15 +7,14 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -103,12 +102,12 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
     @Inject ContainerLifecycleManager lifecycle;
     @Inject ContainerBuilder builder;
     @Inject DockerClient docker;
-    @Inject EmulatorConfig config;
 
     @ParameterizedTest
     @ValueSource(strings = {"stop", "remove", "disconnect"})
     void externalHelperChangesRetirePeerAccessBeforeAddressReuse(String action) throws Exception {
         Assumptions.assumeTrue(firewall.enabled());
+        Assumptions.assumeTrue(DockerAvailability.answers(docker), "Docker daemon is unavailable");
         Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String sourceEni = "eni-peer-source-" + suffix;
@@ -187,6 +186,8 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
             assertTrue(docker.inspectContainerCmd(replacement).exec().getState().getRunning());
             assertEquals(0, connect(control.helperId(), target.transportAddress()),
                     "retirement must preserve another admitted member of the source group");
+            assertNotEquals(0, execute(replacement, "nc", "-z", "-w", "1",
+                    "-p", String.valueOf(sourcePort.getAndIncrement()), target.transportAddress(), "8080"));
             String retiredHelper = source.helperId();
             firewall.unregister(sourceEni);
             assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(retiredHelper).exec(),
@@ -226,8 +227,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
         String replacement = null;
         SecurityGroupFirewallManager.Namespace source = null;
         try {
-            network = docker.createNetworkCmd().withName(networkName)
-                    .withLabels(ContainerStorageHelper.defaultLabels(config)).withIpam(new Network.Ipam()
+            network = docker.createNetworkCmd().withName(networkName).withIpam(new Network.Ipam()
                     .withConfig(new Network.Ipam.Config().withSubnet("10.199.42.0/24"))).exec().getId();
             source = firewall.createNamespace("ec2", "dns-" + suffix, "000000000000",
                     "us-east-1", Optional.of(networkName), Map.of());
@@ -246,7 +246,6 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
             await().atMost(Duration.ofSeconds(10)).until(() -> firewall.vpcForClient(address).isEmpty());
 
             replacement = docker.createContainerCmd("alpine:3.21").withName("floci-dns-unmanaged-" + suffix)
-                    .withLabels(ContainerStorageHelper.defaultLabels(config))
                     .withHostConfig(HostConfig.newHostConfig().withNetworkMode(networkName))
                     .withIpv4Address(address).withCmd("sleep", "600").exec().getId();
             docker.startContainerCmd(replacement).exec();
@@ -281,10 +280,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
         String backend = null;
         SecurityGroupFirewallManager.Namespace source = null;
         try {
-            int subnetOctet = Integer.parseInt(suffix.substring(0, 2), 16);
-            Network.Ipam ipam = new Network.Ipam().withConfig(
-                    new Network.Ipam.Config().withSubnet("172.29." + subnetOctet + ".0/24"));
-            network = docker.createNetworkCmd().withName(networkName).withIpam(ipam).exec().getId();
+            network = docker.createNetworkCmd().withName(networkName).exec().getId();
             backend = lifecycle.createAndStart(builder.newContainer("alpine:3.21")
                     .withName(backendName)
                     .withDockerNetwork(Optional.of(networkName))
@@ -304,13 +300,11 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
             firewall.register(endpoint(eni, "10.0.0.2", source, denyEgress), source.helperId(), Map.of());
 
             assertNotEquals(0, connect(source.helperId(), backendAddress, DENIED_TIMEOUT_SECONDS));
-            // This fixture lives on a separate Docker network; Floci's resolver cannot see its aliases.
-            // Keep hostname-based routing while naming the fixture as host.docker.internal is named.
-            assertEquals(0, execute(source.helperId(), "sh", "-c",
-                    "printf '%s %s\\n' \"$1\" \"$2\" >> /etc/hosts", "imds-fixture",
-                    backendAddress, backendName));
-            assertEquals(0, execute(source.helperId(),
-                    Ec2MetadataProxy.ec2RoutingCommand(backendName, 8080, false)));
+            // The VPC resolver does not serve Docker container names. Match the literal transport
+            // address selected by DockerHostResolver when the emulator runs in a container.
+            ContainerExec.Result routing = ContainerExec.run(docker, source.helperId(),
+                    Ec2MetadataProxy.ec2RoutingCommand(backendAddress, 8080, false), 5);
+            assertEquals(0, routing.exitCode(), routing.summary());
             assertEquals(0, execute(source.helperId(), "nc", "-z", "-w", "2", "169.254.169.254", "80"));
             assertNotEquals(0, connect(source.helperId(), backendAddress, DENIED_TIMEOUT_SECONDS));
         } finally {
@@ -563,7 +557,6 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
         }
         return docker.inspectExecCmd(id).exec().getExitCodeLong().intValue();
     }
-
 
     private static SecurityGroup group(String id, boolean egress, String cidr) {
         SecurityGroup group = new SecurityGroup();

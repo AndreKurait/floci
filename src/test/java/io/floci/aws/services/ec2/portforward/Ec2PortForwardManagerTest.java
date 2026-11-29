@@ -274,7 +274,7 @@ class Ec2PortForwardManagerTest {
     }
 
     @Test
-    void publishedForwardDisablesNagleAndBindsABurstTolerantAcceptBacklog() {
+    void publishedForwardDisablesNagleOnBothSocatSockets() {
         DockerClient dockerClient = mock(DockerClient.class);
         when(dockerClient.inspectContainerCmd(anyString())).thenThrow(new RuntimeException("docker down"));
         Forwarding forwarding = forwarding(dockerClient);

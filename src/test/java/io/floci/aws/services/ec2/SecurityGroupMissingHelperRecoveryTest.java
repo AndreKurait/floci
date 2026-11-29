@@ -26,8 +26,10 @@ import static org.mockito.Mockito.when;
 
 class SecurityGroupMissingHelperRecoveryTest {
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void retirementStopsJoinedWorkloadsAndDistinguishesMissingHelperFromMissingExec(boolean helperMissing) {
+    @ValueSource(strings = {"missing", "exited", "running"})
+    void retirementStopsJoinedWorkloadsWhenTheHelperIsUnavailable(String helperStatus) {
+        boolean helperMissing = "missing".equals(helperStatus);
+        boolean helperRunning = "running".equals(helperStatus);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.manager(docker,
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
@@ -47,7 +49,8 @@ class SecurityGroupMissingHelperRecoveryTest {
         when(docker.inspectContainerCmd("namespace-worker").exec()).thenReturn(workerInspect);
         InspectContainerResponse helperInspect = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
         when(helperInspect.getId()).thenReturn("helper-missing");
-        when(helperInspect.getState().getRunning()).thenAnswer(ignored -> !helperStopped.get());
+        when(helperInspect.getState().getStatus()).thenReturn(helperStatus);
+        when(helperInspect.getState().getRunning()).thenAnswer(ignored -> helperRunning && !helperStopped.get());
         if (helperMissing) {
             when(docker.inspectContainerCmd("helper-missing").exec())
                     .thenThrow(new NotFoundException("No such container: helper-missing"));
@@ -73,8 +76,9 @@ class SecurityGroupMissingHelperRecoveryTest {
         manager.unregister("eni-missing");
 
         assertTrue(workerStopped.get(), "A joined workload can retain the namespace after its helper disappears");
-        if (helperMissing) {
+        if (!helperRunning) {
             verify(docker, never()).copyArchiveToContainerCmd("helper-missing");
+            verify(docker, never()).stopContainerCmd("helper-missing");
         } else {
             verify(docker).copyArchiveToContainerCmd("helper-missing");
             assertTrue(helperStopped.get(), "A missing exec must not be mistaken for a missing helper");
