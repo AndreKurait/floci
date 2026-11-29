@@ -93,18 +93,15 @@ class CloudFrontKeyValueStoreIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"truncated", "trailing", "wrong-root"})
-    void invalidCreateXmlDoesNotCreateStore(String invalidity) {
+    @ValueSource(strings = {
+            "<CreateKeyValueStoreRequest><Name>%s</Name>",
+            "<CreateKeyValueStoreRequest><Name>%s</Name><ImportSource>",
+            "<CreateKeyValueStoreRequest><Name>%s</Name></CreateKeyValueStoreRequest><",
+            "<OtherRequest><Name>%s</Name></OtherRequest>"
+    })
+    void invalidCreateXmlDoesNotCreateStore(String requestXml) {
         String name = uniqueName();
-        String body = "<CreateKeyValueStoreRequest><Name>" + name + "</Name>";
-        body += switch (invalidity) {
-            case "truncated" -> "<ImportSource>";
-            case "trailing" -> "</CreateKeyValueStoreRequest><";
-            default -> "</CreateKeyValueStoreRequest>";
-        };
-        if ("wrong-root".equals(invalidity)) {
-            body = body.replace("CreateKeyValueStoreRequest", "OtherRequest");
-        }
+        String body = requestXml.formatted(name);
         try {
             given().contentType(XML).body(body).when().post(CLOUDFRONT + "key-value-store")
                     .then().statusCode(400).body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
@@ -115,21 +112,18 @@ class CloudFrontKeyValueStoreIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"truncated", "trailing", "wrong-root"})
-    void invalidUpdateXmlPreservesCommentAndEtag(String invalidity) {
+    @ValueSource(strings = {
+            "<UpdateKeyValueStoreRequest><Comment>changed</Comment>",
+            "<UpdateKeyValueStoreRequest><Comment>changed</Comment><",
+            "<UpdateKeyValueStoreRequest><Comment>changed</Comment></UpdateKeyValueStoreRequest><",
+            "<OtherRequest><Comment>changed</Comment></OtherRequest>"
+    })
+    void invalidUpdateXmlPreservesCommentAndEtag(String body) {
         Store store = createStore(uniqueName(), "original");
-        String body = "<UpdateKeyValueStoreRequest><Comment>changed</Comment>";
-        body += switch (invalidity) {
-            case "truncated" -> "<";
-            case "trailing" -> "</UpdateKeyValueStoreRequest><";
-            default -> "</UpdateKeyValueStoreRequest>";
-        };
-        if ("wrong-root".equals(invalidity)) {
-            body = body.replace("UpdateKeyValueStoreRequest", "OtherRequest");
-        }
         try {
             given().contentType(XML).header("If-Match", store.etag()).body(body)
-                    .put(CLOUDFRONT + "key-value-store/" + store.name()).then().statusCode(400);
+                    .put(CLOUDFRONT + "key-value-store/" + store.name()).then().statusCode(400)
+                    .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
             given().get(CLOUDFRONT + "key-value-store/" + store.name()).then()
                     .statusCode(200).header("ETag", equalTo(store.etag()))
                     .body(hasXPath("//*[local-name()='Comment']", equalTo("original")));
