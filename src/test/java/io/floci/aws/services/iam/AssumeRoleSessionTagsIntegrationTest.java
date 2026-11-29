@@ -113,7 +113,8 @@ class AssumeRoleSessionTagsIntegrationTest {
                 if ("invalid-key".equals(scenario) || "duplicate-key".equals(scenario)) {
                     StsException error = assertThrows(StsException.class,
                             () -> issued.set(sts.assumeRole(request.build()).credentials()));
-                    assertEquals("ValidationError", error.awsErrorDetails().errorCode());
+                    assertEquals("duplicate-key".equals(scenario) ? "InvalidParameterValue" : "ValidationError",
+                            error.awsErrorDetails().errorCode());
                 } else if ("missing-tag-permission".equals(scenario) || "explicit-tag-deny".equals(scenario)
                         || "identity-tag-missing".equals(scenario) || "identity-tag-deny".equals(scenario)) {
                     StsException error = assertThrows(StsException.class,

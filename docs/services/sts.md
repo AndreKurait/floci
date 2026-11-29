@@ -515,9 +515,12 @@ role's own tags, for a federated user the tags of the user whose key minted it, 
 principal tags include the user tags and the passed session tags", and a session tag "overrides the
 role" tag of the same key. The key is matched without case, as IAM matches a tag key on a user or a
 role, so a session passing `Department` replaces a `department` the role carries and the session's
-own spelling is the one published. Two tags in one request whose keys differ only in case are one
-tag, the later winning, for the same reason: "you cannot have separate Department and department
-tag keys", and a second such tag "replaces the first tag".
+own spelling is the one published. An `AssumeRole` naming a key twice, in either case, is refused as
+AWS refuses it, with `InvalidParameterValue` and
+`Duplicate tag keys found. Please note that Tag keys are case insensitive.`, which AWS's own
+evaluation suite records. Two tags of an assertion, a token or a `GetFederationToken` whose keys
+differ only in case are one tag, the later winning, for the same reason: "you cannot have separate
+Department and department tag keys", and a second such tag "replaces the first tag".
 
 A tag carries exactly one value, since "you must pass a single value for each session tag" and AWS
 STS "does not support multi-valued session tags". The token's nested format writes that value as an
@@ -624,6 +627,46 @@ of that key; Floci evaluates the role's own tag. The guide's example also says a
 the role tag of an earlier link fails, which does not follow from the published rule, that tag
 being nothing the earlier session passed down, so what is built here is the rule the API Reference
 states.
+
+#### Source identity
+
+An `AssumeRole` may name the session's source identity, which is limited to 2 to 64 of
+`[\w+=,.@-]`, so a value beginning with `aws:`, a prefix "reserved for Amazon Web Services internal
+use", is refused with the rest, for its colon:
+`1 validation error detected: Value '<value>' at 'sourceIdentity' failed to satisfy constraint: Member must satisfy regular expression pattern: [\w+=,.@-]*`,
+as AWS answers it. The response returns the value in `SourceIdentity`.
+
+Setting one needs `sts:SetSourceIdentity`: "to specify a source identity, principals (IAM users and
+roles) must have permissions to sts:SetSourceIdentity", configured "in the role trust policy and in
+the principal's permissions policy". The Service Authorization Reference lists the action among the
+ones `AssumeRole` is authorized by, and the IAM user guide's page on source identity, vendored into
+`tools/aws/sources/sts-source-identity.json` by `tools/aws/fetch_sts_source_identity.py`, says when
+it is needed, which the generated `iam-authorized-actions.json` carries as `AssumeRole`'s companion
+action. [Enforcement](iam.md#iam-enforcement-mode) checks the caller's own policies for it on the
+role's ARN, and STS checks the role's trust policy for it before the assume itself, AWS naming
+`sts:SetSourceIdentity` where a trust statement allowing both actions is conditioned on another
+`sts:SourceIdentity`. Each refusal names the action, the trust policy's as
+`User: <caller> is not authorized to perform: sts:SetSourceIdentity on resource: <role>`.
+
+The request carries the value as `sts:SourceIdentity`, read from its `SourceIdentity` through the
+generated `request-condition-keys.json`, which the same vendored page fills: "when an identity sets a
+source identity, the sts:SourceIdentity key is present in the request". The caller's policies and the
+trust policy both read it. The session's later requests, to any service, carry it as
+`aws:SourceIdentity`: "for subsequent actions taken during the role session, the aws:SourceIdentity
+key is present in the request".
+
+The value "persists when a role is used to assume another role through the AWS CLI or AWS API, known
+as role chaining", and "cannot be changed during the role session". A session assumed from one
+carrying a source identity carries it too, without its request naming it, and that assume is read
+with both keys, "both the aws:SourceIdentity and sts:SourceIdentity keys are present in the request
+context". The permission is "required in both the permissions policy of the principal who is assuming
+the role and in the role trust policy of the target role", so the chained assume needs
+`sts:SetSourceIdentity` of both: a chained caller's own permissions must allow it even where the
+target's trust policy names the caller's role, which in the same account would otherwise stand in for
+them. The generated table carries that as the companion's `callerPolicyWhenChained`, from the page's
+sentence on role chaining. A chained request naming the value its session carries is allowed,
+and one naming another is refused, before the trust policy is read, with `ValidationError` and
+`The source identity is already set for this assume role session`, as AWS answers it.
 
 ### Known limitations
 

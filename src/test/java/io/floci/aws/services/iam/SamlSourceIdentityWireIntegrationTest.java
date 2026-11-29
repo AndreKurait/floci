@@ -298,7 +298,7 @@ class SamlSourceIdentityWireIntegrationTest {
                 clearInvocations(iam);
                 StsException changed = assertThrows(StsException.class, () -> sessions.add(caller.assumeRole(b ->
                         b.roleArn(child.arn()).roleSessionName("changed").sourceIdentity("Other")).credentials()));
-                assertEquals("AccessDenied", changed.awsErrorDetails().errorCode());
+                assertEquals("ValidationError", changed.awsErrorDetails().errorCode());
                 verify(iam, never()).registerSession(anyString(), anyString(), anyString(), anyString(),
                     any(Instant.class), nullable(String.class), anyString(), anyString(), anyString(),
                     anyMap(), anyMap(), nullable(String.class), anyList());

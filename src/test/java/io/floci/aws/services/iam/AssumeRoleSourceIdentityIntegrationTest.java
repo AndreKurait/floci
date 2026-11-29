@@ -98,7 +98,11 @@ class AssumeRoleSourceIdentityIntegrationTest {
                             .sourceIdentity("chain-changed".equals(scenario) ? "changed"
                                     : "chain-same".equals(scenario) ? "original" : null).build();
                     if (!List.of("chain", "chain-same", "chain-both-keys").contains(scenario)) {
-                        assertEquals(403, assertThrows(StsException.class, () -> resources.issue(chained, next)).statusCode());
+                        StsException refusal = assertThrows(StsException.class, () -> resources.issue(chained, next));
+                        assertEquals("chain-changed".equals(scenario) ? 400 : 403, refusal.statusCode());
+                        if ("chain-changed".equals(scenario)) {
+                            assertEquals("ValidationError", refusal.awsErrorDetails().errorCode());
+                        }
                         return;
                     }
                     AssumeRoleResponse nextSession = resources.issue(chained, next);

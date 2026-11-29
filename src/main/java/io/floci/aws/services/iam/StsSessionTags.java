@@ -42,7 +42,8 @@ public final class StsSessionTags {
             validate(member + ".Key", key, 1, 128);
             validate(member + ".Value", value, 0, 256);
             if (tags.keySet().stream().anyMatch(existing -> existing.equalsIgnoreCase(key))) {
-                throw invalid("Duplicate session tag keys are not allowed");
+                throw new AwsException("InvalidParameterValue",
+                        "Duplicate tag keys found. Please note that Tag keys are case insensitive.", 400);
             }
             tags.put(key, value);
         }

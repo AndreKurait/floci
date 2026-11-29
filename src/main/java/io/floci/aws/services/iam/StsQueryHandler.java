@@ -203,7 +203,7 @@ public class StsQueryHandler {
         if (mfa.denial() != null) {
             return mfa.denial();
         }
-        String sourceIdentity = StsSourceIdentity.resolve(getParam(params, "SourceIdentity"),
+        String sourceIdentity = StsSourceIdentity.resolve(getParam(params, SOURCE_IDENTITY),
                 iamService.findSourceIdentity(callerAccessKeyId(), callerSessionToken(params)));
         Map<String, String> sessionTags = StsSessionTags.read(params);
         Map<String, String> form = new LinkedHashMap<>();
@@ -286,9 +286,27 @@ public class StsQueryHandler {
                 .end("AssumedRoleUser")
                 .raw(sessionSizeXml("AssumeRole", assembledSession("AssumeRole", params, inheritedTags)));
         if (sourceIdentity != null) {
-            response.elem("SourceIdentity", sourceIdentity);
+            response.elem(SOURCE_IDENTITY, sourceIdentity);
         }
         return Response.ok(AwsQueryResponse.envelope("AssumeRole", AwsNamespaces.STS, response.build())).build();
+    }
+
+    /**
+     * The AssumeRole request member and response member botocore gives a session's source identity, "the source
+     * identity specified by the principal that is calling the AssumeRole operation".
+     */
+    private static final String SOURCE_IDENTITY = "SourceIdentity";
+
+    /**
+     * What the generated {@code iam-authorized-actions.json} gives an AssumeRole setting a source identity: the action
+     * it needs beside the assume, {@code sts:SetSourceIdentity}, and the key the session's requests then carry the
+     * value as, {@code aws:SourceIdentity}. Empty were the file to give none, which leaves the value echoed and
+     * carried by no key.
+     */
+    private static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
+        return IamAuthorizedActions.companions("sts:AssumeRole").stream()
+                .filter(companion -> SOURCE_IDENTITY.equals(companion.member()))
+                .findFirst();
     }
 
     /**
@@ -592,8 +610,31 @@ public class StsQueryHandler {
         // tags page has a trust policy reading them: with aws:RequestTag "you can allow the principal to pass the
         // specified session tags, but only with the specified values", and with aws:TagKeys "pass only session tags
         // with the specified tag keys".
+        // A source identity the calling session carries on is the request's sts:SourceIdentity as well, "both the
+        // aws:SourceIdentity and sts:SourceIdentity keys are present in the request context", the first from the
+        // caller's own keys.
+        Optional<IamAuthorizedActions.Companion> sourceIdentityKey = sourceIdentityCompanion();
+        if (sourceIdentity != null) {
+            trustContext = IamConditionContextResolver.withCarriedMember(trustContext, "sts:AssumeRole",
+                    SOURCE_IDENTITY, sourceIdentity);
+        }
         List<Map<String, List<String>>> trustContexts = IamConditionContextResolver.requestContextsOfForm(
                 "sts:AssumeRole", params, trustContext);
+        // Setting the source identity needs the trust policy's permission too: "permissions for sts:SetSourceIdentity
+        // are required in both the permissions policy of the principal who is assuming the role and in the role trust
+        // policy of the target role". It is read before the assume: AWS names sts:SetSourceIdentity when a trust
+        // statement allowing both is conditioned on another sts:SourceIdentity, where the assume is not allowed either.
+        if (sourceIdentity != null && sourceIdentityKey.isPresent()) {
+            String action = sourceIdentityKey.get().action();
+            for (Map<String, List<String>> context : trustContexts) {
+                if (!trustPolicyEvaluator.allowsCompanion(action, role.getAssumeRolePolicyDocument(), caller,
+                        callerAccount, context)) {
+                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                            + " is not authorized to perform: " + action + " on resource: " + roleArn,
+                            AwsNamespaces.STS, 403);
+                }
+            }
+        }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
                 return AwsQueryResponse.error("AccessDenied", "User: " + callerArn

@@ -42,7 +42,8 @@ class StsSessionTagsTest {
             default -> throw new AssertionError(scenario);
         }
         AwsException error = assertThrows(AwsException.class, () -> StsSessionTags.readForm(form));
-        assertEquals("ValidationError", error.getErrorCode());
+        boolean duplicate = "duplicate".equals(scenario) || "case-duplicate".equals(scenario);
+        assertEquals(duplicate ? "InvalidParameterValue" : "ValidationError", error.getErrorCode());
     }
 
     @ParameterizedTest
