@@ -527,6 +527,7 @@ public class EmulatorLifecycle {
             runCleanup("Logs export worker", logsExportService::shutdown);
         }
         runCleanup("storage flush", storageFactory::flushAll);
+        ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
         List<ContainerTeardown> prepared = ContainerTeardowns.prepareAll(containerTeardowns, LOG);
         runCleanup("RDS instance starts", rdsService::shutdownInstanceStarts);
         runCleanup("EC2 metadata server", () -> {

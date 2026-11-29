@@ -159,7 +159,8 @@ public class EksController {
                 && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
-                && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null)) {
+                && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
+                && cluster.getCreatedWithAutoModeCompute() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
@@ -173,6 +174,7 @@ public class EksController {
         response.setJoinedInstanceIds(null);
         response.setCreateRequest(null);
         response.setClientRequestToken(null);
+        response.setCreatedWithAutoModeCompute(null);
         return response;
     }
 
