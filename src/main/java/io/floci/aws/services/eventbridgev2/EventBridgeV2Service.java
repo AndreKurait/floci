@@ -11,6 +11,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -74,7 +75,8 @@ public class EventBridgeV2Service implements Resettable {
     private static final Pattern TAG_KEY = Pattern.compile("\\S([\\s\\S]*\\S)?");
     private static final Pattern TAG_VALUE = Pattern.compile("(\\S([\\s\\S]*\\S)?)?");
     private static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/[\\w+=,.@/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
     private static final Set<String> PARAMETER_BLOCKS = Set.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters");
@@ -163,7 +165,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
         bus.setName(name);
-        bus.setArn(regionResolver.buildArn("events", region, "event-busv2/" + name + "/" + newId()));
+        bus.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId()));
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -303,7 +305,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setName(name);
-        subscriber.setArn(regionResolver.buildArn("events", region, "subscriber/" + name + "/" + newId()));
+        subscriber.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.SUBSCRIBER.prefix() + name + "/" + newId()));
         subscriber.setEventBusArn(bus.getArn());
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
@@ -634,7 +636,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("RevokeResource", request);
         String arn = request.get("Arn").textValue();
         eventSources.checkArn(arn, region, "Arn");
-        if (AwsArnUtils.parse(arn).resource().startsWith("subscriber/")) {
+        if (AwsArnUtils.parse(arn).resource().startsWith(EventBridgeV2ResourceType.SUBSCRIBER.prefix())) {
             revokeSubscriber(arn, region);
         } else {
             eventSources.revoke(arn, region);
