@@ -357,7 +357,7 @@ public class KinesisService implements ResourceProvider {
         validateResourceTagLimit(Map.of(), tags);
         String streamKey = regionKey(region, streamNameFromTagArn(streamArn));
         synchronized (lockFor(streamKey)) {
-            String consumerArn = streamArn + "/consumer/" + consumerName + ":" + clock.millis();
+            String consumerArn = streamArn + KinesisResourceType.CONSUMER.resource(consumerName) + ":" + clock.millis();
             synchronized (consumerStore) {
                 String parentGeneration = resourcePolicies.clearConsumerPolicy(consumerArn, region);
                 if (parentGeneration == null) {
@@ -575,7 +575,7 @@ public class KinesisService implements ResourceProvider {
         if (!arn.resource().startsWith(KinesisResourceType.STREAM.prefix())) {
             throw new AwsException("InvalidArgumentException", "ResourceARN must name a stream or consumer", 400);
         }
-        return arn.resource().contains("/consumer/");
+        return arn.resource().contains(KinesisResourceType.CONSUMER.prefix());
     }
 
     private String streamNameFromTagArn(String resourceArn) {
