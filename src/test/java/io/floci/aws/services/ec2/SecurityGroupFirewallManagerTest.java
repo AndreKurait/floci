@@ -1183,4 +1183,21 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
                 helper.getValue().linuxOptions().networkSysctls());
     }
+
+    @Test
+    void ipv6PolicyRefreshRetainsDnsRetirementIdentity() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ListContainersCmd listing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(listing);
+        when(listing.exec()).thenReturn(List.of());
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        manager.updateIpv6Addresses("eni-a", List.of("2001:db8::10"));
+        clearInvocations(manager);
+
+        manager.retireDnsOrigins();
+
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
+        verify(manager).reconcileAll();
+    }
 }
