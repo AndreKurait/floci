@@ -1,12 +1,16 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.model.HostConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.testing.TestImages;
+import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.Typed;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -20,17 +24,25 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @QuarkusTest
 @TestProfile(Ec2PublicPeerPacketIntegrationTest.RoutedVpc.class)
+@QuarkusTestResource(value = Ec2PublicPeerPacketIntegrationTest.ControlNetwork.class,
+        restrictToAnnotatedClass = true)
 @Typed(Ec2InternalControlDnsPacketIntegrationTest.class)
 class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketIntegrationTest {
+    @Inject CurrentContainerNetworkResolver currentContainer;
+    @Inject EmbeddedDnsServer dns;
+
     private final Deque<Executable> dnsCleanup = new ArrayDeque<>();
 
     @AfterEach
@@ -40,6 +52,8 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
 
     @Test
     void internalControlNetworkServesLinkLocalDnsOverUdpAndTcpWithoutAnInternetRoute() {
+        Optional<String> flociContainer = currentContainer.resolveContainerId();
+        assumeTrue(flociContainer.isPresent(), "Requires Floci inside an attached Docker network");
         Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .httpClientBuilder(UrlConnectionHttpClient.builder())
                 .credentialsProvider(StaticCredentialsProvider.create(
@@ -77,9 +91,12 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
                         ContainerStorageHelper.SERVICE_LABEL, "test-internal-dns")).exec().getId();
         dnsCleanup.addFirst(() -> docker.removeContainerCmd(probe).withForce(true).exec());
         docker.startContainerCmd(probe).exec();
-        String floci = currentContainer.resolveContainerId().orElseThrow();
-        String expected = docker.inspectContainerCmd(floci).exec().getNetworkSettings().getNetworks()
-                .get(config.services().dockerNetwork().orElseThrow()).getIpAddress();
+        String network = docker.inspectNetworkCmd().withNetworkId(config.services().dockerNetwork().orElseThrow())
+                .exec().getName();
+        String expected = docker.inspectContainerCmd(flociContainer.orElseThrow()).exec().getNetworkSettings().getNetworks()
+                .get(network).getIpAddress();
+        assertNotEquals(expected, dns.getServerIp().orElseThrow());
+        assertTrue(dns.networkResolverIps().contains(expected));
         ContainerExec.Result result = ContainerExec.run(docker, probe, new String[]{"python3", "-c", """
                 import socket, struct, sys
                 query = struct.pack('!6H', 42, 256, 1, 0, 0, 0)

@@ -57,8 +57,7 @@ import static org.mockito.Mockito.when;
 class Ec2PrivateAddressPacketIntegrationTest {
 
     public static class ProtectedVpc implements QuarkusTestProfile {
-        private static final String NAMESPACE = System.getProperty(
-                "floci.docker.resource-namespace", UUID.randomUUID().toString()) + "-ec2-private-address";
+        private static final String NAMESPACE = "ec2-private-address-" + UUID.randomUUID();
 
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -206,9 +205,8 @@ class Ec2PrivateAddressPacketIntegrationTest {
     }
 
     private String transportAddress(InspectContainerResponse namespace) {
-        String mode = namespace.getHostConfig().getNetworkMode();
-        String network = docker.inspectNetworkCmd().withNetworkId(mode == null || "default".equals(mode)
-                ? "bridge" : mode).exec().getName();
+        String network = docker.inspectNetworkCmd().withNetworkId(namespace.getHostConfig().getNetworkMode())
+                .exec().getName();
         return namespace.getNetworkSettings().getNetworks().get(network).getIpAddress();
     }
 
