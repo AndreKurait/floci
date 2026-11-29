@@ -9,10 +9,15 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -20,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.zip.GZIPOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -819,6 +825,25 @@ class PassedRolesTest {
                 + ROLES + "nested</Role></Rule></ReplicationConfiguration>"), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("s3:PutBucketReplication",
                 xml("<ReplicationConfiguration><Role>" + ROLES + "replication"), LOOKUPS));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " \t")
+    void absentOrBlankContentTypePreservesTheCallbackBody(String contentType) throws IOException {
+        String body = "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"test-resource\"}";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(contentType);
+        if (contentType != null) {
+            when(request.getMediaType()).thenAnswer(invocation -> MediaType.valueOf(contentType));
+        }
+        when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(bytes));
+
+        assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+        ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
+        verify(request).setEntityStream(replay.capture());
+        assertArrayEquals(bytes, replay.getValue().readAllBytes());
     }
 
     private static String constraint(String type, String parameters) {
