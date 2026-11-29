@@ -41,6 +41,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -161,6 +162,82 @@ public class S3Service implements Resettable, ResourceProvider {
     /** Last {@code s3.object.sequencer} handed out, in microseconds since the epoch. */
     private final AtomicLong lastEventSequencer = new AtomicLong();
     private final AtomicLong dataGenerations = new AtomicLong();
+    private final Map<String, Long> scratchWriteLimits = new ConcurrentHashMap<>();
+
+    public void registerScratchWriteLimit(String bucketName, String key, long maxBytes) {
+        if (bucketName != null && key != null && maxBytes >= 0) {
+            scratchWriteLimits.put(bucketName + "\0" + key, maxBytes);
+        }
+    }
+
+    public void clearScratchWriteLimit(String bucketName, String key) {
+        if (bucketName != null && key != null) {
+            scratchWriteLimits.remove(bucketName + "\0" + key);
+        }
+    }
+
+    private Long scratchWriteLimit(String bucketName, String key) {
+        return bucketName == null || key == null ? null : scratchWriteLimits.get(bucketName + "\0" + key);
+    }
+
+    private static AwsException scratchWriteTooLarge(long maxBytes) {
+        return new AwsException("EntityTooLarge",
+                "Your proposed upload exceeds the maximum allowed size of " + maxBytes + " bytes", 400);
+    }
+
+    private static final class ScratchLimitedBody extends InputStream {
+        private final InputStream body;
+        private final long maxBytes;
+        private final long reportedLimit;
+        private long readTotal;
+
+        private ScratchLimitedBody(InputStream body, long maxBytes, long reportedLimit) {
+            this.body = body;
+            this.maxBytes = maxBytes;
+            this.reportedLimit = reportedLimit;
+        }
+
+        private void count(int read) {
+            if (read > 0) {
+                readTotal += read;
+                if (readTotal > maxBytes) {
+                    throw scratchWriteTooLarge(reportedLimit);
+                }
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = body.read();
+            if (value != -1) {
+                count(1);
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int read = body.read(b, off, len);
+            count(read);
+            return read;
+        }
+
+        @Override
+        public void close() throws IOException {
+            body.close();
+        }
+    }
+
+    private static long remainingScratchBytes(MultipartUpload upload, int partNumber, long limit) {
+        long otherParts = upload.getParts().values().stream()
+                .filter(part -> part.getPartNumber() != partNumber)
+                .mapToLong(Part::getSize)
+                .sum();
+        if (otherParts > limit) {
+            throw scratchWriteTooLarge(limit);
+        }
+        return limit - otherParts;
+    }
 
     record RequestAuthorization(boolean signed, String accessKeyId, String sessionToken,
                                 Boolean secureTransport, String signatureVersion) {
@@ -1164,6 +1241,13 @@ public class S3Service implements Resettable, ResourceProvider {
         // A checksum the client sent is stored as sent; otherwise the declared algorithm's, or CRC64NVME.
         ChecksumAlgorithm computed = effectiveOptions.getClientChecksum() != null ? null
                 : declared != null ? declared : ChecksumAlgorithm.CRC64NVME;
+        Long scratchLimit = scratchWriteLimit(bucketName, key);
+        if (scratchLimit != null) {
+            if (declaredSize > scratchLimit) {
+                throw scratchWriteTooLarge(scratchLimit);
+            }
+            body = new ScratchLimitedBody(body, scratchLimit, scratchLimit);
+        }
         if (inMemory) {
             VerifiedBody verified = readVerified(body, checksums, "PutObject of " + bucketName + "/" + key,
                     declaredSize, computed);
@@ -5443,6 +5527,10 @@ public class S3Service implements Resettable, ResourceProvider {
                 }
             }
             String storageId = partNumber + "-" + UUID.randomUUID();
+            Long scratchLimit = scratchWriteLimit(bucket, key);
+            if (scratchLimit != null && data.length > remainingScratchBytes(upload, partNumber, scratchLimit)) {
+                throw scratchWriteTooLarge(scratchLimit);
+            }
             if (inMemory) {
                 // A re-uploaded part number replaces its earlier part, so that part does not count.
                 long otherParts = upload.getParts().values().stream()
@@ -5488,14 +5576,22 @@ public class S3Service implements Resettable, ResourceProvider {
                    UploadChecksums checksums,
                    String sseCustomerAlgorithm, String sseCustomerKey, String sseCustomerKeyMd5) {
         checksums.requireWellFormedContentMd5();
+        Long scratchLimit = scratchWriteLimit(bucket, key);
+        long[] scratchRemaining = new long[1];
         MultipartUpload selectedUpload = withMultipartOperationLock(bucket, uploadId, () -> {
             MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
             if (partNumber < 1 || partNumber > 10000) {
                 throw PartRange.invalidPartNumber(Integer.toString(partNumber));
             }
             validateSseCustomerAccess(upload, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
+            if (scratchLimit != null) {
+                scratchRemaining[0] = remainingScratchBytes(upload, partNumber, scratchLimit);
+            }
             return upload;
         });
+        if (scratchLimit != null) {
+            body = new ScratchLimitedBody(body, scratchRemaining[0], scratchLimit);
+        }
         if (inMemory) {
             byte[] data = readVerified(body, checksums, "Multipart upload " + uploadId, -1, null).data();
             return storePart(bucket, key, uploadId, partNumber, data,
@@ -5514,6 +5610,10 @@ public class S3Service implements Resettable, ResourceProvider {
             partChecksum.setValueFor(algorithm, digests.checksum(algorithm));
             return withMultipartOperationLock(bucket, uploadId, () -> {
                 MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
+                Long currentLimit = scratchWriteLimit(bucket, key);
+                if (currentLimit != null && digests.size() > remainingScratchBytes(upload, partNumber, currentLimit)) {
+                    throw scratchWriteTooLarge(currentLimit);
+                }
                 String storageId = partNumber + "-" + UUID.randomUUID();
                 try {
                     Files.move(staged, dataRoot.resolve(".multipart").resolve(uploadId).resolve(storageId),
@@ -5647,7 +5747,8 @@ public class S3Service implements Resettable, ResourceProvider {
 
     private static void verifyChunkedTrailers(InputStream body, DigestingInputStream digests,
                                               UploadChecksums checksums) {
-        if (body instanceof AwsChunkedInputStream chunked) {
+        InputStream decoded = body instanceof ScratchLimitedBody limited ? limited.body : body;
+        if (decoded instanceof AwsChunkedInputStream chunked) {
             checksums.verifyTrailers(chunked, digests::checksum);
         }
     }
@@ -6389,7 +6490,7 @@ public class S3Service implements Resettable, ResourceProvider {
             case "sns" -> parsed.resource().matches("[A-Za-z0-9_-]{1,256}")
                     || parsed.resource().matches("[A-Za-z0-9_-]{1,251}\\.fifo");
             case "lambda" -> parsed.resource().matches(
-                    "function:[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_$-]{1,128})?");
+                    LambdaResourceType.FUNCTION.prefix() + "[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_$-]{1,128})?");
             default -> false;
         };
         if (!parsed.partition().matches(AwsArnUtils.PARTITION_REGEX)
