@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -78,7 +79,8 @@ public class AppConfigService implements Resettable {
     private static final int MAX_MONITORS = 5;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = AppConfigResourceType.APPLICATION.segment();
-    private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/.*");
+    private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + ".*");
 
     public AppConfigService(StorageFactory storageFactory, RegionResolver regions) {
         this(storageFactory, regions, null, null);
