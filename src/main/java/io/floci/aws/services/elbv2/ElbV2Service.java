@@ -1013,7 +1013,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
 
         String id = randomHex16();
-        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "targetgroup/" + name + "/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(),
+                ElbResourceType.TARGET_GROUP.resource(name + "/" + id)).toString();
 
         TargetGroup tg = new TargetGroup();
         tg.setTargetGroupArn(arn);
