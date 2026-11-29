@@ -26,6 +26,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -78,7 +79,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final Set<String> DESCRIBE_PARAMETERS_FILTER_KEYS =
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
-    private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
+    private static final String DEFAULT_SSM_KEY_ID = KmsResourceType.ALIAS.resource("aws/ssm");
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
