@@ -94,6 +94,6 @@ public final class BackupFrameworkResources {
             }
         }
         return List.of(new AwsArnUtils.Arn(partition, "backup", region, account,
-                "framework:" + target + "-*").toString());
+                BackupResourceType.FRAMEWORK.prefix() + target + "-*").toString());
     }
 }

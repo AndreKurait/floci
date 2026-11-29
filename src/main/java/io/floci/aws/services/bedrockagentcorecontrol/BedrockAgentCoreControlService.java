@@ -157,7 +157,7 @@ public class BedrockAgentCoreControlService {
                     identityService.createForRuntime(workloadName, region).getWorkloadIdentityArn());
         } else {
             runtime.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                    "workload-identity-directory/default/workload-identity/" + workloadName));
+                    BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(workloadName)));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
         runtime.getEndpoints().add(newEndpoint("DEFAULT", "1", null, now));
