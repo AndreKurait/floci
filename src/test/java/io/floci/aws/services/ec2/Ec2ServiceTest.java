@@ -22,6 +22,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -488,6 +489,7 @@ class Ec2ServiceTest {
             assertEquals("available", retained.getStatus());
         }
     }
+
 
     @ParameterizedTest
     @CsvSource({
@@ -2901,6 +2903,23 @@ class Ec2ServiceTest {
                 () -> service.deleteEgressOnlyInternetGateway(region, eigwId));
         assertEquals("InvalidGatewayID.NotFound", gone.getErrorCode());
         service.deleteVpc(region, vpcId);
+    }
+
+    @Test
+    void failedInspectReturnsUnknownForReconciliationAndThrowsForBooleanChecks() {
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        Instance guest = persistedInstance("i-probe", "10.20.1.10", InstanceState.running());
+        guest.setDockerContainerId("container-probe");
+        instances.putForAccount("000000000000", "us-east-1::i-probe", guest);
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        when(containers.probeContainer("container-probe")).thenReturn(ContainerLiveness.UNKNOWN);
+        Ec2Service service = new Ec2Service(mockConfig(false), containers, mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(Map.of("ec2-instances.json", instances)));
+
+        assertEquals(ContainerLiveness.UNKNOWN, service.instanceContainerLiveness("i-probe"));
+        assertThrows(IllegalStateException.class, () -> service.isInstanceContainerRunning("000000000000", "i-probe"));
+        assertEquals(ContainerLiveness.NOT_RUNNING, service.instanceContainerLiveness("i-missing"));
     }
 
     @Test
@@ -15893,4 +15912,6 @@ class Ec2ServiceTest {
         context.setAccountId("111111111111");
         assertEquals(capacityId, service.capacityReservationAssociations(region).get(instanceId));
     }
+
+
 }
