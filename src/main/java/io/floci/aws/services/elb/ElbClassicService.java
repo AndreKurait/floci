@@ -1,6 +1,8 @@
 package io.floci.aws.services.elb;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -16,15 +18,22 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EmulatorOriginSource;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
+import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -38,6 +47,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -57,10 +67,11 @@ import java.util.stream.Collectors;
  * inventing a result.
  */
 @ApplicationScoped
-public class ElbClassicService implements ServerCertificateReferenceProvider {
+public class ElbClassicService implements ServerCertificateReferenceProvider, EmulatorOriginSource {
 
     private static final Logger LOG = Logger.getLogger(ElbClassicService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final ObjectMapper SNAPSHOT_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private final Ec2Service ec2Service;
     private final ElbClassicHealthChecker healthChecker;
@@ -70,6 +81,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
     private final CertificateReferenceResolver certificates;
     private final ElbClassicFrontendManager frontends;
     private final KeyedWriteLocks<String> runtimeWrites = new KeyedWriteLocks<>();
+
+    /** Left null by the unit tests, which wire this service without EC2 security-group enforcement. */
+    @Inject
+    Instance<SecurityGroupFirewallManager> securityGroupFirewall;
 
     // region → load balancer name → record, in the calling account
     private final Map<String, Map<String, ClassicLoadBalancer>> loadBalancers;
@@ -205,7 +220,15 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     private void storeRegion(String accountId, String region, Map<String, ClassicLoadBalancer> regionLbs) {
         if (loadBalancerStore != null) {
-            loadBalancerStore.putForAccount(accountId, region, regionLbs);
+            loadBalancerStore.putAllAtomicallyForAccount(accountId, Map.of(region, regionLbs));
+        } else {
+            loadBalancers.put(region, regionLbs);
+        }
+    }
+
+    private void persistRegion(String region, Map<String, ClassicLoadBalancer> regionLbs) {
+        if (loadBalancerStore != null) {
+            loadBalancerStore.putAllAtomically(Map.of(region, regionLbs));
         } else {
             loadBalancers.put(region, regionLbs);
         }
@@ -254,6 +277,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             lb.setScheme(scheme != null && !scheme.isBlank() ? scheme : "internet-facing");
             lb.setCreatedTime(Instant.now());
             lb.setListeners(new ArrayList<>(listeners));
+            attachDefaultPolicies(lb, listeners);
             lb.setSecurityGroups(securityGroups != null ? new ArrayList<>(securityGroups) : new ArrayList<>());
             lb.setHealthCheck(ClassicHealthCheck.defaults());
             if (tags != null && !tags.isEmpty()) {
@@ -280,36 +304,47 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             }
             populateSourceSecurityGroup(region, lb);
 
-            whileCertificatesHeld(listeners, () -> {
-                // The certificate check again, and this is the one that counts. The one above it
-                // fails fast and keeps AWS's error precedence, but a check made before the lock says
-                // nothing about the moment of the write. The unique name is a separate problem that
-                // putIfAbsent settles on its own, lock or no lock: checked and then written as two
-                // steps, two creates of one name both pass and only the second survives.
-                requireCertificates(region, listeners);
-                synchronized (dnsIndexLock) {
-                    if (regionLbs.putIfAbsent(name, lb) != null) {
-                        throw duplicateLoadBalancerName(name);
-                    }
-                    loadBalancers.put(region, regionLbs);
-                    indexDnsName(lb);
-                }
-            });
+            if (frontends != null) {
+                frontends.reconcile(lb);
+            }
             try {
-                if (frontends != null) {
-                    frontends.reconcile(lb);
-                }
+                whileCertificatesHeld(listeners, () -> {
+                    // Recheck publication after startup without holding certificate or DNS locks during I/O.
+                    requireCertificates(region, listeners);
+                    synchronized (dnsIndexLock) {
+                        if (regionLbs.putIfAbsent(name, lb) != null) {
+                            throw duplicateLoadBalancerName(name);
+                        }
+                        try {
+                            persistRegion(region, regionLbs);
+                        } catch (RuntimeException failure) {
+                            regionLbs.remove(name, lb);
+                            try {
+                                persistRegion(region, regionLbs);
+                            } catch (RuntimeException compensation) {
+                                if (compensation != failure) {
+                                    failure.addSuppressed(compensation);
+                                }
+                            }
+                            throw failure;
+                        }
+                        indexDnsName(lb);
+                    }
+                });
             } catch (RuntimeException failure) {
-                synchronized (dnsIndexLock) {
-                    if (regionLbs.remove(name, lb)) {
-                        loadBalancers.put(region, regionLbs);
-                        dnsNameCounts.computeIfPresent(normalizedDnsName(lb.getDnsName()),
-                                (key, count) -> count == 1 ? null : count - 1);
+                if (frontends != null) {
+                    try {
+                        frontends.remove(lb);
+                    } catch (RuntimeException cleanupFailure) {
+                        if (cleanupFailure != failure) {
+                            failure.addSuppressed(cleanupFailure);
+                        }
                     }
                 }
                 throw failure;
             }
             healthChecker.startMonitoring(lb);
+            emulatorOriginsChanged(lb);
             return lb;
         }
     }
@@ -338,8 +373,8 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             return List.of();
         }
         Collection<Map<String, ClassicLoadBalancer>> regions =
-                loadBalancerStore instanceof AccountAwareStorageBackend<Map<String, ClassicLoadBalancer>> aware
-                        ? aware.scanAllAccounts() : loadBalancers.values();
+                loadBalancerStore != null
+                        ? loadBalancerStore.scanAllAccounts() : loadBalancers.values();
         return regions.stream().flatMap(region -> region.values().stream())
                 .filter(lb -> normalized.equals(normalizedDnsName(lb.getDnsName())))
                 .toList();
@@ -388,24 +423,62 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             ClassicLoadBalancer removed;
             ClassicLoadBalancer existing = loadBalancers.getOrDefault(region, Map.of()).get(name);
             if (existing != null && frontends != null) {
-                frontends.remove(existing);
-            }
-            synchronized (dnsIndexLock) {
-                Map<String, ClassicLoadBalancer> regionLbs = loadBalancers.get(region);
-                if (regionLbs == null) {
-                    return;
+                try {
+                    frontends.remove(existing);
+                } catch (RuntimeException failure) {
+                    try {
+                        frontends.reconcile(existing);
+                    } catch (RuntimeException frontendFailure) {
+                        if (frontendFailure != failure) {
+                            failure.addSuppressed(frontendFailure);
+                        }
+                    }
+                    throw failure;
                 }
-                removed = regionLbs.remove(name);
-                if (removed != null) {
-                    loadBalancers.put(region, regionLbs);
-                    String dnsName = normalizedDnsName(removed.getDnsName());
-                    if (dnsName != null) {
-                        dnsNameCounts.computeIfPresent(dnsName, (key, count) -> count == 1 ? null : count - 1);
+            }
+            try {
+                synchronized (dnsIndexLock) {
+                    Map<String, ClassicLoadBalancer> regionLbs = loadBalancers.get(region);
+                    if (regionLbs == null) {
+                        return;
+                    }
+                    removed = regionLbs.remove(name);
+                    if (removed != null) {
+                        persistRegion(region, regionLbs);
+                        String dnsName = normalizedDnsName(removed.getDnsName());
+                        if (dnsName != null) {
+                            dnsNameCounts.computeIfPresent(dnsName, (key, count) -> count == 1 ? null : count - 1);
+                        }
                     }
                 }
+            } catch (RuntimeException failure) {
+                if (existing != null) {
+                    try {
+                        synchronized (dnsIndexLock) {
+                            Map<String, ClassicLoadBalancer> regionLbs = loadBalancers.get(region);
+                            regionLbs.put(name, existing);
+                            persistRegion(region, regionLbs);
+                        }
+                    } catch (RuntimeException storageFailure) {
+                        if (storageFailure != failure) {
+                            failure.addSuppressed(storageFailure);
+                        }
+                    }
+                    if (frontends != null) {
+                        try {
+                            frontends.reconcile(existing);
+                        } catch (RuntimeException frontendFailure) {
+                            if (frontendFailure != failure) {
+                                failure.addSuppressed(frontendFailure);
+                            }
+                        }
+                    }
+                }
+                throw failure;
             }
             if (removed != null) {
                 healthChecker.stopMonitoring(removed);
+                emulatorOriginsChanged(removed);
             }
         }
     }
@@ -456,6 +529,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
                             continue;
                         }
                         lb.getListeners().add(listener);
+                        attachDefaultPolicies(lb, List.of(listener));
                     }
                     persist(region, lb);
                 }
@@ -472,9 +546,114 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             // this runs reads a snapshot of it.
             synchronized (listenerLock) {
                 lb.getListeners().removeIf(l -> loadBalancerPorts.contains(l.getLoadBalancerPort()));
+                Map<Integer, List<String>> bindings = new LinkedHashMap<>(lb.getListenerPolicies());
+                loadBalancerPorts.forEach(bindings::remove);
+                lb.setListenerPolicies(bindings);
                 persist(region, lb);
             }
         }
+    }
+
+    public void createLoadBalancerPolicy(String region, String name, String policyName,
+                                         String policyType, Map<String, String> attributes) {
+        try (RuntimeWrite ignored = runtimeWrite(region, name)) {
+            synchronized (listenerLock) {
+                ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
+                ClassicLoadBalancerPolicy policy = ClassicSslPolicies.create(policyName, policyType, attributes);
+                Map<String, ClassicLoadBalancerPolicy> policies = new LinkedHashMap<>(lb.getPolicies());
+                if (policies.putIfAbsent(policyName, policy) != null) {
+                    throw new AwsException("DuplicatePolicyName", "Policy " + policyName + " already exists.", 400);
+                }
+                lb.setPolicies(policies);
+                persist(region, lb);
+            }
+        }
+    }
+
+    public List<ClassicLoadBalancerPolicy> describeLoadBalancerPolicies(String region, String name,
+                                                                       List<String> policyNames) {
+        Map<String, ClassicLoadBalancerPolicy> policies = name == null
+                ? ClassicSslPolicies.predefined() : requireLoadBalancer(region, name).getPolicies();
+        if (policyNames.isEmpty()) {
+            return List.copyOf(policies.values());
+        }
+        List<ClassicLoadBalancerPolicy> result = new ArrayList<>();
+        for (String policyName : policyNames) {
+            ClassicLoadBalancerPolicy policy = policies.get(policyName);
+            if (policy == null) {
+                throw new AwsException("PolicyNotFound", "Policy " + policyName + " does not exist.", 400);
+            }
+            result.add(policy);
+        }
+        return List.copyOf(result);
+    }
+
+    public void deleteLoadBalancerPolicy(String region, String name, String policyName) {
+        ClassicSslPolicies.requireValue(policyName, "PolicyName");
+        try (RuntimeWrite ignored = runtimeWrite(region, name)) {
+            synchronized (listenerLock) {
+                ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
+                if (lb.getListenerPolicies().values().stream().anyMatch(names -> names.contains(policyName))) {
+                    throw new AwsException("InvalidConfigurationRequest",
+                            "Policy " + policyName + " is enabled on a listener.", 409);
+                }
+                Map<String, ClassicLoadBalancerPolicy> policies = new LinkedHashMap<>(lb.getPolicies());
+                policies.remove(policyName);
+                lb.setPolicies(policies);
+                persist(region, lb);
+            }
+        }
+    }
+
+    public void setLoadBalancerPoliciesOfListener(String region, String name, Integer port, List<String> names) {
+        if (port == null || port < 1 || port > 65535) {
+            throw new AwsException("ValidationError", "LoadBalancerPort must be between 1 and 65535.", 400);
+        }
+        try (RuntimeWrite ignored = runtimeWrite(region, name)) {
+            synchronized (listenerLock) {
+                ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
+                ClassicListener listener = lb.getListeners().stream()
+                        .filter(value -> port.equals(value.getLoadBalancerPort())).findFirst()
+                        .orElseThrow(() -> new AwsException("ListenerNotFound",
+                                "There is no listener on port " + port + ".", 400));
+                for (String policyName : names) {
+                    if (!lb.getPolicies().containsKey(policyName)) {
+                        throw new AwsException("PolicyNotFound", "Policy " + policyName + " does not exist.", 400);
+                    }
+                }
+                boolean tls = ClassicSslPolicies.tls(listener);
+                if (!names.isEmpty() && (!tls || names.size() != 1)) {
+                    throw new AwsException("InvalidConfigurationRequest",
+                            "An SSL negotiation policy requires one HTTPS or SSL listener policy.", 409);
+                }
+                boolean protectedFrontend = frontends != null && frontends.enabled();
+                if (tls && protectedFrontend && names.isEmpty()) {
+                    throw new AwsException("UnsupportedOperation",
+                            "Clearing all protected Classic TLS policies is not supported by Floci.", 400);
+                }
+                if (tls && !names.isEmpty() && !protectedFrontend && !config.services().elb().mock()) {
+                    throw new AwsException("UnsupportedOperation",
+                            "Per-listener TLS policy enforcement requires protected Classic VPC frontends.", 400);
+                }
+                Map<Integer, List<String>> bindings = new LinkedHashMap<>(lb.getListenerPolicies());
+                bindings.put(port, List.copyOf(names));
+                lb.setListenerPolicies(bindings);
+                persist(region, lb);
+            }
+        }
+    }
+
+    private static void attachDefaultPolicies(ClassicLoadBalancer lb, List<ClassicListener> listeners) {
+        Map<Integer, List<String>> bindings = new LinkedHashMap<>(lb.getListenerPolicies());
+        Map<String, ClassicLoadBalancerPolicy> policies = new LinkedHashMap<>(lb.getPolicies());
+        for (ClassicListener listener : listeners) {
+            if (ClassicSslPolicies.tls(listener) && !bindings.containsKey(listener.getLoadBalancerPort())) {
+                policies.putIfAbsent(ClassicSslPolicies.DEFAULT, ClassicSslPolicies.predefined().get(ClassicSslPolicies.DEFAULT));
+                bindings.put(listener.getLoadBalancerPort(), List.of(ClassicSslPolicies.DEFAULT));
+            }
+        }
+        lb.setPolicies(policies);
+        lb.setListenerPolicies(bindings);
     }
 
     // ── Health ────────────────────────────────────────────────────────────────
@@ -485,9 +664,6 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             validateHealthCheck(healthCheck);
             lb.setHealthCheck(healthCheck);
             persist(region, lb);
-            if (frontends == null || !frontends.enabled()) {
-                healthChecker.healthCheckChanged(lb);
-            }
             return healthCheck;
         }
     }
@@ -520,20 +696,39 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         }
     }
 
+    /** Instances still serving requests after deregistration, across every frontend node. */
+    public Set<String> deregisteringInstances(String region, String name) {
+        ClassicLoadBalancer loadBalancer = requireLoadBalancer(region, name);
+        return frontends == null ? Set.of() : frontends.drainingInstances(loadBalancer);
+    }
+
     /** The health of each requested instance, or of every registered instance when none is named. */
     public Map<String, ElbClassicHealthChecker.InstanceHealth> describeInstanceHealth(
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
+        Set<String> draining = frontends == null ? Set.of() : frontends.drainingInstances(lb);
+        Set<String> registeredOrDraining = new LinkedHashSet<>(lb.getInstanceIds());
+        registeredOrDraining.addAll(draining);
         List<String> wanted = instanceIds == null || instanceIds.isEmpty()
-                ? lb.getInstanceIds()
+                ? List.copyOf(registeredOrDraining)
                 : instanceIds;
         Map<String, ElbClassicHealthChecker.InstanceHealth> result = new LinkedHashMap<>();
         for (String id : wanted) {
-            if (!lb.getInstanceIds().contains(id)) {
-                throw new AwsException("InvalidInstance",
-                        "Could not find EC2 instance " + id + ".", 400);
+            if (draining.contains(id)) {
+                result.put(id, new ElbClassicHealthChecker.InstanceHealth("InService", "N/A",
+                        "Instance deregistration currently in progress"));
+                continue;
             }
-            result.put(id, healthChecker.getHealth(lb, id));
+            if (lb.getInstanceIds().contains(id)) {
+                result.put(id, healthChecker.getHealth(lb, id));
+            } else {
+                if (ec2Service.getInstance(region, id).isEmpty()) {
+                    throw new AwsException("InvalidInstance",
+                            "Could not find EC2 instance " + id + ".", 400);
+                }
+                result.put(id, new ElbClassicHealthChecker.InstanceHealth("OutOfService", "Instance",
+                        "Instance is not currently registered with the LoadBalancer."));
+            }
         }
         return result;
     }
@@ -542,11 +737,58 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     public ClassicLoadBalancer modifyLoadBalancerAttributes(String region, String name,
                                                             AttributeUpdate update) {
+        if (update.connectionDrainingTimeout() != null
+                && (update.connectionDrainingTimeout() < 1 || update.connectionDrainingTimeout() > 3600)) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "Connection draining timeout must be between 1 and 3600 seconds.", 400);
+        }
+        if (update.idleTimeout() != null && (update.idleTimeout() < 1 || update.idleTimeout() > 4000)) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "Idle timeout must be between 1 and 4000 seconds.", 400);
+        }
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
             ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
             update.applyTo(lb.getAttributes());
             persist(region, lb);
             return lb;
+        }
+    }
+
+    /** Restore the mutable configuration captured before a failed CloudFormation update. */
+    public void restoreLoadBalancerConfiguration(String region, String name, ClassicLoadBalancer previous) {
+        try (RuntimeWrite ignored = runtimeWrite(region, name)) {
+            ClassicLoadBalancer current = mutableLoadBalancer(region, name);
+            for (ClassicListener listener : previous.getListeners()) {
+                validateListener(listener);
+                if (ClassicSslPolicies.tls(listener)) {
+                    ClassicSslPolicies.options(ClassicSslPolicies.effective(previous, listener));
+                }
+            }
+            requireCertificates(region, previous.getListeners());
+            validateHealthCheck(previous.getHealthCheck());
+            if (!previous.getSubnets().isEmpty()) {
+                singleVpcId(resolveSubnets(region, previous.getSubnets()).values());
+            }
+            whileCertificatesHeld(previous.getListeners(), () -> {
+                requireCertificates(region, previous.getListeners());
+                current.setListeners(new ArrayList<>(previous.getListeners()));
+                current.setSubnets(new ArrayList<>(previous.getSubnets()));
+                current.setAvailabilityZones(new ArrayList<>(previous.getAvailabilityZones()));
+                current.setSecurityGroups(new ArrayList<>(previous.getSecurityGroups()));
+                current.setInstanceIds(new ArrayList<>(previous.getInstanceIds()));
+                current.setHealthCheck(previous.getHealthCheck());
+                current.setAttributes(previous.getAttributes());
+                current.setTags(new LinkedHashMap<>(previous.getTags()));
+                current.setPolicies(previous.getPolicies());
+                current.setListenerPolicies(previous.getListenerPolicies());
+                populateSourceSecurityGroup(region, current);
+                persist(region, current);
+            });
+            emulatorOriginsChanged(current);
+            if (frontends == null || !frontends.enabled()) {
+                healthChecker.healthCheckChanged(current);
+                healthChecker.reconcileInstances(current);
+            }
         }
     }
 
@@ -561,7 +803,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
                                   Integer idleTimeout,
                                   Map<String, String> additionalAttributes) {
 
-        void applyTo(io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes attrs) {
+        void applyTo(ClassicLoadBalancerAttributes attrs) {
             if (crossZoneEnabled != null) attrs.setCrossZoneLoadBalancingEnabled(crossZoneEnabled);
             if (accessLogEnabled != null) attrs.setAccessLogEnabled(accessLogEnabled);
             if (accessLogS3BucketName != null) attrs.setAccessLogS3BucketName(accessLogS3BucketName);
@@ -582,6 +824,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             lb.setSecurityGroups(new ArrayList<>(securityGroups));
             populateSourceSecurityGroup(region, lb);
             persist(region, lb);
+            emulatorOriginsChanged(lb);
             return List.copyOf(lb.getSecurityGroups());
         }
     }
@@ -589,14 +832,17 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
     public List<String> attachToSubnets(String region, String name, List<String> subnets) {
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
             ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
-            resolveSubnets(region, subnets);
+            List<String> proposed = new ArrayList<>(lb.getSubnets());
             for (String subnet : subnets) {
-                if (!lb.getSubnets().contains(subnet)) {
-                    lb.getSubnets().add(subnet);
+                if (!proposed.contains(subnet)) {
+                    proposed.add(subnet);
                 }
             }
+            singleVpcId(resolveSubnets(region, proposed).values());
+            lb.setSubnets(proposed);
             refreshZonesFromSubnets(region, lb);
             persist(region, lb);
+            emulatorOriginsChanged(lb);
             return List.copyOf(lb.getSubnets());
         }
     }
@@ -604,9 +850,16 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
     public List<String> detachFromSubnets(String region, String name, List<String> subnets) {
         try (RuntimeWrite ignored = runtimeWrite(region, name)) {
             ClassicLoadBalancer lb = mutableLoadBalancer(region, name);
-            lb.getSubnets().removeAll(subnets);
+            List<String> proposed = new ArrayList<>(lb.getSubnets());
+            proposed.removeAll(subnets);
+            if (proposed.isEmpty()) {
+                throw new AwsException("InvalidConfigurationRequest",
+                        "A VPC load balancer must retain at least one subnet.", 409);
+            }
+            lb.setSubnets(proposed);
             refreshZonesFromSubnets(region, lb);
             persist(region, lb);
+            emulatorOriginsChanged(lb);
             return List.copyOf(lb.getSubnets());
         }
     }
@@ -685,32 +938,88 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         return result;
     }
 
+    /**
+     * Every VPC load balancer with security groups at the shared edge, in every account. That edge
+     * sends health checks and backend requests from Floci's own address; a protected frontend sends
+     * them from its own namespace, which already carries the load balancer's groups.
+     */
+    @Override
+    public List<SecurityGroupNftCompiler.EmulatorOrigin> emulatorOrigins() {
+        if (frontends != null && frontends.enabled()) {
+            return List.of();
+        }
+        List<SecurityGroupNftCompiler.EmulatorOrigin> origins = new ArrayList<>();
+        for (StoredRegion stored : storedRegions()) {
+            for (ClassicLoadBalancer lb : stored.regionLbs().values()) {
+                String accountId = lb.getAccountId() != null ? lb.getAccountId() : stored.accountId();
+                List<String> groups = lb.getSecurityGroups();
+                if (accountId != null && lb.getVpcId() != null && groups != null && !groups.isEmpty()) {
+                    origins.add(new SecurityGroupNftCompiler.EmulatorOrigin(accountId, stored.region(),
+                            lb.getVpcId(), groups.stream().filter(Objects::nonNull).collect(Collectors.toSet())));
+                }
+            }
+        }
+        return origins;
+    }
+
+    private void emulatorOriginsChanged(ClassicLoadBalancer lb) {
+        if (lb.getVpcId() != null && (frontends == null || !frontends.enabled())
+                && securityGroupFirewall != null && securityGroupFirewall.isResolvable()) {
+            securityGroupFirewall.get().emulatorOriginsChanged();
+        }
+    }
+
     // ── Internals ─────────────────────────────────────────────────────────────
 
     private void persist(String region, ClassicLoadBalancer loadBalancer) {
-        boolean changed = frontends != null && frontends.reconcile(loadBalancer);
         Map<String, ClassicLoadBalancer> regionLbs = loadBalancers.get(region);
+        ClassicLoadBalancer previous = regionLbs != null
+                ? regionLbs.get(loadBalancer.getLoadBalancerName()) : null;
+        boolean changed = frontends != null && frontends.reconcile(loadBalancer);
         if (regionLbs != null) {
             regionLbs.put(loadBalancer.getLoadBalancerName(), loadBalancer);
-            loadBalancers.put(region, regionLbs);
+            try {
+                persistRegion(region, regionLbs);
+            } catch (RuntimeException failure) {
+                if (previous != null) {
+                    regionLbs.put(previous.getLoadBalancerName(), previous);
+                    try {
+                        persistRegion(region, regionLbs);
+                    } catch (RuntimeException storageFailure) {
+                        if (storageFailure != failure) {
+                            failure.addSuppressed(storageFailure);
+                        }
+                    }
+                    if (changed) {
+                        try {
+                            frontends.reconcile(previous);
+                        } catch (RuntimeException frontendFailure) {
+                            if (frontendFailure != failure) {
+                                failure.addSuppressed(frontendFailure);
+                            }
+                        }
+                    }
+                }
+                throw failure;
+            }
         }
         if (changed) {
-            healthChecker.stopMonitoring(loadBalancer);
             healthChecker.startMonitoring(loadBalancer);
-            healthChecker.registerInstances(loadBalancer, loadBalancer.getInstanceIds());
+            healthChecker.reconcileInstances(loadBalancer);
+        } else if (previous != loadBalancer && (frontends == null || !frontends.enabled())) {
+            healthChecker.healthCheckChanged(loadBalancer);
         }
     }
 
     private ClassicLoadBalancer mutableLoadBalancer(String region, String name) {
         ClassicLoadBalancer loadBalancer = requireLoadBalancer(region, name);
-        return frontends != null && frontends.enabled() ? frontends.copy(loadBalancer) : loadBalancer;
+        return frontends != null ? frontends.copy(loadBalancer)
+                : SNAPSHOT_MAPPER.convertValue(loadBalancer, ClassicLoadBalancer.class);
     }
 
     private RuntimeWrite runtimeWrite(String region, String name) {
-        if (frontends == null || !frontends.enabled()) {
-            return new RuntimeWrite(null);
-        }
-        String account = regionResolver != null ? regionResolver.getAccountId() : config.defaultAccountId();
+        String account = regionResolver != null ? regionResolver.getAccountId()
+                : config != null ? config.defaultAccountId() : "";
         String key = account + "/" + region + "/" + name;
         try {
             runtimeWrites.acquire(key);
@@ -757,6 +1066,13 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             if (!byId.containsKey(subnetId)) {
                 throw new AwsException("SubnetNotFound",
                         "The subnet ID '" + subnetId + "' does not exist", 400);
+            }
+        }
+        Set<String> zones = new LinkedHashSet<>();
+        for (Subnet subnet : byId.values()) {
+            if (!zones.add(subnet.getAvailabilityZone())) {
+                throw new AwsException("InvalidConfigurationRequest",
+                        "A load balancer can attach at most one subnet per Availability Zone.", 409);
             }
         }
         return byId;
@@ -843,7 +1159,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         for (ListenerCertificate served : listenerCertificates()) {
             ClassicLoadBalancer lb = served.loadBalancer();
             String loadBalancerArn = AwsArnUtils.Arn.of("elasticloadbalancing", lb.getRegion(),
-                    lb.getAccountId(), "loadbalancer/" + lb.getLoadBalancerName()).toString();
+                    lb.getAccountId(), ElbResourceType.LOAD_BALANCER.prefix() + lb.getLoadBalancerName()).toString();
             references.add(new CertificateReference(served.certificateId(), loadBalancerArn));
         }
         return references;
@@ -925,6 +1241,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
             throw new AwsException("ValidationError",
                     "InstancePort must be between 1 and 65535.", 400);
         }
+        if (listener.getLoadBalancerPort() < 1 || listener.getLoadBalancerPort() > 65535) {
+            throw new AwsException("ValidationError",
+                    "LoadBalancerPort must be between 1 and 65535.", 400);
+        }
     }
 
     /**
@@ -936,6 +1256,13 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         if (hc.getTarget() == null || hc.getTarget().isBlank()) {
             throw new AwsException("ValidationError",
                     "HealthCheck.Target is required.", 400);
+        }
+        ElbClassicHealthChecker.Target target = ElbClassicHealthChecker.Target.parse(hc.getTarget());
+        if (target == null || target.port() < 1 || target.port() > 65535) {
+            // A target the checker cannot read is never probed.
+            throw new AwsException("ValidationError",
+                    "HealthCheck.Target must be HTTP, HTTPS, TCP or SSL, a colon and a port between 1 and 65535,"
+                            + " for example HTTP:80/health.", 400);
         }
         requireRange("HealthCheck.Interval", hc.getInterval(), 5, 300);
         requireRange("HealthCheck.Timeout", hc.getTimeout(), 2, 60);

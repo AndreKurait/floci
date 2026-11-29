@@ -161,14 +161,14 @@ public final class SecurityGroupNftCompiler {
                 for (String address : additionalTransportAddresses) {
                     if (address.equals(logicalAddress) || logicalIpv6Addresses.contains(address)) {
                         identities.add(new AddressIdentity(address, address));
-                    } else if (!address.contains(":") && literal(logicalAddress) && !logicalAddress.contains(":")) {
-                        identities.add(new AddressIdentity(logicalAddress, address));
                     } else if (address.contains(":")) {
-                        for (String logical : logicalIpv6Addresses) {
-                            if (literal(logical) && logical.contains(":")) {
-                                identities.add(new AddressIdentity(logical, address));
+                        for (String logicalIpv6Address : logicalIpv6Addresses) {
+                            if (literal(logicalIpv6Address) && logicalIpv6Address.contains(":")) {
+                                identities.add(new AddressIdentity(logicalIpv6Address, address));
                             }
                         }
+                    } else if (literal(logicalAddress) && !logicalAddress.contains(":")) {
+                        identities.add(new AddressIdentity(logicalAddress, address));
                     }
                 }
             }
@@ -321,15 +321,6 @@ public final class SecurityGroupNftCompiler {
                                   boolean isolatedAddressSpaces, Predicate<Endpoint> admitted) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted,
                 List.of(), List.of());
-    }
-
-    /** Retains the main port's public-address entry point with no emulator-origin or attached-device policy. */
-    public static String compile(Endpoint target, Collection<Endpoint> peers,
-                                  Map<String, List<String>> prefixLists, List<String> vpcResolvers,
-                                  boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
-                                  Set<String> routedPublicAddresses) {
-        return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted,
-                List.of(), List.of(), routedPublicAddresses, List.of());
     }
 
     /**

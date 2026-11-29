@@ -259,8 +259,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                     && !helperRemovalsInProgress.containsKey(origin.helperId())
                     && endpoints.values().stream()
                     .noneMatch(endpoint -> endpoint.helperId().equals(origin.helperId()))) {
-                // A replacement leaves its old helper pending. An owner's removal in progress
-                // or completed cleanup must not be replayed from this observer's stale snapshot.
+                // A replacement leaves its old helper pending. An owner's cleanup must not be replayed.
                 helpers.add(origin.helperId());
             }
         }
@@ -697,32 +696,6 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
      */
     private int namespaceSetupTimeoutSeconds() {
         return Math.max(MIN_NAMESPACE_SETUP_TIMEOUT_SECONDS, config.docker().apiTimeoutSeconds());
-    }
-
-    String namespaceResolver(String networkMode) {
-        String primary = embeddedDnsServer.getServerIp().orElse(null);
-        if (primary == null || currentContainer == null || networkMode == null || networkMode.isBlank()
-                || networkMode.startsWith("container:") || Set.of("host", "none", "bridge", "default")
-                .contains(networkMode)) {
-            return primary;
-        }
-        Optional<String> container = currentContainer.resolveContainerId();
-        if (container.isEmpty()) {
-            return primary;
-        }
-        Network network = dockerClient.inspectNetworkCmd().withNetworkId(networkMode).exec();
-        if (!Boolean.TRUE.equals(network.getInternal())) {
-            return primary;
-        }
-        Map<String, ContainerNetwork> connected = dockerClient.inspectContainerCmd(container.get()).exec()
-                .getNetworkSettings().getNetworks();
-        ContainerNetwork own = connected == null ? null : connected.values().stream()
-                .filter(candidate -> network.getId().equals(candidate.getNetworkID()))
-                .findFirst().orElse(null);
-        if (own == null || own.getIpAddress() == null || own.getIpAddress().isBlank()) {
-            throw new IllegalStateException("Floci has no owned resolver address on internal network " + networkMode);
-        }
-        return embeddedDnsServer.resolverOnLocalAddress(own.getIpAddress());
     }
 
     private void ensureHelperImage() {
@@ -1761,15 +1734,43 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
      * groups never filter on AWS. The fallback resolvers are ordinary internet destinations.
      */
     List<String> vpcResolvers() {
-        LinkedHashSet<String> resolvers = new LinkedHashSet<>();
+        Set<String> resolvers = new LinkedHashSet<>();
         embeddedDnsServer.getServerIp().ifPresent(resolvers::add);
         resolvers.addAll(embeddedDnsServer.networkResolverIps());
         return List.copyOf(resolvers);
     }
 
+    String namespaceResolver(String networkMode) {
+        String primary = embeddedDnsServer.getServerIp().orElse(null);
+        if (primary == null || currentContainer == null || networkMode == null || networkMode.isBlank()
+                || networkMode.startsWith("container:") || Set.of("host", "none", "bridge", "default")
+                .contains(networkMode)) {
+            return primary;
+        }
+        Optional<String> self = currentContainer.resolveContainerId();
+        if (self.isEmpty()) {
+            return primary;
+        }
+        Network network = dockerClient.inspectNetworkCmd().withNetworkId(networkMode).exec();
+        if (!Boolean.TRUE.equals(network.getInternal())) {
+            return primary;
+        }
+        Map<String, ContainerNetwork> connected = dockerClient.inspectContainerCmd(self.orElseThrow()).exec()
+                .getNetworkSettings().getNetworks();
+        String address = connected == null ? null : connected.values().stream()
+                .filter(candidate -> network.getId().equals(candidate.getNetworkID()))
+                .map(ContainerNetwork::getIpAddress)
+                .filter(ip -> ip != null && !ip.isBlank())
+                .findFirst().orElse(null);
+        if (address == null) {
+            throw new IllegalStateException("Floci has no owned resolver address on internal network " + networkMode);
+        }
+        return embeddedDnsServer.resolverOnLocalAddress(address);
+    }
+
     private void quarantineAll(List<String> helperIds) {
         RuntimeException failure = null;
-        for (String helperId : helperIds) {
+        for (String helperId : new LinkedHashSet<>(helperIds)) {
             try {
                 quarantine(helperId);
             } catch (RuntimeException stopFailure) {
@@ -1787,16 +1788,21 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
 
     private void quarantine(String helperId) {
         applied.values().removeIf(state -> state.helperId().equals(helperId));
-        boolean helperMissing = false;
+        boolean helperUnavailable = false;
         try {
-            dockerClient.inspectContainerCmd(helperId).exec();
+            InspectContainerResponse helper = dockerClient.inspectContainerCmd(helperId).exec();
+            if (helper != null && helper.getState() != null) {
+                InspectContainerResponse.ContainerState state = helper.getState();
+                helperUnavailable = ("exited".equals(state.getStatus()) || "dead".equals(state.getStatus()))
+                        && Boolean.FALSE.equals(state.getRunning());
+            }
         } catch (NotFoundException absent) {
-            helperMissing = true;
+            helperUnavailable = true;
         } catch (RuntimeException inspectionFailure) {
             LOG.debugv(inspectionFailure, "Could not inspect security-group helper {0}; attempting quarantine", helperId);
         }
-        if (helperMissing) {
-            // Joined workloads can retain the namespace after its helper was removed.
+        if (helperUnavailable) {
+            // Joined workloads can retain the namespace after its helper has stopped or been removed.
             stopNamespaceWorkloads(helperId);
             return;
         }
