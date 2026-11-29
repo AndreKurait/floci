@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -27,6 +28,39 @@ class S3AwsChunkedIntegrationTest {
     // Two 100-byte chunks and the CRC32 of the 200 bytes: the first chunk is not the last, so it is under 8 KiB.
     private static final String SMALL_CHUNKS = "64\r\n" + "a".repeat(100) + "\r\n64\r\n" + "b".repeat(100)
             + "\r\n0\r\nx-amz-checksum-crc32:0+vo5w==\r\n\r\n";
+
+    @Inject
+    S3Service s3Service;
+
+    @Test
+    void scratchObjectStillVerifiesTheTrailingChecksum() {
+        String bucket = createBucket("chunked-scratch");
+        String key = "object.txt";
+        s3Service.registerScratchWriteLimit(bucket, key, 5);
+        try {
+            given()
+                .header("x-amz-content-sha256", STREAMING_UNSIGNED)
+                .header("x-amz-trailer", "x-amz-checksum-crc32")
+                .body("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n")
+            .when()
+                .put("/" + bucket + "/" + key)
+            .then()
+                .statusCode(400)
+                .body(containsString("<Code>BadDigest</Code>"));
+            assertObjectAbsent(bucket, key);
+
+            given()
+                .header("x-amz-content-sha256", STREAMING_UNSIGNED)
+                .header("x-amz-trailer", "x-amz-checksum-crc32")
+                .body("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n")
+            .when()
+                .put("/" + bucket + "/" + key)
+            .then()
+                .statusCode(200);
+        } finally {
+            s3Service.clearScratchWriteLimit(bucket, key);
+        }
+    }
 
     @Test
     void putObject_chunkShorterThanItsDeclaredSize_isIncompleteBodyAndNotStored() {
