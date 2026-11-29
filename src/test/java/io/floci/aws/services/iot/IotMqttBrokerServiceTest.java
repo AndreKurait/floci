@@ -1915,19 +1915,25 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void rulesAreSkippedFromAStopUntilARestart() throws Exception {
-        broker.startIfEnabled();
+        startForRuleLifecycle();
         assertSkipsWaitingAndLaterRules(broker::stop, broker::startIfEnabled);
         assertTrue(rulesRun(), "a publish after the restart runs its rules");
     }
 
     @Test
     void rulesAreSkippedFromTheShutdownObserverUntilARestart() throws Exception {
-        broker.startIfEnabled();
+        startForRuleLifecycle();
         assertSkipsWaitingAndLaterRules(() -> broker.onShutdownStarted(null), () -> {
             broker.stop();
             broker.startIfEnabled();
         });
         assertTrue(rulesRun(), "a publish after the restart runs its rules");
+    }
+
+    private void startForRuleLifecycle() {
+        when(config.services().iot().mqtt().port()).thenReturn(0);
+        when(config.services().iot().mqtt().tlsPort()).thenReturn(0);
+        broker.startIfEnabled();
     }
 
     @Test
