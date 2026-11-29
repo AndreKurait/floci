@@ -351,6 +351,7 @@ class SecretRotationSchedulerTest {
             failing.createSecret("survivor", "v1", null, null, null, null, REGION);
             failing.rotateSecret("survivor", TOKEN, LAMBDA_ARN,
                     new Secret.RotationRules(null, null, "rate(4 hours)"), false, REGION);
+            awaitTestStep(failing, lambda, "survivor");
             failing.describeSecret("survivor", REGION).setNextRotationDate(time.now());
             new SecretRotationScheduler(failing, TICK.toSeconds(), true, time.scheduler(), time.clock())
                     .onStart(null);
