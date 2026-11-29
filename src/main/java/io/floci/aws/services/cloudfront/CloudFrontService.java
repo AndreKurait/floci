@@ -1042,7 +1042,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                         String viewerFallbackDistributionId) {
         String id = "cg_" + randomIdSuffix(24);
         group.setId(id);
-        group.setArn(regionResolver.buildGlobalArn("cloudfront", "connection-group/" + id));
+        group.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.CONNECTION_GROUP.prefix() + id));
         group.setName(name);
         group.setAnycastIpListId(anycastIpListId);
         group.setEnabled(enabled != null && enabled);
@@ -1285,7 +1285,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         DistributionTenant tenant = new DistributionTenant();
         String id = "dt_" + randomIdSuffix(24);
         tenant.setId(id);
-        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", "distribution-tenant/" + id));
+        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.DISTRIBUTION_TENANT.prefix() + id));
         tenant.setName(name);
         tenant.setDistributionId(distributionId);
         tenant.setConnectionGroupId(groupId);
@@ -3221,7 +3221,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
         String id = generateDistributionId();
         sd.setId(id);
-        sd.setArn(arn("streaming-distribution/" + id));
+        sd.setArn(arn(CloudFrontResourceType.STREAMING_DISTRIBUTION.prefix() + id));
         sd.setDomainName(domainNameFor(id));
         sd.setStatus("Deployed");
         sd.setLastModifiedTime(Instant.now());
