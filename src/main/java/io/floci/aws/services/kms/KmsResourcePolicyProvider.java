@@ -60,7 +60,24 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String scope, String action, String resource) {
-        return action != null && action.startsWith("kms:") ? getResourcePolicies(scope, resource) : List.of();
+        if (action == null || !action.startsWith("kms:")) {
+            return List.of();
+        }
+        List<ResourcePolicy> policies = new ArrayList<>(getResourcePolicies(scope, resource));
+        if ("kms:CreateGrant".equals(action) && service.admitsManagedKeyGrant(resource)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            // An explicit emulator exception delegates this one action to the owner's IAM policies.
+            // It does not fabricate ViaService context or bypass identity-policy/explicit-deny evaluation.
+            Map<String, Object> statement = Map.of(
+                    "Sid", "FlociManagedKeyGrantOverride",
+                    "Effect", "Allow",
+                    "Principal", Map.of("AWS", AwsArnUtils.Arn.global(arn.partition(), "iam", arn.accountId(), "root").toString()),
+                    "Action", "kms:CreateGrant",
+                    "Resource", resource);
+            String policy = mapper.valueToTree(Map.of("Version", "2012-10-17", "Statement", List.of(statement))).toString();
+            policies.add(new ResourcePolicy(policy, arn.accountId(), true));
+        }
+        return List.copyOf(policies);
     }
 
     private String grantPolicy(Map<?, ?> grant, String resource, boolean symmetric) {
