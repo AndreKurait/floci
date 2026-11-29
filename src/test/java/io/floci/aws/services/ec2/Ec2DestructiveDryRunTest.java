@@ -1,5 +1,7 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -26,7 +28,7 @@ class Ec2DestructiveDryRunTest {
     @ParameterizedTest
     @ValueSource(strings = {"TerminateInstances", "StartInstances", "StopInstances", "RebootInstances",
             "DeleteTags", "DeleteRoute",
-            "DetachVolume", "DeregisterImage",
+            "ReleaseAddress", "DeleteNetworkInterface", "DetachVolume", "DeregisterImage",
             "DeleteLaunchTemplate", "CancelSpotInstanceRequests"})
     void aDryRunAnswersDryRunOperationThroughTheCorrectValidationBoundary(String action) {
         boolean validatesInService = Set.of("TerminateInstances", "StartInstances", "StopInstances", "RebootInstances",
@@ -43,7 +45,10 @@ class Ec2DestructiveDryRunTest {
             validationCalls.incrementAndGet();
             throw Ec2Service.dryRunOperation();
         });
-        Ec2QueryHandler handler = queryHandler(service);
+        Ec2QueryHandler handler = new Ec2QueryHandler(service, mock(EmulatorConfig.class),
+                mock(FlowLogService.class), mock(Ec2EbsEncryptionService.class),
+                mock(Ec2BlockPublicAccessService.class), mock(Ec2IpamService.class),
+                new RegionResolver(REGION, "000000000000"));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("DryRun", "true");
         params.putSingle("InstanceId.1", "i-0123456789abcdef0");
@@ -54,6 +59,8 @@ class Ec2DestructiveDryRunTest {
         params.putSingle("InternetGatewayId", "igw-0123456789abcdef0");
         params.putSingle("RouteTableId", "rtb-0123456789abcdef0");
         params.putSingle("DestinationCidrBlock", "10.0.0.0/16");
+        params.putSingle("AllocationId", "eipalloc-0123456789abcdef0");
+        params.putSingle("NetworkInterfaceId", "eni-0123456789abcdef0");
         params.putSingle("VolumeId", "vol-0123456789abcdef0");
         params.putSingle("ImageId", "ami-0123456789abcdef0");
         params.putSingle("LaunchTemplateId", "lt-0123456789abcdef0");
