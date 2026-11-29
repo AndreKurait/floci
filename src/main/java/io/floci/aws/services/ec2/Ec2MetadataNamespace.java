@@ -14,9 +14,8 @@ import java.util.Optional;
 
 /** Keeps the guest image stopped while Floci prepares its link-local metadata route. */
 final class Ec2MetadataNamespace {
-    static final String PREPARED_LABEL = "io.floci.ec2.metadata-prepared";
     static final String HELPER_LABEL = "io.floci.ec2.metadata-helper";
-    private static final String DEFAULT_IMAGE = "floci/network-helper:local";
+    static final String DEFAULT_IMAGE = "floci/network-helper:local";
 
     private final DockerClient dockerClient;
     private final ContainerBuilder containerBuilder;
@@ -32,10 +31,20 @@ final class Ec2MetadataNamespace {
     }
 
     String create(String instanceId, String accountId, String region, int sshHostPort) {
+        return create(instanceId, accountId, region, sshHostPort, false);
+    }
+
+    /** With {@code ipv6}, the namespace starts with IPv6 enabled, so interfaces connected later carry it too. */
+    String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6) {
         String image = config.services().ec2().metadataHelperImage();
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder, image, DEFAULT_IMAGE,
                 "/docker/network-helper.Dockerfile");
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder builder = containerBuilder.newContainer(image);
+        if (ipv6) {
+            builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
+                    .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0");
+        }
+        ContainerSpec spec = builder
                 .withName(ContainerStorageHelper.resourceName(config, "ec2-imds", null, instanceId))
                 .withDockerNetwork(Optional.empty())
                 .withEmbeddedDns()
@@ -43,11 +52,16 @@ final class Ec2MetadataNamespace {
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))
                 .withCapAdd("NET_ADMIN")
-                .withPortBinding(22, sshHostPort)
+                .withPortBinding(22, sshHostPort, sshHostBindAddress())
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("ec2", instanceId, accountId, region))
                 .withLabels(Map.of(HELPER_LABEL, "true",
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
                 .build();
         return lifecycleManager.createAndStart(spec).containerId();
+    }
+
+    String sshHostBindAddress() {
+        String address = config.services().ec2().sshHostBindAddress();
+        return address == null || address.isBlank() ? "127.0.0.1" : address;
     }
 }
