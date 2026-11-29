@@ -679,7 +679,8 @@ class JsonataEvaluatorTest {
      */
     @Test
     @Timeout(60)
-    void expensiveButLegitimateExpressionsStayWithinTheShippedBounds() {
+    void expensiveButLegitimateExpressionsStayWithinTheShippedBounds() throws Exception {
+        Class.forName(EvaluationWindow.class.getName());
         JsonNode statesVar = objectMapper.createObjectNode();
         String recursionHead = "{% ($f := function($x){ $x <= 0 ? 0 : 1 + $f($x-1) }; $f(";
 
@@ -687,7 +688,7 @@ class JsonataEvaluatorTest {
         assertEquals(31, evaluator.evaluate(recursionHead + "31)) %}", statesVar).asInt());
         assertEquals(800000, evaluator.evaluate("{% [1..800000] ~> $count() %}", statesVar).asInt());
         assertEquals(40000200000L,
-                evaluator.evaluate("{% $sum($map([1..200000], function($v){$v * 2})) %}", statesVar).asLong());
+                EvaluationWindow.measure(() -> evaluator.evaluate("{% $sum($map([1..200000], function($v){$v * 2})) %}", statesVar), System.err).asLong());
     }
 
     /**
