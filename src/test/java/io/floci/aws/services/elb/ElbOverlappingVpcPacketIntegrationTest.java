@@ -2,7 +2,6 @@ package io.floci.aws.services.elb;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
-import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -34,7 +33,6 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Repeats protected frontend and NAT packets with independently routed, overlapping VPC addresses. */
@@ -44,8 +42,7 @@ class ElbOverlappingVpcPacketIntegrationTest extends ElbClassicLambdaNatPacketIn
     @Inject SecurityGroupFirewallManager firewall;
 
     public static class OverlappingRouting extends LambdaRouting {
-        private static final String NAMESPACE = System.getProperty("floci.docker.resource-namespace",
-                "overlapping-vpc-" + UUID.randomUUID()) + "-overlapping-vpc";
+        private static final String NAMESPACE = "overlapping-vpc-" + UUID.randomUUID();
 
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -122,17 +119,11 @@ class ElbOverlappingVpcPacketIntegrationTest extends ElbClassicLambdaNatPacketIn
                     .filter(container -> !"true".equals(container.getLabels()
                             .get(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL))).toList();
             assertEquals(1, workers.size());
-            InspectContainerResponse helperState = namespace(workers.getFirst().getId());
-            String helper = helperState.getId();
-            String controlNetwork = helperState.getHostConfig().getNetworkMode();
-            if (controlNetwork == null || "default".equals(controlNetwork)) {
-                controlNetwork = "bridge";
-            }
-            ContainerNetwork control = helperState.getNetworkSettings().getNetworks().get(controlNetwork);
-            assertNotNull(control, "The namespace must retain its configured control network");
-            String transport = control.getIpAddress();
-            assertNotNull(transport);
-            assertFalse(transport.isBlank());
+            String helper = namespace(workers.getFirst().getId()).getId();
+            InspectContainerResponse inspected = docker.inspectContainerCmd(helper).exec();
+            String controlNetwork = docker.inspectNetworkCmd().withNetworkId(inspected.getHostConfig().getNetworkMode())
+                    .exec().getName();
+            String transport = inspected.getNetworkSettings().getNetworks().get(controlNetwork).getIpAddress();
             assertEquals(account, firewall.vpcForClient(transport).orElseThrow().accountId());
             assertEquals(vpc, firewall.vpcForClient(transport).orElseThrow().vpcId());
             expected.put(helper, answer);

@@ -1,9 +1,10 @@
 package io.floci.aws.services.elb;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
+import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.common.QuarkusTestResource;
@@ -36,7 +37,7 @@ class VpcInternalControlAwsApiPacketIntegrationTest extends VpcPublicAwsApiPacke
     public static class ControlNetwork implements QuarkusTestResourceLifecycleManager {
         private DockerClient docker;
         private String network;
-        private String runnerContainer;
+        private String runner;
 
         @Override
         public Map<String, String> start() {
@@ -49,35 +50,21 @@ class VpcInternalControlAwsApiPacketIntegrationTest extends VpcPublicAwsApiPacke
                 return Map.of();
             }
             try {
-                runnerContainer = System.getenv("FLOCI_TEST_CONTAINER_ID");
-                if (runnerContainer != null && runnerContainer.isBlank()) {
-                    runnerContainer = null;
-                }
-                if (runnerContainer != null) {
-                    Map<String, String> labels = docker.inspectContainerCmd(runnerContainer).exec()
-                            .getConfig().getLabels();
-                    if (labels == null || !"true".equals(labels.get("floci.test.runner"))) {
-                        throw new IllegalStateException("The DNS fixture requires an owned test runner container");
-                    }
-                }
                 network = docker.createNetworkCmd().withName("floci-internal-api-" + UUID.randomUUID())
-                        .withLabels(Map.of("floci.test.owner",
-                                runnerContainer == null ? UUID.randomUUID().toString() : runnerContainer))
                         .withInternal(true).exec().getId();
-                String listener = docker.inspectNetworkCmd().withNetworkId(network).exec()
+                String address = docker.inspectNetworkCmd().withNetworkId(network).exec()
                         .getIpam().getConfig().getFirst().getGateway();
-                if (runnerContainer != null) {
-                    docker.connectToNetworkCmd().withNetworkId(network).withContainerId(runnerContainer).exec();
-                    listener = docker.inspectContainerCmd(runnerContainer).exec().getNetworkSettings()
-                            .getNetworks().values().stream()
-                            .filter(attachment -> network.equals(attachment.getNetworkID()))
-                            .map(ContainerNetwork::getIpAddress)
-                            .filter(address -> address != null && !address.isBlank())
-                            .findFirst().orElseThrow();
+                runner = new CurrentContainerNetworkResolver(docker, new ContainerDetector())
+                        .resolveContainerId().orElse(null);
+                if (runner != null) {
+                    docker.connectToNetworkCmd().withContainerId(runner).withNetworkId(network).exec();
+                    String networkName = docker.inspectNetworkCmd().withNetworkId(network).exec().getName();
+                    address = docker.inspectContainerCmd(runner).exec().getNetworkSettings()
+                            .getNetworks().get(networkName).getIpAddress();
                 }
                 return Map.of("floci.services.docker-network", network,
-                        "floci.services.lambda.docker-host-override", listener,
-                        "floci.dns.listen-address", listener);
+                        "floci.services.lambda.docker-host-override", address,
+                        "floci.dns.listen-address", address);
             } catch (RuntimeException failure) {
                 try {
                     stop();
@@ -92,11 +79,9 @@ class VpcInternalControlAwsApiPacketIntegrationTest extends VpcPublicAwsApiPacke
         public void stop() {
             try {
                 if (network != null) {
-                    if (runnerContainer != null && docker.inspectContainerCmd(runnerContainer).exec()
-                            .getNetworkSettings().getNetworks().values().stream()
-                            .anyMatch(attachment -> network.equals(attachment.getNetworkID()))) {
-                        docker.disconnectFromNetworkCmd().withNetworkId(network)
-                                .withContainerId(runnerContainer).exec();
+                    if (runner != null) {
+                        docker.disconnectFromNetworkCmd().withContainerId(runner).withNetworkId(network).exec();
+                        runner = null;
                     }
                     docker.removeNetworkCmd(network).exec();
                     network = null;

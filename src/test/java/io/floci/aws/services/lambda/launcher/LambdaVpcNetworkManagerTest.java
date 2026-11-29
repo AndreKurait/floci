@@ -1,17 +1,23 @@
 package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,9 +32,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,13 +80,13 @@ class LambdaVpcNetworkManagerTest {
         }
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, () ->
-                manager.prepare(function(), "environment", "192.0.2.1", 9001, LambdaDockerFlags.parse("")));
+                manager.prepare(function(), "environment", "192.0.2.1", 9001, DockerFlags.parse("")));
         assertEquals("Protected Lambda namespace could not attach to its VPC", failure.getMessage());
 
         if (helperRemoved) {
             InOrder order = inOrder(lifecycle, firewall, ec2);
-            order.verify(lifecycle).removeIfExistsStrict("helper");
             order.verify(firewall).unregister("eni-caller");
+            order.verify(lifecycle).removeIfExistsStrict("helper");
             order.verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-caller");
             order.verify(ec2).deleteNetworkInterface("us-east-1", "eni-caller");
         } else {
@@ -95,7 +103,7 @@ class LambdaVpcNetworkManagerTest {
         when(firewall.enabled()).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () ->
-                manager.prepare(function(), "environment", "192.0.2.1", 9001, LambdaDockerFlags.parse(flags)));
+                manager.prepare(function(), "environment", "192.0.2.1", 9001, DockerFlags.parse(flags)));
 
         verifyNoInteractions(ec2, lifecycle);
     }
@@ -110,7 +118,7 @@ class LambdaVpcNetworkManagerTest {
         when(lambda.additionalDockerNetworks()).thenReturn(Optional.of(List.of("unfiltered")));
 
         assertThrows(IllegalArgumentException.class, () ->
-                manager.prepare(function(), "environment", "192.0.2.1", 9001, LambdaDockerFlags.parse("")));
+                manager.prepare(function(), "environment", "192.0.2.1", 9001, DockerFlags.parse("")));
 
         verifyNoInteractions(ec2, lifecycle);
     }
@@ -118,7 +126,7 @@ class LambdaVpcNetworkManagerTest {
     @Test
     void disabledEnforcementDoesNotAllocateNetworkResources() {
         assertTrue(manager.prepare(function(), "environment", "192.0.2.1", 9001,
-                LambdaDockerFlags.parse("")).isEmpty());
+                DockerFlags.parse("")).isEmpty());
         verifyNoInteractions(ec2, lifecycle);
     }
 
@@ -129,7 +137,7 @@ class LambdaVpcNetworkManagerTest {
         function.setVpcConfig(Map.of("SecurityGroupIds", List.of("sg-caller")));
 
         assertThrows(IllegalStateException.class, () -> manager.prepare(function, "environment",
-                "192.0.2.1", 9001, LambdaDockerFlags.parse("")));
+                "192.0.2.1", 9001, DockerFlags.parse("")));
 
         verifyNoInteractions(ec2, lifecycle);
     }
@@ -141,7 +149,47 @@ class LambdaVpcNetworkManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.release(attachment));
 
-        verifyNoInteractions(ec2, firewall);
+        verifyNoInteractions(ec2);
+        verify(firewall).unregister("eni-caller");
+    }
+
+    @Test
+    void retirementCanQuarantineTheNamespaceBeforeItDisappears() {
+        AtomicBoolean helperExists = new AtomicBoolean(true);
+        AtomicBoolean retired = new AtomicBoolean();
+        doAnswer(ignored -> {
+            if (!helperExists.get()) {
+                throw new IllegalStateException("Cannot quarantine a removed namespace");
+            }
+            retired.set(true);
+            return null;
+        }).when(firewall).unregister("eni-caller");
+        doAnswer(ignored -> {
+            helperExists.set(false);
+            return null;
+        }).when(lifecycle).removeIfExistsStrict("helper");
+
+        assertDoesNotThrow(() -> manager.release(attachment()));
+
+        assertTrue(retired.get());
+        assertFalse(helperExists.get());
+        verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-caller");
+        verify(ec2).deleteNetworkInterface("us-east-1", "eni-caller");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retirementAndRemovalFailuresKeepTheEniReservedAndPreserveBothErrors(boolean sameFailure) {
+        IllegalStateException retirementFailure = new IllegalStateException("peer policy failed");
+        IllegalStateException removalFailure = sameFailure
+                ? retirementFailure : new IllegalStateException("helper is still present");
+        doThrow(retirementFailure).when(firewall).unregister("eni-caller");
+        doThrow(removalFailure).when(lifecycle).removeIfExistsStrict("helper");
+
+        assertSame(retirementFailure, assertThrows(IllegalStateException.class, () -> manager.release(attachment())));
+
+        assertEquals(sameFailure ? List.of() : List.of(removalFailure), List.of(retirementFailure.getSuppressed()));
+        verifyNoInteractions(ec2);
     }
 
     @Test
@@ -210,8 +258,8 @@ class LambdaVpcNetworkManagerTest {
 
         InOrder order = inOrder(lifecycle, firewall, ec2);
         order.verify(lifecycle).stopAndRemoveStrict("workload", null, 1);
-        order.verify(lifecycle).removeIfExistsStrict("helper");
         order.verify(firewall).unregister("eni-caller");
+        order.verify(lifecycle).removeIfExistsStrict("helper");
         order.verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-caller");
         order.verify(ec2).deleteNetworkInterface("us-east-1", "eni-caller");
     }
@@ -249,6 +297,49 @@ class LambdaVpcNetworkManagerTest {
 
     private static LambdaVpcNetworkManager.Attachment attachment() {
         return new LambdaVpcNetworkManager.Attachment("111111111111", "us-east-1", "eni-caller", "helper");
+    }
+
+    @Test
+    void theDnsExceptionInstallsOnlyItsOwnPolicyAndTheFinalRegistrationWaitsForPeers() {
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class, RETURNS_DEEP_STUBS);
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(config.services()).thenReturn(services);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        when(firewall.enabled()).thenReturn(true);
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-caller");
+        eni.setVpcId("vpc-caller");
+        eni.setPrivateIpAddress("10.74.1.10");
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), isNull(),
+                anyList(), anyList(), anyList())).thenReturn(eni);
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-caller");
+        when(ec2.describeSecurityGroups(anyString(), anyList(), anyList(), anyMap())).thenReturn(List.of(group));
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(),
+                any(), anyMap(), anyMap()))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "172.17.0.2"));
+        when(vpcNetworks.attach(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("attached"));
+        // The Runtime API host is a name, resolved inside the namespace after the DNS exception.
+        when(docker.execCreateCmd("helper").withAttachStdout(true).withAttachStderr(true)
+                .withCmd(any(String[].class)).exec().getId()).thenReturn("lookup");
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(docker.execStartCmd("lookup")).thenReturn(start);
+        when(start.exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onNext(new Frame(StreamType.STDOUT, "172.17.0.1 floci-host\n".getBytes()));
+            callback.onComplete();
+            return callback;
+        });
+        when(docker.inspectExecCmd("lookup").exec().getExitCodeLong()).thenReturn(0L);
+
+        assertTrue(manager.prepare(function(), "environment", "floci-host", 9001, DockerFlags.parse(""))
+                .isPresent());
+
+        InOrder order = inOrder(firewall);
+        order.verify(firewall).register(any(), eq("helper"), anyMap(), eq(false));
+        order.verify(firewall).register(any(), eq("helper"), anyMap());
+        verify(firewall, never()).register(any(), anyString(), anyMap(), eq(true));
     }
 
     private static LambdaFunction function() {

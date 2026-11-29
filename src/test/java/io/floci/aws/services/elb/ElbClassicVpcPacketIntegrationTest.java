@@ -50,6 +50,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Base64;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -68,18 +69,22 @@ import static org.mockito.Mockito.when;
 @TestProfile(ElbClassicVpcPacketIntegrationTest.ProtectedFrontend.class)
 class ElbClassicVpcPacketIntegrationTest {
     public static class ProtectedFrontend implements QuarkusTestProfile {
-        private static final String NAMESPACE = System.getProperty(
-                "floci.docker.resource-namespace", UUID.randomUUID().toString()) + "-classic-vpc-packets";
+        private static final String NAMESPACE = "classic-vpc-packets-" + UUID.randomUUID();
 
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.elb.mock", "false",
+            Map<String, String> overrides = new HashMap<>(Map.of("floci.services.elb.mock", "false",
                     "floci.services.elb.vpc-frontends", "true",
                     "floci.services.ec2.mock", "false",
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.services.ec2.aws-faithful-private-ip", "true",
                     "floci.network.security-group-enforcement.enabled", "true",
-                    "floci.docker.resource-namespace", NAMESPACE);
+                    "floci.docker.resource-namespace", NAMESPACE));
+            String hostDnsAddress = System.getenv("FLOCI_TEST_HOST_DNS_ADDRESS");
+            if (hostDnsAddress != null && !hostDnsAddress.isBlank()) {
+                overrides.put("floci.dns.listen-address", hostDnsAddress);
+            }
+            return overrides;
         }
     }
 
@@ -151,7 +156,7 @@ class ElbClassicVpcPacketIntegrationTest {
     void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.88.0.0/16")).vpc().vpcId();
-        cleanup.addFirst(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
+        cleanup.addFirst(() -> deleteVpc(ec2, vpc));
         String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.88.1.0/24"))
                 .subnet().subnetId();
         cleanup.addFirst(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
@@ -260,6 +265,14 @@ class ElbClassicVpcPacketIntegrationTest {
         assertTrue(dns.resolveIpv4(hostname).isEmpty());
         assertTrue(ec2.describeNetworkInterfaces(request -> request.filters(filter ->
                 filter.name("description").values("Classic ELB " + name))).networkInterfaces().isEmpty());
+    }
+
+    void deleteVpc(Ec2Client client, String vpc) {
+        client.deleteVpc(request -> request.vpcId(vpc));
+        await("Packet VPC network removal").atMost(Duration.ofSeconds(30)).until(() ->
+                docker.listNetworksCmd().withFilter("label", List.of(
+                        ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config),
+                        ContainerStorageHelper.RESOURCE_ID_LABEL + "=" + vpc)).exec().isEmpty());
     }
 
     boolean healthy(String name, String instance) {
