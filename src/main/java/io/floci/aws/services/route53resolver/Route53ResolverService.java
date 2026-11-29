@@ -274,7 +274,8 @@ public class Route53ResolverService {
         String id = id(idPrefix);
         ObjectNode endpoint = objectMapper.createObjectNode();
         endpoint.put("Id", id);
-        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-endpoint/" + id).toString());
+        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_ENDPOINT.prefix() + id).toString());
         endpoint.put("Name", text(request, "Name"));
         endpoint.put("Direction", direction);
         endpoint.set("SecurityGroupIds", request.path("SecurityGroupIds").deepCopy());
@@ -525,7 +526,8 @@ public class Route53ResolverService {
         String id = id("rslvr-rr");
         ObjectNode rule = objectMapper.createObjectNode();
         rule.put("Id", id);
-        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-rule/" + id).toString());
+        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_RULE.prefix() + id).toString());
         rule.put("DomainName", domainName);
         rule.put("Status", "COMPLETE");
         rule.put("RuleType", text(request, "RuleType"));

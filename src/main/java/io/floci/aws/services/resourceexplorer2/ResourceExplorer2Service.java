@@ -186,7 +186,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
             return;
         }
         String indexArn = regionResolver.buildArn("resource-explorer-2", region,
-                "index/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.INDEX.prefix() + UUID.randomUUID());
         Index index = new Index(indexArn, region, IndexType.AGGREGATOR,
                 IndexState.ACTIVE, new HashMap<>(), Instant.now());
         indexStore.put(indexArn, index);
@@ -237,7 +237,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                     "An index already exists for region: " + region, 409);
         }
         String indexArn = regionResolver.buildArn("resource-explorer-2", region,
-                "index/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.INDEX.prefix() + UUID.randomUUID());
         // Stored ACTIVE (floci is synchronous); the controller emits CREATING on the create response.
         Index index = new Index(indexArn, region, IndexType.LOCAL, IndexState.ACTIVE,
                 tags != null ? new HashMap<>(tags) : new HashMap<>(), Instant.now());
