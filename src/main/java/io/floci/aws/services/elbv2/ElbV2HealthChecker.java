@@ -193,11 +193,6 @@ public class ElbV2HealthChecker implements Resettable {
         states.clear();
     }
 
-    /** Retains the existing package lifecycle entry point for callers that explicitly release a checker. */
-    void destroy() {
-        shutdown();
-    }
-
     @PreDestroy
     void shutdown() {
         clear();

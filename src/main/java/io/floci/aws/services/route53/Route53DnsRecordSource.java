@@ -63,15 +63,20 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         this(route53Service, config, new DnsLookupHelper(config), null);
     }
 
+    public Route53DnsRecordSource(Route53Service route53Service, EmulatorConfig config, DnsLookupHelper dnsLookupHelper) {
+        this(route53Service, config, dnsLookupHelper, null);
+    }
+
     @Inject
-    public Route53DnsRecordSource(Route53Service route53Service, EmulatorConfig config, DnsLookupHelper dnsLookupHelper,
-                                  EmbeddedDnsServer embeddedDnsServer) {
+    public Route53DnsRecordSource(Route53Service route53Service, EmulatorConfig config,
+                                  DnsLookupHelper dnsLookupHelper, EmbeddedDnsServer embeddedDnsServer) {
         this(route53Service, config, dnsLookupHelper, embeddedDnsServer,
                 bound -> ThreadLocalRandom.current().nextLong(bound));
     }
 
-    Route53DnsRecordSource(Route53Service route53Service, EmulatorConfig config, DnsLookupHelper dnsLookupHelper,
-                          EmbeddedDnsServer embeddedDnsServer, LongUnaryOperator weightedDraw) {
+    Route53DnsRecordSource(Route53Service route53Service, EmulatorConfig config,
+                          DnsLookupHelper dnsLookupHelper, EmbeddedDnsServer embeddedDnsServer,
+                          LongUnaryOperator weightedDraw) {
         this.route53Service = route53Service;
         this.dnsLookupHelper = dnsLookupHelper != null ? dnsLookupHelper : new DnsLookupHelper(config);
         this.embeddedDnsServer = embeddedDnsServer;
@@ -87,7 +92,13 @@ public class Route53DnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
-        return resolveAuthoritative(name, type, null, null);
+        return resolveAuthoritative(name, type, (ClientVpc) null);
+    }
+
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, ClientVpc origin) {
+        return resolveAuthoritative(name, type,
+                embeddedDnsServer == null ? null : embeddedDnsServer.getServerIp().orElse(null), origin);
     }
 
     @Override
@@ -96,12 +107,8 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     }
 
     @Override
-    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, ClientVpc origin) {
-        return resolveAuthoritative(name, type, null, origin);
-    }
-
-    @Override
-    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress, ClientVpc origin) {
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress,
+                                                     ClientVpc origin) {
         if (name == null || name.isBlank() || (type != 1 && type != 2 && type != 6 && type != 16 && type != 28)) {
             return Optional.empty();
         }
@@ -133,62 +140,80 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (soaSet == null || soaSet.getRecords() == null || soaSet.getRecords().size() != 1) {
             return Optional.of(DnsAnswer.refused());
         }
-        String recordType = switch (type) {
-            case 1 -> "A";
-            case 28 -> "AAAA";
-            case 2 -> "NS";
-            case 6 -> "SOA";
-            default -> "TXT";
-        };
-        Function<String, DnsRecord> recordFactory = switch (type) {
-            case 1, 28 -> value -> new DnsRecord.Address(type, value);
-            case 2 -> DnsRecord.Ns::new;
-            case 6 -> DnsRecord.Soa::new;
-            default -> DnsRecord.Txt::new;
-        };
-        DnsAnswer answer;
+        List<DnsRecord> answers = new ArrayList<>();
+        int ttl = Integer.MAX_VALUE;
+        boolean upstream = false;
         try {
-            answer = buildPublicRecords(name, type, selectPublicRecords(zone.matchingRecords(), recordType),
-                    recordFactory, listenerAddress, origin);
-            if (answer.responseCode() == 0) {
-                List<DnsRecord> cnameAnswers = new ArrayList<>(answer.records());
-                int cnameTtl = answer.isEmpty() ? Integer.MAX_VALUE : answer.ttlSeconds();
-                List<ResourceRecordSet> cnames = selectPublicRecords(zone.matchingRecords(), "CNAME");
-                for (ResourceRecordSet record : cnames) {
-                    Optional<DnsAnswer> target = record.getAliasTarget() != null ? Optional.empty()
-                            : resolveCnameTarget(record, new HashSet<>(), 0, origin, listenerAddress);
-                    if (target.isEmpty()) {
-                        return Optional.of(DnsAnswer.refused());
-                    }
-                    if (type == 1) {
-                        cnameAnswers.addAll(target.orElseThrow().records());
-                        cnameTtl = Math.min(cnameTtl, target.orElseThrow().ttlSeconds());
-                    }
+            String recordType = switch (type) {
+                case 1 -> "A";
+                case 28 -> "AAAA";
+                case 2 -> "NS";
+                case 6 -> "SOA";
+                default -> "TXT";
+            };
+            // A CNAME owns its name for every query type. As in a private zone, the answer is
+            // flattened to the target's A records.
+            for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), "CNAME")) {
+                Optional<DnsAnswer> target = record.getAliasTarget() != null ? Optional.empty()
+                        : resolveCnameTarget(record, new HashSet<>(), 0, origin, listenerAddress);
+                if (target.isEmpty()) {
+                    return Optional.of(DnsAnswer.refused());
                 }
-                if (!cnames.isEmpty() && !cnameAnswers.isEmpty()) {
-                    answer = DnsAnswer.typedRecords(cnameAnswers, cnameTtl);
+                if (type == 1) {
+                    answers.addAll(target.orElseThrow().records());
+                    ttl = Math.min(ttl, target.orElseThrow().ttlSeconds());
                 }
             }
-        } catch (IllegalArgumentException malformed) {
-            return Optional.of(DnsAnswer.refused());
-        }
-        if (answer.responseCode() != 0) {
-            return Optional.of(answer);
-        }
-        boolean exists = !zone.matchingRecords().isEmpty() || zone.records().stream()
-                .anyMatch(record -> Route53Service.normalizeName(record.getName()).toLowerCase(Locale.ROOT)
-                        .endsWith("." + normalized));
-        if (answer.isEmpty()) {
-            answer = exists ? DnsAnswer.noData() : DnsAnswer.nxDomain();
-        }
-        try {
+            for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), recordType)) {
+                AliasTarget alias = record.getAliasTarget();
+                if (alias != null) {
+                    if (embeddedDnsServer == null || (type != 1 && type != 28)
+                            || Boolean.TRUE.equals(record.getMultiValueAnswer()) || record.getTtl() != null
+                            || record.getRecords() != null && !record.getRecords().isEmpty()) {
+                        return Optional.of(DnsAnswer.refused());
+                    }
+                    DnsAnswer target = embeddedDnsServer.resolvePublicAliasTarget(
+                            normalized, alias.getDnsName(), alias.getHostedZoneId(), type, listenerAddress, origin)
+                            .orElseGet(DnsAnswer::refused);
+                    if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
+                        return Optional.of(DnsAnswer.refused());
+                    }
+                    answers.addAll(target.records());
+                    upstream |= target.upstream();
+                    ttl = Math.min(ttl, target.ttlSeconds());
+                    continue;
+                }
+                if (record.getRecords() == null) {
+                    return Optional.of(DnsAnswer.refused());
+                }
+                for (ResourceRecord value : record.getRecords()) {
+                    if (value == null || value.getValue() == null) {
+                        return Optional.of(DnsAnswer.refused());
+                    }
+                    DnsRecord answer = switch (type) {
+                        case 1, 28 -> new DnsRecord.Address(type, value.getValue());
+                        case 2 -> new DnsRecord.Ns(value.getValue());
+                        case 6 -> new DnsRecord.Soa(value.getValue());
+                        default -> new DnsRecord.Txt(value.getValue());
+                    };
+                    answer.data();
+                    answers.add(answer);
+                }
+                ttl = Math.min(ttl, publicTtlOf(record));
+            }
+            boolean exists = !zone.matchingRecords().isEmpty() || zone.records().stream()
+                    .anyMatch(record -> Route53Service.normalizeName(record.getName()).toLowerCase(Locale.ROOT)
+                            .endsWith("." + normalized));
+            DnsAnswer answer = answers.isEmpty() ? (exists ? DnsAnswer.noData() : DnsAnswer.nxDomain())
+                    : DnsAnswer.typedRecords(answers, ttl);
             ResourceRecord soaValue = soaSet.getRecords().getFirst();
             if (soaValue == null || soaValue.getValue() == null) {
                 return Optional.of(DnsAnswer.refused());
             }
             DnsRecord.Soa soa = new DnsRecord.Soa(soaValue.getValue());
             soa.data();
-            return Optional.of(answer.withAuthority(apex, soa, publicTtlOf(soaSet)));
+            DnsAnswer authoritative = answer.withAuthority(apex, soa, publicTtlOf(soaSet));
+            return Optional.of(upstream ? authoritative.viaUpstream() : authoritative);
         } catch (IllegalArgumentException e) {
             LOG.debugv("Cannot encode public DNS records for {0}: {1}", name, e.getMessage());
             return Optional.of(DnsAnswer.refused());
@@ -198,32 +223,27 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     private DnsAnswer buildPublicRecords(String name, int type, List<ResourceRecordSet> sets,
                                         Function<String, DnsRecord> recordFactory, String listenerAddress, ClientVpc origin) {
         if (sets.stream().noneMatch(record -> record.getAliasTarget() != null)) {
-            return buildRecords(name, sets, recordFactory, Route53DnsRecordSource::publicTtlOf, true);
+            return buildRecords(name, sets, recordFactory, Route53DnsRecordSource::publicTtlOf);
         }
         if (sets.size() != 1 || embeddedDnsServer == null || (type != 1 && type != 28)) {
             return DnsAnswer.refused();
         }
         ResourceRecordSet record = sets.getFirst();
         AliasTarget alias = record.getAliasTarget();
-        if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
+        if (record.getSetIdentifier() != null || record.getWeight() != null || record.getRegion() != null
+                || record.getFailover() != null || record.getHealthCheckId() != null
                 || Boolean.TRUE.equals(record.getMultiValueAnswer())
                 || record.getTtl() != null
                 || record.getRecords() != null && !record.getRecords().isEmpty()) {
             return DnsAnswer.refused();
         }
         // A single simple alias still answers when unhealthy, since there is no alternative record.
-        Optional<DnsAnswer> resolved = embeddedDnsServer.resolvePublicAliasTarget(name,
-                alias.getDnsName(), alias.getHostedZoneId(), type, listenerAddress, origin);
-        DnsAnswer target = resolved.orElseGet(DnsAnswer::refused);
+        DnsAnswer target = embeddedDnsServer.resolvePublicAliasTarget(name,
+                alias.getDnsName(), alias.getHostedZoneId(), type, listenerAddress, origin).orElseGet(DnsAnswer::refused);
         if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
             return DnsAnswer.refused();
         }
         return target;
-    }
-
-    @Override
-    public Optional<DnsAnswer> resolvePrivate(String name, int type, ClientVpc origin) {
-        return origin == null ? Optional.empty() : resolve(name, type, origin);
     }
 
     @Override
@@ -258,18 +278,12 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     private static DnsAnswer buildRecords(String name, List<ResourceRecordSet> sets,
                                          Function<String, DnsRecord> recordFactory,
                                          ToIntFunction<ResourceRecordSet> ttlReader) {
-        return buildRecords(name, sets, recordFactory, ttlReader, false);
-    }
-
-    private static DnsAnswer buildRecords(String name, List<ResourceRecordSet> sets,
-                                         Function<String, DnsRecord> recordFactory,
-                                         ToIntFunction<ResourceRecordSet> ttlReader, boolean routingValidated) {
         List<DnsRecord> records = new ArrayList<>();
         int ttl = Integer.MAX_VALUE;
         try {
             for (ResourceRecordSet set : sets) {
-                if (!routingValidated && (set.getSetIdentifier() != null || set.getWeight() != null)
-                        || set.getAliasTarget() != null || set.getRegion() != null
+                if (set.getSetIdentifier() != null || set.getAliasTarget() != null
+                        || set.getWeight() != null || set.getRegion() != null
                         || set.getFailover() != null || set.getHealthCheckId() != null
                         || set.getRecords() == null) {
                     return DnsAnswer.refused();
@@ -293,52 +307,22 @@ public class Route53DnsRecordSource implements DnsRecordSource {
 
     private List<ResourceRecordSet> selectPublicRecords(List<ResourceRecordSet> records, String type) {
         List<ResourceRecordSet> matching = records.stream().filter(record -> type.equals(record.getType())).toList();
-        Set<String> identifiers = new HashSet<>();
-        long totalWeight = 0;
-        for (ResourceRecordSet record : matching) {
-            if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
-                    || record.getWeight() != null && record.getAliasTarget() != null
-                    && record.getAliasTarget().isEvaluateTargetHealth()) {
-                throw new IllegalArgumentException("Unsupported public DNS routing policy");
-            }
-            Long weight = record.getWeight();
-            if (weight == null) {
-                if (record.getSetIdentifier() != null) {
-                    throw new IllegalArgumentException("Unsupported public DNS routing identifier");
-                }
-            } else {
-                String identifier = record.getSetIdentifier();
-                if (weight < 0 || weight > 255 || identifier == null || identifier.isBlank()
-                        || !identifiers.add(identifier)) {
-                    throw new IllegalArgumentException("Invalid weighted DNS record");
-                }
-                totalWeight += weight;
-            }
+        if (matching.size() > 1 && matching.stream().anyMatch(record -> record.getAliasTarget() != null)
+                && matching.stream().anyMatch(record -> record.getWeight() == null)) {
+            throw new IllegalArgumentException("Multiple simple public alias records");
         }
-        if (identifiers.isEmpty()) {
-            return matching;
-        }
-        if (identifiers.size() != matching.size()) {
-            throw new IllegalArgumentException("Mixed simple and weighted DNS records");
-        }
-        // Zero-weight records participate only when the entire group has weight zero.
-        long draw = weightedDraw.applyAsLong(totalWeight == 0 ? matching.size() : totalWeight);
-        if (totalWeight == 0) {
-            return List.of(matching.get(Math.toIntExact(draw)));
-        }
-        for (ResourceRecordSet record : matching) {
-            if (draw < record.getWeight()) {
-                return List.of(record);
-            }
-            draw -= record.getWeight();
-        }
-        throw new IllegalArgumentException("Weighted DNS selection is outside the group");
+        return Route53RecordSelection.select(records, type, weightedDraw);
     }
-
 
     @Override
     public Optional<DnsAnswer> resolveIpv4(String name) {
         return resolveIpv4(name, null);
+    }
+
+    @Override
+    public Optional<DnsAnswer> resolvePrivate(String name, int type, ClientVpc origin) {
+        // resolve(name, type, origin) answers only names a private zone associated with origin covers.
+        return origin == null ? Optional.empty() : resolve(name, type, origin);
     }
 
     @Override
@@ -403,7 +387,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                             ttl = Math.min(ttl, target.ttlSeconds());
                         }
                     } else {
-                        List<String> resolved = resolveOutsidePrivateZones(cleanAlias);
+                        List<String> resolved = resolveOutsidePrivateZones(cleanAlias, origin);
                         if (!resolved.isEmpty()) {
                             addresses.addAll(resolved);
                             ttl = Math.min(ttl, DnsAnswer.DEFAULT_TTL_SECONDS);
@@ -429,7 +413,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         return DnsAnswer.noData();
     }
 
-
+    /** The A records a CNAME's target resolves to, or empty when the record names no target. */
     private Optional<DnsAnswer> resolveCnameTarget(ResourceRecordSet rrs, Set<String> visited, int depth,
                                                    ClientVpc origin, String listenerAddress) {
         if (rrs.getRecords() == null || rrs.getRecords().isEmpty()) {
@@ -462,7 +446,8 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (embeddedDnsServer != null) {
             OWNED_TARGET_HOPS.set(hops + 1);
             try {
-                owned = embeddedDnsServer.resolveOwnedName(cleanTarget, 1, listenerAddress, origin);
+                owned = listenerAddress == null ? embeddedDnsServer.resolveOwnedName(cleanTarget, 1, origin)
+                        : embeddedDnsServer.resolveOwnedName(cleanTarget, 1, listenerAddress, origin);
             } finally {
                 OWNED_TARGET_HOPS.set(hops);
             }
@@ -471,12 +456,17 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             DnsAnswer answer = owned.orElseThrow();
             return Optional.of(DnsAnswer.records(answer.addresses(), Math.min(cnameTtl, answer.ttlSeconds())));
         }
-        return Optional.of(DnsAnswer.records(resolveOutsidePrivateZones(cleanTarget),
+        return Optional.of(DnsAnswer.records(resolveOutsidePrivateZones(cleanTarget, origin),
                 Math.min(cnameTtl, DnsAnswer.DEFAULT_TTL_SECONDS)));
     }
 
-
-    private List<String> resolveOutsidePrivateZones(String name) {
+    private List<String> resolveOutsidePrivateZones(String name, ClientVpc origin) {
+        // A target the embedded server spoofs (an AWS endpoint name, for example the vpce name a
+        // centralized endpoint's zone aliases) gets the emulator's spoofed address for this client.
+        Optional<String> emulator = embeddedDnsServer == null ? Optional.empty() : embeddedDnsServer.emulatorAddress(name, origin);
+        if (emulator != null && emulator.isPresent()) {
+            return List.of(emulator.orElseThrow());
+        }
         if (matchesFlociSuffix(name)) {
             return getLocalFlociAddress().map(List::of).orElse(List.of());
         }

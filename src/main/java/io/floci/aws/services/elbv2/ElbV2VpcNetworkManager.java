@@ -170,7 +170,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 NetworkInterface eni = interfaces.remove(zone.getSubnetId());
                 if (eni == null) {
                     eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
-                            "ELB " + AwsArnUtils.parse(arn).resource().substring("loadbalancer/".length()),
+                            "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
                             null, List.of(), balancer.getSecurityGroups(), List.of());
                     balancer.getBackendNetworkInterfaceIds().add(eni.getNetworkInterfaceId());
                     persist.run();
@@ -422,7 +422,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     BackendProxy proxy(String loadBalancerArn) {
         if (!enabled() || loadBalancerArn == null
-                || !AwsArnUtils.parse(loadBalancerArn).resource().startsWith("loadbalancer/app/")) {
+                || !AwsArnUtils.parse(loadBalancerArn).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())) {
             return BackendProxy.DIRECT;
         }
         List<Attachment> selected = attachments.get(loadBalancerArn);

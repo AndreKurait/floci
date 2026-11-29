@@ -757,7 +757,7 @@ public class ElbV2DataPlane {
 
     private void ensureOwnedListener(String arn, ListenerBinding binding) {
         if (stopping || vpcNetworks == null || !vpcNetworks.frontendsEnabled() || binding.tcp()
-                || !AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith("loadbalancer/app/")) {
+                || !AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())) {
             return;
         }
         if (binding.port() == ElbV2VpcNetworkManager.PROXY_PORT) {
@@ -805,7 +805,7 @@ public class ElbV2DataPlane {
 
     private void selectFrontend(String arn, ListenerBinding binding) {
         if (vpcNetworks != null && vpcNetworks.frontendsEnabled() && !binding.tcp()
-                && AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith("loadbalancer/app/")
+                && AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
                 && vpcNetworks.selectFrontend(arn, binding.loadBalancerArn(), binding.port())) {
             reconcileFrontends(binding.loadBalancerArn());
         }
