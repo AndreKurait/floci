@@ -17871,7 +17871,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceConnectEndpoint endpoint = new InstanceConnectEndpoint();
         endpoint.setInstanceConnectEndpointId(id);
         endpoint.setInstanceConnectEndpointArn(AwsArnUtils.Arn.of("ec2", region, callerAccountId(),
-                "instance-connect-endpoint/" + id).toString());
+                Ec2ResourceType.INSTANCE_CONNECT_ENDPOINT.prefix() + id).toString());
         endpoint.setOwnerId(callerAccountId());
         endpoint.setState("create-complete");
         endpoint.setDnsName(id + "." + INSTANCE_CONNECT_ENDPOINT_DNS_SUFFIX);
