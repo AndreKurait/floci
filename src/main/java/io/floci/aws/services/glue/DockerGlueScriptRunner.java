@@ -6,7 +6,6 @@ import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
@@ -308,7 +307,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                 // Under enforcement the authorizer words the refusal.
                 return enforcement ? roleRef : null;
             }
-            boolean namedRole = "iam".equals(parsed.service()) && parsed.resource().startsWith(IamResourceType.ROLE.prefix())
+            boolean namedRole = "iam".equals(parsed.service()) && parsed.resource().startsWith("role/")
                     && !parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1).isBlank();
             if (!namedRole) {
                 return enforcement ? roleRef : null;
@@ -329,7 +328,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             return null;
         }
-        String expectedArn = AwsArnUtils.Arn.global(partition, "iam", run.accountId(), IamResourceType.ROLE.prefix() + roleRef).toString();
+        String expectedArn = AwsArnUtils.Arn.global(partition, "iam", run.accountId(), "role/" + roleRef).toString();
         if (iamService != null) {
             Optional<IamRole> found = iamService.findRole(run.accountId(), roleName);
             if (slash >= 0) {
@@ -343,7 +342,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     }
 
     private void requireUsableRole(Run run, String roleArn) {
-        String jobArn = AwsArnUtils.Arn.of("glue", run.region(), run.accountId(), GlueResourceType.JOB.prefix() + run.jobName()).toString();
+        String jobArn = AwsArnUtils.Arn.of("glue", run.region(), run.accountId(), "job/" + run.jobName()).toString();
         Optional<String> refusal = roleAuthorizer.refusal(roleArn, run.accountId(), ServicePrincipals.of("glue"),
                 jobArn, List.of());
         if (refusal.isPresent()) {

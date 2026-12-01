@@ -505,7 +505,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
         session.setApplicationId(app.getApplicationId());
         session.setSessionId(sessionId);
         session.setArn(AwsArnUtils.Arn.of("emr-serverless", applicationArn.region(), applicationArn.accountId(),
-                applicationArn.resource() + EmrServerlessResourceType.SESSION.resource(sessionId)).toString());
+                applicationArn.resource() + "/sessions/" + sessionId).toString());
         requested(session, request);
         session.setStateDetails("");
         session.setReleaseLabel(app.getReleaseLabel());

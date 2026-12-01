@@ -18,13 +18,11 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RotationRequest;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -154,7 +152,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         String key = EventBridgeV2Service.storageKey(region, name);
         if (sources.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
+            throw EventBridgeV2Service.resourceAlreadyExists();
         }
         if (kmsKey != null) {
             refuseAwsManagedKey(keyIdentifier, kmsKey, region);
@@ -202,7 +200,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private String sourceArn(String region, String kind, String name) {
         return regionResolver.buildArn("events", region,
-                EventBridgeV2ResourceType.EVENT_SOURCE.prefix() + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
+                "event-sourcev2/" + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
     }
 
     private void checkPartnerSource(JsonNode partner, String region) {
@@ -237,7 +235,7 @@ public class EventBridgeV2EventSources implements Resettable {
         String name = request.get("Name").textValue();
         String key = EventBridgeV2Service.storageKey(region, name);
         if (sources.get(key).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Resource already exists", 409);
+            throw EventBridgeV2Service.resourceAlreadyExists();
         }
         EventBridgeV2Service.requireStoredTagLimit(tags.size());
 
@@ -334,8 +332,10 @@ public class EventBridgeV2EventSources implements Resettable {
         if (newKey != null) {
             refuseAwsManagedKey(newKey, requireKey(newKey, region), region);
         }
-        boolean changesKey = webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
-                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)));
+        if (webhook != null && !Objects.equals(newKey, WebhookEventsConfigurations.keyIdentifier(
+                source.getConfiguration().get(WebhookEventsConfigurations.WEBHOOK)))) {
+            secrets.updateSecret(source.getSecretArn(), null, newKey == null ? "" : newKey, region);
+        }
 
         EventSourceV2 changed = copyOf(source);
         changed.setDescription(request.hasNonNull("Description") ? request.get("Description").textValue()
@@ -343,25 +343,7 @@ public class EventBridgeV2EventSources implements Resettable {
         changed.setConfiguration(webhook == null ? source.getConfiguration()
                 : WebhookEventsConfigurations.echo(webhook));
         changed.setLastModifiedTime(clock.instant());
-        String storageKey = EventBridgeV2Service.storageKey(region, source.getName());
-        if (changesKey) {
-            secrets.updateManagedSecretKey(source.getSecretArn(), newKey == null ? "" : newKey, region, () -> {
-                try {
-                    sources.put(storageKey, changed);
-                } catch (RuntimeException failure) {
-                    try {
-                        sources.put(storageKey, source);
-                    } catch (RuntimeException rollbackFailure) {
-                        if (rollbackFailure != failure) {
-                            failure.addSuppressed(rollbackFailure);
-                        }
-                    }
-                    throw failure;
-                }
-            });
-        } else {
-            sources.put(storageKey, changed);
-        }
+        sources.put(EventBridgeV2Service.storageKey(region, source.getName()), changed);
         return changed;
     }
 
@@ -621,7 +603,7 @@ public class EventBridgeV2EventSources implements Resettable {
     boolean takesServiceEvents(String eventBusArn, String region, String ruleArn) {
         String sourceId = ruleArn.substring(ruleArn.lastIndexOf('/') + 1);
         String managedRuleArn = regionResolver.buildArn("events", region,
-                AwsArnUtils.parse(eventBusArn).accountId(), EventBridgeResourceType.RULE.prefix() + sourceId);
+                AwsArnUtils.parse(eventBusArn).accountId(), "rule/" + sourceId);
         if (!managedRuleArn.equals(ruleArn) || !eventBridge.isManagedRule(sourceId, region)) {
             return false;
         }
@@ -676,6 +658,28 @@ public class EventBridgeV2EventSources implements Resettable {
         deduplication.clear();
     }
 
+    /** Refuses an event bus key that does not exist or that the caller may not use. */
+    void requireBusKey(String keyIdentifier, String region) {
+        if (keyIdentifier == null || keyIdentifier.isEmpty()) {
+            return;
+        }
+        if (AwsArnUtils.isArnFor(keyIdentifier, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyIdentifier);
+            if (arn.region().equals(region) && !arn.accountId().equals(regionResolver.getAccountId())) {
+                throw busKeyAccessDenied();
+            }
+        }
+        KmsKey key = requireKey(keyIdentifier, region);
+        if (kms.isAwsManagedKey(key.getArn())) {
+            throw busKeyAccessDenied();
+        }
+    }
+
+    private static AwsException busKeyAccessDenied() {
+        return new AwsException("AccessDeniedException",
+                "KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.", 403);
+    }
+
     private KmsKey requireKey(String keyIdentifier, String region) {
         try {
             return kms.describeKey(keyIdentifier, region);
@@ -683,7 +687,7 @@ public class EventBridgeV2EventSources implements Resettable {
             if (!"NotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
-            LOG.debugv("The KMS key of an event source was not found: {0}", e.getMessage());
+            LOG.debugv("The KMS key was not found: {0}", e.getMessage());
             throw new AwsException("AccessDeniedException",
                     "KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", 403);
         }
@@ -693,7 +697,7 @@ public class EventBridgeV2EventSources implements Resettable {
         if (!kms.isAwsManagedKey(key.getArn())) {
             return;
         }
-        boolean alias = keyIdentifier.startsWith(KmsResourceType.ALIAS.prefix()) || keyIdentifier.contains(":" + KmsResourceType.ALIAS.prefix());
+        boolean alias = keyIdentifier.startsWith("alias/") || keyIdentifier.contains(":alias/");
         String shown = !alias ? key.getArn()
                 : AwsArnUtils.looksLikeArn(keyIdentifier) ? keyIdentifier
                 : regionResolver.buildArn("kms", region, keyIdentifier);

@@ -5,10 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import jakarta.annotation.PreDestroy;
@@ -51,8 +48,6 @@ public class TargetDispatcher implements Resettable {
     private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("THROTTLING", "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
-    private final ServiceCallAuthorizer authorizer;
-    private final ServiceRoleCallAuthorizer roleAuthorizer;
     private final SqsService sqsService;
     private final String baseUrl;
     private final Clock clock;
@@ -62,21 +57,17 @@ public class TargetDispatcher implements Resettable {
     private final AtomicLong generation = new AtomicLong();
 
     @Inject
-    public TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, ServiceCallAuthorizer authorizer,
-                            ServiceRoleCallAuthorizer roleAuthorizer, EmulatorConfig config, Clock clock) {
-        this(invoker, sqsService, authorizer, roleAuthorizer, config.baseUrl(), clock, Executors.newSingleThreadScheduledExecutor(runnable -> {
+    public TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, EmulatorConfig config, Clock clock) {
+        this(invoker, sqsService, config.baseUrl(), clock, Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "eventbridge-target-retry");
             thread.setDaemon(true);
             return thread;
         }));
     }
 
-    TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, ServiceCallAuthorizer authorizer,
-                     ServiceRoleCallAuthorizer roleAuthorizer, String baseUrl, Clock clock,
+    TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, String baseUrl, Clock clock,
                      ScheduledExecutorService executor) {
         this.invoker = invoker;
-        this.authorizer = authorizer;
-        this.roleAuthorizer = roleAuthorizer;
         this.sqsService = sqsService;
         this.baseUrl = baseUrl;
         this.clock = clock;
@@ -190,26 +181,9 @@ public class TargetDispatcher implements Resettable {
         return target;
     }
 
-    private void attempt(Delivery delivery, Target currentTarget, Instant now) {
-        Target target = new Target(currentTarget);
+    private void attempt(Delivery delivery, Target target, Instant now) {
         try {
-            String targetArn = target.getArn();
-            if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
-                String roleArn = target.getRoleArn();
-                String sourceAccount = AwsArnUtils.parse(delivery.ruleArn()).accountId();
-                Decision decision = roleArn == null
-                        ? authorizer.authorize("events", "lambda:InvokeFunction", targetArn,
-                                delivery.ruleArn(), sourceAccount)
-                        : roleAuthorizer.authorize("events", roleArn, "lambda:InvokeFunction", targetArn,
-                                delivery.ruleArn(), sourceAccount);
-                if (decision == Decision.DENY) {
-                    throw new AwsException("AccessDeniedException", "EventBridge is not authorized to invoke "
-                            + targetArn, 403);
-                }
-                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
-            } else {
-                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
-            }
+            invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
         } catch (Exception e) {
             handleFailure(delivery, target, now, e);
         }

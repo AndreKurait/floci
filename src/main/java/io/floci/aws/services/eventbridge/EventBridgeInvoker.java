@@ -28,10 +28,8 @@ import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
-import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
-import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -40,14 +38,12 @@ import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
-import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
-
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
@@ -324,7 +320,7 @@ public class EventBridgeInvoker {
                     return;
                 }
                 AwsArnUtils.Arn streamArn = AwsArnUtils.parse(arn);
-                String streamName = streamArn.resource().substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length());
+                String streamName = streamArn.resource().substring("deliverystream/".length());
                 // AWS puts the (input-transformed) event JSON as the record Data verbatim,
                 // without appending a newline; the delivery-side NDJSON flush handles separation.
                 Record record = new Record(payload.getBytes(StandardCharsets.UTF_8));
@@ -336,7 +332,7 @@ public class EventBridgeInvoker {
                 }
                 LOG.debugv("EventBridge delivered to Firehose: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "kinesis")
-                    && AwsArnUtils.parse(arn).resource().startsWith(KinesisResourceType.STREAM.prefix())) {
+                    && AwsArnUtils.parse(arn).resource().startsWith("stream/")) {
                 if (kinesisService == null) {
                     throw new AwsException("ServiceNotAvailableException", "Kinesis delivery is not available.", 400);
                 }
@@ -353,7 +349,7 @@ public class EventBridgeInvoker {
                     throw new AwsException("InvalidParameterException",
                             "EventBridge Kinesis partition key is missing or outside 1..256 characters.", 400);
                 }
-                String streamName = streamArn.resource().substring(KinesisResourceType.STREAM.prefix().length());
+                String streamName = streamArn.resource().substring("stream/".length());
                 kinesisService.putRecordForAccount(streamArn.accountId(), streamName,
                         payload.getBytes(StandardCharsets.UTF_8), partitionKey, streamArn.region());
                 LOG.debugv("EventBridge delivered to Kinesis: {0}", arn);
@@ -693,7 +689,7 @@ public class EventBridgeInvoker {
             return false;
         }
         String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
+        String prefix = "stateMachine:";
         return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
