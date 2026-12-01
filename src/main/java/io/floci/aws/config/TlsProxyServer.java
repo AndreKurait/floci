@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.netty.util.NetUtil;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -18,21 +19,27 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
+import java.util.function.ToIntFunction;
 
 /**
  * A TCP proxy server that enables HTTP and HTTPS on the same port (LocalStack parity).
@@ -54,6 +61,9 @@ import java.util.function.IntPredicate;
  * {@code cfn-response} callbacks hardcode {@code https://} and ignore the ResponseURL port,
  * so they PUT to 443 regardless of Floci's configured port; binding 443 lets those callbacks
  * reach Floci. The extra binding is skipped when the port is {@code 0} or equals the public port.
+ * HTTPS load balancers may register a loopback backend for declared SNI hostnames on this
+ * extra port. Other TLS uses the explicitly configured fallback, or the API backend by default.
+ * Connections admitted by the managed public AWS API bridge always retain the API backend.
  *
  * <p>While a load balancer HTTPS listener is served behind that extra port, a ClientHello there whose SNI
  * server name the listener claims goes to it instead, without terminating TLS: see
@@ -84,9 +94,15 @@ public class TlsProxyServer {
     private final String host;
     private final int httpBackendPort;
     private final int httpsBackendPort;
+    private final PublicApiProxySources publicSources;
+    private final LoadBalancerProxySources loadBalancerSources;
+    private String fallbackHost;
+    private Set<String> fallbackNames = Set.of();
+    private final List<NetServer> proxyServers = new ArrayList<>();
+    private volatile URI localApiUri;
     private final Set<String> endpointHosts = new LinkedHashSet<>();
     private final Set<String> endpointSuffixes = new LinkedHashSet<>();
-    private final List<NetServer> proxyServers = new ArrayList<>();
+    private boolean endpointNamesConfigured;
     private Future<NetServer> awsHttpsBind;
     /**
      * Ports whose bind definitively failed. Absent means bound, or not resolved yet: callers
@@ -101,6 +117,37 @@ public class TlsProxyServer {
      * registered with nothing serving it.
      */
     private final List<IntConsumer> portReleasedHandlers = new CopyOnWriteArrayList<>();
+    private final Map<Integer, SharedTlsRoute> sharedTlsRoutes = new ConcurrentHashMap<>();
+
+    private record SharedTlsRoute(Object owner, ToIntFunction<String> backend, ToIntFunction<String> publicAlb) {}
+
+    /** Registers a loopback TLS backend while this proxy retains the public socket. */
+    public boolean registerTlsRoute(int port, Object owner, ToIntFunction<String> backend) {
+        return registerTlsRoute(port, owner, backend, ignored -> 0);
+    }
+
+    /** The ALB selector admits only an owned internet-facing alias to the isolated public ALB transport. */
+    public boolean registerTlsRoute(int port, Object owner, ToIntFunction<String> backend,
+                                    ToIntFunction<String> publicAlb) {
+        if (port == config.port() || !reservesPort(port)) {
+            return false;
+        }
+        sharedTlsRoutes.compute(port, (ignored, existing) -> {
+            if (existing != null && existing.owner() != owner) {
+                throw new IllegalStateException("Another listener owns the shared TLS route");
+            }
+            return new SharedTlsRoute(owner, backend, publicAlb);
+        });
+        if (!reservesPort(port)) {
+            unregisterTlsRoute(port, owner);
+            return false;
+        }
+        return true;
+    }
+
+    public void unregisterTlsRoute(int port, Object owner) {
+        sharedTlsRoutes.computeIfPresent(port, (ignored, existing) -> existing.owner() == owner ? null : existing);
+    }
 
     /** Registers a callback invoked when a bind fails and the port stops being reserved. */
     public void onPortReleased(IntConsumer handler) {
@@ -160,6 +207,9 @@ public class TlsProxyServer {
      * dispatched on its first bytes.
      */
     public void routeServerNames(IntPredicate claimsServerNames, ServerNameRoute route) {
+        if (config.tls().enabled()) {
+            configureEndpointNames();
+        }
         serverNameRouting = new ServerNameRouting(claimsServerNames, route);
     }
 
@@ -169,25 +219,61 @@ public class TlsProxyServer {
         return pin == null ? null : pin.route();
     }
 
+    /** In-process API calls must enter the proxy that supplies the private listener's PROXY preface. */
+    public URI localApiEndpoint(URI directListener) {
+        if (directListener == null || !config.tls().enabled()) {
+            return directListener;
+        }
+        return localApiUri;
+    }
+
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig) {
-        this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT);
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, PublicApiProxySources publicSources,
+                          LoadBalancerProxySources loadBalancerSources) {
+        this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT,
+                publicSources, loadBalancerSources);
+    }
+
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, PublicApiProxySources publicSources) {
+        this(vertx, config, mpConfig, publicSources, new LoadBalancerProxySources());
     }
 
     /** Visible for testing: lets tests point the proxy at backends on non-default ports. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort) {
-        this(vertx, config, host, httpBackendPort, httpsBackendPort,
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, new PublicApiProxySources());
+    }
+
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                   PublicApiProxySources publicSources) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, publicSources, new LoadBalancerProxySources());
+    }
+
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                   PublicApiProxySources publicSources, LoadBalancerProxySources loadBalancerSources) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, publicSources, loadBalancerSources,
                 ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS));
     }
 
-    /** Visible for testing: lets tests fire the ClientHello deadline themselves. */
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig) {
+        this(vertx, config, mpConfig, new PublicApiProxySources(), new LoadBalancerProxySources());
+    }
+
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
                    ClientHelloDeadline clientHelloDeadline) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, new PublicApiProxySources(),
+                new LoadBalancerProxySources(), clientHelloDeadline);
+    }
+
+    private TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                           PublicApiProxySources publicSources, LoadBalancerProxySources loadBalancerSources,
+                           ClientHelloDeadline clientHelloDeadline) {
         this.vertx = vertx;
         this.config = config;
         this.host = host;
         this.httpBackendPort = httpBackendPort;
         this.httpsBackendPort = httpsBackendPort;
+        this.publicSources = publicSources;
+        this.loadBalancerSources = loadBalancerSources;
         this.clientHelloDeadline = clientHelloDeadline;
         startIfTlsEnabled();
     }
@@ -197,11 +283,9 @@ public class TlsProxyServer {
             return;
         }
 
+        validateFallback();
         NetworkExposureGuard.requireConsent(host, config.security());
 
-        if (config.tls().awsHttpsPort() > 0 && config.tls().awsHttpsPort() != config.port()) {
-            configureEndpointNames();
-        }
         client = vertx.createNetClient();
 
         for (int port : listenPorts()) {
@@ -237,7 +321,8 @@ public class TlsProxyServer {
             if (port == config.port()) {
                 try {
                     bind.toCompletionStage().toCompletableFuture().join();
-                } catch (CompletionException e) {
+                    localApiUri = connectUri(host, server.actualPort());
+                } catch (RuntimeException e) {
                     stop();
                     Throwable cause = e.getCause() != null ? e.getCause() : e;
                     throw new IllegalStateException(
@@ -247,48 +332,74 @@ public class TlsProxyServer {
         }
     }
 
-    private void configureEndpointNames() {
-        endpointHosts.addAll(TlsConfigSource.defaultEndpointHostnames());
-        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config));
-        suffixes.add("localhost");
+    private void validateFallback() {
+        Set<String> names = new LinkedHashSet<>();
+        for (String name : config.tls().awsHttpsFallbackHosts().orElse(List.of())) {
+            String normalized = normalizeHostname(name);
+            if (normalized.isEmpty() || normalized.length() > 253
+                    || NetUtil.isValidIpV4Address(normalized) || NetUtil.isValidIpV6Address(normalized)
+                    || !normalized.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                        + "(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+                    || !names.add(normalized)) {
+                throw new IllegalArgumentException("TLS fallback hosts must be distinct exact DNS hostnames");
+            }
+        }
+        fallbackNames = Set.copyOf(names);
+        int fallbackPort = config.tls().awsHttpsFallbackPort();
+        if (fallbackPort == 0) {
+            if (config.tls().awsHttpsFallbackProxyProtocol()) {
+                throw new IllegalArgumentException("External PROXY transport requires a configured TLS fallback");
+            }
+            if (!fallbackNames.isEmpty()) {
+                throw new IllegalArgumentException("Explicit TLS fallback hosts require a fallback destination");
+            }
+            return;
+        }
+        int awsPort = config.tls().awsHttpsPort();
+        if (fallbackPort < 1 || fallbackPort > 65535 || awsPort < 1 || awsPort > 65535
+                || awsPort == config.port()) {
+            throw new IllegalArgumentException("TLS fallback requires valid, distinct AWS HTTPS and fallback ports");
+        }
+        String selected = config.tls().awsHttpsFallbackHost().orElse("127.0.0.1");
+        if (!NetUtil.isValidIpV4Address(selected)) {
+            throw new IllegalArgumentException("TLS fallback must be an explicit local IPv4 address");
+        }
         try {
-            String baseHost = URI.create(config.baseUrl()).getHost();
-            if (baseHost != null) {
-                suffixes.add(baseHost);
+            InetAddress address = InetAddress.getByName(selected);
+            boolean reservedEmulation = Byte.toUnsignedInt(address.getAddress()[0]) >= 240
+                    && !"255.255.255.255".equals(selected);
+            if (!address.getHostAddress().equals(selected)
+                    || (!address.isLoopbackAddress() && !address.isSiteLocalAddress() && !reservedEmulation)) {
+                throw new IllegalArgumentException("TLS fallback must be a canonical local IPv4 address");
             }
-        } catch (IllegalArgumentException e) {
-            LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
+            boolean local = address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address) != null;
+            if (local && (fallbackPort == config.port() || fallbackPort == awsPort
+                    || fallbackPort == httpBackendPort || fallbackPort == httpsBackendPort)) {
+                throw new IllegalArgumentException("TLS fallback cannot point to a local proxy or private API listener");
+            }
+            fallbackHost = selected;
+        } catch (UnknownHostException | SocketException failure) {
+            throw new IllegalArgumentException("Cannot validate the TLS fallback address", failure);
         }
-        config.services().lambda().dockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
-        config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
-            try {
-                String iotHost = TlsConfigSource.iotEndpointHost(address);
-                if (iotHost != null) {
-                    endpointHosts.add(normalizeHost(iotHost));
-                }
-            } catch (URISyntaxException e) {
-                LOG.debugv("TLS proxy: cannot read the hostname from floci.services.iot.endpoint-address: {0}",
-                        e.getReason());
-            }
-        });
-        suffixes.stream().map(TlsProxyServer::normalizeHost).filter(suffix -> !suffix.isEmpty())
-                .forEach(endpointSuffixes::add);
-        endpointHosts.addAll(endpointSuffixes);
     }
 
-    private static String normalizeHost(String host) {
-        String name = host.strip().toLowerCase(Locale.ROOT);
-        return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+    private static String normalizeHostname(String name) {
+        if (name == null) {
+            return "";
+        }
+        String normalized = name.toLowerCase(Locale.ROOT);
+        return normalized.endsWith(".") ? normalized.substring(0, normalized.length() - 1) : normalized;
     }
 
-    /** Completes with the actual listening port, or fails with the reason a socket was never bound. */
-    public Future<Integer> boundAwsHttpsPort() {
-        if (awsHttpsBind == null) {
-            return Future.failedFuture("TLS proxy did not attempt a separate AWS-HTTPS bind (tls.enabled="
-                    + config.tls().enabled() + ", tls.aws-https-port=" + config.tls().awsHttpsPort()
-                    + ", public port=" + config.port() + ")");
+    private static URI connectUri(String host, int port) {
+        try {
+            InetAddress address = InetAddress.getByName(host);
+            String connectHost = address.isAnyLocalAddress()
+                    ? (address instanceof Inet6Address ? "::1" : "127.0.0.1") : host;
+            return new URI("http", null, connectHost, port, "/", null, null);
+        } catch (UnknownHostException | URISyntaxException error) {
+            throw new IllegalArgumentException("Cannot address the bound local API listener", error);
         }
-        return awsHttpsBind.map(NetServer::actualPort);
     }
 
     /**
@@ -326,57 +437,293 @@ public class TlsProxyServer {
      */
     private Handler<NetSocket> buildConnectHandler(int listenPort) {
         return frontSocket -> {
-            // Pause incoming data until we've peeked at the first bytes
             frontSocket.pause();
-            Buffer buffer = Buffer.buffer();
-            ServerNameRoute route = serverNameRoute(listenPort);
-            AtomicBoolean dispatched = new AtomicBoolean();
-            AtomicLong helloDeadline = new AtomicLong(-1);
-            Runnable cancelDeadline = () -> {
-                long id = helloDeadline.get();
-                if (id != -1) {
-                    clientHelloDeadline.cancel(id);
-                }
-            };
-            frontSocket.closeHandler(ignored -> {
-                dispatched.set(true);
-                cancelDeadline.run();
-            });
-
-            Runnable dispatch = () -> {
-                if (!dispatched.compareAndSet(false, true)) {
-                    return;
-                }
-                cancelDeadline.run();
-                // Remove handler and keep socket paused to prevent data loss
-                // while we establish the backend connection.
-                frontSocket.handler(null);
-                frontSocket.pause();
-                boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
-                ServerNameTarget target = tls ? serverNameTarget(listenPort, route, buffer) : null;
-                int backendPort = target == null ? (tls ? httpsBackendPort : httpBackendPort) : target.port();
-                pipeToBackend(frontSocket, buffer, backendPort, target);
-            };
-
-            frontSocket.handler(chunk -> {
-                buffer.appendBuffer(chunk);
-                if (route != null && TlsClientHello.needsMore(buffer)) {
-                    // One deadline from the first partial chunk, never extended: a client that
-                    // stalls or trickles its ClientHello is served by Floci rather than held open.
-                    if (helloDeadline.get() == -1) {
-                        helloDeadline.set(clientHelloDeadline.arm(dispatch));
-                    }
-                    return;
-                }
-                dispatch.run();
-            });
-
-            // Resume to receive the first buffer
+            int port = frontSocket.localAddress().port();
+            PublicApiProxySources.Ticket ticket = port == config.tls().awsHttpsPort()
+                    ? publicSources.ticket(frontSocket.remoteAddress().hostAddress()) : null;
+            LoadBalancerProxySources.Ticket listener = port == config.tls().awsHttpsPort()
+                    ? loadBalancerSources.ticket(frontSocket.remoteAddress().hostAddress()) : null;
+            if (ticket != null && listener != null) {
+                frontSocket.close();
+                return;
+            } else if (listener != null) {
+                readLoadBalancerProxy(frontSocket, listener);
+            } else if (ticket != null) {
+                readPublicProxy(frontSocket, ticket);
+            } else if (serverNameRoute(listenPort) != null) {
+                readServerNameFirst(frontSocket, listenPort);
+            } else {
+                readFirst(frontSocket, new PublicApiProxySources.Addresses(
+                        frontSocket.remoteAddress(), frontSocket.localAddress()));
+            }
             frontSocket.resume();
         };
     }
 
-    /** The route for a connection on {@code listenPort}, or null when no listener there can claim it by name. */
+    private void readFirst(NetSocket socket, PublicApiProxySources.Addresses addresses) {
+        socket.handler(buffer -> dispatch(socket, buffer, addresses));
+    }
+
+    private void readPublicProxy(NetSocket socket, PublicApiProxySources.Ticket ticket) {
+        readProxy(socket, preface -> {
+            PublicApiProxySources.Addresses addresses = publicSources.decode(ticket, preface);
+            return buffer -> dispatchPublicPeer(socket, buffer, addresses);
+        });
+    }
+
+    private void readLoadBalancerProxy(NetSocket socket, LoadBalancerProxySources.Ticket ticket) {
+        readProxy(socket, preface -> {
+            LoadBalancerProxySources.Route route = loadBalancerSources.decode(ticket, preface);
+            return buffer -> {
+                socket.handler(null);
+                socket.pause();
+                boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
+                if (!loadBalancerSources.current(ticket) || !route.backend().current().getAsBoolean()
+                        || route.backend().tls() != tls) {
+                    socket.close();
+                    return;
+                }
+                // Destination ownership selects the listener before TLS. SNI is left intact for
+                // that listener's native certificate selection, including its default certificate.
+                connectBackend(socket, buffer, route.backend().port(), route.addresses());
+            };
+        });
+    }
+
+    private void readProxy(NetSocket socket, Function<String, Handler<Buffer>> decoder) {
+        StringBuilder header = new StringBuilder();
+        long timer = vertx.setTimer(5000, ignored -> socket.close());
+        socket.closeHandler(ignored -> vertx.cancelTimer(timer));
+        socket.handler(buffer -> {
+            try {
+                for (int index = 0; index < buffer.length(); index++) {
+                    int value = Byte.toUnsignedInt(buffer.getByte(index));
+                    if (value > 127 || header.length() == 108) {
+                        throw new IllegalArgumentException("Invalid public bridge preface");
+                    }
+                    header.append((char) value);
+                    if (value == '\n') {
+                        Handler<Buffer> dispatch = decoder.apply(header.toString());
+                        vertx.cancelTimer(timer);
+                        if (index + 1 < buffer.length()) {
+                            dispatch.handle(buffer.getBuffer(index + 1, buffer.length()));
+                        } else {
+                            socket.handler(dispatch);
+                        }
+                        return;
+                    }
+                }
+            } catch (IllegalArgumentException failure) {
+                LOG.debug("TLS proxy: rejected managed proxy preface");
+                socket.close();
+            }
+        });
+    }
+
+    private void dispatchPublicPeer(NetSocket socket, Buffer buffer, PublicApiProxySources.Addresses addresses) {
+        if (publicAlbTransport(addresses)) {
+            dispatch(socket, buffer, addresses);
+            return;
+        }
+        socket.handler(null);
+        socket.pause();
+        boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
+        if (tls && !fallbackNames.isEmpty()) {
+            readClientHello(socket, buffer, socket.localAddress().port(), addresses, true);
+        } else {
+            connectBackend(socket, buffer, tls ? httpsBackendPort : httpBackendPort, addresses);
+        }
+    }
+
+    private void dispatch(NetSocket socket, Buffer buffer, PublicApiProxySources.Addresses addresses) {
+        dispatch(socket, buffer, addresses, true);
+    }
+
+    private void dispatch(NetSocket socket, Buffer buffer, PublicApiProxySources.Addresses addresses,
+                          boolean allowSharedTlsRoute) {
+        socket.handler(null);
+        socket.pause();
+        boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
+        int port = socket.localAddress().port();
+        if (allowSharedTlsRoute && publicAlbTransport(addresses)) {
+            int destinationPort = addresses.destination().port();
+            if (destinationPort == 80 && !tls) {
+                connectBackend(socket, buffer, httpBackendPort, addresses);
+            } else if (destinationPort == 443 && tls && sharedTlsRoutes.containsKey(port)) {
+                readClientHello(socket, buffer, port, addresses, false);
+            } else {
+                socket.close();
+            }
+            return;
+        }
+        if (tls && allowSharedTlsRoute && sharedTlsRoutes.containsKey(port)) {
+            readClientHello(socket, buffer, port, addresses, false);
+        } else if (tls) {
+            connectTlsBackend(socket, buffer, port, 0, addresses);
+        } else {
+            connectBackend(socket, buffer, httpBackendPort, addresses);
+        }
+    }
+
+    private void readClientHello(NetSocket socket, Buffer first, int port,
+                                 PublicApiProxySources.Addresses addresses, boolean publicApi) {
+        TlsClientHello hello = new TlsClientHello();
+        Buffer pending = Buffer.buffer();
+        long timer = vertx.setTimer(5000, ignored -> socket.close());
+        socket.closeHandler(ignored -> {
+            vertx.cancelTimer(timer);
+            hello.close();
+        });
+        Handler<Buffer> read = bytes -> {
+            try {
+                if (bytes.length() > 131072 - pending.length()) {
+                    socket.close();
+                    return;
+                }
+                pending.appendBuffer(bytes);
+                if (!hello.append(bytes)) {
+                    socket.resume();
+                    return;
+                }
+                socket.pause();
+                socket.handler(null);
+                vertx.cancelTimer(timer);
+                SharedTlsRoute route = sharedTlsRoutes.get(port);
+                boolean shared = port == config.tls().awsHttpsPort() && port != config.port()
+                        && fallbackNames.contains(normalizeHostname(hello.hostname()));
+                int selected = 0;
+                if (publicApi) {
+                    selected = shared ? 0 : httpsBackendPort;
+                } else if (route != null && hello.hostname() != null) {
+                    if (publicAlbTransport(addresses)) {
+                        selected = route.publicAlb().applyAsInt(hello.hostname());
+                    } else if (!shared) {
+                        selected = route.backend().applyAsInt(hello.hostname());
+                    }
+                }
+                hello.close();
+                connectTlsBackend(socket, pending, port, selected, addresses);
+            } catch (RuntimeException failure) {
+                LOG.debugv("TLS proxy: invalid or unavailable shared TLS route: {0}", failure.getMessage());
+                socket.close();
+            }
+        };
+        socket.handler(read);
+        read.handle(first);
+    }
+
+    private void connectTlsBackend(NetSocket socket, Buffer buffer, int port, int nativePort,
+                                   PublicApiProxySources.Addresses addresses) {
+        if (nativePort > 0) {
+            connectBackend(socket, buffer, nativePort, addresses);
+        } else if (publicAlbTransport(addresses)) {
+            socket.close();
+        } else if (fallbackHost != null && port == config.tls().awsHttpsPort() && port != config.port()) {
+            connectBackend(socket, buffer, fallbackHost, config.tls().awsHttpsFallbackPort(),
+                    config.tls().awsHttpsFallbackProxyProtocol(), addresses);
+        } else {
+            connectBackend(socket, buffer, httpsBackendPort, addresses);
+        }
+    }
+
+    private static boolean publicAlbTransport(PublicApiProxySources.Addresses addresses) {
+        return EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS.equals(addresses.destination().hostAddress());
+    }
+
+    private void connectBackend(NetSocket frontSocket, Buffer buffer, int backendPort,
+                                PublicApiProxySources.Addresses addresses) {
+        connectBackend(frontSocket, buffer, "127.0.0.1", backendPort, true, addresses);
+    }
+
+    private void connectBackend(NetSocket frontSocket, Buffer buffer, String backendHost,
+                                int backendPort, boolean proxyPreface, PublicApiProxySources.Addresses addresses) {
+        client.connect(backendPort, backendHost).onComplete(ar -> {
+            if (ar.succeeded()) {
+                NetSocket backSocket = ar.result();
+
+                Buffer initial = Buffer.buffer();
+                if (proxyPreface) {
+                    SocketAddress source = addresses.source();
+                    SocketAddress destination = addresses.destination();
+                    String family = source.hostAddress().contains(":") ? "TCP6" : "TCP4";
+                    initial.appendString("PROXY " + family + " " + source.hostAddress() + " "
+                            + destination.hostAddress() + " " + source.port() + " " + destination.port() + "\r\n");
+                }
+                backSocket.write(initial.appendBuffer(buffer));
+
+                // pipeTo propagates end-of-stream and resumes the paused client.
+                frontSocket.pipeTo(backSocket).onFailure(err ->
+                        LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()));
+                backSocket.pipeTo(frontSocket).onFailure(err ->
+                        LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()));
+            } else {
+                LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
+                        String.valueOf(backendPort), ar.cause().getMessage());
+                frontSocket.close();
+            }
+        });
+    }
+
+    @PreDestroy
+    void stop() {
+        localApiUri = null;
+        sharedTlsRoutes.clear();
+        for (NetServer server : proxyServers) {
+            server.close();
+        }
+        if (client != null) {
+            client.close();
+        }
+        LOG.info("TLS proxy: stopped");
+    }
+
+    private synchronized void configureEndpointNames() {
+        if (endpointNamesConfigured) {
+            return;
+        }
+        endpointHosts.addAll(TlsConfigSource.defaultEndpointHostnames());
+        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config));
+        suffixes.add("localhost");
+        try {
+            String baseHost = URI.create(config.baseUrl()).getHost();
+            if (baseHost != null) {
+                suffixes.add(baseHost);
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
+        }
+        config.services().lambda().dockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
+            try {
+                String iotHost = TlsConfigSource.iotEndpointHost(address);
+                if (iotHost != null) {
+                    endpointHosts.add(normalizeHost(iotHost));
+                }
+            } catch (URISyntaxException e) {
+                LOG.debugv("TLS proxy: cannot read the hostname from floci.services.iot.endpoint-address: {0}",
+                        e.getReason());
+            }
+        });
+        suffixes.stream().map(TlsProxyServer::normalizeHost).filter(suffix -> !suffix.isEmpty())
+                .forEach(endpointSuffixes::add);
+        endpointHosts.addAll(endpointSuffixes);
+        endpointNamesConfigured = true;
+    }
+
+    private static String normalizeHost(String host) {
+        String name = host.strip().toLowerCase(Locale.ROOT);
+        return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+    }
+
+    public Future<Integer> boundAwsHttpsPort() {
+        if (awsHttpsBind == null) {
+            return Future.failedFuture("TLS proxy did not attempt a separate AWS-HTTPS bind (tls.enabled="
+                    + config.tls().enabled() + ", tls.aws-https-port=" + config.tls().awsHttpsPort()
+                    + ", public port=" + config.port() + ")");
+        }
+        return awsHttpsBind.map(NetServer::actualPort);
+    }
+
     private ServerNameRoute serverNameRoute(int listenPort) {
         ServerNameRouting routing = serverNameRouting;
         if (listenPort == config.port() || routing == null || !routing.claimsServerNames().test(listenPort)) {
@@ -429,14 +776,57 @@ public class TlsProxyServer {
         });
     }
 
-    @PreDestroy
-    void stop() {
-        for (NetServer server : proxyServers) {
-            server.close();
-        }
-        if (client != null) {
-            client.close();
-        }
-        LOG.info("TLS proxy: stopped");
+    private void readServerNameFirst(NetSocket frontSocket, int listenPort) {
+            // Pause incoming data until we've peeked at the first bytes
+            frontSocket.pause();
+            Buffer buffer = Buffer.buffer();
+            ServerNameRoute route = serverNameRoute(listenPort);
+            AtomicBoolean dispatched = new AtomicBoolean();
+            AtomicLong helloDeadline = new AtomicLong(-1);
+            Runnable cancelDeadline = () -> {
+                long id = helloDeadline.get();
+                if (id != -1) {
+                    clientHelloDeadline.cancel(id);
+                }
+            };
+            frontSocket.closeHandler(ignored -> {
+                dispatched.set(true);
+                cancelDeadline.run();
+            });
+
+            Runnable dispatch = () -> {
+                if (!dispatched.compareAndSet(false, true)) {
+                    return;
+                }
+                cancelDeadline.run();
+                // Remove handler and keep socket paused to prevent data loss
+                // while we establish the backend connection.
+                frontSocket.handler(null);
+                frontSocket.pause();
+                boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
+                ServerNameTarget target = tls ? serverNameTarget(listenPort, route, buffer) : null;
+                int backendPort = target == null ? (tls ? httpsBackendPort : httpBackendPort) : target.port();
+                if (target == null) {
+                    // The SNI decision is final: a declined emulator name cannot be claimed by a legacy wildcard.
+                    dispatch(frontSocket, buffer, new PublicApiProxySources.Addresses(
+                            frontSocket.remoteAddress(), frontSocket.localAddress()), false);
+                } else {
+                    pipeToBackend(frontSocket, buffer, backendPort, target);
+                }
+            };
+
+            frontSocket.handler(chunk -> {
+                buffer.appendBuffer(chunk);
+                if (route != null && TlsClientHello.needsMore(buffer)) {
+                    // One deadline from the first partial chunk, never extended: a client that
+                    // stalls or trickles its ClientHello is served by Floci rather than held open.
+                    if (helloDeadline.get() == -1) {
+                        helloDeadline.set(clientHelloDeadline.arm(dispatch));
+                    }
+                    return;
+                }
+                dispatch.run();
+            });
+
     }
 }

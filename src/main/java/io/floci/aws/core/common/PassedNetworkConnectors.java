@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import jakarta.ws.rs.container.ContainerRequestContext;
 
 import java.io.IOException;
@@ -57,7 +58,7 @@ final class PassedNetworkConnectors {
             List<String> named = new ArrayList<>();
             PassedRoles.collect(body, member.steps(), 0, named);
             if (named.isEmpty() && member.whenAbsent() != null) {
-                named.add(AwsArnUtils.Arn.of("lambda", region, "aws", "network-connector:" + member.whenAbsent())
+                named.add(AwsArnUtils.Arn.of("lambda", region, "aws", LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent())
                         .toString());
             }
             connectors.addAll(named);
