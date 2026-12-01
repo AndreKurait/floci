@@ -583,7 +583,7 @@ public class XrayService implements Resettable {
 
     private String samplingRuleArn(String ruleName, String region) {
         return AwsArnUtils.Arn.of(SERVICE, region, rules.accountId(),
-                "sampling-rule/" + ruleName).toString();
+                XrayResourceType.SAMPLING_RULE.prefix() + ruleName).toString();
     }
 
     private SamplingRule parseRule(JsonNode rule) {

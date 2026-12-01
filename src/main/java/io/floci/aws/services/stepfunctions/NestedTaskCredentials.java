@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -57,7 +58,7 @@ public class NestedTaskCredentials {
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (!"iam".equals(role.service()) || !role.region().isEmpty()
-                || !role.resource().startsWith("role/") || !role.accountId().matches("\\d{12}")
+                || !role.resource().startsWith(IamResourceType.ROLE.prefix()) || !role.accountId().matches("\\d{12}")
                 || !role.partition().equals(owner.partition())) {
             throw new AslExecutor.FailStateException("States.Runtime",
                     "Task Credentials must name an IAM role in the execution partition");
@@ -75,7 +76,7 @@ public class NestedTaskCredentials {
                         machine.getStateMachineArn());
                 if (refusal.isPresent()) {
                     // The Lambda task's own check refuses an assumption this way, so the error stays the same.
-                    throw isLambda(resource, integration)
+                    throw isLambda(resource, integration) || SdkComputeTaskInvoker.supports(integration)
                             ? new AslExecutor.FailStateException("States.Permissions", refusal.get())
                             : assumptionDenied(machine, roleArn);
                 }
