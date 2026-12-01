@@ -201,7 +201,7 @@ public class BedrockAgentCoreMemoryService {
     }
 
     public String arn(Memory memory, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "memory/" + memory.getMemoryId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.MEMORY.prefix() + memory.getMemoryId());
     }
 
     // ── Tagging ──
@@ -225,10 +225,10 @@ public class BedrockAgentCoreMemoryService {
     /** The memory a memory ARN names; ValidationException for any other ARN, ResourceNotFoundException when gone. */
     public Memory getByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("memory/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("memory/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.MEMORY.prefix().length()), region);
     }
 
     private static String sanitize(String name) {

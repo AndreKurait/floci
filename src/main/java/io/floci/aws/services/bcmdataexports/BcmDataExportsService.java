@@ -363,7 +363,7 @@ public class BcmDataExportsService {
     }
 
     private String buildArn(String region, String accountId, String exportName) {
-        return regionResolver.buildArn("bcm-data-exports", region, "export/" + exportName);
+        return regionResolver.buildArn("bcm-data-exports", region, BcmDataExportsResourceType.EXPORT.resource(exportName));
     }
 
     private static String exportKey(String exportArn) {
