@@ -488,8 +488,7 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * Executes the create, recovering the container when a replay of it lost the race with its own
-     * earlier attempt.
+     * Executes the create, recovering its own container after a transient response loss or a replay conflict.
      *
      * <p>{@link RetryingDockerHttpClient} replays {@code POST /containers/create}, it has a
      * {@code bodyBytes} body, no hijacked input, and no {@code /exec} in its path, so it is
@@ -505,6 +504,10 @@ public class ContainerLifecycleManager {
      * using monotonic elapsed time. Each lookup retains the transport's own timeout and retries;
      * this budget bounds polling, not an already running lookup.
      *
+     * <p>A read timeout can lose the original response without a transport replay or a name conflict.
+     * Reconcile that uncertain result through the same ownership checks and bounded readbacks.
+     * Recovery never issues another create.
+     *
      * <p>Recovery only fires for a named spec, and only adopts a candidate whose labels and
      * this exact call's {@link #CREATE_ATTEMPT_LABEL} all match. Image and spec labels alone cannot tell
      * this call's own lost-response replay apart from a second, genuinely concurrent
@@ -515,8 +518,8 @@ public class ContainerLifecycleManager {
                                               String createAttemptId) {
         try {
             return createCmd.exec().getId();
-        } catch (ConflictException e) {
-            if (spec.name() == null) {
+        } catch (RuntimeException e) {
+            if (spec.name() == null || !(e instanceof ConflictException || DockerRetry.isTransientIo(e))) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -539,7 +542,7 @@ public class ContainerLifecycleManager {
                 }
                 if (existing.isPresent()) {
                     if (matchesSpec(existing.get(), spec, createAttemptId)) {
-                        LOG.infov("Create for {0} hit a name conflict; an earlier attempt''s response "
+                        LOG.infov("Create for {0} lost its response; an earlier attempt''s response "
                                 + "was lost but the container exists, adopting {1}",
                                 spec.name(), existing.get().getId());
                         return existing.get().getId();
