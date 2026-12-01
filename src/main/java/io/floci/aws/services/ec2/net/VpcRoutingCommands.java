@@ -305,21 +305,33 @@ final class VpcRoutingCommands {
     }
 
     static String publicInstanceSources(String privateAddress, String publicAddress, List<Hop> destinations) {
-        String rules = """
+        return publicInstanceSources(privateAddress, publicAddress, List.of(), destinations);
+    }
+
+    static String publicInstanceSources(String privateAddress, String publicAddress, List<String> incomingDevices,
+                                        List<Hop> destinations) {
+        StringBuilder rules = new StringBuilder("""
                 add table ip floci_instance_api
+                add chain ip floci_instance_api incoming { type nat hook prerouting priority dstnat; }
                 add chain ip floci_instance_api outgoing { type nat hook postrouting priority srcnat; }
+                flush chain ip floci_instance_api incoming
                 flush chain ip floci_instance_api outgoing
-                """;
+                """);
         if (publicAddress != null) {
-            for (Hop destination : destinations.stream().distinct()
+            String external = VpcRouteSelection.ipv4(publicAddress);
+            String internal = VpcRouteSelection.ipv4(privateAddress);
+            for (String incoming : incomingDevices.stream().map(VpcRoutingCommands::device).distinct().sorted().toList()) {
+                rules.append("add rule ip floci_instance_api incoming iifname \"").append(incoming)
+                        .append("\" ip daddr ").append(external).append(" dnat to ").append(internal).append('\n');
+            }
+            for (Hop destination : destinations.stream().filter(hop -> !hop.replyOnly()).distinct()
                     .sorted(Comparator.comparing(Hop::destination).thenComparing(Hop::device)).toList()) {
-                rules += "add rule ip floci_instance_api outgoing oifname \"" + destination.device()
-                        + "\" ip saddr " + VpcRouteSelection.ipv4(privateAddress) + " ip daddr "
-                        + destination.destination()
-                        + " snat to " + VpcRouteSelection.ipv4(publicAddress) + "\n";
+                rules.append("add rule ip floci_instance_api outgoing oifname \"").append(destination.device())
+                        .append("\" ip saddr ").append(internal).append(" ip daddr ").append(destination.destination())
+                        .append(" snat to ").append(external).append('\n');
             }
         }
-        return nft(rules);
+        return nft(rules.toString());
     }
 
     /** Keep both translation directions in the caller namespace; filters inspect the original API tuple. */

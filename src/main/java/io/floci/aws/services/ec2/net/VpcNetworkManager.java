@@ -1934,7 +1934,7 @@ public class VpcNetworkManager {
 
     public static String nativeNetworkName(EmulatorConfig config, String account, String region, String vpcId) {
         return ContainerStorageHelper.dockerName(config,
-                "vpc-" + config.port() + "-" + account + "-" + region + "-" + vpcId);
+                "vpc-" + config.port() + "-" + requireCompleteAccountId(account) + "-" + region + "-" + vpcId);
     }
 
     private boolean isDefaultAccount(String accountId) {
@@ -2007,7 +2007,10 @@ public class VpcNetworkManager {
     }
 
     private String accountId() {
-        String account = regionResolver == null ? config.defaultAccountId() : regionResolver.getAccountId();
+        return requireCompleteAccountId(regionResolver == null ? config.defaultAccountId() : regionResolver.getAccountId());
+    }
+
+    private static String requireCompleteAccountId(String account) {
         if (account == null || !account.matches("\\d{12}")) {
             throw new IllegalStateException("Native VPC address spaces require a complete account ID");
         }
