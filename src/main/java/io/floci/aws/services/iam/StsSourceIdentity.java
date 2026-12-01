@@ -11,8 +11,12 @@ public final class StsSourceIdentity {
     private StsSourceIdentity() {
     }
 
+    static boolean isValid(String value) {
+        return VALUE.matcher(value).matches() && !value.startsWith("aws:");
+    }
+
     public static String resolve(String requested, String inherited) {
-        if (requested != null && (!VALUE.matcher(requested).matches() || requested.startsWith("aws:"))) {
+        if (requested != null && !isValid(requested)) {
             throw new AwsException("ValidationError", "SourceIdentity must contain 2 to 64 permitted characters.", 400);
         }
         if (inherited != null && requested != null && !inherited.equals(requested)) {
