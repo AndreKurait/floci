@@ -317,23 +317,22 @@ Blueprints are not emulated.
 
 | Action | Description |
 |--------|-------------|
-| CreateCustomEntityType | Stores a named regular expression, optional context words, and tags. |
-| GetCustomEntityType | Reads a stored pattern definition. |
-| BatchGetCustomEntityTypes | Reads named definitions and identifies names that were not found. |
-| ListCustomEntityTypes | Lists definitions with optional tag filters and pagination. |
-| DeleteCustomEntityType | Deletes a stored definition so its name can be reused. |
+| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
+| GetCustomEntityType | Returns the name, regular expression and any context words. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
+| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
+| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
 
-Definitions are isolated by account and Region and use the configured Glue storage mode.
-List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
-continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
-expression and context words without evaluating them; this configuration lifecycle does not perform
-sensitive-data detection or register CloudFormation custom-entity resources.
+Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
+survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
+override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
+a restart keeps the definitions and clears their tags.
 
-With IAM enforcement enabled, these operations use their corresponding Glue action on `Resource: "*"`.
-Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires `glue:TagResource` when
-tags are supplied. A custom-entity ARN does not grant these unscoped actions.
-`BatchGetCustomEntityTypes` currently checks the batch action alone. AWS's authorization reference also
-lists `glue:GetCustomEntityType` for that operation; requiring a separate Get grant is not implemented.
+Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
+corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
 
