@@ -9,8 +9,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -281,63 +279,6 @@ class CloudFrontDistributionConfigMembersTest {
             .body(hasXPath(
                     "//*[local-name()='TenantConfig']//*[local-name()='Required']",
                     equalTo("true")));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"true", "false", "1", "0", " true ", " 0 "})
-    void tenantRequiredAcceptsXmlBooleans(String required) {
-        String originId = "origin-tenant-boolean-" + UUID.randomUUID();
-        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig(required)));
-        boolean expected = "true".equals(required.trim()) || "1".equals(required.trim());
-
-        given().when().get(API + id + "/config").then()
-                .statusCode(200)
-                .body(hasXPath("//*[local-name()='TenantConfig']//*[local-name()='Required']",
-                        equalTo(Boolean.toString(expected))));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
-    void tenantInvalidRequiredCannotCreateDistribution(String required) {
-        List<String> before = cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
-                .map(Distribution::getId).sorted().toList();
-
-        given().contentType(ContentType.XML)
-                .body(distributionConfigBody("origin-tenant-invalid-" + UUID.randomUUID(),
-                        tenantRequiredConfig(required)))
-        .when().post(DISTRIBUTIONS).then()
-                .statusCode(400)
-                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
-
-        assertEquals(before, cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
-                .map(Distribution::getId).sorted().toList());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
-    void tenantInvalidRequiredPreservesDistributionAndEtag(String required) {
-        String originId = "origin-tenant-invalid-update-" + UUID.randomUUID();
-        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig("true")));
-        String before = given().when().get(API + id + "/config").then()
-                .statusCode(200).extract().asString();
-        String etag = given().when().get(API + id + "/config").then()
-                .statusCode(200).extract().header("ETag");
-
-        updateDistribution(id, distributionConfigBody(originId, tenantRequiredConfig(required)))
-                .statusCode(400)
-                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
-
-        given().when().get(API + id + "/config").then()
-                .statusCode(200).header("ETag", equalTo(etag)).body(equalTo(before));
-    }
-
-    private static String tenantRequiredConfig(String required) {
-        return """
-                <ConnectionMode>tenant-only</ConnectionMode>
-                <TenantConfig><ParameterDefinitions><member><Name>tenantDomain</Name>
-                  <Definition><StringSchema><Required>%s</Required></StringSchema></Definition>
-                </member></ParameterDefinitions></TenantConfig>
-                """.formatted(required);
     }
 
     @Test

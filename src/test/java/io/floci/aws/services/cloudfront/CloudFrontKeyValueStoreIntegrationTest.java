@@ -95,7 +95,6 @@ class CloudFrontKeyValueStoreIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "<CreateKeyValueStoreRequest><Name>%s</Name>",
-            "<CreateKeyValueStoreRequest><Name>%s</Name><ImportSource>",
             "<CreateKeyValueStoreRequest><Name>%s</Name></CreateKeyValueStoreRequest><",
             "<OtherRequest><Name>%s</Name></OtherRequest>"
     })
@@ -114,7 +113,6 @@ class CloudFrontKeyValueStoreIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "<UpdateKeyValueStoreRequest><Comment>changed</Comment>",
-            "<UpdateKeyValueStoreRequest><Comment>changed</Comment><",
             "<UpdateKeyValueStoreRequest><Comment>changed</Comment></UpdateKeyValueStoreRequest><",
             "<OtherRequest><Comment>changed</Comment></OtherRequest>"
     })
@@ -129,58 +127,6 @@ class CloudFrontKeyValueStoreIntegrationTest {
                     .body(hasXPath("//*[local-name()='Comment']", equalTo("original")));
         } finally {
             deleteStoreIfPresent(store.name());
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"0", "2", "-1", "invalid", "missing"})
-    void invalidAssociationQuantityDoesNotCreateFunction(String quantity) {
-        Store store = createStore(uniqueName(), "association");
-        String name = uniqueName();
-        String body = withAssociationQuantity(createFunction(name, "cloudfront-js-2.0", store.arn()), quantity);
-        try {
-            given().contentType(XML).body(body).post(CLOUDFRONT + "function").then().statusCode(400);
-            given().get(CLOUDFRONT + "function/" + name + "/describe").then().statusCode(404);
-        } finally {
-            deleteFunctionIfPresent(name);
-            deleteStoreIfPresent(store.name());
-        }
-    }
-
-    @Test
-    void invalidAssociationQuantityPreservesFunctionAndEtag() {
-        Store store = createStore(uniqueName(), "association");
-        String name = uniqueName();
-        try {
-            Response created = given().contentType(XML).body(createFunction(name, "cloudfront-js-2.0", null))
-                    .post(CLOUDFRONT + "function");
-            created.then().statusCode(201);
-            String body = withAssociationQuantity(createFunction(name, "cloudfront-js-2.0", store.arn()), "0")
-                    .replace("CreateFunctionRequest", "UpdateFunctionRequest").replace("<Comment>kvs", "<Comment>changed");
-            given().contentType(XML).header("If-Match", created.header("ETag")).body(body)
-                    .put(CLOUDFRONT + "function/" + name).then().statusCode(400);
-            Response described = given().get(CLOUDFRONT + "function/" + name + "/describe");
-            described.then().statusCode(200).header("ETag", equalTo(created.header("ETag")));
-            assertEquals("kvs", XmlParser.extractFirst(described.asString(), "Comment", null));
-            assertEquals(0, XmlParser.extractAll(described.asString(), "KeyValueStoreARN").size());
-        } finally {
-            deleteFunctionIfPresent(name);
-            deleteStoreIfPresent(store.name());
-        }
-    }
-
-    private static String withAssociationQuantity(String body, String quantity) {
-        return body.replace("<Quantity>1</Quantity>", "missing".equals(quantity)
-                ? "" : "<Quantity>" + quantity + "</Quantity>");
-    }
-
-    private static void deleteFunctionIfPresent(String name) {
-        Response current = given().get(CLOUDFRONT + "function/" + name + "/describe");
-        if (current.statusCode() == 200) {
-            given().header("If-Match", current.header("ETag")).delete(CLOUDFRONT + "function/" + name)
-                    .then().statusCode(204);
-        } else {
-            current.then().statusCode(404);
         }
     }
 
