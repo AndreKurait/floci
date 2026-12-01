@@ -15,8 +15,6 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
-import io.floci.aws.services.kms.KmsOpenSearchGrants;
-import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -68,7 +66,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
-    private final KmsOpenSearchGrants kmsGrants;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -89,24 +86,20 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
-                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                             KmsOpenSearchGrants kmsGrants) {
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
         this.domainStore = storageFactory.create("opensearch", "opensearch-domains.json",
                 new TypeReference<Map<String, Domain>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
-        this.kmsGrants = kmsGrants;
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
-                      RegionResolver regionResolver, OpenSearchDomainManager domainManager,
-                      KmsOpenSearchGrants kmsGrants) {
+                      RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
-        this.kmsGrants = kmsGrants;
     }
 
     @PostConstruct
@@ -293,7 +286,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         synchronized (storedDomainLock(restoring.accountId(), restoring.key())) {
             restoringDomains.remove(restoring.lockKey());
             if (Boolean.TRUE.equals(storedDeleted(restoring))) {
-                retireEncryptionGrant(domain, restoring.region());
                 domainStore.deleteForAccount(restoring.accountId(), restoring.key());
             }
         }
@@ -386,7 +378,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         domain.setDomainId(accountId + "/" + domainName);
         domain.setAccountId(accountId);
         domain.setRegion(region);
-        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, "domain/" + domainName).toString());
+        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, OpenSearchResourceType.DOMAIN.prefix() + domainName).toString());
         domain.setEngineVersion(engineVersion != null ? engineVersion : DEFAULT_ENGINE_VERSION);
         domain.setAccessPolicies(accessPolicies);
         domain.setProcessing(false);
@@ -419,7 +411,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             if (findDomain(accountId, region, domainName).isPresent()) {
                 throw domainAlreadyExists(domainName);
             }
-            establishEncryptionGrant(domain, region);
             if (config.services().opensearch().mock()) {
                 domain.setProcessing(false);
                 domain.setEndpoint(synthesizedEndpoint(domain, region));
@@ -431,39 +422,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 }
             }
             domainStore.putForAccount(accountId, storageKey(region, domainName), domain);
-        } catch (RuntimeException failure) {
-            try {
-                retireEncryptionGrant(domain, region);
-            } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
-            }
-            throw failure;
         } finally {
             creating.remove(creatingKey);
         }
         LOG.infov("Created OpenSearch domain: {0}", domainName);
         return domain;
-    }
-
-    private void establishEncryptionGrant(Domain domain, String region) {
-        EncryptionAtRestOptions encryption = domain.getEncryptionAtRestOptions();
-        if (encryption == null || !encryption.isEnabled()) {
-            return;
-        }
-        try {
-            KmsGrant grant = kmsGrants.create(encryption.getKmsKeyId(), domain.getArn(), region);
-            encryption.setKmsKeyId(grant.getKeyArn());
-            domain.setKmsGrantId(grant.getGrantId());
-        } catch (AwsException error) {
-            throw new AwsException("ValidationException", "KMS encryption configuration failed: " + error.getMessage(), 400);
-        }
-    }
-
-    private void retireEncryptionGrant(Domain domain, String region) {
-        if (domain.getKmsGrantId() != null) {
-            kmsGrants.retire(domain.getEncryptionAtRestOptions().getKmsKeyId(),
-                    domain.getKmsGrantId(), domain.getArn(), region);
-        }
     }
 
     /**
@@ -534,7 +497,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
-        KmsGrant newGrant = prepareEncryptionUpdate(domain, options.encryptionAtRestOptions(), region);
 
         if (engineVersion != null && !engineVersion.isBlank()) {
             domain.setEngineVersion(engineVersion);
@@ -546,52 +508,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         applyEbsOptions(domain.getEbsOptions(), ebsOptions);
         applyDomainOptions(domain, options);
 
-        if (newGrant != null) {
-            domain.setKmsGrantId(newGrant.getGrantId());
-        }
-        try {
-            putDomain(domain);
-        } catch (RuntimeException failure) {
-            if (newGrant != null) {
-                try {
-                    kmsGrants.retire(newGrant.getKeyArn(), newGrant.getGrantId(), domain.getArn(), region);
-                } catch (RuntimeException cleanup) {
-                    failure.addSuppressed(cleanup);
-                }
-            }
-            throw failure;
-        }
+        putDomain(domain);
         return domain;
-    }
-
-    private KmsGrant prepareEncryptionUpdate(Domain domain, EncryptionAtRestOptions requested, String region) {
-        if (requested == null) {
-            return null;
-        }
-        EncryptionAtRestOptions existing = domain.getEncryptionAtRestOptions();
-        if (existing != null && existing.isEnabled()) {
-            if (!requested.isEnabled()) {
-                throw new AwsException("ValidationException", "Once enabled, encryption at rest cannot be disabled", 400);
-            }
-            if (requested.getKmsKeyId() != null && !requested.getKmsKeyId().isBlank()
-                    && !kmsGrants.keyArn(requested.getKmsKeyId(), domain.getArn(), region).equals(existing.getKmsKeyId())) {
-                throw new AwsException("ValidationException", "Changing KMS Key ID is not supported", 400);
-            }
-            requested.setKmsKeyId(existing.getKmsKeyId());
-            if (domain.getKmsGrantId() != null) {
-                return null;
-            }
-        }
-        if (!requested.isEnabled()) {
-            return null;
-        }
-        try {
-            KmsGrant grant = kmsGrants.create(requested.getKmsKeyId(), domain.getArn(), region);
-            requested.setKmsKeyId(grant.getKeyArn());
-            return grant;
-        } catch (AwsException error) {
-            throw new AwsException("ValidationException", "KMS encryption configuration failed: " + error.getMessage(), 400);
-        }
     }
 
     /** Copies only the fields the request supplied (non-null) onto {@code existing}. */
@@ -671,7 +589,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domainManager.stopDomain(domain);
             domainManager.removeDomainStorage(domain);
         }
-        retireEncryptionGrant(domain, region);
         domainStore.deleteForAccount(accountId, key);
         LOG.infov("Deleted OpenSearch domain: {0}", domainName);
         return domain;
@@ -713,7 +630,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 return current;
             }
             domainManager.removeDomainStorage(current);
-            retireEncryptionGrant(current, AwsArnUtils.parse(current.getArn()).region());
             domainStore.deleteForAccount(accountId, key);
             LOG.infov("Deleted OpenSearch domain: {0}", current.getDomainName());
             return current;
@@ -766,10 +682,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
-        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("domain/")) {
+        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             return Map.of();
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         Map<String, String> tags = new LinkedHashMap<>();
         AccountAwareStorageBackend.readInAccount(domainStore, account, storageKey(parsed.region(), domainName))
                 .or(() -> AccountAwareStorageBackend.readInAccount(domainStore, account, domainName))
@@ -816,13 +732,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             throw domainNotFoundForArn(arn);
         }
-        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith("domain/")) {
+        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             throw domainNotFoundForArn(arn);
         }
         if (AwsArnUtils.isForeignAccount(parsed, regionResolver.getAccountId())) {
             throw domainNotFoundForArn(arn);
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         return domainStore.getForAccountMigratingLegacyKeys(
                         parsed.accountId(), storageKey(parsed.region(), domainName),
                         List.of(domainName), domain -> arn.equals(domain.getArn()))
