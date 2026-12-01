@@ -5890,7 +5890,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                         && (instance.accountId() + ":aws:ec2-instance:" + session.getEc2InstanceId())
                         .equals(session.getAssumedRoleId())
                         && AwsArnUtils.Arn.global(instance.partition(), "iam", instance.accountId(),
-                        "role/aws:ec2-instance").toString().equals(session.getRoleArn());
+                        IamResourceType.ROLE.prefix() + "aws:ec2-instance").toString().equals(session.getRoleArn());
             } catch (IllegalArgumentException invalidIdentity) {
                 LOG.debug("Refusing an invalid EC2 instance-identity credential record");
                 return false;
