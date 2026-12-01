@@ -1,13 +1,10 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.LocalStackParity;
-import io.floci.aws.config.TlsConfigSource;
-import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
@@ -54,6 +51,10 @@ public class ElbClassicDataPlane {
     private final HttpClient client;
     private final AtomicInteger nextTarget = new AtomicInteger();
 
+    /** Null in unit tests, which run without security-group enforcement. */
+    @Inject
+    jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> securityGroupFirewall;
+
     @Inject
     public ElbClassicDataPlane(ElbClassicService service, ElbClassicHealthChecker health,
                               Route53Service route53, Ec2Service ec2, EmulatorConfig config, Vertx vertx) {
@@ -63,7 +64,9 @@ public class ElbClassicDataPlane {
         this.ec2 = ec2;
         this.config = config;
         this.vertx = vertx;
-        this.client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
+        // Classic backend certificate authentication is optional and its policy APIs are unsupported.
+        this.client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true)
+                .setTrustAll(true).setVerifyHost(false));
     }
 
     void register(@Observes Router router) {
@@ -99,7 +102,7 @@ public class ElbClassicDataPlane {
         name = name.endsWith(".") ? name : name + ".";
         List<ClassicLoadBalancer> balancers = service.findByDnsName(name);
         if (balancers.isEmpty()) {
-            if (isEmulatorHost(name, config)) {
+            if (RequestHost.isEmulatorHost(name, config)) {
                 context.next();
                 return;
             }
@@ -132,11 +135,12 @@ public class ElbClassicDataPlane {
                 .findFirst().orElse(null);
         if (listener == null || !"HTTP".equalsIgnoreCase(listener.getProtocol())
                 && !"HTTPS".equalsIgnoreCase(listener.getProtocol())
-                || listener.getInstanceProtocol() != null && !"HTTP".equalsIgnoreCase(listener.getInstanceProtocol())) {
+                || listener.getInstanceProtocol() != null && !"HTTP".equalsIgnoreCase(listener.getInstanceProtocol())
+                && !"HTTPS".equalsIgnoreCase(listener.getInstanceProtocol())) {
             fail(context, 502);
             return;
         }
-        List<String> targets = healthyTargets(lb);
+        List<String> targets = healthyTargets(lb, listener.getInstancePort() == null ? -1 : listener.getInstancePort());
         if (targets.isEmpty()) {
             fail(context, 503);
             return;
@@ -147,6 +151,7 @@ public class ElbClassicDataPlane {
         // Docker bridge IP. Resolve off the event loop, then pin the checked address for this request.
         vertx.executeBlocking(() -> targetAddress(target), false).onSuccess(address -> {
             RequestOptions options = new RequestOptions().setHost(address).setPort(listener.getInstancePort())
+                    .setSsl("HTTPS".equalsIgnoreCase(listener.getInstanceProtocol()))
                     .setURI(context.request().uri()).setMethod(context.request().method())
                     .setTimeout(lb.getAttributes().getIdleTimeout() * 1000L);
             client.request(options).onSuccess(upstream -> forward(context, upstream, originalAuthority))
@@ -155,37 +160,7 @@ public class ElbClassicDataPlane {
                 .onFailure(error -> fail(context, 502));
     }
 
-    static boolean isEmulatorHost(String name, EmulatorConfig config) {
-        String host = normalizedHost(name);
-        if (host.indexOf(':') >= 0 || host.chars().allMatch(c -> c == '.' || c >= '0' && c <= '9')) {
-            try {
-                InetAddress.ofLiteral(host);
-                return true;
-            } catch (IllegalArgumentException ignored) {
-                // A malformed IP spelling remains subject to the ordinary HTTP route validation.
-            }
-        }
-        List<String> domains = new ArrayList<>(List.of("localhost",
-                EmbeddedDnsServer.DEFAULT_SUFFIX, EmbeddedDnsServer.LOCALSTACK_SUFFIX));
-        config.hostname().ifPresent(domains::add);
-        String baseHost = URI.create(config.baseUrl()).getHost();
-        if (baseHost != null) {
-            domains.add(baseHost);
-        }
-        LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(domains::addAll);
-        if (config.dns().spoofAwsEndpoints()) {
-            domains.addAll(TlsConfigSource.awsEndpointSuffixes());
-        }
-        return domains.stream().map(ElbClassicDataPlane::normalizedHost)
-                .anyMatch(domain -> DomainNames.isWithin(host, domain));
-    }
-
-    private static String normalizedHost(String name) {
-        String host = name.toLowerCase(Locale.ROOT);
-        return host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
-    }
-
-    private List<String> healthyTargets(ClassicLoadBalancer lb) {
+    private List<String> healthyTargets(ClassicLoadBalancer lb, int instancePort) {
         List<String> targets = new ArrayList<>();
         for (String id : List.copyOf(lb.getInstanceIds())) {
             Instance instance = ec2.findInstanceForAccount(lb.getAccountId(), lb.getRegion(), id).orElse(null);
@@ -195,7 +170,11 @@ public class ElbClassicDataPlane {
                     || !"InService".equals(health.getHealth(lb, id).state())) {
                 continue;
             }
-            targets.add(ElbClassicHealthChecker.instanceHost(instance, id));
+            String host = ElbClassicHealthChecker.backendHost(securityGroupFirewall, lb,
+                    ElbClassicHealthChecker.instanceHost(instance, id), instancePort);
+            if (host != null) {
+                targets.add(host);
+            }
         }
         return targets;
     }

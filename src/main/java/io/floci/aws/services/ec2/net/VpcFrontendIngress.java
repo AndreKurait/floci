@@ -9,17 +9,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Public frontend sockets use the subnet's native return route before security-group admission. */
-record VpcFrontendIngress(String address, String device, Set<Integer> ports, List<Decision> routes,
-                          String originalAddress) {
+record VpcFrontendIngress(String address, String device, Set<Integer> ports, List<Decision> routes) {
     record Decision(Cidr4 destination, boolean internet) {}
-
-    VpcFrontendIngress(String address, String device, Set<Integer> ports, List<Decision> routes) {
-        this(address, device, ports, routes, address);
-    }
 
     VpcFrontendIngress {
         address = VpcRouteSelection.ipv4(address);
-        originalAddress = VpcRouteSelection.ipv4(originalAddress);
         device = VpcRoutingCommands.device(device);
         ports = checkedPorts(ports);
         routes = routes.stream().sorted(Comparator.comparingInt(
@@ -54,9 +48,9 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
 
     void appendReply(StringBuilder rules) {
         append(rules, "egress", "oifname \"" + device + "\" meta l4proto tcp ct direction reply"
-                + " ct original ip daddr " + originalAddress + " ct original proto-dst " + portSet() + " ", "ip daddr ");
+                + " ct original ip daddr " + address + " ct original proto-dst " + portSet() + " ", "ip daddr ");
         rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device)
-                .append("\" ct direction reply ct original ip daddr ").append(originalAddress).append(" counter drop\n");
+                .append("\" ct direction reply ct original ip daddr ").append(address).append(" counter drop\n");
     }
 
     private void append(StringBuilder rules, String chain, String socket, String peer) {

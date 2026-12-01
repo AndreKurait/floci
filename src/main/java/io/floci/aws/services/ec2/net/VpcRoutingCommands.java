@@ -226,26 +226,6 @@ final class VpcRoutingCommands {
         return script.append(nft(rules.toString())).toString();
     }
 
-    static String endpoint(String privateAddress, String privateDevice, List<LocalRoute> localRoutes, List<Hop> hops,
-                           List<String> deniedDestinations, List<String> resolvers, List<ControlConnection> controls,
-                           boolean instanceMetadataAllowed, String publicDevice, List<String> inboundPublicSources,
-                           VpcPublicInstanceIngress instanceIngress) {
-        return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
-                controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, List.of(), null,
-                List.of(), instanceIngress);
-    }
-
-    static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
-                                        List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
-                                        List<ControlConnection> controls, boolean instanceMetadataAllowed,
-                                        String publicDevice, List<String> inboundPublicSources,
-                                        List<ControlListener> listeners, List<VpcFrontendIngress> frontends,
-                                        VpcPublicInstanceIngress instanceIngress) {
-        return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
-                controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, null,
-                frontends, instanceIngress);
-    }
-
     private static void appendFrontendControls(StringBuilder rules, List<String> resolvers,
                                                 List<ControlConnection> controls, List<ControlListener> listeners) {
         // These are the protected service's exact control tuples, not client-supplied identities.
@@ -319,58 +299,39 @@ final class VpcRoutingCommands {
 
     static String publicInstanceSource(String privateAddress, String publicAddress, String publicDevice,
                                        List<String> destinations) {
-        List<Hop> routes = publicAddress == null ? List.of() : destinations.stream()
-                .map(destination -> new Hop(destination, destination, publicDevice, false)).toList();
-        return publicInstanceSourceRoutes(privateAddress, publicAddress, publicDevice, routes);
+        return publicInstanceSources(privateAddress, publicAddress, publicAddress == null ? List.of()
+                : destinations.stream().map(destination -> new Hop(destination, destination, publicDevice, false))
+                        .toList());
     }
 
-    static String publicInstanceSourceRoutes(String privateAddress, String publicAddress, String publicDevice,
-                                             List<Hop> routes) {
-        return publicInstanceSourceInterfaces(privateAddress, publicAddress,
-                publicAddress == null ? List.of() : List.of(publicDevice), routes);
+    static String publicInstanceSources(String privateAddress, String publicAddress, List<Hop> destinations) {
+        return publicInstanceSources(privateAddress, publicAddress, List.of(), destinations);
     }
 
-    static String publicInstanceSourceInterfaces(String privateAddress, String publicAddress,
-                                                 List<String> incomingDevices, List<Hop> routes) {
-        String rules = """
+    static String publicInstanceSources(String privateAddress, String publicAddress, List<String> incomingDevices,
+                                        List<Hop> destinations) {
+        StringBuilder rules = new StringBuilder("""
                 add table ip floci_instance_api
                 add chain ip floci_instance_api incoming { type nat hook prerouting priority dstnat; }
                 add chain ip floci_instance_api outgoing { type nat hook postrouting priority srcnat; }
                 flush chain ip floci_instance_api incoming
                 flush chain ip floci_instance_api outgoing
-                """;
+                """);
         if (publicAddress != null) {
-            for (String incomingDevice : incomingDevices.stream().distinct().sorted().toList()) {
-                rules += "add rule ip floci_instance_api incoming iifname \"" + device(incomingDevice)
-                        + "\" ip daddr " + VpcRouteSelection.ipv4(publicAddress)
-                        + " dnat to " + VpcRouteSelection.ipv4(privateAddress) + "\n";
+            String external = VpcRouteSelection.ipv4(publicAddress);
+            String internal = VpcRouteSelection.ipv4(privateAddress);
+            for (String incoming : incomingDevices.stream().map(VpcRoutingCommands::device).distinct().sorted().toList()) {
+                rules.append("add rule ip floci_instance_api incoming iifname \"").append(incoming)
+                        .append("\" ip daddr ").append(external).append(" dnat to ").append(internal).append('\n');
             }
-            for (Hop route : routes.stream().filter(hop -> !hop.replyOnly()).distinct()
+            for (Hop destination : destinations.stream().filter(hop -> !hop.replyOnly()).distinct()
                     .sorted(Comparator.comparing(Hop::destination).thenComparing(Hop::device)).toList()) {
-                rules += "add rule ip floci_instance_api outgoing oifname \"" + route.device()
-                        + "\" ip saddr " + VpcRouteSelection.ipv4(privateAddress) + " ip daddr "
-                        + route.destination() + " snat to " + VpcRouteSelection.ipv4(publicAddress) + "\n";
+                rules.append("add rule ip floci_instance_api outgoing oifname \"").append(destination.device())
+                        .append("\" ip saddr ").append(internal).append(" ip daddr ").append(destination.destination())
+                        .append(" snat to ").append(external).append('\n');
             }
         }
-        return nft(rules);
-    }
-
-    static String publicInstanceSources(String privateAddress, String publicAddress, List<Hop> destinations) {
-        String rules = """
-                add table ip floci_instance_api
-                add chain ip floci_instance_api outgoing { type nat hook postrouting priority srcnat; }
-                flush chain ip floci_instance_api outgoing
-                """;
-        if (publicAddress != null) {
-            for (Hop destination : destinations.stream().distinct()
-                    .sorted(Comparator.comparing(Hop::destination).thenComparing(Hop::device)).toList()) {
-                rules += "add rule ip floci_instance_api outgoing oifname \"" + destination.device()
-                        + "\" ip saddr " + VpcRouteSelection.ipv4(privateAddress) + " ip daddr "
-                        + destination.destination()
-                        + " snat to " + VpcRouteSelection.ipv4(publicAddress) + "\n";
-            }
-        }
-        return nft(rules);
+        return nft(rules.toString());
     }
 
     /** Keep both translation directions in the caller namespace; filters inspect the original API tuple. */

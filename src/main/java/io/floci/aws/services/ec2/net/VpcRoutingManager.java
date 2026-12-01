@@ -277,9 +277,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 reconcile();
                 removeEmptyPublicNetwork();
             } catch (RuntimeException cleanupFailure) {
-                if (cleanupFailure != failure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
+                failure.addSuppressed(cleanupFailure);
             }
             throw failure;
         }
@@ -457,9 +455,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 retireNat(runtime);
                 nats.remove(key, runtime);
             } catch (RuntimeException cleanupFailure) {
-                if (cleanupFailure != failure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
+                failure.addSuppressed(cleanupFailure);
             }
             throw failure;
         }
@@ -575,12 +571,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             return;
         }
         InspectContainerResponse inspection = docker.inspectContainerCmd(endpoint.helper).exec();
-        if (inspection.getState() != null && Boolean.FALSE.equals(inspection.getState().getRunning())) {
+        if (namespaceStopped(inspection)) {
             throw new UnavailableNamespaceException();
         }
         long matches = inspection.getNetworkSettings().getNetworks().values().stream()
                 .filter(network -> address.address().equals(network.getIpAddress())
-                        && address.addressNetwork().equals(network.getNetworkID())).count();
+                        && address.addressNetwork().equals(network.getNetworkID()))
+                .count();
         if (matches != 1) {
             throw new InvalidPublicInterfaceException();
         }
@@ -606,11 +603,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     private boolean namespaceUnavailable(String helper) {
         try {
-            InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
-            return Boolean.FALSE.equals(inspection.getState().getRunning());
+            return namespaceStopped(docker.inspectContainerCmd(helper).exec());
         } catch (NotFoundException absent) {
             return true;
         }
+    }
+
+    private static boolean namespaceStopped(InspectContainerResponse inspection) {
+        return inspection.getState() != null && Boolean.FALSE.equals(inspection.getState().getRunning());
     }
 
     private void forgetUnownedNamespaces() {
@@ -730,8 +730,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         List<String> inbound = new ArrayList<>();
         String returnDevice = own != null ? own.device : nativeAddress == null ? null : nativeAddress.device();
         if (returnDevice != null) {
-            hops.stream().filter(hop -> returnDevice.equals(hop.device()))
-                    .map(VpcRoutingCommands.Hop::destination).forEach(inbound::add);
             for (NatRuntime nat : activeNats()) {
                 if (nat.transport != null && internet(nat.publicIp, routes, vpc, topology)) {
                     hops.add(new VpcRoutingCommands.Hop(nat.publicIp, nat.transport, returnDevice, true));
@@ -752,24 +750,24 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (own != null) {
             List<VpcFrontendIngress.Decision> decisions = VpcFrontendIngress.decisions(vpc, routes, topology.gateways);
             frontends.add(new VpcFrontendIngress(own.transport, own.device, own.listeners, decisions));
-            // Public-address DNAT precedes filtering; replies retain the original public destination.
-            frontends.add(new VpcFrontendIngress(identity.logicalAddress(), own.device, own.listeners, decisions,
-                    own.address));
             if (own.externalTransport != null) {
                 frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions));
             }
         }
+        List<String> publicIngressDevices = nativeAddress == null ? List.of()
+                : List.of(nativeAddress.device(), nativeAddress.nativeDevice());
         VpcPublicInstanceIngress instanceIngress = nativeAddress == null ? null : new VpcPublicInstanceIngress(
-                nativeAddress.address(), identity.logicalAddress(), nativeAddress.nativeDevice(),
+                nativeAddress.address(), identity.logicalAddress(), publicIngressDevices,
                 VpcFrontendIngress.decisions(vpc, routes, topology.gateways));
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
-                identity.instanceMetadataAllowed(), returnDevice, inbound, identity.controlListeners(),
-                directApi, frontends, instanceIngress);
-        if (endpoint.publicAddress != null) {
+                identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
+                identity.controlListeners(), directApi, frontends, instanceIngress);
+        if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
-            script += VpcRoutingCommands.publicInstanceSourceInterfaces(identity.logicalAddress(), address.address(),
-                    List.of(address.device(), address.nativeDevice()), hops);
+            script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
+                    publicIngressDevices, hops.stream().filter(hop -> address.device().equals(hop.device())
+                            || address.apiDevice().equals(hop.device())).toList());
         }
         if (nativeAddress != null) {
             script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
@@ -1136,15 +1134,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private static final class RoutingCommandException extends IllegalStateException {
-        private RoutingCommandException(String summary) {
-            super("Cannot reconcile native VPC routing: " + summary);
+    private static final class UnavailableNamespaceException extends IllegalStateException {
+        private UnavailableNamespaceException() {
+            super("A native public routing namespace is stopped");
         }
     }
 
-    private static final class UnavailableNamespaceException extends IllegalStateException {
-        private UnavailableNamespaceException() {
-            super("Native public namespace is stopped");
+    private static final class RoutingCommandException extends IllegalStateException {
+        private RoutingCommandException(String summary) {
+            super("Cannot reconcile native VPC routing: " + summary);
         }
     }
 
