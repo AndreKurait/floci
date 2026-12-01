@@ -476,7 +476,7 @@ public class ElastiCacheService implements ResourceProvider {
                     authMode, endpoint, Instant.now(), proxyPort);
             group.setAuthToken(request.authToken());
             group.setArn(regionResolver.buildArn("elasticache", request.region(),
-                    "replicationgroup:" + groupId));
+                    ElastiCacheResourceType.REPLICATION_GROUP.resource(groupId)));
             group.setRegion(request.region());
             group.setNumCacheClusters(request.numCacheClusters() != null
                     ? validateRange("NumCacheClusters", request.numCacheClusters(), 1, 6)
@@ -591,7 +591,7 @@ public class ElastiCacheService implements ResourceProvider {
                     authMode, configurationEndpoint, Instant.now(), nodes.getFirst().getProxyPort());
             group.setAuthToken(request.authToken());
             group.setArn(regionResolver.buildArn("elasticache", request.region(),
-                    "replicationgroup:" + groupId));
+                    ElastiCacheResourceType.REPLICATION_GROUP.resource(groupId)));
             group.setRegion(request.region());
             group.setClusterEnabled(true);
             group.setNumNodeGroups(numNodeGroups);

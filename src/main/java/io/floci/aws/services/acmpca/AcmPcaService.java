@@ -606,7 +606,8 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
     }
 
     private String templateArn(String region, String template) {
-        return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "acm-pca", "", "template/" + template).toString();
+        return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "acm-pca", "",
+                AcmPcaResourceType.TEMPLATE.resource(template)).toString();
     }
 
     private static void requireUsable(CertificateAuthority authority) {

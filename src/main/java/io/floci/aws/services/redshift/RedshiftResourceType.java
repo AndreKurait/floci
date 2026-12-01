@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum RedshiftResourceType implements ArnResourcePrefix {
     CLUSTER("cluster:"),
     DB_USER("dbuser:"),
+    EVENT_SUBSCRIPTION("eventsubscription:"),
     PARAMETER_GROUP("parametergroup:"),
     SNAPSHOT("snapshot:"),
     SUBNET_GROUP("subnetgroup:");

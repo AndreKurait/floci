@@ -64,7 +64,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     private static final int MAX_USER_TAGS = 50;
 
     /** What an application's ARN resource starts with, its name following. */
-    private static final String APPLICATION_RESOURCE = "application/";
+    private static final String APPLICATION_RESOURCE = KinesisAnalyticsResourceType.APPLICATION.prefix();
 
     // CreateApplicationPresignedUrl's SessionExpirationDurationInSeconds valid range (30 min - 12 hr).
     private static final long MIN_SESSION_EXPIRATION_SECONDS = 1800;

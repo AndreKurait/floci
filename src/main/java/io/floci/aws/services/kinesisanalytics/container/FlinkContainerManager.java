@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsResourceType;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
@@ -130,7 +131,7 @@ public class FlinkContainerManager {
         String arn = app.getApplicationArn();
         if (arn == null || arn.isBlank()) {
             arn = AwsArnUtils.Arn.of("kinesisanalytics", regionResolver.getDefaultRegion(),
-                    regionResolver.getAccountId(), "application/" + app.getApplicationName()).toString();
+                    regionResolver.getAccountId(), KinesisAnalyticsResourceType.APPLICATION.resource(app.getApplicationName())).toString();
         }
         return arn.replace(':', '-').replace('/', '-');
     }
