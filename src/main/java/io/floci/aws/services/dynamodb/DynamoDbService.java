@@ -26,6 +26,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.Capacity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
@@ -762,7 +763,7 @@ public class DynamoDbService {
         if (gsis != null && !gsis.isEmpty()) {
             for (GlobalSecondaryIndex gsi : gsis) {
                 validateGsiKeySchemaArity(gsi);
-                gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
+                gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
             }
             table.setGlobalSecondaryIndexes(new ArrayList<>(gsis));
         }
@@ -781,7 +782,7 @@ public class DynamoDbService {
                             + lsi.getIndexName() + " must have a sort key consisting of exactly "
                             + "one scalar attribute", 400);
                 }
-                lsi.setIndexArn(table.getTableArn() + "/index/" + lsi.getIndexName());
+                lsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + lsi.getIndexName());
             }
             table.setLocalSecondaryIndexes(new ArrayList<>(lsis));
         }
@@ -793,7 +794,7 @@ public class DynamoDbService {
             List<VectorIndex> created = new ArrayList<>();
             for (VectorIndexCreate create : vectorIndexCreates) {
                 VectorIndex vectorIndex = create.index();
-                vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
+                vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
                 created.add(vectorIndex);
             }
             table.setVectorIndexes(created);
@@ -2970,8 +2971,8 @@ public class DynamoDbService {
         }
         boolean index = dimension.startsWith("dynamodb:index:");
         String[] parts = resourceId == null ? new String[0] : resourceId.split("/", -1);
-        if (parts.length != (index ? 4 : 2) || !"table".equals(parts[0]) || parts[1].isBlank()
-                || index && (!"index".equals(parts[2]) || parts[3].isBlank())) {
+        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
+                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
             throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
         }
         Objects.requireNonNull(decision);
@@ -3036,8 +3037,8 @@ public class DynamoDbService {
         }
         boolean index = dimension.startsWith("dynamodb:index:");
         String[] parts = resourceId.split("/", -1);
-        if (parts.length != (index ? 4 : 2) || !"table".equals(parts[0]) || parts[1].isBlank()
-                || index && (!"index".equals(parts[2]) || parts[3].isBlank())) {
+        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
+                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
             throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
         }
         if (min <= 0) {
@@ -3294,7 +3295,7 @@ public class DynamoDbService {
 
         for (GlobalSecondaryIndex gsi : gsiCreates) {
             gsi.retainWarmThroughput(table.getBillingMode());
-            gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
+            gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
             table.getGlobalSecondaryIndexes().add(gsi);
         }
 
@@ -3304,7 +3305,7 @@ public class DynamoDbService {
 
         for (VectorIndexCreate create : vectorIndexCreates) {
             VectorIndex vectorIndex = create.index();
-            vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
+            vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
             vectorIndex.setIndexStatus("CREATING");
             vectorIndex.setCreationStartedAt(clock.instant());
             table.getVectorIndexes().add(vectorIndex);
@@ -4127,14 +4128,16 @@ public class DynamoDbService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && "index".equals(parts[2]);
-        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
+        boolean index = parts.length == 4 && DynamoDbResourceType.INDEX.segment().equals(parts[2]);
+        if (!DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts.length != 2 && !index) {
             return Map.of();
         }
         TableDefinition table = AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
                 regionKey(parsed.region(), parts[1])).orElse(null);
         if (table == null || table.getTableArn() == null
-                || !arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
+                || !arn.equals(index
+                        ? table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + parts[3]
+                        : table.getTableArn())
                 || index && !table.holdsIndex(parts[3])) {
             return Map.of();
         }
@@ -6800,7 +6803,7 @@ public class DynamoDbService {
         desc.setInputCompressionType(request.path("InputCompressionType").asText("NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(AwsArnUtils.Arn.of("logs", region, accountId,
-                "log-group:/aws-dynamodb/imports:*").toString());
+                CloudWatchLogsResourceType.LOG_GROUP.prefix() + "/aws-dynamodb/imports:*").toString());
         desc.setStartTime(clock.instant().getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);
