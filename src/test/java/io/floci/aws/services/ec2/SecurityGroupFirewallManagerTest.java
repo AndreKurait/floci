@@ -602,12 +602,15 @@ class SecurityGroupFirewallManagerTest {
 
     @Test
     void failedRegistrationRestoresThePreviousDnsScope() {
-        SecurityGroupFirewallManager manager = dnsManager(mock(ContainerLifecycleManager.class));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectContainerCmd("helper-eni-0").exec().getState().getRunning()).thenReturn(true);
+        SecurityGroupFirewallManager manager = dnsManager(dockerClient);
         registerDnsEndpoint(manager, "eni-0", "vpc-a", "172.18.0.2");
         doThrow(new IllegalStateException("reconciliation failed")).when(manager).admit(anyString(), anyBoolean());
 
         assertThrows(IllegalStateException.class,
                 () -> registerDnsEndpoint(manager, "eni-0", "vpc-b", "172.18.0.3"));
+        manager.refreshPeers();
 
         assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-a")),
                 manager.vpcForClient("172.18.0.2"));
