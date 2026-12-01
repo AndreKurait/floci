@@ -16,6 +16,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -371,7 +372,7 @@ public class CloudWatchDashboardsService {
     /** The dashboard's ARN: regionless, in the partition of the Region it was put through. */
     private String dashboardArn(String region, String dashboardName) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "cloudwatch",
-                regionResolver.getAccountId(), "dashboard/" + dashboardName).toString();
+                regionResolver.getAccountId(), CloudWatchResourceType.DASHBOARD.prefix() + dashboardName).toString();
     }
 
     /** A dashboard stored before the ARN lost its Region reads back with the regionless one. */

@@ -64,8 +64,8 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_RESOURCE = "namespace/";
-    private static final String SERVICE_RESOURCE = "service/";
+    private static final String NAMESPACE_RESOURCE = CloudMapResourceType.NAMESPACE.prefix();
+    private static final String SERVICE_RESOURCE = CloudMapResourceType.SERVICE.prefix();
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;
@@ -539,6 +539,27 @@ public class CloudMapService implements StoredResourceArns {
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type) {
         return resolveDnsNameIfOwned(queryName, type, dnsNamespacesByLongestName());
+    }
+
+    public Optional<DnsAnswer> resolvePublicDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
+        if (route53Service.isCoveredByPrivateZone(queryName, origin)) {
+            return Optional.empty();
+        }
+        String recordType = switch (type) {
+            case 1 -> "A";
+            case 28 -> "AAAA";
+            case 33 -> "SRV";
+            default -> null;
+        };
+        Optional<String> zone = route53Service.publicDnsRegistrationZoneId(queryName, recordType);
+        if (zone.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Namespace> namespaces = dnsNamespacesByLongestName().stream()
+                .filter(namespace -> "DNS_PUBLIC".equals(namespace.getType())
+                        && zone.orElseThrow().equals(namespace.getHostedZoneId()))
+                .toList();
+        return resolveDnsNameIfOwned(queryName, type, namespaces);
     }
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type, ClientVpc origin) {

@@ -126,13 +126,13 @@ public class CodeBuildService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         List<Map<String, String>> tags = null;
-        if (resource.startsWith("project/")) {
+        if (resource.startsWith(CodeBuildResourceType.PROJECT.prefix())) {
             tags = inRegion(projectStorage, projects, parsed.accountId(), parsed.region())
-                    .map(byName -> byName.get(resource.substring("project/".length())))
+                    .map(byName -> byName.get(resource.substring(CodeBuildResourceType.PROJECT.prefix().length())))
                     .filter(project -> arn.equals(project.getArn()))
                     .map(Project::getTags)
                     .orElse(null);
-        } else if (resource.startsWith("report-group/")) {
+        } else if (resource.startsWith(CodeBuildResourceType.REPORT_GROUP.prefix())) {
             tags = inRegion(reportGroupStorage, reportGroups, parsed.accountId(), parsed.region())
                     .map(byArn -> byArn.get(arn))
                     .map(ReportGroup::getTags)
@@ -214,7 +214,7 @@ public class CodeBuildService {
         double now = EpochSeconds.fromInstant(Instant.now());
         Project project = new Project();
         project.setName(name);
-        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, "project/" + name).toString());
+        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.PROJECT.prefix() + name).toString());
         project.setDescription(description);
         project.setSource(source);
         project.setSecondarySources(secondarySources);
@@ -348,7 +348,7 @@ public class CodeBuildService {
                                          Map<String, Object> exportConfig,
                                          List<Map<String, String>> tags) {
         Map<String, ReportGroup> store = reportGroupsFor(region);
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "report-group/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.REPORT_GROUP.prefix() + name).toString();
         if (store.containsKey(arn)) {
             throw new AwsException("ResourceAlreadyExistsException",
                     "Report group already exists: " + name, 400);
@@ -518,7 +518,7 @@ public class CodeBuildService {
                     "Source credentials already exist for " + serverType + "/" + authType, 400);
         }
 
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "token/" + serverType.toLowerCase() + "-" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.TOKEN.resource(serverType.toLowerCase() + "-" + UUID.randomUUID())).toString();
         if (existing != null) {
             arn = existing.getArn();
             store.remove(existing.getArn());
@@ -620,7 +620,7 @@ public class CodeBuildService {
         }
 
         String buildId = projectName + ":" + buildNumber;
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "build/" + buildId).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.BUILD.resource(buildId)).toString();
 
         Build build = new Build();
         build.setId(buildId);

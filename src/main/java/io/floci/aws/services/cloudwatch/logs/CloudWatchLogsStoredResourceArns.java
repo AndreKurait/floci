@@ -13,15 +13,15 @@ import java.util.Optional;
 
 /**
  * What IAM asks CloudWatch Logs of the resources a request names: the caller's delivery of the id it was created
- * with, the delivery destinations the deliveries from a delivery source send to, which the Service Reference
- * checks a {@code DeleteDeliverySource} on, and the tags of a log group, a destination or a delivery source,
+ * with, the delivery destinations the deliveries from a delivery source send to, and the tags of a log group,
+ * a destination or a delivery source,
  * delivery destination or delivery.
  */
 @ApplicationScoped
 public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "logs";
-    private static final String LOG_GROUP = "log-group:";
+    private static final String LOG_GROUP = CloudWatchLogsResourceType.LOG_GROUP.prefix();
     private static final String ALL_STREAMS = ":*";
 
     private final CloudWatchLogsService logs;
