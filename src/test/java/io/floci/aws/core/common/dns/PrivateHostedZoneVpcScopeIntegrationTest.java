@@ -117,12 +117,12 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
     }
 
     @Test
-    void unknownCallerRetainsPrivateAnswerAheadOfPublicRecords() {
+    void unknownCallerCannotSuppressThePublicAnswerWithAnUnrelatedPrivateZone() {
         String name = uniqueName();
         addAddress(zone(name, firstVpc), "api." + name, "10.73.1.7");
         addAddress(zone(name, null), "api." + name, "203.0.113.7");
 
-        assertEquals(List.of("10.73.1.7"), answer("api." + name, null).orElseThrow().addresses());
+        assertEquals(List.of("203.0.113.7"), answer("api." + name, null).orElseThrow().addresses());
     }
 
     @Test
@@ -191,7 +191,7 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
             assertEquals(List.of("10.73.1.7"),
                     answer("api." + name, "192.0.2.10", sources).orElseThrow().addresses());
             assertTrue(answer("api." + name, "192.0.2.20", sources).isEmpty());
-            assertEquals(List.of("10.73.1.7"), answer("api." + name, null, sources).map(DnsAnswer::addresses).orElse(List.of()));
+            assertTrue(answer("api." + name, null, sources).isEmpty());
         }
 
         String backingZone = cloudMap.getNamespace(namespace).getHostedZoneId();
@@ -223,9 +223,51 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
 
         for (List<DnsRecordSource> sources : sourceOrders()) {
             assertEquals(3, answer("api." + name, "192.0.2.10", sources).orElseThrow().responseCode());
+            assertEquals(List.of("203.0.113.7"),
+                    answer("api." + name, "192.0.2.20", sources).orElseThrow().addresses());
+            assertEquals(List.of("203.0.113.7"),
+                    answer("api." + name, null, sources).orElseThrow().addresses());
         }
-        assertEquals(List.of("203.0.113.7"),
-                answer("api." + name, "192.0.2.20", List.of(cloudMapRecords)).orElseThrow().addresses());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 28})
+    void publicAddressAnswersRespectTheQueryingVpcPrivateAuthority(int type) {
+        String name = uniqueName();
+        zone(name, firstVpc);
+        String value = type == 1 ? "192.0.2.71" : "2001:db8::71";
+        addRecord(zone(name, null), "api." + name, type == 1 ? "A" : "AAAA", value);
+
+        assertEquals(List.of(new DnsRecord.Address(type, value)),
+                answer("api." + name, "192.0.2.20", type).orElseThrow().records());
+        assertEquals(List.of(new DnsRecord.Address(type, value)),
+                answer("api." + name, null, type).orElseThrow().records());
+        DnsAnswer privateAnswer = answer("api." + name, "192.0.2.10", type).orElseThrow();
+        assertEquals(3, privateAnswer.responseCode());
+        assertTrue(privateAnswer.records().isEmpty(),
+                "An associated private zone must not fall through to a public address record");
+    }
+
+    @Test
+    void publicChildZoneNegativeAnswerCannotFallThroughToParentCloudMapNamespace() {
+        String parent = uniqueName();
+        register(cloudMapNamespace(parent, null), "api.child", "203.0.113.7");
+        zone("child." + parent, null);
+
+        for (List<DnsRecordSource> sources : sourceOrders()) {
+            assertEquals(3, answer("api.child." + parent, null, sources).orElseThrow().responseCode());
+        }
+    }
+
+    @Test
+    void ambiguousPublicZoneCannotBeResolvedThroughCloudMapRegistration() {
+        String name = uniqueName();
+        register(cloudMapNamespace(name, null), "api", "203.0.113.7");
+        zone(name, null);
+
+        for (List<DnsRecordSource> sources : sourceOrders()) {
+            assertEquals(5, answer("api." + name, null, sources).orElseThrow().responseCode());
+        }
     }
 
     @ParameterizedTest
@@ -290,36 +332,6 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
                 .answer().orElseThrow().isEmpty());
     }
 
-    @Test
-    void privateAwsEndpointZoneOverridesSpoofingOnlyForItsAssociatedVpc() {
-        String name = "endpoint-" + UUID.randomUUID() + ".amazonaws.com";
-        String privateZone = zone(name, firstVpc);
-        addAddress(privateZone, "api." + name, "10.73.1.7");
-        DnsClientVpcSource clients = address -> switch (address) {
-            case "192.0.2.10" -> Optional.of(new DnsClientVpcSource.ClientVpc(
-                    config.defaultAccountId(), "us-east-1", firstVpc));
-            case "192.0.2.20" -> Optional.of(new DnsClientVpcSource.ClientVpc(
-                    config.defaultAccountId(), "us-east-1", secondVpc));
-            default -> Optional.empty();
-        };
-        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of(), List.of(records), List.of(),
-                List.of(clients), true, List.of(), List.of(), "172.17.0.1");
-        assertEquals(List.of("10.73.1.7"), server.planQuery("api." + name, "192.0.2.10", "127.0.0.1", 1)
-                .answer().orElseThrow().addresses());
-        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
-                server.planQuery("api." + name, "192.0.2.20", "127.0.0.1", 1).answer().orElseThrow().addresses());
-        assertEquals(List.of("127.0.0.1"), server.planQuery("api." + name, "192.0.2.30", "127.0.0.1", 1)
-                .answer().orElseThrow().addresses());
-        assertEquals(3, server.planQuery("missing." + name, "192.0.2.10", "127.0.0.1", 1)
-                .answer().orElseThrow().responseCode());
-        route53.associateVpcWithHostedZone(privateZone, new VpcAssociation(secondVpc, "us-east-1"), null);
-        route53.disassociateVpcFromHostedZone(privateZone, new VpcAssociation(firstVpc, "us-east-1"), null);
-        assertEquals(List.of("10.73.1.7"), server.planQuery("api." + name, "192.0.2.20", "127.0.0.1", 1)
-                .answer().orElseThrow().addresses());
-        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
-                server.planQuery("api." + name, "192.0.2.10", "127.0.0.1", 1).answer().orElseThrow().addresses());
-    }
-
     private List<List<DnsRecordSource>> sourceOrders() {
         return List.of(List.of(records, cloudMapRecords), List.of(cloudMapRecords, records));
     }
@@ -346,6 +358,14 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
     }
 
     private Optional<DnsAnswer> answer(String name, String sourceAddress, List<DnsRecordSource> sources) {
+        return answer(name, sourceAddress, sources, 1);
+    }
+
+    private Optional<DnsAnswer> answer(String name, String sourceAddress, int type) {
+        return answer(name, sourceAddress, List.of(records), type);
+    }
+
+    private Optional<DnsAnswer> answer(String name, String sourceAddress, List<DnsRecordSource> sources, int type) {
         DnsClientVpcSource clients = address -> switch (address) {
             case "192.0.2.10" -> Optional.of(new DnsClientVpcSource.ClientVpc(
                     config.defaultAccountId(), "us-east-1", firstVpc));
@@ -355,7 +375,7 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
         };
         EmbeddedDnsServer server = new EmbeddedDnsServer(
                 List.of(), sources, List.of(), List.of(clients));
-        return server.planQuery(name, sourceAddress, "127.0.0.1", 1).answer();
+        return server.planQuery(name, sourceAddress, "127.0.0.1", type).answer();
     }
 
     private String zone(String name, String vpc) {
@@ -366,15 +386,49 @@ class PrivateHostedZoneVpcScopeIntegrationTest {
     }
 
     private void addAddress(String zone, String name, String address) {
+        addRecord(zone, name, "A", address);
+    }
+
+    private void addRecord(String zone, String name, String type, String value) {
         ResourceRecordSet record = new ResourceRecordSet();
         record.setName(name);
-        record.setType("A");
+        record.setType(type);
         record.setTtl(60L);
-        record.setRecords(List.of(new ResourceRecord(address)));
+        record.setRecords(List.of(new ResourceRecord(value)));
         route53.changeResourceRecordSets(zone, List.of(Map.of("action", "CREATE", "rrs", record)), null);
     }
 
     private static String uniqueName() {
         return "vpc-scope-" + UUID.randomUUID() + ".example";
+    }
+
+    @Test
+    void privateAwsEndpointZoneOverridesSpoofingOnlyForItsAssociatedVpc() {
+        String name = "endpoint-" + UUID.randomUUID() + ".amazonaws.com";
+        String privateZone = zone(name, firstVpc);
+        addAddress(privateZone, "api." + name, "10.73.1.7");
+        DnsClientVpcSource clients = address -> switch (address) {
+            case "192.0.2.10" -> Optional.of(new DnsClientVpcSource.ClientVpc(
+                    config.defaultAccountId(), "us-east-1", firstVpc));
+            case "192.0.2.20" -> Optional.of(new DnsClientVpcSource.ClientVpc(
+                    config.defaultAccountId(), "us-east-1", secondVpc));
+            default -> Optional.empty();
+        };
+        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of(), List.of(records), List.of(),
+                List.of(clients), true, List.of(), "172.17.0.1");
+        assertEquals(List.of("10.73.1.7"), server.planQuery("api." + name, "192.0.2.10", "127.0.0.1", 1)
+                .answer().orElseThrow().addresses());
+        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                server.planQuery("api." + name, "192.0.2.20", "127.0.0.1", 1).answer().orElseThrow().addresses());
+        assertEquals(List.of("127.0.0.1"), server.planQuery("api." + name, "192.0.2.30", "127.0.0.1", 1)
+                .answer().orElseThrow().addresses());
+        assertEquals(3, server.planQuery("missing." + name, "192.0.2.10", "127.0.0.1", 1)
+                .answer().orElseThrow().responseCode());
+        route53.associateVpcWithHostedZone(privateZone, new VpcAssociation(secondVpc, "us-east-1"), null);
+        route53.disassociateVpcFromHostedZone(privateZone, new VpcAssociation(firstVpc, "us-east-1"), null);
+        assertEquals(List.of("10.73.1.7"), server.planQuery("api." + name, "192.0.2.20", "127.0.0.1", 1)
+                .answer().orElseThrow().addresses());
+        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                server.planQuery("api." + name, "192.0.2.10", "127.0.0.1", 1).answer().orElseThrow().addresses());
     }
 }

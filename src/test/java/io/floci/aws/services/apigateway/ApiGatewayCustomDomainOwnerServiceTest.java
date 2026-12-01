@@ -144,6 +144,7 @@ class ApiGatewayCustomDomainOwnerServiceTest {
                 () -> service.findDomainDnsTarget(DOMAIN + ".regional.local")).getErrorCode());
     }
 
+    @SuppressWarnings("unchecked")
     private void putDomain(String account, String region) {
         CustomDomain domain = new CustomDomain();
         domain.setDomainName(DOMAIN);

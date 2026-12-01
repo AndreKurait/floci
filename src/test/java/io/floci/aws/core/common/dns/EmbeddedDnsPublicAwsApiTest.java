@@ -132,16 +132,6 @@ class EmbeddedDnsPublicAwsApiTest {
     }
 
     @Test
-    void declaredAwsDomainPeersKeepOwnedNegativeAnswersOutsideTheVpc() {
-        String name = "callback.staging.us-east-1.amazonaws.com";
-        for (DnsAnswer answer : List.of(DnsAnswer.refused(), DnsAnswer.noData(), DnsAnswer.nxDomain())) {
-            DnsRecordSource records = host -> name.equals(host) ? Optional.of(answer) : Optional.empty();
-            EmbeddedDnsServer dns = server(true, List.of(records), List.of(), VPC, List.of(name));
-            assertEquals(answer, dns.planQuery(name, "172.17.0.20", CONTROL, 1).answer().orElseThrow());
-        }
-    }
-
-    @Test
     void nativeRecordsAndForwardingRulesPrecedeDeclaredPeerDefaults() {
         DnsRecordSource records = name -> "api.peer.example".equals(name)
                 ? Optional.of(DnsAnswer.records(List.of("10.87.2.7"), 30)) : Optional.empty();
@@ -152,17 +142,6 @@ class EmbeddedDnsPublicAwsApiTest {
         DnsForwardingRuleSource source = (account, region, vpc) -> List.of(rule);
         assertEquals(rule.targets(), server(true, List.of(records), List.of(source), VPC,
                 List.of("api.peer.example")).planQuery("api.peer.example", CLIENT, CONTROL, 1).ruleTargets());
-    }
-
-    @Test
-    void reservedPrivateAuthorityDoesNotFallBackToADeclaredPublicPeer() {
-        DnsClientVpcSource clients = address -> CLIENT.equals(address) ? Optional.of(VPC) : Optional.empty();
-        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(), List.of(), List.of(), List.of(clients),
-                true, List.of("api.peer.example"), List.of("peer.example"));
-        for (int type : List.of(1, 28, 16)) {
-            assertEquals(DnsAnswer.nxDomain(),
-                    dns.planQuery("api.peer.example", CLIENT, CONTROL, type).answer().orElseThrow());
-        }
     }
 
     @Test
@@ -253,10 +232,20 @@ class EmbeddedDnsPublicAwsApiTest {
         DnsClientVpcSource clients = address -> CLIENT.equals(address)
                 ? Optional.of(identity) : Optional.empty();
         return new EmbeddedDnsServer(List.copyOf(TlsConfigSource.awsEndpointSuffixes()),
-                records, rules, List.of(clients), enabled, publicHosts, List.of(), publicUpstream);
+                records, rules, List.of(clients), enabled, publicHosts, publicUpstream);
     }
 
     private static List<String> addresses(EmbeddedDnsServer server, String name, String client) {
         return server.planQuery(name, client, CONTROL, 1).answer().orElseThrow().addresses();
+    }
+
+    @Test
+    void declaredAwsDomainPeersKeepOwnedNegativeAnswersOutsideTheVpc() {
+        String name = "callback.staging.us-east-1.amazonaws.com";
+        for (DnsAnswer answer : List.of(DnsAnswer.refused(), DnsAnswer.noData(), DnsAnswer.nxDomain())) {
+            DnsRecordSource records = host -> name.equals(host) ? Optional.of(answer) : Optional.empty();
+            EmbeddedDnsServer dns = server(true, List.of(records), List.of(), VPC, List.of(name));
+            assertEquals(answer, dns.planQuery(name, "172.17.0.20", CONTROL, 1).answer().orElseThrow());
+        }
     }
 }

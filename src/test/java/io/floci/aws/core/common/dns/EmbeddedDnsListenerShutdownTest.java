@@ -10,10 +10,11 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,21 +51,20 @@ class EmbeddedDnsListenerShutdownTest {
         when(tcp.close()).thenReturn(Future.succeededFuture());
         EmbeddedDnsServer.Listeners owned = new EmbeddedDnsServer.Listeners(udp, tcp);
         EmbeddedDnsServer server = new EmbeddedDnsServer(List.of());
-        Field listeners = EmbeddedDnsServer.class.getDeclaredField("listeners");
-        listeners.setAccessible(true);
-        listeners.set(server, owned);
+        List<EmbeddedDnsServer.Listeners> bound = listeners(server);
+        bound.add(owned);
 
-        assertThrows(IllegalStateException.class, server::stop);
+        assertThrows(CompletionException.class, server::stop);
         verify(tcp).close();
-        assertSame(owned, listeners.get(server));
+        assertEquals(List.of(owned), bound);
 
         when(udp.close()).thenReturn(Future.succeededFuture());
         server.stop();
-        assertNull(listeners.get(server));
+        assertTrue(bound.isEmpty());
     }
 
     @Test
-    void aFailedAdditionalCloseStillClosesThePrimaryAndOtherListeners() {
+    void aFailedAdditionalCloseStillClosesThePrimaryAndOtherListeners() throws Exception {
         DatagramSocket additionalUdp = mock(DatagramSocket.class);
         NetServer additionalTcp = mock(NetServer.class);
         DatagramSocket primaryUdp = mock(DatagramSocket.class);
@@ -73,14 +73,47 @@ class EmbeddedDnsListenerShutdownTest {
         when(additionalTcp.close()).thenReturn(Future.succeededFuture());
         when(primaryUdp.close()).thenReturn(Future.succeededFuture());
         when(primaryTcp.close()).thenReturn(Future.succeededFuture());
-        Future<Void> closed = EmbeddedDnsServer.closeListeners(List.of(
-                new EmbeddedDnsServer.Listeners(additionalUdp, additionalTcp),
-                new EmbeddedDnsServer.Listeners(primaryUdp, primaryTcp)));
-        assertTrue(closed.failed());
+        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of());
+        listeners(server).add(new EmbeddedDnsServer.Listeners(additionalUdp, additionalTcp));
+        listeners(server).add(new EmbeddedDnsServer.Listeners(primaryUdp, primaryTcp));
+
+        assertThrows(CompletionException.class, server::stop);
         verify(additionalUdp).close();
         verify(additionalTcp).close();
         verify(primaryUdp).close();
         verify(primaryTcp).close();
     }
 
+    @Test
+    void interruptionKeepsTheCloseHandlesAndPreservesTheInterrupt() throws Exception {
+        DatagramSocket udp = mock(DatagramSocket.class);
+        NetServer tcp = mock(NetServer.class);
+        Promise<Void> udpClosed = Promise.promise();
+        when(udp.close()).thenReturn(udpClosed.future());
+        when(tcp.close()).thenReturn(Future.succeededFuture());
+        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of());
+        EmbeddedDnsServer.Listeners owned = new EmbeddedDnsServer.Listeners(udp, tcp);
+        List<EmbeddedDnsServer.Listeners> bound = listeners(server);
+        bound.add(owned);
+
+        Thread.currentThread().interrupt();
+        try {
+            assertTrue(assertThrows(IllegalStateException.class, server::stop)
+                    .getCause() instanceof InterruptedException);
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(List.of(owned), bound);
+        } finally {
+            Thread.interrupted();
+        }
+        udpClosed.complete();
+        server.stop();
+        assertTrue(bound.isEmpty());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<EmbeddedDnsServer.Listeners> listeners(EmbeddedDnsServer server) throws ReflectiveOperationException {
+        Field field = EmbeddedDnsServer.class.getDeclaredField("listeners");
+        field.setAccessible(true);
+        return (List<EmbeddedDnsServer.Listeners>) field.get(server);
+    }
 }

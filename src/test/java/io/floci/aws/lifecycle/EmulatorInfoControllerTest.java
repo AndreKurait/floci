@@ -59,10 +59,10 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    void health_reportsNativePeerAttestationProtocol() {
+    void health_reportsContainerReadinessProtocol() {
         when(serviceRegistry.getServices()).thenReturn(Map.of());
         Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
-        assertEquals(Map.of("ec2_native_peer_dependencies", 1), health.get("features"));
+        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
     }
 
     @Test
@@ -84,7 +84,7 @@ class EmulatorInfoControllerTest {
     void healthAdvertisesNativePeerAttestationOnBothControllers() {
         when(serviceRegistry.getServices()).thenReturn(Map.of());
         Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
-        assertEquals(Map.of("ec2_native_peer_dependencies", 1), health.get("features"));
+        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
         assertEquals(health, new HealthController(serviceRegistry).health().getEntity());
         assertEquals("UP", health.get("status"));
     }
@@ -246,6 +246,9 @@ class EmulatorInfoControllerTest {
 
         verify(resettable).checkReset();
         verify(refusing).checkReset();
+        InOrder rollback = inOrder(refusing, resettable);
+        rollback.verify(refusing).cancelResetCheck();
+        rollback.verify(resettable).cancelResetCheck();
         verifyNoMoreInteractions(resettable, refusing);
         verify(sageMakerTeardown, never()).stopManagedContainers();
         verifyNoInteractions(storageFactory);

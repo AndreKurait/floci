@@ -3,7 +3,6 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.Test;
@@ -37,12 +36,12 @@ class EmbeddedDnsNetworkListenerTest {
         when(config.dns().listenAddress()).thenReturn(Optional.of("127.0.0.2"));
         Vertx vertx = Vertx.vertx();
         EmbeddedDnsServer server = new EmbeddedDnsServer(config, mock(ContainerDetector.class), vertx,
-                List.of(), List.of(), List.of(), mock(CurrentContainerNetworkResolver.class),
-                mock(DockerBridgeAddress.class), 0);
+                List.of(), List.of(), List.of(), mock(CurrentContainerNetworkResolver.class), 0);
         try {
             String primary = server.getServerIp().orElseThrow();
             assertEquals("127.0.0.1", server.resolverOnLocalAddress("127.0.0.1"));
             assertEquals("127.0.0.1", server.resolverOnLocalAddress("127.0.0.1"));
+            assertEquals(List.of("127.0.0.1"), server.networkResolverIps());
             assertEquals(primary, server.getServerIp().orElseThrow());
             byte[] query = query();
             byte[] response;
@@ -66,12 +65,14 @@ class EmbeddedDnsNetworkListenerTest {
                 assertAnswer(input.readNBytes(input.readUnsignedShort()));
             }
             assertThrows(IllegalStateException.class, () -> server.resolverOnLocalAddress("192.0.2.123"));
+            assertThrows(IllegalStateException.class, () -> server.resolverOnLocalAddress("0.0.0.0"));
             assertEquals(primary, server.getServerIp().orElseThrow());
         } finally {
             server.stop();
             vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
         }
         assertEquals(Optional.empty(), server.getServerIp());
+        assertEquals(List.of(), server.networkResolverIps());
     }
 
     private static void assertAnswer(byte[] response) {

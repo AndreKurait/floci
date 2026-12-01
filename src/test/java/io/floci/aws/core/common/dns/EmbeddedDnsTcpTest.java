@@ -10,11 +10,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.BindException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -22,6 +23,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -34,9 +36,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -172,43 +174,6 @@ class EmbeddedDnsTcpTest {
         }
     }
 
-    @ParameterizedTest
-    @CsvSource({"positive,0,1,true", "empty,0,0,true", "missing,3,0,true", "refused,5,0,false"})
-    void reservedAuthorityKeepsItsFlagsOverTcp(String kind, int rcode, int answers,
-                                               boolean authoritative) throws Exception {
-        DnsAnswer answer = switch (kind) {
-            case "positive" -> DnsAnswer.records(List.of("192.0.2.19"), 19);
-            case "empty" -> DnsAnswer.noData();
-            case "refused" -> DnsAnswer.refused();
-            default -> DnsAnswer.nxDomain();
-        };
-        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("example.test"),
-                List.of(name -> Optional.of(answer)), List.of(), List.of(), List.of("owned.example.test"));
-        try (Socket client = connect(start(dns))) {
-            client.getOutputStream().write(framed(query("name.owned.example.test", 61)));
-            ByteBuffer response = ByteBuffer.wrap(readResponse(client));
-            assertEquals(rcode, response.getShort(2) & 15);
-            assertEquals(authoritative, (response.getShort(2) & 0x0400) != 0);
-            assertEquals(0, response.getShort(2) & 0x0080);
-            assertEquals(answers, response.getShort(6));
-        }
-    }
-
-    @Test
-    void reservedAuthorityRefusesAnUnsupportedClassOverTcp() throws Exception {
-        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("example.test"),
-                List.of(), List.of(), List.of(), List.of("owned.example.test"));
-        try (Socket client = connect(start(dns))) {
-            byte[] request = query("missing.owned.example.test", 62);
-            request[request.length - 1] = 3;
-            client.getOutputStream().write(framed(request));
-            ByteBuffer response = ByteBuffer.wrap(readResponse(client));
-            assertEquals(5, response.getShort(2) & 15);
-            assertFalse((response.getShort(2) & 0x0400) != 0);
-            assertEquals(0, response.getShort(2) & 0x0080);
-        }
-    }
-
     @Test
     void pendingQueriesAreBoundedAndAnotherConnectionRemainsUsable() throws Exception {
         AtomicBoolean stalled = new AtomicBoolean(true);
@@ -245,6 +210,30 @@ class EmbeddedDnsTcpTest {
     }
 
     @Test
+    void hostListenerRefusesUnknownNamesOnBothProtocols() throws Exception {
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
+        EmbeddedDnsServer.Listeners bound = dns.bindAll(vertx, ADDRESS, 0, false)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try (Socket tcp = connect(bound.tcp().actualPort());
+             DatagramSocket udp = new DatagramSocket(0, InetAddress.getByName(ADDRESS))) {
+            byte[] request = query("unknown.example.test", 61);
+            tcp.getOutputStream().write(framed(request));
+            assertEquals(5, ByteBuffer.wrap(readResponse(tcp)).getShort(2) & 0x000f);
+            udp.setSoTimeout(5000);
+            udp.send(new DatagramPacket(request, request.length, InetAddress.getByName(ADDRESS),
+                    bound.tcp().actualPort()));
+            DatagramPacket response = new DatagramPacket(new byte[512], 512);
+            udp.receive(response);
+            assertEquals(5, ByteBuffer.wrap(response.getData()).getShort(2) & 0x000f);
+            tcp.getOutputStream().write(framed(query("bucket.localhost.floci.io", 62)));
+            assertAnswer(readResponse(tcp), 1, ADDRESS);
+            assertEquals(Optional.empty(), dns.getServerIp());
+        } finally {
+            dns.stop();
+        }
+    }
+
+    @Test
     void excessConnectionsAreClosedWhileAdmittedConnectionsRemainUsable() throws Exception {
         int port = start(new EmbeddedDnsServer(List.of()));
         List<Socket> admitted = new ArrayList<>();
@@ -270,17 +259,67 @@ class EmbeddedDnsTcpTest {
     }
 
     @Test
-    void failureToBindUdpRetiresTheTcpListener() throws Exception {
+    void udpBindFailureClosesTcpAndDoesNotAdvertiseResolver() throws Exception {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
-        try (DatagramSocket occupied = new DatagramSocket(0, InetAddress.getByName(ADDRESS))) {
+        try (DatagramSocket occupied = occupyUdpOnAvailableTcpPort()) {
             int port = occupied.getLocalPort();
             assertThrows(ExecutionException.class, () -> dns.listenAll(vertx, ADDRESS, port)
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
-            assertTrue(dns.getServerIp().isEmpty());
-            try (ServerSocket reclaimed = new ServerSocket(port, 1, InetAddress.getByName(ADDRESS))) {
-                assertEquals(port, reclaimed.getLocalPort());
+            assertEquals(Optional.empty(), dns.getServerIp());
+            await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .atMost(5, TimeUnit.SECONDS).ignoreException(BindException.class).untilAsserted(() -> {
+                        try (ServerSocket reusable = new ServerSocket(port, 1, InetAddress.getByName(ADDRESS))) {
+                            assertEquals(port, reusable.getLocalPort());
+                        }
+                    });
+        }
+    }
+
+    /** A UDP-selected ephemeral port may already belong to another TCP listener. */
+    private static DatagramSocket occupyUdpOnAvailableTcpPort() throws IOException {
+        InetAddress address = InetAddress.getByName(ADDRESS);
+        for (int attempt = 0; attempt < 100; attempt++) {
+            try (ServerSocket tcp = new ServerSocket(0, 1, address)) {
+                try {
+                    return new DatagramSocket(tcp.getLocalPort(), address);
+                } catch (BindException ignored) {
+                    // Select another pair while holding each TCP reservation through the UDP bind.
+                }
             }
         }
+        throw new IOException("Could not reserve a UDP port with an available TCP listener");
+    }
+
+    @Test
+    void tcpBindFailureDoesNotLeaveAUdpListener() throws Exception {
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
+        try (ServerSocket occupied = new ServerSocket(0, 1, InetAddress.getByName(ADDRESS))) {
+            int port = occupied.getLocalPort();
+            assertThrows(ExecutionException.class, () -> dns.listenAll(vertx, ADDRESS, port)
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(Optional.empty(), dns.getServerIp());
+            try (DatagramSocket reusable = new DatagramSocket(port, InetAddress.getByName(ADDRESS))) {
+                assertEquals(port, reusable.getLocalPort());
+            }
+        }
+    }
+
+    @Test
+    void stopClosesBothListenersAndClearsAdvertisedAddress() throws Exception {
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
+        int port = start(dns);
+        assertEquals(Optional.of(ADDRESS), dns.getServerIp());
+        dns.stop();
+        assertEquals(Optional.empty(), dns.getServerIp());
+        // NIO closes the file descriptor after the selector deregisters the closed channel.
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .atMost(5, TimeUnit.SECONDS).ignoreException(BindException.class).untilAsserted(() -> {
+                    try (ServerSocket tcp = new ServerSocket(port, 1, InetAddress.getByName(ADDRESS));
+                         DatagramSocket udp = new DatagramSocket(port, InetAddress.getByName(ADDRESS))) {
+                        assertEquals(port, tcp.getLocalPort());
+                        assertEquals(port, udp.getLocalPort());
+                    }
+                });
     }
 
     private int start(EmbeddedDnsServer dns) throws Exception {
