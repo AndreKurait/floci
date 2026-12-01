@@ -1,17 +1,21 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +42,34 @@ class Ec2MetadataServerTest {
     }
 
     @Test
+    void aPendingContainerWhoseAddressIsUnknownMatchesNoRequest() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-host");
+        // Docker inspection failed or the container has no address yet: nothing to match.
+        server.registerPendingContainer("starting", "task/a", () -> null, instance);
+        assertTrue(server.instanceForAddress("127.0.0.1") == null);
+        assertEquals(1, server.pendingContainerCount());
+        server.registerPendingContainer("running", "task/b", () -> "192.0.2.10", instance);
+        assertEquals(instance, server.instanceForAddress("192.0.2.10"));
+        assertEquals(1, server.pendingContainerCount());
+    }
+
+    @Test
+    void releasingATaskUnmapsItsAddressWhicheverInstanceIsAskedFirst() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance other = new Instance();
+        other.setInstanceId("i-other");
+        Instance owning = new Instance();
+        owning.setInstanceId("i-owning");
+        server.registerContainer("192.0.2.20", "i-owning", owning, "task/a");
+        // The manager asks every instance it knows; the first one asked does not hold the address.
+        server.unregisterContainer("192.0.2.20", other, "task/a");
+        server.unregisterContainer("192.0.2.20", owning, "task/a");
+        assertTrue(server.registeredContainer("192.0.2.20").isEmpty());
+    }
+
+    @Test
     void dnsOriginFollowsAddressReconciliationAndInstanceRemoval() {
         Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
         Instance instance = dnsInstance("111111111111", "us-west-2", "vpc-one");
@@ -51,6 +83,46 @@ class Ec2MetadataServerTest {
         assertEquals(Optional.of(expected), server.vpcForClient("192.0.2.2"));
         server.unregisterInstance(instance);
         assertTrue(server.vpcForClient("192.0.2.2").isEmpty());
+    }
+
+    @Test
+    void dnsSuspensionSurvivesRefreshingTheRegisteredSnapshot() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance original = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        original.setInstanceId("i-dns-refresh");
+        Instance current = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        current.setInstanceId(original.getInstanceId());
+        server.registerContainer("192.0.2.1", original.getInstanceId(), original);
+        Ec2MetadataServer.DnsSuspension earlier = server.suspendDns(original);
+        server.refreshInstance(current);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "Refreshing metadata must preserve a stopped origin");
+        Ec2MetadataServer.DnsSuspension latest = server.suspendDns(current);
+        server.resumeDns(original, earlier);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "An older restart must not undo the newer suspension");
+        server.resumeDns(original, latest);
+        assertEquals(Optional.of(new ClientVpc("111111111111", "us-west-2", "vpc-one")),
+                server.vpcForClient("192.0.2.1"));
+    }
+
+    @Test
+    void aStopOfTheOriginalSnapshotRevokesItsCurrentRegisteredOrigin() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance original = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        original.setInstanceId("i-dns-stop-refresh");
+        Instance current = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        current.setInstanceId(original.getInstanceId());
+        Instance otherAccount = dnsInstance("222222222222", "us-west-2", "vpc-other");
+        otherAccount.setInstanceId(original.getInstanceId());
+        server.registerContainer("192.0.2.1", original.getInstanceId(), original);
+        server.registerContainer("192.0.2.2", otherAccount.getInstanceId(), otherAccount);
+        server.refreshInstance(current);
+        Ec2MetadataServer.DnsSuspension suspension = server.suspendDns(original);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "The stopped snapshot must revoke the current alias");
+        assertEquals(Optional.of(new ClientVpc("222222222222", "us-west-2", "vpc-other")),
+                server.vpcForClient("192.0.2.2"));
+        server.resumeDns(current, suspension);
+        assertEquals(Optional.of(new ClientVpc("111111111111", "us-west-2", "vpc-one")),
+                server.vpcForClient("192.0.2.1"));
     }
 
     @Test
@@ -140,12 +212,12 @@ class Ec2MetadataServerTest {
         instance.setPrivateIpAddress("10.0.0.10");
         instance.setRegion("us-west-2");
 
-        assertTrue(Ec2MetadataServer.instanceIdentityDocument(instance, "000000000000", "us-west-2a")
-                .contains("\"architecture\":\"arm64\""));
+        assertEquals("arm64", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                instance, "000000000000", "us-west-2a")).getString("architecture"));
 
         instance.setArchitecture(null);
-        assertTrue(Ec2MetadataServer.instanceIdentityDocument(instance, "000000000000", "us-west-2a")
-                .contains("\"architecture\":\"x86_64\""));
+        assertEquals("x86_64", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                instance, "000000000000", "us-west-2a")).getString("architecture"));
     }
 
     @Test
@@ -154,8 +226,8 @@ class Ec2MetadataServerTest {
         instance.setInstanceId("i-china");
         instance.setRegion("cn-north-1");
 
-        assertTrue(Ec2MetadataServer.instanceIdentityDocument(instance, "000000000000", "cn-north-1b")
-                .contains("\"availabilityZone\":\"cn-north-1b\""));
+        assertEquals("cn-north-1b", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                instance, "000000000000", "cn-north-1b")).getString("availabilityZone"));
     }
 
     @Test
@@ -204,6 +276,66 @@ class Ec2MetadataServerTest {
         Instance noIpv6 = new Instance();
         noIpv6.setNetworkInterfaces(new ArrayList<>(List.of(ipv4Only)));
         assertEquals(null, Ec2MetadataServer.primaryIpv6(noIpv6));
+    }
+
+    @Test
+    void eachInterfaceAnswersItsOwnIpv4CategoriesByMacIncludingAnAttachedDevice() {
+        InstanceNetworkInterface primary = new InstanceNetworkInterface();
+        primary.setMacAddress("02:aa:bb:cc:dd:ee");
+        primary.setNetworkInterfaceId("eni-0primary");
+        primary.setPrivateIpAddress("10.1.0.10");
+        InstanceNetworkInterface attached = new InstanceNetworkInterface();
+        attached.setMacAddress("02:11:22:33:44:55");
+        attached.setDeviceIndex(1);
+        attached.setNetworkInterfaceId("eni-0attached");
+        attached.setPrivateIpAddress("172.31.5.9");
+        attached.setPrivateDnsName("ip-172-31-5-9.eu-west-1.compute.internal");
+        attached.setOwnerId("111111111111");
+        attached.setSubnetId("subnet-0customer");
+        attached.setVpcId("vpc-0customer");
+        GroupIdentifier group = new GroupIdentifier();
+        group.setGroupId("sg-0customer");
+        group.setGroupName("customer");
+        attached.setGroups(new ArrayList<>(List.of(group)));
+        Instance instance = new Instance();
+        instance.setNetworkInterfaces(new ArrayList<>(List.of(primary, attached)));
+        String mac = "02:11:22:33:44:55";
+
+        assertEquals("02:aa:bb:cc:dd:ee/\n02:11:22:33:44:55/", Ec2MetadataServer.macListing(instance));
+        Map<String, String> expected = Map.of(
+                "device-number", "1", "interface-id", "eni-0attached", "local-ipv4s", "172.31.5.9",
+                "mac", mac, "owner-id", "111111111111", "security-group-ids", "sg-0customer",
+                "security-groups", "customer", "subnet-id", "subnet-0customer", "vpc-id", "vpc-0customer",
+                "local-hostname", "ip-172-31-5-9.eu-west-1.compute.internal");
+        expected.forEach((category, value) -> assertEquals(value, Ec2MetadataServer.interfaceValues(
+                instance, mac, Ec2MetadataServer.INTERFACE_CATEGORIES.get(category)).orElseThrow(), category));
+        assertEquals("0", Ec2MetadataServer.interfaceValues(instance, "02:AA:BB:CC:DD:EE",
+                Ec2MetadataServer.INTERFACE_CATEGORIES.get("device-number")).orElseThrow());
+        assertTrue(Ec2MetadataServer.interfaceValues(instance, "02:aa:bb:cc:dd:ee",
+                Ec2MetadataServer.INTERFACE_CATEGORIES.get("owner-id")).isEmpty());
+        assertEquals(String.join("\n", new TreeSet<>(expected.keySet())),
+                Ec2MetadataServer.interfaceListing(instance, mac).orElseThrow());
+        assertTrue(Ec2MetadataServer.interfaceListing(instance, "02:00:00:00:00:00").isEmpty());
+    }
+
+    @Test
+    void refreshingAnInstanceServesItsCurrentRecordAtEveryAddress() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance launched = new Instance();
+        launched.setInstanceId("i-0guest");
+        Instance other = new Instance();
+        other.setInstanceId("i-0other");
+        server.reconcileContainerAddresses(Set.of("192.0.2.10", "192.0.2.11"), launched);
+        server.reconcileContainerAddresses(Set.of("192.0.2.12"), other);
+        Instance attached = new Instance();
+        attached.setInstanceId("i-0guest");
+
+        server.refreshInstance(attached);
+
+        assertTrue(server.registeredContainer("192.0.2.10").orElseThrow() == attached);
+        assertTrue(server.registeredContainer("192.0.2.11").orElseThrow() == attached);
+        assertTrue(server.registeredContainer("192.0.2.12").orElseThrow() == other);
+        server.refreshInstance(null);
     }
 
     @Test
