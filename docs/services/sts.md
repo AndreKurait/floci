@@ -502,6 +502,14 @@ operation runs, answering `User is not authorized to perform: sts:TagSession`. S
 take their tags from an assertion or a token carry no `Tags` member, so nothing asks their caller's
 policy for the action and the trust policy is the whole of it.
 
+The tags an `AssumeRole` passes are in the trust policy's context too, as `aws:RequestTag/<key>` and
+`aws:TagKeys`, read from its `Tags` through the generated `iam-tag-on-create.json` as the caller's own
+policies read them, beside the session name and external ID that `request-condition-keys.json` gives
+the action. The list is read as STS reads it, `Tags.member.N` or the bare `Tags.N` at every number sent,
+including after a gap. Trust and session authorization use the same effective tags the session
+receives. A request passing no tags carries neither key, so a trust statement that requires one
+does not allow it.
+
 The session's tags sit over the tags of the identity it acts as. For a role session that is the
 role's own tags, for a federated user the tags of the user whose key minted it, "the session
 principal tags include the user tags and the passed session tags", and a session tag "overrides the
