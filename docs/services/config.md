@@ -36,7 +36,7 @@
 | `PutConfigurationRecorder` | Create or update a configuration recorder |
 | `DescribeConfigurationRecorders` | List configuration recorders |
 | `DeleteConfigurationRecorder` | Delete a configuration recorder |
-| `StartConfigurationRecorder` | Start recording configuration changes; requires a delivery channel in the same account and region |
+| `StartConfigurationRecorder` | Start recording configuration changes using a delivery channel in the same account and Region |
 | `StopConfigurationRecorder` | Stop recording configuration changes |
 | `DescribeConfigurationRecorderStatus` | Get the status of configuration recorders. Whether a recorder is recording, and when it last started and stopped, persist with the recorder, so a started recorder is still recording after a restart |
 

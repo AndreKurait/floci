@@ -2,16 +2,15 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.NotFoundException;
@@ -20,7 +19,9 @@ import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -61,6 +62,74 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
                 }
             }
             assertThrows(NotFoundException.class, () -> api.getApi(b -> b.apiId(apiId)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "WEBSOCKET"})
+    void updatingBothChildrenPreservesCredentialsSetOutsideStack(String protocol) {
+        try (ApiGatewayV2Client api = api()) {
+            String name = "v2-external-credentials-" + UUID.randomUUID();
+            String apiId;
+            try (StackCleanup cleanup = new StackCleanup(name)) {
+                String original = template(protocol, null, null, false);
+                stackAction("CreateStack", name, original);
+                Map<String, String> ids = outputs(waitFor(name, "CREATE_COMPLETE"));
+                apiId = ids.get("Api");
+                api.updateIntegration(b -> b.apiId(apiId).integrationId(ids.get("Integration"))
+                        .credentialsArn(ROLE));
+                api.updateAuthorizer(b -> b.apiId(apiId).authorizerId(ids.get("Authorizer"))
+                        .authorizerCredentialsArn(OTHER));
+                assertCredentials(api, ids, ROLE, OTHER);
+                String updated = original.replace("\"IntegrationMethod\":\"POST\"",
+                        "\"IntegrationMethod\":\"POST\",\"TimeoutInMillis\":12000")
+                        .replace("\"Name\":\"auth\"", "\"Name\":\"renamed authorizer\"");
+                stackAction("UpdateStack", name, updated);
+                assertEquals(ids, outputs(waitFor(name, "UPDATE_COMPLETE")));
+                assertEquals(12000, api.getIntegration(b -> b.apiId(apiId)
+                        .integrationId(ids.get("Integration"))).timeoutInMillis());
+                assertEquals("renamed authorizer", api.getAuthorizer(b -> b.apiId(apiId)
+                        .authorizerId(ids.get("Authorizer"))).name());
+                assertCredentials(api, ids, ROLE, OTHER);
+            }
+            assertThrows(NotFoundException.class, () -> api.getApi(b -> b.apiId(apiId)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "WEBSOCKET"})
+    void failedLaterResourceRestoresBothCredentialRoles(String protocol) {
+        try (ApiGatewayV2Client api = api()) {
+            String name = "v2-credentials-rollback-" + UUID.randomUUID();
+            try (StackCleanup cleanup = new StackCleanup(name)) {
+                stackAction("CreateStack", name, template(protocol, ROLE, ROLE, false));
+                Map<String, String> ids = outputs(waitFor(name, "CREATE_COMPLETE"));
+                stackAction("UpdateStack", name, template(protocol, null, null, true));
+                assertRollbackAfterBrokenResource(name, 1);
+                assertCredentials(api, ids, ROLE, ROLE);
+                String rotated = template(protocol, ROLE, OTHER, true)
+                        .replace("\"Name\":\"auth\"", "\"Name\":\"rotated\"");
+                stackAction("UpdateStack", name, rotated);
+                assertRollbackAfterBrokenResource(name, 2);
+                assertCredentials(api, ids, ROLE, ROLE);
+                assertEquals("auth", api.getAuthorizer(b -> b.apiId(ids.get("Api"))
+                        .authorizerId(ids.get("Authorizer"))).name());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "WEBSOCKET"})
+    void failedLaterResourceRestoresAbsentAuthorizerRole(String protocol) {
+        try (ApiGatewayV2Client api = api()) {
+            String name = "v2-credentials-null-rollback-" + UUID.randomUUID();
+            try (StackCleanup cleanup = new StackCleanup(name)) {
+                stackAction("CreateStack", name, template(protocol, ROLE, null, false));
+                Map<String, String> ids = outputs(waitFor(name, "CREATE_COMPLETE"));
+                stackAction("UpdateStack", name, template(protocol, ROLE, OTHER, true));
+                assertRollbackAfterBrokenResource(name, 1);
+                assertCredentials(api, ids, ROLE, null);
+            }
         }
     }
 
@@ -163,8 +232,7 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
                 throw expected;
             }
             CfnStackWaits.awaitTerminal(name);
-            stackAction("DeleteStack", name, null);
-            CfnStackWaits.awaitStackDeleted(name);
+            CfnStackWaits.deleteStack(name);
         }
     }
 
@@ -180,50 +248,53 @@ class ApiGatewayV2CfnCredentialsIntegrationTest {
         String integrationProperty = credentials == null ? "" : ",\"CredentialsArn\":\"" + credentials + "\"";
         String authorizerProperty = authorizerCredentials == null ? ""
                 : ",\"AuthorizerCredentialsArn\":\"" + authorizerCredentials + "\"";
-        String failingResource = broken ? """
-                ,"Broken":{"Type":"AWS::ApiGatewayV2::VpcLink","DependsOn":"Integration",
-                            "Properties":{"Name":"invalid"}}
-                """ : "";
+        boolean websocket = "WEBSOCKET".equals(protocol);
+        String route = websocket ? ",\"RouteSelectionExpression\":\"$request.body.action\"" : "";
+        String payload = websocket ? "" : ",\"PayloadFormatVersion\":\"2.0\"";
+        String authorizerPayload = websocket ? "" : ",\"AuthorizerPayloadFormatVersion\":\"2.0\"";
+        String identity = websocket ? "route.request.header.Authorization" : "$request.header.Authorization";
+        String failingResource = broken ? failingResourceAfter("Integration", "Authorizer") : "";
         return """
                 {"Resources":{
                   "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
-                    "Name":"credentials","ProtocolType":"%s","RouteSelectionExpression":"$request.body.action"}},
+                    "Name":"credentials","ProtocolType":"%s"%s}},
                   "Integration":{"Type":"AWS::ApiGatewayV2::Integration","Properties":{
-                    "ApiId":{"Ref":"Api"},"IntegrationType":"AWS_PROXY",
-                    "IntegrationUri":"arn:aws:lambda:us-east-1:000000000000:function:backend",
-                    "PayloadFormatVersion":"2.0"%s}},
+                    "ApiId":{"Ref":"Api"},"IntegrationType":"AWS_PROXY","IntegrationMethod":"POST",
+                    "IntegrationUri":"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:000000000000:function:backend/invocations"%s%s}},
                   "Authorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{
                     "ApiId":{"Ref":"Api"},"Name":"auth","AuthorizerType":"REQUEST",
                     "AuthorizerUri":"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:000000000000:function:auth/invocations",
-                    "AuthorizerPayloadFormatVersion":"2.0","IdentitySource":["$request.header.Authorization"]%s}}%s},
+                    "IdentitySource":["%s"]%s%s}}%s},
                  "Outputs":{"Api":{"Value":{"Ref":"Api"}},
                    "Integration":{"Value":{"Ref":"Integration"}},
                    "IntegrationAttr":{"Value":{"Fn::GetAtt":["Integration","IntegrationId"]}},
                    "Authorizer":{"Value":{"Ref":"Authorizer"}},
                    "AuthorizerAttr":{"Value":{"Fn::GetAtt":["Authorizer","AuthorizerId"]}}}}
-                """.formatted(protocol, integrationProperty, authorizerProperty, failingResource);
+                """.formatted(protocol, route, payload, integrationProperty, identity, authorizerPayload,
+                        authorizerProperty, failingResource);
+    }
+
+    private void assertRollbackAfterBrokenResource(String name, int failedAttempts) {
+        waitFor(name, "UPDATE_ROLLBACK_COMPLETE");
+        long failedCreates = cloudFormation.describeStackEvents(name, "us-east-1").stream()
+                .filter(event -> "Broken".equals(event.getLogicalResourceId()))
+                .filter(event -> "CREATE_FAILED".equals(event.getResourceStatus()))
+                .filter(event -> event.getResourceStatusReason().contains("requires SubnetIds"))
+                .count();
+        assertEquals(failedAttempts, failedCreates);
     }
 
     private Stack waitFor(String name, String status) {
         CfnStackWaits.awaitStatus(name, status);
-        return cloudFormation.describeStacks(name, "us-east-1").getFirst();
+        return stack(cloudFormation, name);
     }
 
     private Map<String, String> outputs(Stack stack) {
         return stack.getOutputs();
     }
 
-    private void stackAction(String action, String name, String template) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("StackName", name);
-        if (template != null) {
-            request.formParam("TemplateBody", template);
-        }
-        request.when().post("/").then().statusCode(200);
-    }
-
     private ApiGatewayV2Client api() {
-        return ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
+        return AwsTestClients.create(ApiGatewayV2Client.builder(), "test", "test", Region.US_EAST_1,
+                Apache5HttpClient.builder(), endpoint);
     }
 }
