@@ -14,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -100,10 +99,8 @@ class LocallyBuiltHelperImageTest {
     @Test
     void replacesDockerfileOnlyCacheAndSendsDeclaredFilesToDocker() throws Exception {
         stubResolvedImage();
-        try (InputStream dockerfile = getClass().getResourceAsStream(CONTEXT_DOCKERFILE)) {
-            CachedImageStubs.image(dockerClient, DEFAULT_IMAGE, "linux", "amd64",
-                    Digests.sha256Hex(dockerfile.readAllBytes()));
-        }
+        CachedImageStubs.image(dockerClient, DEFAULT_IMAGE, "linux", "amd64",
+                CachedImageStubs.recipe(CONTEXT_DOCKERFILE));
         BuildImageCmd build = stubBuildReturning("sha256:context");
 
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder,
@@ -156,7 +153,7 @@ class LocallyBuiltHelperImageTest {
     }
 
     @Test
-    void recipeIsOrderIndependentAndMatchesThePublishedBuildVector() {
+    void recipeIsOrderIndependentAndMatchesTheExpectedDigest() {
         Map<String, byte[]> forward = new LinkedHashMap<>();
         forward.put("Dockerfile", "FROM scratch\n".getBytes(StandardCharsets.UTF_8));
         forward.put("message.txt", "hello\n".getBytes(StandardCharsets.UTF_8));
@@ -168,10 +165,15 @@ class LocallyBuiltHelperImageTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"duplicate", "unsafe", "missing"})
-    void rejectsInvalidDeclaredContextBeforeDockerBuild(String fixture) {
-        assertThrows(IOException.class, () -> LocallyBuiltHelperImage.buildContext(
+    @CsvSource({
+            "duplicate, Invalid helper build-context filename: helper-context.txt",
+            "unsafe, Invalid helper build-context filename: ../helper-context.txt",
+            "missing, Missing helper build-context file: /docker/absent-helper-context.txt"
+    })
+    void rejectsInvalidDeclaredContextBeforeDockerBuild(String fixture, String expectedMessage) {
+        IOException error = assertThrows(IOException.class, () -> LocallyBuiltHelperImage.buildContext(
                 "/docker/" + fixture + "-context.Dockerfile", "FROM scratch\n".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expectedMessage, error.getMessage());
     }
 
     @ParameterizedTest
