@@ -241,6 +241,9 @@ They behave as AWS's keys, not the account's:
   `CancelKeyDeletion`, `PutKeyPolicy`, `UpdateKeyDescription`, `EnableKey`, `DisableKey`,
   `EnableKeyRotation`, `DisableKeyRotation`, `RotateKeyOnDemand`, `TagResource`,
   `UntagResource` and `CreateGrant` (AWS's key policy allows grants only via the owning service).
+- Native OpenSearch encrypted-domain creation uses an authorized service-mediated grant on `alias/aws/es`
+  (or the selected customer-managed key), with a regional service principal and a `domainARN` encryption-context
+  constraint. Direct `CreateGrant` on AWS-managed keys remains denied, including for the owning account.
 - The `alias/aws/` namespace is reserved. `CreateAlias` under it is rejected with
   `InvalidAliasNameException`, and `UpdateAlias` or `DeleteAlias` against one of these aliases is
   rejected with `AccessDeniedException`.

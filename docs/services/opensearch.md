@@ -287,3 +287,9 @@ os_client.delete_domain(DomainName="my-search")
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
 - The legacy `2015-01-01` API serves no VPC endpoint operations.
+
+Encrypted domains establish a native, caller-authorized KMS grant. When encryption is enabled without a key,
+OpenSearch selects `alias/aws/es`; responses retain its resolved key ARN. The grant is constrained to the domain,
+is retired when the domain is removed, and does not allow ordinary direct grants on AWS-managed keys. Encryption
+cannot be disabled or switched to another key once enabled. This models control-plane KMS behavior; the local
+Docker volume itself is not encrypted.

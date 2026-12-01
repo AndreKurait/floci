@@ -1,6 +1,8 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.services.kms.KmsService;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +25,9 @@ import static org.hamcrest.Matchers.nullValue;
  */
 @QuarkusTest
 class OpenSearchDomainOptionsIntegrationTest {
+
+    @Inject
+    KmsService kms;
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/es/aws4_request";
@@ -111,12 +116,13 @@ class OpenSearchDomainOptionsIntegrationTest {
 
     @Test
     void encryptionAndNodeToNodeOptionsRoundTrip() {
+        String keyArn = kms.createKey("OpenSearch options roundtrip", "us-east-1").getArn();
         String body = "{"
                 + "\"DomainName\":\"opts-enc\","
                 + "\"EngineVersion\":\"OpenSearch_2.19\","
                 + "\"EncryptionAtRestOptions\":{"
                 + "  \"Enabled\":true,"
-                + "  \"KmsKeyId\":\"arn:aws:kms:us-east-1:000000000000:key/my-key\""
+                + "  \"KmsKeyId\":\"" + keyArn + "\""
                 + "},"
                 + "\"NodeToNodeEncryptionOptions\":{\"Enabled\":true}"
                 + "}";
@@ -126,7 +132,7 @@ class OpenSearchDomainOptionsIntegrationTest {
             .then().statusCode(200)
             .body("DomainStatus.EncryptionAtRestOptions.Enabled", is(true))
             .body("DomainStatus.EncryptionAtRestOptions.KmsKeyId",
-                    equalTo("arn:aws:kms:us-east-1:000000000000:key/my-key"))
+                    equalTo(keyArn))
             .body("DomainStatus.NodeToNodeEncryptionOptions.Enabled", is(true));
     }
 
