@@ -645,7 +645,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     e.addSuppressed(lookupFailure);
                     Optional<String> own = ownContainerNamed(spec.name(), spec, createAttemptId);
                     if (own.isPresent() && !Thread.currentThread().isInterrupted()) {
-                        LOG.infov("Create for {0} hit a name conflict and listing containers failed; "
+                        LOG.infov("Create for {0} lost its response and listing containers failed; "
                                 + "inspecting the name found this call''s container, adopting {1}",
                                 spec.name(), own.get());
                         return own.get();
@@ -819,7 +819,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         } catch (NotFoundException e) {
             return Optional.empty();
         } catch (RuntimeException e) {
-            LOG.warnv("Create for {0} hit a name conflict, and inspecting that name failed: {1}",
+            LOG.warnv("Create for {0} could not be reconciled, and inspecting that name failed: {1}",
                     name, e.getMessage());
             return Optional.empty();
         }
