@@ -12,7 +12,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * {@link DeadlineWaits} on a {@link TestTime} timeline: a waiter blocks with no real timeout and is
@@ -28,17 +27,22 @@ import java.util.concurrent.locks.LockSupport;
 public final class TimelineDeadlineWaits implements DeadlineWaits {
 
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(10);
-    private static final int SETTLED_SAMPLES = 2;
 
     private final TestTime time;
+    private final Duration settleTimeout;
     private final ScheduledExecutorService timers;
     private final Object monitor = new Object();
     private final Set<Thread> waiters = ConcurrentHashMap.newKeySet();
     private int waiting;
 
     public TimelineDeadlineWaits(TestTime time) {
+        this(time, SETTLE_TIMEOUT);
+    }
+
+    TimelineDeadlineWaits(TestTime time, Duration settleTimeout) {
         this.time = time;
-        this.timers = time.newScheduler();
+        this.settleTimeout = settleTimeout;
+        this.timers = time.newDeadlineScheduler();
     }
 
     @Override
@@ -174,7 +178,7 @@ public final class TimelineDeadlineWaits implements DeadlineWaits {
 
         /** Runs inside the advance that reached this instant, and returns once the waiter is at rest. */
         private void fire() {
-            long deadline = System.nanoTime() + SETTLE_TIMEOUT.toNanos();
+            long deadline = System.nanoTime() + settleTimeout.toNanos();
             synchronized (this) {
                 if (ended) {
                     return;
@@ -194,22 +198,13 @@ public final class TimelineDeadlineWaits implements DeadlineWaits {
                     }
                 }
             }
-            int parkedSamples = 0;
-            while (waiter.isAlive() && !waiters.contains(waiter)) {
-                // Not while it queues for the timeline's lock to put its next expiry there.
-                parkedSamples = time.blockedOffTheTimeline(waiter) ? parkedSamples + 1 : 0;
-                if (parkedSamples >= SETTLED_SAMPLES) {
-                    return;
-                }
-                if (System.nanoTime() - deadline > 0) {
-                    throw stillRunning();
-                }
-                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(parkedSamples == 0 ? 50 : 500));
+            if (!time.settle(waiter, () -> waiters.contains(waiter), deadline)) {
+                throw stillRunning();
             }
         }
 
         private AssertionError stillRunning() {
-            AssertionError error = new AssertionError(waiter.getName() + " was still running " + SETTLE_TIMEOUT
+            AssertionError error = new AssertionError(waiter.getName() + " was still running " + settleTimeout
                     + " after its wait timed out; it must wait again, sleep or finish");
             error.setStackTrace(waiter.getStackTrace());
             return error;
