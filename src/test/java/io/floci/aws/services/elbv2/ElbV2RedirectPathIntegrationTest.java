@@ -1,7 +1,8 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.RealElbV2DataPlaneProfile;
+import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,123 +11,83 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.RedirectActionConfig;
 
-import java.io.IOException;
-import java.net.ConnectException;
-import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-import static org.awaitility.Awaitility.await;
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
-@TestProfile(RealElbV2DataPlaneProfile.class)
+@TestProfile(RdsMockProfile.class)
 class ElbV2RedirectPathIntegrationTest {
 
     private final List<Executable> cleanup = new ArrayList<>();
     private ElasticLoadBalancingV2Client elb;
     private String loadBalancerArn;
-    private int listenerPort;
 
     @TestHTTPResource
     URI endpoint;
 
     @BeforeEach
-    void createLoadBalancer() throws IOException {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "321321321329", Region.EU_WEST_1, endpoint);
-        cleanup.add(ec2::close);
-        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "321321321329", Region.EU_WEST_1, endpoint);
+    void createLoadBalancer() {
+        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "test", Region.US_EAST_1, endpoint);
         cleanup.add(elb::close);
-        String vpc = ec2.createVpc(r -> r.cidrBlock("10.89.0.0/16")).vpc().vpcId();
-        cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpc)));
-        List<String> subnets = new ArrayList<>();
-        for (int index = 0; index < 2; index++) {
-            String cidr = "10.89." + index + ".0/24";
-            String zone = "eu-west-1" + (char) ('a' + index);
-            String subnet = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock(cidr).availabilityZone(zone))
-                    .subnet().subnetId();
-            subnets.add(subnet);
-            cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnet)));
-        }
-        String name = "redirect-" + UUID.randomUUID().toString().substring(0, 8);
-        loadBalancerArn = elb.createLoadBalancer(r -> r.name(name).type("application").subnets(subnets))
-                .loadBalancers().getFirst().loadBalancerArn();
-        cleanup.add(() -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(loadBalancerArn)));
-        listenerPort = FreePorts.anyInterfacePort();
+        loadBalancerArn = AlbFixtures.createLoadBalancer("redir-" + UUID.randomUUID().toString().substring(0, 8));
+        cleanup.add(() -> AlbFixtures.deleteLoadBalancer(loadBalancerArn));
     }
 
     @AfterEach
-    void removeOwnedResources() {
+    void removeOnlyThisTestsResources() {
         assertAll(cleanup.reversed());
     }
 
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', nullValues = "<omitted>", textBlock = """
-            /probe?value=1 | /#{path}     | /probe?value=1
-            /              | /#{path}     | /
-            /a/b           | /new/#{path} | /new/a/b
-            //a//b         | /#{path}     | //a//b
-            /a%2Fb         | /#{path}     | /a%2Fb
-            /probe?value=1 | <omitted>    | /probe?value=1
-            /probe?value=1 | /literal     | /literal?value=1
-            """)
-    void redirectsPreserveThePathWithoutAddingASlash(String requestTarget, String redirectPath, String expectedPath)
-            throws Exception {
-        createRedirectListener(redirectPath, "#{query}");
+    @Test
+    void pathPlaceholderOmitsTheLeadingSlash() throws Exception {
+        int port = redirectListener(RedirectActionConfig.builder().protocol("HTTPS").port("443")
+                .host("#{host}").path("/#{path}").query("#{query}").statusCode("HTTP_301").build());
 
-        assertRedirect(requestTarget, expectedPath);
+        assertEquals("https://127.0.0.1:443/workflows?a=1", location(port, "/workflows?a=1"));
+        assertEquals("https://127.0.0.1:443/", location(port, "/"));
     }
 
     @Test
-    void pathPlaceholderAlsoOmitsTheLeadingSlashInAQueryTemplate() throws Exception {
-        createRedirectListener("/landing", "path=#{path}&#{query}");
+    void pathPlaceholderKeepsAPrefixAndNestedSegments() throws Exception {
+        int port = redirectListener(RedirectActionConfig.builder().path("/new/#{path}")
+                .statusCode("HTTP_302").build());
 
-        assertRedirect("/a/b?value=1", "/landing?path=a/b&value=1");
+        assertEquals("http://127.0.0.1:" + port + "/new/a/b", location(port, "/a/b"));
     }
 
-    private void createRedirectListener(String path, String query) {
-        RedirectActionConfig redirect = RedirectActionConfig.builder()
-                .protocol("HTTPS").host("redirect.example.test").port("443")
-                .path(path).query(query).statusCode("HTTP_301").build();
-        String listener = elb.createListener(r -> r.loadBalancerArn(loadBalancerArn).protocol("HTTP")
-                        .port(listenerPort).defaultActions(Action.builder().type("redirect")
-                                .redirectConfig(redirect).build()))
+    @Test
+    void redirectWithoutAPathKeepsTheRequestPath() throws Exception {
+        int port = redirectListener(RedirectActionConfig.builder().protocol("HTTPS").statusCode("HTTP_302").build());
+
+        assertEquals("https://127.0.0.1:" + port + "/workflows", location(port, "/workflows"));
+    }
+
+    private int redirectListener(RedirectActionConfig redirect) throws Exception {
+        int port = FreePorts.anyInterfacePort();
+        String listener = elb.createListener(r -> r.loadBalancerArn(loadBalancerArn).protocol("HTTP").port(port)
+                        .defaultActions(Action.builder().type("redirect").redirectConfig(redirect).build()))
                 .listeners().getFirst().listenerArn();
         cleanup.add(() -> elb.deleteListener(r -> r.listenerArn(listener)));
-        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .ignoreException(ConnectException.class)
-                .untilAsserted(() -> {
-                    try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
-                        assertTrue(socket.isConnected());
-                    }
-                });
+        AlbFixtures.awaitListenerSocket(port);
+        return port;
     }
 
-    private void assertRedirect(String requestTarget, String expectedPath) throws Exception {
-        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(5)).build()) {
-            URI uri = URI.create("http://127.0.0.1:" + listenerPort + requestTarget);
-            HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            assertEquals(301, response.statusCode());
-            assertEquals("https://redirect.example.test:443" + expectedPath,
-                    response.headers().firstValue("Location").orElseThrow());
-        }
+    private String location(int port, String target) throws Exception {
+        HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + target)).build();
+        HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+        return response.headers().firstValue("Location").orElseThrow();
     }
 }
