@@ -3,17 +3,11 @@ name: Standalone Binaries
 # Builds and smoke-tests the macOS and Windows floci-aws binaries. The Linux release binaries are
 # the native artifacts release.yml builds for the images.
 #
-# Releases build darwin-amd64 and windows-amd64 only. darwin-arm64 cannot build on the free
-# macos-latest runner (native-image analysis needs about 6.6 GB, the runner gives it 5.68 GB), so
-# Apple Silicon Macs run the darwin-amd64 binary under Rosetta 2 until a larger runner is in place.
-#
-# release.yml calls this for every version tag, and publish-binaries there uploads what it built.
-# Run it by hand (Actions > Standalone Binaries > Run workflow) to try a branch, a runner or a
-# native-image setting without cutting a release: a manual run only uploads workflow artifacts,
-# it never writes to a GitHub Release. Examples:
-#   platforms: darwin-arm64     native-args: -Dquarkus.native.native-image-xmx=6g
-#   platforms: darwin-arm64     macos-runner: macos-latest-xlarge
-#   platforms: darwin-amd64     macos-amd64-runner: macos-latest   (builds under Rosetta 2)
+# macOS builds use standard GitHub-hosted runners, which are free for public repositories.
+# Paid larger-runner labels are intentionally not configurable.
+# Run this workflow manually to try native-image settings without cutting a release.
+# Manual runs only upload workflow artifacts; they never write to a GitHub Release.
+# Example: platforms: darwin-arm64, native-args: -Dquarkus.native.native-image-xmx=5g
 #
 # Mandrel has no macOS distribution, so every binary here uses GraalVM Community, which has no
 # -H:-AOTSingleCallsiteInline option to pass.
@@ -53,16 +47,6 @@ on:
         required: false
         type: string
         default: ''
-      macos-runner:
-        description: Runner label for the darwin-arm64 build
-        required: false
-        type: string
-        default: macos-latest
-      macos-amd64-runner:
-        description: Runner label for the darwin-amd64 build (an Apple Silicon one builds under Rosetta 2)
-        required: false
-        type: string
-        default: macos-15-intel
       timeout-minutes:
         # A manual run passes inputs as strings, so the jobs parse this with fromJSON.
         description: Job timeout for every build (0 keeps 60 for darwin-arm64 and 90 for the others)
@@ -99,7 +83,7 @@ jobs:
     name: Build standalone binary (darwin-arm64)
     needs: prepare
     if: contains(format(',{0},', inputs.platforms), ',darwin-arm64,')
-    runs-on: ${{ inputs.macos-runner || 'macos-latest' }}
+    runs-on: macos-15
     timeout-minutes: ${{ fromJSON(format('{0}', inputs.timeout-minutes || 0)) > 0 && fromJSON(format('{0}', inputs.timeout-minutes || 0)) || 60 }}
 
     steps:
@@ -145,7 +129,7 @@ jobs:
     # and checked against its published SHA-256 before anything built with it is signed.
     needs: prepare
     if: contains(format(',{0},', inputs.platforms), ',darwin-amd64,')
-    runs-on: ${{ inputs.macos-amd64-runner || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: ${{ fromJSON(format('{0}', inputs.timeout-minutes || 0)) > 0 && fromJSON(format('{0}', inputs.timeout-minutes || 0)) || 90 }}
 
     steps:
