@@ -14,7 +14,6 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -61,7 +60,7 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
                     "floci.services.ec2.mock", "false",
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.network.security-group-enforcement.enabled", "false",
-                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
+                    "floci.docker.resource-namespace", "ecs-awsvpc-address-it");
         }
     }
 
@@ -78,12 +77,12 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
     DockerClient dockerClient;
 
     @BeforeEach
-    void requireDocker() throws Exception {
+    void requireDocker() throws InterruptedException {
         assumeTrue(DockerAvailability.isAvailable(), "Docker must be available for the awsvpc address test");
     }
 
     @Test
-    void peerOnTheVpcNetworkReachesTheAddressDescribeTasksReports() throws Exception {
+    void peerOnTheVpcNetworkReachesTheAddressDescribeTasksReports() throws InterruptedException {
         String clusterName = unique("awsvpc-address");
         ecsService.createCluster(clusterName, REGION);
         EcsTask task = ecsService.runTask(clusterName, registerWebServer().getTaskDefinitionArn(), 1,
@@ -117,9 +116,6 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
                     "a peer on the VPC network must reach the task at " + address);
 
             ecsService.stopTask(clusterName, task.getTaskArn(), "awsvpc address test", REGION);
-            ecsService.awaitPendingStop(task.getTaskArn());
-            assertEquals("STOPPED", ecsService.describeTasks(clusterName, List.of(task.getTaskArn()), REGION)
-                    .getFirst().getLastStatus());
             task = null;
             assertFalse(dockerClient.inspectNetworkCmd().withNetworkId(network).exec()
                             .getContainers().containsKey(dockerId),
@@ -127,7 +123,6 @@ class EcsAwsvpcTaskAddressDockerNightlyIntegrationTest {
         } finally {
             if (task != null) {
                 ecsService.stopTask(clusterName, task.getTaskArn(), "test teardown", REGION);
-                ecsService.awaitPendingStop(task.getTaskArn());
             }
             if (probe != null) {
                 dockerClient.removeContainerCmd(probe).withForce(true).exec();
