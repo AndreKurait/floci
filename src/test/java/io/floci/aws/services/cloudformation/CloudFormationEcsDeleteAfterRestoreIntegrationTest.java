@@ -1,13 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-
-import java.time.Duration;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -66,10 +63,8 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
 
         // The cluster still has a running task at delete time (a genuine ClusterContainsTasksException),
         // which must NOT be treated as already-gone. ECS runs in mock mode under test, so the task is
-        // in-memory RUNNING with no container behind it. FARGATE is named: with no launch type the
-        // task would be an EC2 task, as on ECS, and the cluster has no container instance for it.
+        // in-memory RUNNING with no container behind it.
         ecs("RunTask", "{\"cluster\":\"" + cluster + "\",\"taskDefinition\":\"" + family + "\",\"count\":1,"
-                + "\"launchType\":\"FARGATE\","
                 + "\"networkConfiguration\":{\"awsvpcConfiguration\":"
                 + "{\"subnets\":[\"" + Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000") + "\"]}}}");
 
@@ -134,16 +129,28 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
     }
 
     private void awaitStackStatus(String stackArn, String status) throws Exception {
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> describeStacks(stackArn),
-                xml -> xml.contains("<StackStatus>" + status + "</StackStatus>"),
-                xml -> "Stack did not reach " + status + ": " + xml);
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            if (describeStacks(stackArn).contains("<StackStatus>" + status + "</StackStatus>")) {
+                return;
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("Stack did not reach " + status + ": " + describeStacks(stackArn));
     }
 
     private String awaitStackSettled(String stackArn) throws Exception {
-        return CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> describeStacks(stackArn),
-                xml -> xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                        || xml.contains("<StackStatus>DELETE_FAILED</StackStatus>"),
-                xml -> "Stack did not settle into DELETE_COMPLETE/DELETE_FAILED: " + xml);
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            String xml = describeStacks(stackArn);
+            if (xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
+                    || xml.contains("<StackStatus>DELETE_FAILED</StackStatus>")) {
+                return xml;
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("Stack did not settle into DELETE_COMPLETE/DELETE_FAILED: "
+                + describeStacks(stackArn));
     }
 
     private String describeStacks(String stackArn) {

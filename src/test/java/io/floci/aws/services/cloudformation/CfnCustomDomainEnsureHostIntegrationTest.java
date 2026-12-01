@@ -9,7 +9,6 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -142,14 +141,17 @@ class CfnCustomDomainEnsureHostIntegrationTest {
 
     /** Stack operations run on a background executor; wait for the terminal status. */
     private static void awaitStackStatus(String expected) throws InterruptedException {
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> describeStack(), body -> {
+        String body = "";
+        for (int i = 0; i < 200; i++) {
+            body = describeStack();
             if (body.contains("<StackStatus>" + expected + "</StackStatus>")) {
-                return true;
+                return;
             }
             if (body.contains("FAILED</StackStatus>") || body.contains("ROLLBACK_COMPLETE</StackStatus>")) {
                 fail("stack did not reach " + expected + ": " + body);
             }
-            return false;
-        }, body -> "stack did not reach " + expected + " within the timeout: " + body);
+            Thread.sleep(50);
+        }
+        fail("stack did not reach " + expected + " within the timeout: " + body);
     }
 }

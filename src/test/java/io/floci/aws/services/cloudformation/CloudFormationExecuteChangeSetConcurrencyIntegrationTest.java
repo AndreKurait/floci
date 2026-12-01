@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -279,7 +278,10 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
 
     private static void waitForStackStatus(String stackName, String status) {
         String expected = "<StackStatus>" + status + "</StackStatus>";
-        String body = CfnStackWaits.lastStateWithin(Duration.ofSeconds(5), () -> given()
+        String body = "";
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline) {
+            body = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackName)
@@ -288,7 +290,18 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
             .then()
                 .statusCode(200)
                 .extract()
-                .asString(), described -> described.contains(expected));
+                .asString();
+            if (body.contains(expected)) {
+                return;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for stack " + stackName
+                        + " to reach " + expected, e);
+            }
+        }
         assertThat(body, containsString(expected));
     }
 }
