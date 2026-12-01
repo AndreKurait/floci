@@ -4,6 +4,16 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource prefixes defined by RDS for ARN creation and recognition. */
 public enum RdsResourceType implements ArnResourcePrefix {
+    CERTIFICATE("cert:"),
+    GLOBAL_CLUSTER("global-cluster:"),
+    DB_PROXY_ENDPOINT("db-proxy-endpoint:"),
+    EVENT_SUBSCRIPTION("es:"),
+    EXPORT_TASK("export-task:"),
+    INTEGRATION("integration:"),
+    AUTOMATED_BACKUP("auto-backup:"),
+    CLUSTER_AUTOMATED_BACKUP("cluster-auto-backup:"),
+    DB_CLUSTER_ENDPOINT("cluster-endpoint:"),
+    BLUE_GREEN_DEPLOYMENT("deployment:"),
     DB_INSTANCE("db:"),
     DB_CLUSTER("cluster:"),
     DB_SNAPSHOT("snapshot:"),

@@ -70,7 +70,7 @@ public class OamService implements StoredResourceArns {
         sink.setName(name);
         sink.setRegion(region);
         sink.setOwnerAccountId(regionResolver.getAccountId());
-        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), "sink/" + id).toString());
+        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), OamResourceType.SINK.resource(id)).toString());
         sink.setTags(tags);
         sinks.put(sink.getArn(), sink);
         return sink;
@@ -121,7 +121,7 @@ public class OamService implements StoredResourceArns {
         String id = UUID.randomUUID().toString();
         OamLink link = new OamLink();
         link.setId(id);
-        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), "link/" + id).toString());
+        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), OamResourceType.LINK.resource(id)).toString());
         link.setSourceAccountId(regionResolver.getAccountId());
         link.setRegion(region);
         link.setSinkArn(sink.getArn());

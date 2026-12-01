@@ -117,7 +117,7 @@ public class MacieService implements Resettable {
 
         boolean organizationAdministrator = callerAccountId.equals(callerState.getAdminAccountId());
         String now = Instant.now().toString();
-        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, "member/" + memberAccountId).toString();
+        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, MacieResourceType.MEMBER.resource(memberAccountId)).toString();
         MacieMember member = new MacieMember(
                 memberAccountId,
                 callerAccountId,

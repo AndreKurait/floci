@@ -4,6 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum RamResourceType implements ArnResourcePrefix {
+    RESOURCE_SHARE_INVITATION("resource-share-invitation/"),
+    PERMISSION("permission/"),
     RESOURCE_SHARE("resource-share/");
 
     private final String prefix;

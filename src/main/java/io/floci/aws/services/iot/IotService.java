@@ -1300,7 +1300,7 @@ public class IotService {
         }
         IotThingType type = new IotThingType();
         type.setThingTypeName(thingTypeName);
-        type.setThingTypeArn(regionResolver.buildArn("iot", region, "thingtype/" + thingTypeName));
+        type.setThingTypeArn(regionResolver.buildArn("iot", region, IotResourceType.THING_TYPE.resource(thingTypeName)));
         type.setThingTypeId(UUID.randomUUID().toString());
         updateThingTypeProperties(type, properties);
         type.setCreationDate(Instant.now());

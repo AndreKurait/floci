@@ -938,7 +938,7 @@ public class NeptuneService {
                 instance.setEndpoint(cluster.getEndpoint());
                 instance.setPort(cluster.getPort());
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
-                instance.setDbInstanceArn(regionResolver.buildArn("neptune", region, "db:" + id));
+                instance.setDbInstanceArn(regionResolver.buildArn("neptune", region, NeptuneResourceType.DB_INSTANCE.resource(id)));
                 instance.setDbiResourceId("db-" + UUID.randomUUID().toString()
                         .replace("-", "").substring(0, 24).toUpperCase());
                 instance.setCreatedAt(Instant.now());

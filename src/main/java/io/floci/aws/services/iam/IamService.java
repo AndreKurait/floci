@@ -8363,8 +8363,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         return Optional.of(PASSWORD_SELF_SERVICE_GRANT.formatted(
-                regionResolver.buildGlobalArn("iam", accountId, "user/${aws:username}"),
-                regionResolver.buildGlobalArn("iam", accountId, "user/*/${aws:username}")));
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("${aws:username}")),
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("*/${aws:username}"))));
     }
 
     /**

@@ -322,7 +322,7 @@ public class RamService implements StoredResourceArns {
                 }
                 String region = extractRegion(share.getResourceShareArn());
                 String arn = AwsArnUtils.Arn.of("ram", region, share.getOwningAccountId(),
-                        "resource-share-invitation/" + UUID.randomUUID()).toString();
+                        RamResourceType.RESOURCE_SHARE_INVITATION.prefix() + UUID.randomUUID()).toString();
                 putInvitation(new ResourceShareInvitation(arn, share.getResourceShareArn(), share.getName(),
                         share.getOwningAccountId(), principal, clock.instant(), "PENDING"));
             }
@@ -596,7 +596,7 @@ public class RamService implements StoredResourceArns {
             String name = "AWSRAMDefaultPermission" + type.substring(type.indexOf(':') + 1);
             byType.put(type, new SharePermission(
                     AwsArnUtils.Arn.global(partition, "ram", MANAGED_PERMISSION_OWNER,
-                            "permission/" + name).toString(),
+                            RamResourceType.PERMISSION.prefix() + name).toString(),
                     name, type, MANAGED_PERMISSION_TIME, MANAGED_PERMISSION_TIME));
         }
         return List.copyOf(byType.values());

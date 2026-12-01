@@ -50,6 +50,7 @@ import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.neptune.NeptuneSnapshotResources;
 import io.floci.aws.services.pipes.PipesResourceType;
 import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
+import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.s3.S3ControlArnUtils;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.scheduler.SchedulerResourceType;
@@ -461,7 +462,7 @@ public class ResourceArnBuilder {
             String id = ctx.getUriInfo().getPathParameters().getFirst("Id");
             return List.of(id == null || id.isBlank() ? "*"
                     : AwsArnUtils.Arn.global(partition, "cloudfront", accountId,
-                            "origin-access-control/" + id).toString());
+                            CloudFrontResourceType.ORIGIN_ACCESS_CONTROL.prefix() + id).toString());
         }
         if ("backup".equals(credentialScope) && BackupFrameworkResources.matches(operation, ctx, readJsonBody(ctx))) {
             return BackupFrameworkResources.arns(operation, ctx, readJsonBody(ctx), partition, region, accountId,
@@ -673,7 +674,7 @@ public class ResourceArnBuilder {
         if (id.startsWith("/delegationset/")) {
             id = id.substring(15);
         }
-        return AwsArnUtils.Arn.global(partition, "route53", "", "delegationset/" + id).toString();
+        return AwsArnUtils.Arn.global(partition, "route53", "", Route53ResourceType.DELEGATION_SET.prefix() + id).toString();
     }
 
     private String buildResourceGroupArn(ContainerRequestContext ctx, String region, String accountId) {
@@ -1232,7 +1233,7 @@ public class ResourceArnBuilder {
             return List.of("*");
         }
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "access-report/" + entityPath).toString());
+                IamResourceType.ACCESS_REPORT.prefix() + entityPath).toString());
     }
 
     /** A request's Path as it appears in an ARN: slash-delimited, defaulting to a bare slash. */
@@ -1808,7 +1809,7 @@ public class ResourceArnBuilder {
             case "clusters" -> eksClusterRouteArn(name, segments, ctx.getMethod(), region, accountId);
             case "cluster-registrations" -> eksClusterArn(name, region, accountId);
             case "eks-anywhere-subscriptions" ->
-                    AwsArnUtils.Arn.of("eks", region, accountId, "eks-anywhere-subscription/" + name).toString();
+                    AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.ANYWHERE_SUBSCRIPTION.resource(name)).toString();
             default -> "*";
         };
     }
