@@ -129,13 +129,19 @@
     ],
     "sts:AssumeRole": [
       "sts:ExternalId",
-      "sts:RoleSessionName"
+      "sts:RoleSessionName",
+      "sts:SourceIdentity"
     ],
     "sts:AssumeRoleWithSAML": [
-      "sts:RoleSessionName"
+      "sts:RoleSessionName",
+      "sts:SourceIdentity"
     ],
     "sts:AssumeRoleWithWebIdentity": [
-      "sts:RoleSessionName"
+      "sts:RoleSessionName",
+      "sts:SourceIdentity"
+    ],
+    "sts:SetSourceIdentity": [
+      "sts:SourceIdentity"
     ]
   },
   "members": {
@@ -321,6 +327,9 @@
       ],
       "sts:RoleSessionName": [
         "RoleSessionName"
+      ],
+      "sts:SourceIdentity": [
+        "SourceIdentity"
       ]
     },
     "sts:AssumeRoleWithWebIdentity": {
@@ -401,7 +410,8 @@
     },
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
-      "RoleSessionName": "roleSessionNameType"
+      "RoleSessionName": "roleSessionNameType",
+      "SourceIdentity": "sourceIdentityType"
     },
     "sts:AssumeRoleWithWebIdentity": {
       "RoleSessionName": "roleSessionNameType"
