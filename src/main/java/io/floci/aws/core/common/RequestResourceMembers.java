@@ -11,8 +11,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -135,13 +135,14 @@ final class RequestResourceMembers {
      * follows the one variable the format ends in with an id it mints, {@code /<id>}, which the format leaves out
      * (EventBridge's {@code connection/<name>/<id>}); {@code mintedSuffix} the characters its service follows the
      * name that variable takes with, as IAM matches them, one {@code ?} each after the separator (a Secrets Manager
-     * secret's {@code -??????}), or null.
+     * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
+     * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Pattern lowercase) {
+                     String mintedSuffix, Set<String> narrower) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, null);
+            this(format, pattern, unqualified, minted, null, null, Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -163,23 +164,6 @@ final class RequestResourceMembers {
                 }
             }
             return arn.substring(0, at);
-        }
-
-        String named(String arn) {
-            if (lowercase == null) {
-                return checked(arn);
-            }
-            Matcher values = lowercase.matcher(arn);
-            if (!values.matches()) {
-                return checked(arn);
-            }
-            StringBuilder normalized = new StringBuilder();
-            int at = 0;
-            for (int group = 1; group <= values.groupCount(); group++) {
-                normalized.append(arn, at, values.start(group)).append(values.group(group).toLowerCase(Locale.ROOT));
-                at = values.end(group);
-            }
-            return checked(normalized.append(arn.substring(at)).toString());
         }
 
         private String normalizeIntegers(String arn) {
@@ -433,6 +417,14 @@ final class RequestResourceMembers {
      * ReEncrypt, {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key; a
      * DynamoDB transaction's items and PartiQL statements), and none in {@code operations}.
      */
+    /**
+     * The resource whose tags a type's resources inherit ({@code tagParents}): its type, and its ARN format in the
+     * variables of the type's, which an ARN of the type fills (an API Gateway method's REST API,
+     * {@code arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}}).
+     */
+    record TagParent(String type, String arn) {
+    }
+
     record Table(Map<String, List<Resource>> operations, Map<String, List<String>> types,
                  Map<String, List<Created>> creates, Map<String, List<Resource>> makes,
                  Map<String, Targets> targets,
@@ -443,7 +435,58 @@ final class RequestResourceMembers {
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
-                 Map<String, Map<String, List<Resource>>> checkedAs) {
+                 Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents) {
+
+        /**
+         * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
+         * format filled with the values the ARN gives the variables of its type's format, each id as short as the ARN
+         * allows; empty for an ARN of no type the table gives a parent. Its own tags take precedence over the parent's,
+         * which {@link IamConditionContextResolver} lays them over.
+         */
+        Optional<String> tagParent(String arn) {
+            if (!AwsArnUtils.isArn(arn)) {
+                return Optional.empty();
+            }
+            String namespace = AwsArnUtils.parse(arn).service();
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace, Map.of());
+            return tagParents.getOrDefault(namespace, Map.of()).entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .flatMap(child -> variables(kinds.get(child.getKey()).format(), arn).stream()
+                            .map(values -> filled(child.getValue().arn(), values)))
+                    .findFirst();
+        }
+    }
+
+    /** The values an ARN gives a format's variables, each as short as the ARN allows; empty when it fits no format. */
+    private static Optional<Map<String, String>> variables(String format, String arn) {
+        StringBuilder regex = new StringBuilder("^");
+        List<String> names = new ArrayList<>();
+        Matcher variable = VARIABLE.matcher(format);
+        int at = 0;
+        while (variable.find()) {
+            regex.append(Pattern.quote(format.substring(at, variable.start()))).append(switch (variable.group(1)) {
+                case "Partition" -> "([^:]+)";
+                case "Region", "Account" -> "([^:]*)";
+                default -> "(.+?)";
+            });
+            names.add(variable.group(1));
+            at = variable.end();
+        }
+        Matcher values = Pattern.compile(regex.append(Pattern.quote(format.substring(at))).append('$').toString())
+                .matcher(arn);
+        if (!values.matches()) {
+            return Optional.empty();
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        for (int group = 0; group < names.size(); group++) {
+            found.put(names.get(group), values.group(group + 1));
+        }
+        return Optional.of(found);
+    }
+
+    /** The format with the value given each of its variables in its place. */
+    private static String filled(String format, Map<String, String> values) {
+        return VARIABLE.matcher(format).replaceAll(found -> Matcher.quoteReplacement(values.get(found.group(1))));
     }
 
     private static final class Holder {
@@ -465,8 +508,7 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
-        validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
-        validateVariables("lowercaseVariables", document.path("lowercaseVariables"), document.path("arnFormats"));
+        validateIntegerVariables(document.path("integerVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
         for (String section : List.of("arnFormats", "pathFormats")) {
@@ -483,11 +525,13 @@ final class RequestResourceMembers {
                     }
                     Set<String> integers = names(document.path("integerVariables").path(namespace.getKey())
                             .path(type.getKey()));
-                    Set<String> lowercase = names(document.path("lowercaseVariables").path(namespace.getKey())
-                            .path(type.getKey()));
-                    types.put(type.getKey(), new ArnFormat(format, pattern(format), unqualified.contains(type.getKey()),
-                            minted.contains(type.getKey()), integers.isEmpty() ? null : pattern(format, integers),
-                            suffixes.path(type.getKey()).asText(null), lowercase.isEmpty() ? null : pattern(format, lowercase)));
+                    List<String> alternates = document.path("alternateFormats").path(namespace.getKey())
+                            .path(type.getKey()).valueStream().map(JsonNode::asText).toList();
+                    types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
+                            unqualified.contains(type.getKey()), minted.contains(type.getKey()),
+                            integers.isEmpty() ? null : pattern(format, integers),
+                            suffixes.path(type.getKey()).asText(null),
+                            names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
             });
@@ -498,6 +542,30 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " checks " + namespace.getKey() + "'s "
                         + namespace.getValue() + " without a qualifier, no types with an ARN format");
             }
+        });
+        document.path("alternateFormats").properties().forEach(namespace -> {
+            Set<String> types = formats.getOrDefault(namespace.getKey(), Map.of()).keySet();
+            namespace.getValue().properties().forEach(type -> {
+                if (!types.contains(type.getKey()) || !type.getValue().isArray() || type.getValue().isEmpty()
+                        || !type.getValue().valueStream().allMatch(alternate -> alternate.isTextual()
+                        && alternate.asText().startsWith("arn:${Partition}:"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the alternate formats " + type.getValue()
+                            + ", no type of its namespace with an ARN format or no ARN formats");
+                }
+            });
+        });
+        document.path("narrowerFormats").properties().forEach(namespace -> {
+            Set<String> types = formats.getOrDefault(namespace.getKey(), Map.of()).keySet();
+            namespace.getValue().properties().forEach(type -> {
+                Set<String> narrower = names(type.getValue());
+                if (!types.contains(type.getKey()) || !type.getValue().isArray() || narrower.isEmpty()
+                        || !types.containsAll(narrower) || narrower.contains(type.getKey())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the narrower formats " + type.getValue()
+                            + ", no other types of its namespace with an ARN format");
+                }
+            });
         });
         document.path("mintedIds").properties().forEach(namespace -> {
             Map<String, ArnFormat> types = formats.getOrDefault(namespace.getKey(), Map.of());
@@ -717,7 +785,40 @@ final class RequestResourceMembers {
                 Map.copyOf(resourceTagKeys), resourceKeys, namespaces,
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
-                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs));
+                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats));
+    }
+
+    /**
+     * The table's {@code tagParents}: each type of a namespace with the resource whose tags its resources inherit,
+     * refused when the type or the parent has no ARN format, or the parent's format names a variable the type's does
+     * not give.
+     */
+    private static Map<String, Map<String, TagParent>> tagParents(JsonNode document,
+                                                                  Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, Map<String, TagParent>> parents = new LinkedHashMap<>();
+        document.path("tagParents").properties().forEach(namespace -> {
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
+            Map<String, TagParent> children = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                String parent = type.getValue().path("type").asText("");
+                String arn = type.getValue().path("arn").asText("");
+                ArnFormat child = kinds.get(type.getKey());
+                if (child == null || !kinds.containsKey(parent) || parent.equals(type.getKey())
+                        || !arn.startsWith("arn:${Partition}:") || !variableNames(child.format())
+                        .containsAll(variableNames(arn))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                            + type.getKey() + " the tag parent " + type.getValue()
+                            + ", no other type of its namespace whose format its own fills");
+                }
+                children.put(type.getKey(), new TagParent(parent, arn));
+            });
+            parents.put(namespace.getKey(), Map.copyOf(children));
+        });
+        return Map.copyOf(parents);
+    }
+
+    private static Set<String> variableNames(String format) {
+        return VARIABLE.matcher(format).results().map(found -> found.group(1)).collect(Collectors.toSet());
     }
 
     /**
@@ -1177,17 +1278,17 @@ final class RequestResourceMembers {
         return new Member(outer.name(), outer.list(), arnMember(operation, path.substring(dot + 1)), outer.map());
     }
 
-    /** Reject normalization metadata that does not identify a resource variable in a known ARN format. */
-    private static void validateVariables(String property, JsonNode integers, JsonNode formats) {
+    /** Reject integer metadata that does not identify a resource variable in a known ARN format. */
+    private static void validateIntegerVariables(JsonNode integers, JsonNode formats) {
         if (integers.isMissingNode()) {
             return;
         }
         if (!integers.isObject()) {
-            throw new IllegalStateException(RESOURCE_NAME + " " + property + " must be an object");
+            throw new IllegalStateException(RESOURCE_NAME + " integerVariables must be an object");
         }
         integers.properties().forEach(namespace -> {
             if (!namespace.getValue().isObject() || !formats.has(namespace.getKey())) {
-                throw new IllegalStateException(RESOURCE_NAME + " " + property + " has no formats for " + namespace.getKey());
+                throw new IllegalStateException(RESOURCE_NAME + " integerVariables has no formats for " + namespace.getKey());
             }
             namespace.getValue().properties().forEach(type -> {
                 String format = formats.path(namespace.getKey()).path(type.getKey()).asText("");
@@ -1197,7 +1298,7 @@ final class RequestResourceMembers {
                 JsonNode names = type.getValue();
                 if (!names.isArray() || names.isEmpty() || !names.valueStream().allMatch(
                         name -> name.isTextual() && variables.contains(name.asText()))) {
-                    throw new IllegalStateException(RESOURCE_NAME + " " + property + " names no variables for "
+                    throw new IllegalStateException(RESOURCE_NAME + " integerVariables names no variables for "
                             + namespace.getKey() + ":" + type.getKey());
                 }
             });
@@ -1206,6 +1307,22 @@ final class RequestResourceMembers {
 
     static Pattern pattern(String format) {
         return pattern(format, Set.of());
+    }
+
+    /**
+     * The pattern an ARN of a type matches: its format's, or one of the alternate formats the table gives it
+     * ({@code alternateFormats}: an AWS Backup recovery point that is an EBS snapshot,
+     * {@code arn:${Partition}:ec2:${Region}::snapshot/${RecoveryPointId}}).
+     */
+    static Pattern pattern(String format, List<String> alternates) {
+        if (alternates.isEmpty()) {
+            return pattern(format);
+        }
+        StringBuilder regex = new StringBuilder("(?:").append(pattern(format).pattern()).append(')');
+        for (String alternate : alternates) {
+            regex.append("|(?:").append(pattern(alternate).pattern()).append(')');
+        }
+        return Pattern.compile(regex.toString());
     }
 
     private static Pattern pattern(String format, Set<String> integers) {

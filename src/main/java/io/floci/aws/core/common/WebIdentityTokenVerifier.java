@@ -21,10 +21,11 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Verifies RSA-signed web-identity JWTs against a Floci-known issuer.
+ * Verifies RS256-signed web-identity JWTs against a Floci-known OIDC issuer.
  *
  * <p>Deliberately hand-rolled rather than pulling in a JOSE library: Floci already signs Cognito
- * JWTs with plain {@code java.security} primitives, with a fixed algorithm selected by each trusted issuer integration.
+ * JWTs with plain {@code java.security} primitives, and this only needs the one algorithm EKS IRSA
+ * uses.
  *
  * <p>Two-stage design lets the caller select a trusted key before verification. {@link #peekIssuer}
  * reads the {@code iss} claim <em>without</em> verifying anything. The caller must reject tokens
@@ -110,23 +111,15 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS256", "SHA256withRSA");
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience));
     }
 
-    /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */
-    public WebIdentityToken verifyRs512(String token, RSAPublicKey publicKey, String expectedIssuer,
-                                        String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS512", "SHA512withRSA");
-    }
-
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, String)}, with {@code aud} holding at least one
+     * of {@code acceptedAudiences}, the client IDs an IAM OIDC provider lists.
+     */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, acceptedAudiences, "RS256", "SHA256withRSA");
-    }
-
-    private WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
-                                    List<String> acceptedAudiences, String expectedAlgorithm, String signatureAlgorithm)
-            throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -137,12 +130,12 @@ public class WebIdentityTokenVerifier {
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
         String alg = header.path("alg").asText("");
-        if (!expectedAlgorithm.equals(alg)) {
+        if (!"RS256".equals(alg)) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
 
-        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
+        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey)) {
             throw new InvalidTokenException("The web identity token signature is invalid");
         }
 
@@ -189,10 +182,9 @@ public class WebIdentityTokenVerifier {
         }
     }
 
-    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey,
-                                   String signatureAlgorithm) {
+    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey) {
         try {
-            Signature signature = Signature.getInstance(signatureAlgorithm);
+            Signature signature = Signature.getInstance("SHA256withRSA");
             signature.initVerify(publicKey);
             signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return signature.verify(Base64.getUrlDecoder().decode(encodedSignature));
