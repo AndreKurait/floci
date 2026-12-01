@@ -7,6 +7,7 @@ public enum Ec2ResourceType implements ArnResourcePrefix {
     SECURITY_GROUP("security-group/"),
     INSTANCE_CONNECT_ENDPOINT("instance-connect-endpoint/"),
     INSTANCE("instance/"),
+    TRANSIT_GATEWAY("transit-gateway/"),
     SUBNET("subnet/"),
     CAPACITY_RESERVATION("capacity-reservation/"),
     LAUNCH_TEMPLATE("launch-template/"),
