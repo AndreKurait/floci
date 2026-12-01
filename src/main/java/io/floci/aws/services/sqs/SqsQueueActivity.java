@@ -1,6 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import java.time.Clock;
 import java.time.Instant;
 
 /**
@@ -33,15 +32,9 @@ final class SqsQueueActivity {
     private Samples emptyReceives = Samples.NONE;
     private Samples deleted = Samples.NONE;
     private Instant lastActivity;
-    private final Clock clock;
-
-    /** Stamps each action on {@code clock}, the one the queue's messages are timed on. */
-    SqsQueueActivity(Clock clock) {
-        this.clock = clock;
-    }
 
     synchronized void accessed() {
-        lastActivity = clock.instant();
+        lastActivity = Instant.now();
     }
 
     /** A FIFO send that was deduplicated still counts as sent, as on AWS. */
@@ -49,7 +42,7 @@ final class SqsQueueActivity {
         sent = sent.add(1);
         sentSize = sentSize.add(size);
         deduplicated = deduplicated.add(wasDeduplicated ? 1 : 0);
-        lastActivity = clock.instant();
+        lastActivity = Instant.now();
     }
 
     synchronized void received(int messages) {
@@ -58,12 +51,12 @@ final class SqsQueueActivity {
         } else {
             received = received.add(messages);
         }
-        lastActivity = clock.instant();
+        lastActivity = Instant.now();
     }
 
     synchronized void deleted() {
         deleted = deleted.add(1);
-        lastActivity = clock.instant();
+        lastActivity = Instant.now();
     }
 
     /** Hands over the samples gathered since the previous call and starts the next tick empty. */

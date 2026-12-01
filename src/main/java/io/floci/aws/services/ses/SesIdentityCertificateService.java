@@ -158,7 +158,7 @@ public class SesIdentityCertificateService {
     public void deleteIdentityGuarded(String emailIdentity, String accountId, String region, Runnable deleteAction) {
         synchronized (mutationLock) {
             if (store.keys().stream().anyMatch(k -> k.startsWith(identityPrefix(region, emailIdentity)))) {
-                String identityArn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + emailIdentity)
+                String identityArn = AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + emailIdentity)
                         .toString();
                 throw new AwsException("BadRequestException",
                         "Cannot delete <" + identityArn + "> because it has certificates associated with it. "

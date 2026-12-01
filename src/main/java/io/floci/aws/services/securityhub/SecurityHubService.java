@@ -404,7 +404,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     private String subscriptionArn(String region, String accountId, Standard standard) {
         return regionResolver.buildArn("securityhub", region, accountId,
-                SecurityHubResourceType.SUBSCRIPTION.prefix() + standard.path().substring(standard.path().indexOf('/') + 1));
+                "subscription/" + standard.path().substring(standard.path().indexOf('/') + 1));
     }
 
     /** BatchEnableStandards: subscribes each requested standard; enabling one twice is not an error. */
@@ -523,7 +523,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         String mode = requireLinkingMode(request);
         JsonNode regions = validateAggregatorRegions(mode, request.get("Regions"));
         state.setAggregatorArn(regionResolver.buildArn("securityhub", region,
-                SecurityHubResourceType.FINDING_AGGREGATOR.prefix() + UUID.randomUUID()));
+                "finding-aggregator/" + UUID.randomUUID()));
         state.setRegionLinkingMode(mode);
         state.setRegions(regions);
         save(region, state);
@@ -943,7 +943,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     }
 
     public String hubArn(String region) {
-        return regionResolver.buildArn("securityhub", region, SecurityHubResourceType.HUB.resource("default"));
+        return regionResolver.buildArn("securityhub", region, "hub/default");
     }
 
     public String policyArn(String region, String id) {
