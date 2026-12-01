@@ -720,7 +720,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \
 	tools/aws/test_fetch_lambda_layer_permissions.py \
 	tools/aws/sources/required-resource-types.json tools/aws/fetch_required_resource_types.py \
-	tools/aws/test_fetch_required_resource_types.py
+	tools/aws/test_fetch_required_resource_types.py \
+	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
+	tools/aws/test_fetch_s3_tag_inheritance.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \

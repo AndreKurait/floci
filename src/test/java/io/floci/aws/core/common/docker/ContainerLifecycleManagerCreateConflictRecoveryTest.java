@@ -2,9 +2,13 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
+import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -81,7 +87,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);
         // The container that actually got created on the daemon carries exactly the labels this
         // create() call applied (including the per-call attempt-id), captured here rather than
-        // hardcoded, since createWithRecovery only adopts a container proven to be THIS
+        // hardcoded, since createWithConflictRecovery only adopts a container proven to be THIS
         // call's own lost-response attempt, not merely one with matching image/spec labels.
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> labelsCaptor =
@@ -260,7 +266,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createAdoptsOriginalAttemptAfterMinutesOfDelayedVisibility() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong(TimeUnit.HOURS.toNanos(2));
         long started = now.get();
         when(scenario.listCmd().exec()).thenAnswer(inv ->
@@ -277,14 +283,14 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createPreservesOriginalConflictWhenVisibilityBudgetExpires() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         when(scenario.listCmd().exec()).thenReturn(List.of());
 
         ConflictException failure = assertThrows(ConflictException.class,
                 () -> manager(now, now::addAndGet).create(scenario.spec()));
 
-        assertSame(scenario.failure(), failure);
+        assertSame(scenario.conflict(), failure);
         assertEquals(TimeUnit.SECONDS.toNanos(300), now.get());
         verifyOnlyOriginalCreate(scenario);
     }
@@ -292,11 +298,11 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
     @ParameterizedTest
     @ValueSource(longs = {300, 301})
     void createDoesNotPollAgainWhenWaitReachesOrExceedsDeadline(long elapsedSeconds) {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         when(scenario.listCmd().exec()).thenReturn(List.of(), List.of(scenario.owned()));
 
-        assertSame(scenario.failure(), assertThrows(ConflictException.class,
+        assertSame(scenario.conflict(), assertThrows(ConflictException.class,
                 () -> manager(now, nanos -> now.set(TimeUnit.SECONDS.toNanos(elapsedSeconds)))
                         .create(scenario.spec())));
 
@@ -306,7 +312,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createChargesLookupTimeToVisibilityBudget() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         when(scenario.listCmd().exec()).thenAnswer(inv -> {
             now.addAndGet(TimeUnit.SECONDS.toNanos(301));
@@ -314,7 +320,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         });
         AtomicLong sleeps = new AtomicLong();
 
-        assertSame(scenario.failure(), assertThrows(ConflictException.class,
+        assertSame(scenario.conflict(), assertThrows(ConflictException.class,
                 () -> manager(now, nanos -> sleeps.incrementAndGet()).create(scenario.spec())));
 
         assertEquals(0, sleeps.get());
@@ -325,12 +331,22 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void createRejectsForeignContainerThatAppearsWhileWaiting(boolean missingAttemptLabel) {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
-        Container foreign = containerFromAnotherCreate(scenario, missingAttemptLabel);
+        Container foreign = mock(Container.class);
+        when(foreign.getNames()).thenReturn(new String[] {"/emulator-fixed-name"});
+        when(foreign.getLabels()).thenAnswer(inv -> {
+            Map<String, String> labels = new HashMap<>(scenario.owned().getLabels());
+            if (missingAttemptLabel) {
+                labels.remove(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL);
+            } else {
+                labels.put(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL, "different-create-attempt");
+            }
+            return labels;
+        });
         when(scenario.listCmd().exec()).thenReturn(List.of(), List.of(foreign), List.of(scenario.owned()));
 
-        assertSame(scenario.failure(), assertThrows(ConflictException.class,
+        assertSame(scenario.conflict(), assertThrows(ConflictException.class,
                 () -> manager(now, now::addAndGet).create(scenario.spec())));
 
         verify(scenario.listCmd(), times(2)).exec();
@@ -339,7 +355,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createPreservesLookupFailureInsteadOfTreatingItAsPendingCreation() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         IllegalStateException lookupFailure = new IllegalStateException("Docker inventory unavailable");
         when(scenario.listCmd().exec()).thenThrow(lookupFailure);
@@ -347,7 +363,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         ConflictException failure = assertThrows(ConflictException.class,
                 () -> manager(now, now::addAndGet).create(scenario.spec()));
 
-        assertSame(scenario.failure(), failure);
+        assertSame(scenario.conflict(), failure);
         assertEquals(1, failure.getSuppressed().length);
         assertSame(lookupFailure, failure.getSuppressed()[0]);
         assertEquals(0, now.get());
@@ -355,9 +371,48 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         verifyOnlyOriginalCreate(scenario);
     }
 
+    /**
+     * A daemon stalled for minutes (overlay unmounts that sync the whole filesystem) gives a named
+     * create no answer within the API timeout, the transport replays it, and the replay hits 409 on
+     * this call's own container. Listing every container fails in that same stall, but inspecting
+     * the one name still answers, and that is enough to adopt this call's container.
+     */
+    @Test
+    void createAdoptsOwnContainerByNameWhenListingContainersFailsDuringADaemonStall() {
+        ConflictScenario scenario = conflictScenario();
+        AtomicLong now = new AtomicLong();
+        IllegalStateException stalledList = new IllegalStateException("java.net.SocketTimeoutException: Read timed out");
+        when(scenario.listCmd().exec()).thenThrow(stalledList);
+        inspectReturnsOwnContainer(scenario);
+
+        assertEquals("original-container-id", manager(now, now::addAndGet).create(scenario.spec()));
+        assertEquals(0, now.get());
+        verify(dockerClient, never()).removeContainerCmd(anyString());
+    }
+
+    /** A name that cannot be inspected either gives no proof of ownership: the list failure stands. */
+    @Test
+    void createKeepsTheListFailureWhenTheConflictingNameCannotBeInspectedEither() {
+        ConflictScenario scenario = conflictScenario();
+        AtomicLong now = new AtomicLong();
+        IllegalStateException stalledList = new IllegalStateException("Docker inventory unavailable");
+        when(scenario.listCmd().exec()).thenThrow(stalledList);
+        InspectContainerCmd inspectCmd = mock(InspectContainerCmd.class);
+        lenient().when(dockerClient.inspectContainerCmd("emulator-fixed-name")).thenReturn(inspectCmd);
+        lenient().when(inspectCmd.exec()).thenThrow(new IllegalStateException("java.net.SocketTimeoutException: Read timed out"));
+
+        ConflictException failure = assertThrows(ConflictException.class,
+                () -> manager(now, now::addAndGet).create(scenario.spec()));
+
+        assertSame(scenario.conflict(), failure);
+        assertEquals(1, failure.getSuppressed().length);
+        assertSame(stalledList, failure.getSuppressed()[0]);
+        assertEquals(0, now.get());
+        verifyOnlyOriginalCreate(scenario);
+    }
     @Test
     void createPreservesInterruptedSleepAndOriginalConflict() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         InterruptedException interruption = new InterruptedException("caller cancelled");
         when(scenario.listCmd().exec()).thenReturn(List.of());
@@ -368,7 +423,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
                         throw interruption;
                     }).create(scenario.spec()));
 
-            assertSame(scenario.failure(), failure);
+            assertSame(scenario.conflict(), failure);
             assertTrue(Thread.currentThread().isInterrupted());
             assertEquals(1, failure.getSuppressed().length);
             assertSame(interruption, failure.getSuppressed()[0]);
@@ -381,12 +436,12 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createDoesNotPollWhenConflictRecoveryIsAlreadyInterrupted() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
 
         try {
             Thread.currentThread().interrupt();
-            assertSame(scenario.failure(), assertThrows(ConflictException.class,
+            assertSame(scenario.conflict(), assertThrows(ConflictException.class,
                     () -> manager(now, now::addAndGet).create(scenario.spec())));
 
             assertTrue(Thread.currentThread().isInterrupted());
@@ -399,7 +454,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createDoesNotAdoptWhenInterruptedDuringLookup() {
-        CreateScenario scenario = conflictScenario();
+        ConflictScenario scenario = conflictScenario();
         AtomicLong now = new AtomicLong();
         when(scenario.listCmd().exec()).thenAnswer(inv -> {
             Thread.currentThread().interrupt();
@@ -407,7 +462,7 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         });
 
         try {
-            assertSame(scenario.failure(), assertThrows(ConflictException.class,
+            assertSame(scenario.conflict(), assertThrows(ConflictException.class,
                     () -> manager(now, now::addAndGet).create(scenario.spec())));
 
             assertTrue(Thread.currentThread().isInterrupted());
@@ -420,8 +475,9 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createRecoversOwnContainerThatAppearsAfterReadTimeoutWithoutAnotherCreate() {
+        ConflictScenario scenario = createScenario();
         RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
-        CreateScenario scenario = createScenario(timeout);
+        doThrow(timeout).when(scenario.createCmd()).exec();
         AtomicLong now = new AtomicLong();
         when(scenario.listCmd().exec()).thenAnswer(inv ->
                 now.get() < TimeUnit.SECONDS.toNanos(42) ? List.of() : List.of(scenario.owned()));
@@ -435,10 +491,12 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createPreservesReadTimeoutWhenAnotherCallerOwnsTheName() {
+        ConflictScenario scenario = createScenario();
         RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
-        CreateScenario scenario = createScenario(timeout);
-        Container foreign = containerFromAnotherCreate(scenario, false);
-        when(scenario.listCmd().exec()).thenReturn(List.of(foreign));
+        doThrow(timeout).when(scenario.createCmd()).exec();
+        doReturn(Map.of(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL, "another-call"))
+                .when(scenario.owned()).getLabels();
+        when(scenario.listCmd().exec()).thenReturn(List.of(scenario.owned()));
         AtomicLong now = new AtomicLong();
 
         assertSame(timeout, assertThrows(RuntimeException.class,
@@ -450,8 +508,9 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     @Test
     void createPreservesReadTimeoutWhenItsContainerNeverAppearsWithinRecoveryBudget() {
+        ConflictScenario scenario = createScenario();
         RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
-        CreateScenario scenario = createScenario(timeout);
+        doThrow(timeout).when(scenario.createCmd()).exec();
         when(scenario.listCmd().exec()).thenReturn(List.of());
         AtomicLong now = new AtomicLong();
 
@@ -462,32 +521,19 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         verifyOnlyOriginalCreate(scenario);
     }
 
-    private Container containerFromAnotherCreate(CreateScenario scenario, boolean missingAttemptLabel) {
-        Container foreign = mock(Container.class);
-        when(foreign.getNames()).thenReturn(new String[] {"/emulator-fixed-name"});
-        when(foreign.getLabels()).thenAnswer(inv -> {
-            Map<String, String> labels = new HashMap<>(scenario.owned().getLabels());
-            if (missingAttemptLabel) {
-                labels.remove(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL);
-            } else {
-                labels.put(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL, "different-create-attempt");
-            }
-            return labels;
-        });
-        return foreign;
+    private ConflictScenario conflictScenario() {
+        ConflictScenario scenario = createScenario();
+        when(scenario.createCmd().exec()).thenThrow(scenario.conflict());
+        return scenario;
     }
 
-    private CreateScenario conflictScenario() {
-        return createScenario(new ConflictException("named container already exists"));
-    }
-
-    private CreateScenario createScenario(RuntimeException failure) {
+    private ConflictScenario createScenario() {
         CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
         when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> labelsCaptor = ArgumentCaptor.forClass(Map.class);
         when(createCmd.withLabels(labelsCaptor.capture())).thenReturn(createCmd);
-        when(createCmd.exec()).thenThrow(failure);
+        ConflictException conflict = new ConflictException("named container already exists");
         when(dockerConfig.apiTimeoutSeconds()).thenReturn(300);
 
         Container owned = mock(Container.class);
@@ -500,10 +546,20 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
                 "busybox:stable", "emulator-fixed-name", List.of(), null, null, null, Map.of(),
                 List.of(), null, List.of(), List.of(), List.of(), Map.of("resource_owner", "caller-a"),
                 null, false, null, List.of(), null, null, List.of());
-        return new CreateScenario(createCmd, listCmd, owned, spec, failure);
+        return new ConflictScenario(createCmd, listCmd, owned, spec, conflict);
     }
 
-    private void verifyOnlyOriginalCreate(CreateScenario scenario) {
+    private void inspectReturnsOwnContainer(ConflictScenario scenario) {
+        InspectContainerCmd inspectCmd = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = mock(InspectContainerResponse.class);
+        ContainerConfig containerConfig = mock(ContainerConfig.class);
+        when(dockerClient.inspectContainerCmd("emulator-fixed-name")).thenReturn(inspectCmd);
+        when(inspectCmd.exec()).thenReturn(response);
+        when(response.getId()).thenReturn("original-container-id");
+        when(response.getConfig()).thenReturn(containerConfig);
+        when(containerConfig.getLabels()).thenAnswer(inv -> scenario.owned().getLabels());
+    }
+    private void verifyOnlyOriginalCreate(ConflictScenario scenario) {
         verify(dockerClient).createContainerCmd("busybox:stable");
         verify(scenario.createCmd()).exec();
         verify(dockerClient, never()).startContainerCmd(anyString());
@@ -512,11 +568,11 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
 
     private ContainerLifecycleManager manager(AtomicLong now, ContainerLifecycleManager.CreateWait wait) {
         return new ContainerLifecycleManager(dockerClient, imageCacheService, containerDetector, config,
-                0, now::get, wait);
+                0, WaitContainerResultCallback::awaitCompletion, now::get, wait);
     }
 
-    private record CreateScenario(CreateContainerCmd createCmd, ListContainersCmd listCmd, Container owned,
-                                  ContainerSpec spec, RuntimeException failure) {
+    private record ConflictScenario(CreateContainerCmd createCmd, ListContainersCmd listCmd, Container owned,
+                                    ContainerSpec spec, ConflictException conflict) {
     }
 
     private ContainerLifecycleManager manager() {
