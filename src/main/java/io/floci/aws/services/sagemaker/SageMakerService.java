@@ -259,7 +259,7 @@ public class SageMakerService {
         endpointConfig(region, cfgName).orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
-        ep.endpointArn = arn(region, "endpoint/" + name);
+        ep.endpointArn = arn(region, SageMakerResourceType.ENDPOINT.prefix() + name);
         ep.endpointConfigName = cfgName;
         ep.endpointStatus = "Creating";
         ep.creationTime = nowMillis();
