@@ -34,7 +34,7 @@ class StsSourceIdentityTest {
         assertNull(StsSourceIdentity.resolve(null, null));
         assertEquals("original", StsSourceIdentity.resolve(null, "original"));
         assertEquals("original", StsSourceIdentity.resolve("original", "original"));
-        assertEquals("AccessDenied", assertThrows(AwsException.class,
+        assertEquals("ValidationError", assertThrows(AwsException.class,
                 () -> StsSourceIdentity.resolve("changed", "original")).getErrorCode());
     }
 

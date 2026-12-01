@@ -16,7 +16,7 @@ public final class StsSourceIdentity {
             throw new AwsException("ValidationError", "SourceIdentity must contain 2 to 64 permitted characters.", 400);
         }
         if (inherited != null && requested != null && !inherited.equals(requested)) {
-            throw new AwsException("AccessDenied", "SourceIdentity cannot be changed during role chaining.", 403);
+            throw new AwsException("ValidationError", "The source identity is already set for this assume role session", 400);
         }
         return inherited == null ? requested : inherited;
     }

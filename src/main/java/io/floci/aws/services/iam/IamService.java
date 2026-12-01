@@ -7471,6 +7471,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
          * <p>{@code aws:TokenIssueTime} follows the same rule: it is "included in the request
          * context only when the principal uses temporary credentials to make the request" and "is
          * not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys".
+         *
+         * <p>So do the keys a session carries a value it was minted with as, {@code aws:SourceIdentity} for its
+         * source identity: "after a source identity is set, the aws:SourceIdentity key is present in all subsequent
+         * requests made during the role session".
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
             context.put("aws:PrincipalArn", List.of(principalArn));

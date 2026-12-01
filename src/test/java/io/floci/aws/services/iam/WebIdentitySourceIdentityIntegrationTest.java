@@ -199,7 +199,7 @@ class WebIdentitySourceIdentityIntegrationTest {
                         result.credentials().sessionToken()));
                 StsException changed = assertThrows(StsException.class, () -> sessions.add(caller.assumeRole(b ->
                         b.roleArn(child.arn()).roleSessionName("changed").sourceIdentity("Other")).credentials()));
-                assertEquals("AccessDenied", changed.awsErrorDetails().errorCode());
+                assertEquals("ValidationError", changed.awsErrorDetails().errorCode());
             }
         } finally {
             try {
