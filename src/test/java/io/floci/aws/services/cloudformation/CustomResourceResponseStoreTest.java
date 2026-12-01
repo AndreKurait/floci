@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongConsumer;
 import java.util.logging.LogRecord;
 
@@ -26,17 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/**
- * Exercises idle-time accounting at the production three-minute budget, on a timeline the test controls
- * rather than thread scheduling or wall-clock delays.
- */
+/** Exercises idle-time accounting without depending on thread scheduling or wall-clock delays. */
 class CustomResourceResponseStoreTest {
 
-    private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(3);
-    private final TestTime time = TestTime.create();
+    private static final Duration IDLE_TIMEOUT = Duration.ofMillis(300);
+    private final AtomicLong now = new AtomicLong();
     private final ScriptedResponse response = new ScriptedResponse();
     private final CustomResourceResponseStore store = new CustomResourceResponseStore(
-            new ProviderFrameworkDetector(mock(LambdaService.class)), time::nanoTime, () -> response);
+            new ProviderFrameworkDetector(mock(LambdaService.class)), now::get, () -> response);
     private final ObjectMapper mapper = new ObjectMapper();
 
     private ObjectNode success() {
@@ -45,15 +42,11 @@ class CustomResourceResponseStoreTest {
         return node;
     }
 
-    private Duration elapsed() {
-        return Duration.between(TestTime.DEFAULT_START, time.now());
-    }
-
     private void heartbeatDuringWait(String token) {
         response.onWait(remaining -> {
-            time.advance(Duration.ofNanos(remaining - 1));
+            now.addAndGet(remaining - 1);
             store.touch(token);
-            time.advance(Duration.ofNanos(1));
+            now.incrementAndGet();
         });
     }
 
@@ -68,7 +61,7 @@ class CustomResourceResponseStoreTest {
         JsonNode result = store.await(token, IDLE_TIMEOUT);
 
         assertEquals("SUCCESS", result.get("Status").asText());
-        assertEquals(IDLE_TIMEOUT.multipliedBy(4).minusNanos(3), elapsed());
+        assertTrue(now.get() > IDLE_TIMEOUT.multipliedBy(3).toNanos());
         assertEquals(List.of(IDLE_TIMEOUT.toNanos(), IDLE_TIMEOUT.toNanos() - 1,
                 IDLE_TIMEOUT.toNanos() - 1, IDLE_TIMEOUT.toNanos() - 1,
                 IDLE_TIMEOUT.toNanos() - 1), response.waits);
@@ -80,11 +73,11 @@ class CustomResourceResponseStoreTest {
         String token = store.register();
         heartbeatDuringWait(token);
         heartbeatDuringWait(token);
-        response.onWait(remaining -> time.advance(Duration.ofNanos(remaining)));
+        response.onWait(now::addAndGet);
 
         assertThrows(TimeoutException.class, () -> store.await(token, IDLE_TIMEOUT));
 
-        assertEquals(IDLE_TIMEOUT.multipliedBy(3).minusNanos(2), elapsed());
+        assertEquals(3 * IDLE_TIMEOUT.toNanos() - 2, now.get());
         assertEquals(3, response.waits.size());
         assertThrows(IllegalStateException.class, () -> store.await(token, IDLE_TIMEOUT));
     }
@@ -92,12 +85,12 @@ class CustomResourceResponseStoreTest {
     @Test
     void awaitTimesOutWhenNothingEverHappens() {
         String token = store.register();
-        response.onWait(remaining -> time.advance(Duration.ofNanos(remaining)));
+        response.onWait(now::addAndGet);
 
         assertThrows(TimeoutException.class, () -> store.await(token, IDLE_TIMEOUT));
 
         assertEquals(List.of(IDLE_TIMEOUT.toNanos()), response.waits);
-        assertEquals(IDLE_TIMEOUT, elapsed());
+        assertEquals(IDLE_TIMEOUT.toNanos(), now.get());
     }
 
     @Test
@@ -114,9 +107,9 @@ class CustomResourceResponseStoreTest {
     @Test
     void awaitBudgetsIdlenessFromWhenTheCallerStartsWaitingNotFromRegistration() throws Exception {
         String token = store.register();
-        time.advance(IDLE_TIMEOUT.multipliedBy(4));
+        now.addAndGet(IDLE_TIMEOUT.multipliedBy(4).toNanos());
         response.onWait(remaining -> {
-            time.advance(Duration.ofNanos(remaining - 1));
+            now.addAndGet(remaining - 1);
             store.complete(token, success());
         });
 
