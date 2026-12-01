@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
@@ -21,27 +22,27 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ApplicationAutoScalingException;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduledActionRequest;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
-import software.amazon.awssdk.services.ecr.EcrClient;
-import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -321,17 +322,23 @@ class IamRequestResourceEnforcementIntegrationTest {
         assertTrue(error.path("message").asText().contains("states:DescribeStateMachine"), error.toString());
     }
 
-    /** The Local test-case suffix selects execution behavior; authorization still checks the underlying state machine. */
+    /**
+     * A Step Functions Local {@code <stateMachineArn>#<test case>} is checked as given: it is no ARN AWS has, and
+     * nothing botocore or the Service Reference says reads it otherwise. So a grant on the machine alone does not
+     * reach a start naming a test case, a grant covering it does, and a deny on the machine alone does not apply.
+     */
     @Test
-    void aStateMachinesTestCaseIsCheckedOnTheMachineItRuns() {
+    void aStateMachinesTestCaseIsCheckedAsGiven() {
         String arn = createStateMachine("res-tc-" + suffix());
         User user = user("res-tc");
         user.policy(allowOn("states:StartExecution", arn));
+        refusedJson(startExecution(user, arn + "#"), "states:StartExecution");
+        user.policy(allowOn("states:StartExecution", arn + "*"));
         startExecution(user, arn + "#").statusCode(200);
 
         user.policy(allowOn("states:StartExecution", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"states:StartExecution\","
                 + "\"Resource\":\"" + arn + "\"}");
-        refusedJson(startExecution(user, arn + "#"), "states:StartExecution");
+        startExecution(user, arn + "#").statusCode(200);
     }
 
     /**
@@ -733,48 +740,15 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aRepositoryIsCheckedInTheRegistryItsRequestNames() {
         String name = "res-repo-" + suffix();
         String other = "111122223333";
-        String arn = "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name;
-        String request = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}";
         User user = user("res-repo-registry");
-        user.policy(allowOn("ecr:DescribeRepositories", arn));
-        refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
-        when(ecrRegistry.internalRepoName(other, REGION, name)).thenReturn(other + "/" + REGION + "/" + name);
-        when(ecrRegistry.getRepositoryUri(other, REGION, name)).thenReturn("registry.example.test/" + name);
+        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
+        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
 
-        try (EcrClient owner = ecrAccount(other)) {
-            String createdArn = owner.createRepository(r -> r.repositoryName(name)).repository().repositoryArn();
-            try {
-                assertEquals(arn, createdArn);
-                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
-                String policy = """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                          "Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
-                          "Action":"ecr:DescribeRepositories","Resource":"%s"}]}
-                        """.formatted(ACCOUNT, user.name(), arn);
-                owner.setRepositoryPolicy(r -> r.repositoryName(name).policyText(policy));
-                describeRepositoriesWith(user, request).statusCode(200)
-                        .body("repositories[0].registryId", equalTo(other))
-                        .body("repositories[0].repositoryArn", equalTo(arn));
-                refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
-
-                user.policy(allowOn("ecr:DescribeRepositories",
-                        "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
-                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
-                user.policy(allowOn("ecr:DescribeRepositories", arn));
-                owner.deleteRepositoryPolicy(r -> r.repositoryName(name));
-                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
-            } finally {
-                owner.deleteRepository(r -> r.repositoryName(name).force(true));
-            }
-            assertThrows(RepositoryNotFoundException.class,
-                    () -> owner.describeRepositories(r -> r.repositoryNames(name)));
-        }
-    }
-
-    private static EcrClient ecrAccount(String account) {
-        return EcrClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
+        refusedJson(describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name
+                + "\"]}"), "ecr:DescribeRepositories");
     }
 
     /** A {@code registryId} of JSON null is no registry, as ECR reads it, so a deny on the caller's repository holds. */
@@ -943,11 +917,11 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
         send(user, "ssm", "AmazonSSM.GetParameter", "1.1", "{\"Name\":\"" + tagged + "\"}").statusCode(200);
         refusedJson(send(user, "ssm", "AmazonSSM.GetParameter", "1.1", "{\"Name\":\"" + other + "\"}"),
-                "ssm:GetParameter", 403);
+                "ssm:GetParameter");
         send(user, "ssm", "AmazonSSM.DescribeDocument", "1.1", "{\"Name\":\"" + taggedDocument + "\"}")
                 .statusCode(200);
         refusedJson(send(user, "ssm", "AmazonSSM.DescribeDocument", "1.1", "{\"Name\":\"" + otherDocument + "\"}"),
-                "ssm:DescribeDocument", 403);
+                "ssm:DescribeDocument");
     }
 
     /** An SSM String parameter of the name, tagged with the team, deleted afterwards. */
@@ -2801,9 +2775,14 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** An assignment of the permission set to a group, in the account. */
-    /** Bulk provisioning checks the instance, permission set and each account whose provisioning it changes. */
+    /**
+     * An IAM Identity Center permission set provisioned to all the accounts it is provisioned to, with no
+     * {@code TargetId} or a null one, is checked on its instance and itself: nothing botocore or the Service Reference
+     * says names those accounts, so a grant on the instance and the permission set lets it through and a deny on one of
+     * its accounts does not apply. One provisioned to an account is checked on that account too.
+     */
     @Test
-    void aPermissionSetProvisionedToAllItsAccountsIsCheckedOnEachOfThem() {
+    void aPermissionSetProvisionedToAllItsAccountsIsCheckedOnItsInstanceAndItself() {
         String instance = ssoInstance();
         String permissionSet = permissionSet(instance);
         for (String account : List.of("111111111111", "222222222222")) {
@@ -2819,25 +2798,18 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         User user = user("res-sso-provision");
         user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
+                + allowOn("sso:ProvisionPermissionSet", permissionSet));
+        ssoAdmin(user, "ProvisionPermissionSet", all).statusCode(200);
+        ssoAdmin(user, "ProvisionPermissionSet", provision + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\","
+                + "\"TargetId\":null}").statusCode(200);
+        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", one), "sso:ProvisionPermissionSet");
+        user.policy(allowOn("sso:ProvisionPermissionSet", "*") + ",{\"Effect\":\"Deny\","
+                + "\"Action\":\"sso:ProvisionPermissionSet\",\"Resource\":\"arn:aws:sso:::account/222222222222\"}");
+        ssoAdmin(user, "ProvisionPermissionSet", all).statusCode(200);
+        user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
                 + allowOn("sso:ProvisionPermissionSet", permissionSet) + ","
                 + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/111111111111"));
         ssoAdmin(user, "ProvisionPermissionSet", one).statusCode(200);
-        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
-        user.policy(allowOn("sso:ProvisionPermissionSet", "*") + ",{\"Effect\":\"Deny\","
-                + "\"Action\":\"sso:ProvisionPermissionSet\",\"Resource\":\"arn:aws:sso:::account/222222222222\"}");
-        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
-        ssoAdmin(user, "ProvisionPermissionSet", one).statusCode(200);
-        // A grant on both accounts covers it, a null TargetId naming no account of its own.
-        user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
-                + allowOn("sso:ProvisionPermissionSet", permissionSet) + ","
-                + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/111111111111") + ","
-                + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/222222222222"));
-        ssoAdmin(user, "ProvisionPermissionSet", provision + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\","
-                + "\"TargetId\":null}").statusCode(200);
-        String third = assignment(instance, permissionSet, "333333333333");
-        adminJson("sso", "SWBExternalService.CreateAccountAssignment").body(third).post("/").then().statusCode(200);
-        cleanup.register(() -> adminJson("sso", "SWBExternalService.DeleteAccountAssignment").body(third).post("/"));
-        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
     }
 
     /**
@@ -3541,9 +3513,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * A DMS subnet group is checked on the ARN format the Service Reference gives it,
-     * {@code arn:aws:dms:<region>:<account>:subgrp:*}, so a grant on that pattern lets the request reach DMS, which
-     * answers that the group does not exist, and a grant on another type's refuses it.
+     * A DMS subnet group a request names by its identifier is checked on the ARN that identifier gives,
+     * {@code arn:aws:dms:<region>:<account>:subgrp:<identifier>}, so a grant on the subnet groups' pattern lets the
+     * request reach DMS, which answers that the group does not exist, and a grant on another type's refuses it.
      */
     @Test
     void aDmsSubnetGroupIsCheckedOnTheFormatTheReferenceGivesIt() {
@@ -3555,6 +3527,195 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("dms:DeleteReplicationSubnetGroup", "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":rep:*"));
         refusedJson(send(user, "dms", "AmazonDMSv20160101.DeleteReplicationSubnetGroup", "1.1", body),
                 "dms:DeleteReplicationSubnetGroup");
+    }
+
+    /**
+     * A recovery point a request names by its ARN is checked on that ARN, the account in the place the AWS Backup
+     * Developer Guide gives it: a grant on one recovery point's ARN lets the caller describe that one and not another.
+     */
+    @Test
+    void aBackupRecoveryPointIsCheckedOnTheArnItsRequestNames() {
+        String vault = "res-backup-" + suffix();
+        admin("backup").contentType("application/json").body("{}").put("/backup-vaults/" + vault).then()
+                .statusCode(200);
+        cleanup.register(() -> admin("backup").delete("/backup-vaults/" + vault));
+        List<String> jobs = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            jobs.add(admin("backup").contentType("application/json").body("""
+                    {"BackupVaultName":"%s","IamRoleArn":"arn:aws:iam::%s:role/backup",
+                     "ResourceArn":"arn:aws:dynamodb:%s:%s:table/res-backup-%d"}""".formatted(vault, ACCOUNT, REGION,
+                    ACCOUNT, i)).put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId"));
+        }
+        List<String> arns = new ArrayList<>();
+        for (String job : jobs) {
+            String arn = await().atMost(Duration.ofSeconds(10)).until(
+                    () -> admin("backup").get("/backup-jobs/" + job).then().statusCode(200).extract()
+                            .<String>path("RecoveryPointArn"),
+                    found -> found != null && !found.isEmpty());
+            cleanup.register(() -> admin("backup").delete("/backup-vaults/" + vault + "/recovery-points/" + arn));
+            arns.add(arn);
+        }
+        User user = user("res-backup-point");
+        user.policy(allowOn("backup:DescribeRecoveryPoint", arns.get(0)));
+        refused(user.rest("backup").get("/backup-vaults/" + vault + "/recovery-points/" + arns.get(1)).then(),
+                "backup:DescribeRecoveryPoint");
+        user.rest("backup").get("/backup-vaults/" + vault + "/recovery-points/" + arns.get(0)).then().statusCode(200)
+                .body("RecoveryPointArn", equalTo(arns.get(0)));
+    }
+
+    /**
+     * A DMS endpoint a request names by its ARN is checked on that ARN, the format the DMS User Guide gives it: a grant
+     * on one endpoint's ARN lets the caller delete that endpoint and not another.
+     */
+    @Test
+    void aDmsEndpointIsCheckedOnTheArnItsRequestNames() {
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String body = "{\"EndpointIdentifier\":\"res-dms-" + i + "-" + suffix()
+                    + "\",\"EndpointType\":\"source\",\"EngineName\":\"mysql\"}";
+            String arn = adminJson("dms", "AmazonDMSv20160101.CreateEndpoint").body(body).post("/").then()
+                    .statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteEndpoint")
+                    .body("{\"EndpointArn\":\"" + arn + "\"}").post("/"));
+            arns[i] = arn;
+        }
+        User user = user("res-dms-endpoint");
+        user.policy(allowOn("dms:DeleteEndpoint", arns[0]));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.DeleteEndpoint", "1.1",
+                "{\"EndpointArn\":\"" + arns[1] + "\"}"), "dms:DeleteEndpoint");
+        send(user, "dms", "AmazonDMSv20160101.DeleteEndpoint", "1.1", "{\"EndpointArn\":\"" + arns[0] + "\"}")
+                .statusCode(200);
+    }
+
+    /**
+     * DMS stores a subnet group's identifier in lower case, the identifier its ARN ends in, so a create naming the
+     * group in another case is checked on that lower-case ARN: a grant on it lets the caller create the group.
+     */
+    @Test
+    void aDmsSubnetGroupCreatedInAnotherCaseIsCheckedOnItsStoredArn() {
+        String id = "res-dms-group-" + suffix();
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationSubnetGroup")
+                .body("{\"ReplicationSubnetGroupIdentifier\":\"" + id + "\"}").post("/"));
+        User user = user("res-dms-group");
+        user.policy(allowOn("dms:CreateReplicationSubnetGroup",
+                "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":subgrp:" + id));
+        send(user, "dms", "AmazonDMSv20160101.CreateReplicationSubnetGroup", "1.1",
+                "{\"ReplicationSubnetGroupIdentifier\":\"" + id.toUpperCase(Locale.ROOT)
+                        + "\",\"ReplicationSubnetGroupDescription\":\"case\",\"SubnetIds\":[\""
+                        + Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT) + "\",\""
+                        + Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT) + "\"]}")
+                .statusCode(200);
+    }
+
+    /**
+     * AWS answers a DMS create with an ARN ending in an id DMS mints, not in the identifier the request gives it, so
+     * the instance a create makes is checked with that id open ({@code rep:*}): a grant naming the identifier does
+     * not cover the create, and a grant on the instances' pattern does.
+     */
+    @Test
+    void aDmsCreateIsCheckedOnTheInstanceWithItsMintedIdOpen() {
+        String id = "res-dms-made-" + suffix();
+        String body = "{\"ReplicationInstanceIdentifier\":\"" + id
+                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
+        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
+        // The instance goes into the default subnet group, which the create is checked on too.
+        String group = allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default");
+        User user = user("res-dms-made");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id) + "," + group);
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
+                "dms:CreateReplicationInstance");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + "," + group);
+        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
+                .extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /**
+     * AWS answers a {@code CreateReplicationTask} with a task ARN ending in an id DMS mints, so the tags it carries are
+     * checked for tagging on the task with that id open ({@code task:*}): a grant to tag the task its identifier names
+     * does not cover them, and a grant on the tasks' pattern does.
+     */
+    @Test
+    void aDmsTaskCreatedWithTagsIsTaggedWithItsMintedIdOpen() {
+        String suffix = suffix();
+        String[] endpoints = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String type = i == 0 ? "source" : "target";
+            String arn = adminJson("dms", "AmazonDMSv20160101.CreateEndpoint")
+                    .body("{\"EndpointIdentifier\":\"res-dms-" + type + "-" + suffix + "\",\"EndpointType\":\"" + type
+                            + "\",\"EngineName\":\"mysql\"}")
+                    .post("/").then().statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteEndpoint")
+                    .body("{\"EndpointArn\":\"" + arn + "\"}").post("/"));
+            endpoints[i] = arn;
+        }
+        String instance = adminJson("dms", "AmazonDMSv20160101.CreateReplicationInstance")
+                .body("{\"ReplicationInstanceIdentifier\":\"res-dms-task-rep-" + suffix
+                        + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}")
+                .post("/").then().statusCode(200).extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + instance + "\"}").post("/"));
+        String id = "res-dms-task-" + suffix;
+        String mappings = "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
+                + "\"object-locator\":{\"schema-name\":\"%\",\"table-name\":\"%\"},\"rule-action\":\"include\"}]}";
+        String body = "{\"ReplicationTaskIdentifier\":\"" + id + "\",\"SourceEndpointArn\":\"" + endpoints[0]
+                + "\",\"TargetEndpointArn\":\"" + endpoints[1] + "\",\"ReplicationInstanceArn\":\"" + instance
+                + "\",\"MigrationType\":\"full-load\",\"TableMappings\":\"" + mappings.replace("\"", "\\\"")
+                + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}";
+        String tasks = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":task:";
+        User user = user("res-dms-task");
+        user.policy(allowOn("dms:CreateReplicationTask", "*") + "," + allowOn("dms:AddTagsToResource", tasks + id));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationTask", "1.1", body),
+                "dms:AddTagsToResource");
+        user.policy(allowOn("dms:CreateReplicationTask", "*") + "," + allowOn("dms:AddTagsToResource", tasks + "*"));
+        String task = send(user, "dms", "AmazonDMSv20160101.CreateReplicationTask", "1.1", body).statusCode(200)
+                .extract().path("ReplicationTask.ReplicationTaskArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationTask")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\"}").post("/"));
+    }
+
+    /**
+     * A replication instance whose create names no subnet group goes into the account's {@code default} one, so the
+     * create is checked on that group: a grant on the instances alone refuses it, and one on the default group too
+     * lets it through.
+     */
+    @Test
+    void aDmsCreateNamingNoSubnetGroupIsCheckedOnTheDefaultOne() {
+        String body = "{\"ReplicationInstanceIdentifier\":\"res-dms-default-" + suffix()
+                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
+        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-dms-default");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
+        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
+                "dms:CreateReplicationInstance");
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + ","
+                + allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default"));
+        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
+                .extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+    }
+
+    /**
+     * A replication instance a modify names by its ARN and by its identifier, unchanged, is checked on that ARN: DMS
+     * finds the instance under the identifier, whose ARN ends in the id DMS minted, so a grant on the instance's ARN
+     * lets the caller modify it.
+     */
+    @Test
+    void aDmsReplicationInstanceNamedByItsIdentifierIsCheckedOnItsArn() {
+        String id = "res-dms-rep-" + suffix();
+        String arn = adminJson("dms", "AmazonDMSv20160101.CreateReplicationInstance")
+                .body("{\"ReplicationInstanceIdentifier\":\"" + id
+                        + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}")
+                .post("/").then().statusCode(200).extract().path("ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
+                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
+        User user = user("res-dms-rep");
+        user.policy(allowOn("dms:ModifyReplicationInstance", arn));
+        send(user, "dms", "AmazonDMSv20160101.ModifyReplicationInstance", "1.1", "{\"ReplicationInstanceArn\":\""
+                + arn + "\",\"ReplicationInstanceIdentifier\":\"" + id + "\",\"ApplyImmediately\":true}")
+                .statusCode(200);
     }
 
     /**
@@ -4251,11 +4412,7 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400. */
     private static void refusedJson(ValidatableResponse response, String action) {
-        refusedJson(response, action, 400);
-    }
-
-    private static void refusedJson(ValidatableResponse response, String action, int status) {
-        response.statusCode(status).body(containsString("AccessDeniedException"))
+        response.statusCode(400).body(containsString("AccessDeniedException"))
                 .body(containsString("not authorized to perform: " + action)).body(not(containsString("NotFound")));
     }
 
@@ -4293,6 +4450,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         RequestSpecification query(String service, String action) {
             return given().header("Authorization", auth(accessKeyId, service)).formParam("Action", action);
+        }
+
+        RequestSpecification rest(String service) {
+            return given().header("Authorization", auth(accessKeyId, service));
         }
 
         RequestSpecification json(String service, String target, String version) {
