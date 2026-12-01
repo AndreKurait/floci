@@ -35,8 +35,6 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.eks.model.AccessConfig;
-import io.floci.aws.services.eks.model.AccessEntry;
-import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -60,7 +58,6 @@ import io.floci.aws.services.eks.model.Provider;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
-import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -87,13 +84,14 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -138,6 +136,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups;
     private final AutoScalingService autoScaling;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    /**
+     * Renews the nodes Floci registered, apart from the readiness poller, so a slow readiness check or finalize
+     * doesn't delay a heartbeat; each cluster's renewal runs on a thread of its own ({@link #nodeRenewals}).
+     */
+    private final ScheduledExecutorService nodeRenewer = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService nodeRenewals = Executors.newVirtualThreadPerTaskExecutor();
+    /** The clusters, by ARN, whose renewal still runs: the next one is skipped, not queued behind it. */
+    private final Set<String> renewingClusters = ConcurrentHashMap.newKeySet();
+    /** How often the nodes Floci registered are renewed: a kubelet renews its node Lease every 10 seconds. */
+    static final long NODE_LEASE_RENEW_SECONDS = 10;
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
@@ -180,6 +188,36 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         this.autoModeCleanups = autoModeCleanups;
         if (this.clusterManager != null) {
             this.clusterManager.setEc2Service(this.ec2Service);
+            this.clusterManager.setNodeExitHandler(this::onNodeExit);
+        }
+    }
+
+    /**
+     * A cluster's node container exited without Floci stopping it, k3s crashing say: its node is started again, as
+     * EKS brings its control plane back. Under the cluster's capacity lock, which DeleteCluster and the first node
+     * group's node replacement hold, so a cluster being deleted, or gone, is left alone instead of being brought back.
+     */
+    void onNodeExit(EksClusterManager.NodeExit exit) {
+        Cluster cluster = exit.cluster();
+        String accountId = allClusterEntries().stream()
+                .filter(entry -> entry.value() != null && entry.value().getArn() != null
+                        && entry.value().getArn().equals(cluster.getArn()))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).findFirst().orElse(null);
+        if (accountId == null) {
+            LOG.infov("The k3s node of EKS cluster {0} exited after its cluster was deleted; it isn''t started again",
+                    cluster.getName());
+            return;
+        }
+        String key = clusterKey(cluster);
+        synchronized (capacityLock(accountId, key)) {
+            synchronized (clustersBeingDeleted) {
+                if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
+                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
+                            + "started again", cluster.getName());
+                    return;
+                }
+            }
+            clusterManager.restartExitedNode(exit);
         }
     }
 
@@ -509,7 +547,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
+                        "cluster/" + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -764,6 +802,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     @PreDestroy
     public void shutdown() {
         poller.shutdownNow();
+        nodeRenewer.shutdownNow();
+        nodeRenewals.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
             for (Cluster cluster : allClusters()) {
@@ -946,7 +986,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -1725,10 +1765,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
     }
 
-    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
-        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
-    }
-
     public List<String> listClusters() {
         // Clusters are stored per account; like AWS, a request only sees its own Region's clusters.
         String region = regionResolver.getRegion();
@@ -1760,58 +1796,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404);
         }
         return cluster;
-    }
-
-    /** Shares cluster deletion's lock and re-reads the current incarnation before updating its entry. */
-    public AccessEntry updateAccessEntryInRequestRegion(String name, String principal,
-                                                        UpdateAccessEntryRequest request) {
-        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
-            Cluster cluster = accessEntryUpdateCluster(name, true)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
-            return accessEntries.update(regionResolver.getAccountId(), cluster, principal, request);
-        }
-    }
-
-    /** IAM reads the actual target without migrating legacy rows before authorization. */
-    public Optional<AccessEntry> findAccessEntryUpdateTarget(String name, String principal) {
-        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
-            try {
-                return accessEntryUpdateCluster(name, false)
-                        .flatMap(cluster -> accessEntries.findUpdateTarget(regionResolver.getAccountId(), cluster, principal));
-            } catch (AwsException unavailable) {
-                if (!"InvalidRequestException".equals(unavailable.getErrorCode())) {
-                    throw unavailable;
-                }
-                // The handler answers unavailable clusters after IAM authorization.
-                return Optional.empty();
-            }
-        }
-    }
-
-    private Optional<Cluster> accessEntryUpdateCluster(String name, boolean migrateLegacy) {
-        if (name == null || !name.matches(CLUSTER_NAME_REGEX)) {
-            return Optional.empty();
-        }
-        String account = regionResolver.getAccountId();
-        String region = regionResolver.getRegion();
-        String key = requestClusterKey(name);
-        Predicate<Cluster> owner = cluster -> {
-            if (!name.equals(cluster.getName()) || !AwsArnUtils.isArnFor(cluster.getArn(), "eks")
-                    || (cluster.getAccountId() != null && !account.equals(cluster.getAccountId()))) {
-                return false;
-            }
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            return account.equals(arn.accountId()) && region.equals(arn.region())
-                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
-        };
-        Optional<Cluster> found;
-        if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
-            found = migrateLegacy ? aware.getForAccountMigratingLegacy(account, key, owner)
-                    : aware.getForAccountIncludingLegacyReadOnly(account, key, owner);
-        } else {
-            found = storage.get(key);
-        }
-        return found.filter(owner);
     }
 
     public Cluster deleteCluster(String name) {
@@ -1879,12 +1863,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             String deletedPrefix = deletedFargatePrefix(cluster);
             deletedFargateArns.keys().stream().filter(key -> key.startsWith(deletedPrefix))
                     .toList().forEach(deletedFargateArns::delete);
-            // Remove only this regional cluster's children before its name can be reused.
-            String childPrefix = clusterKey(cluster) + "/";
-            nodeGroupStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
-                    .forEach(nodeGroupStorage::delete);
-            fargateProfileStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
-                    .forEach(fargateProfileStorage::delete);
             synchronized (clustersBeingDeleted) {
                 // Under the lock ensureAutoModeNodeEntry takes, so an entry it makes meanwhile goes too, and before
                 // the record, so a delete whose entry cleanup fails can be retried.
@@ -1980,7 +1958,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                EksResourceType.NODEGROUP.prefix() + clusterName + "/" + nodegroupName + "/" + id).toString();
+                "nodegroup/" + clusterName + "/" + nodegroupName + "/" + id).toString();
 
         Instant now = Instant.now();
         Nodegroup nodeGroup = new Nodegroup();
@@ -2285,8 +2263,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                EksResourceType.FARGATE_PROFILE.prefix() + clusterName + "/" + fargateProfileName + "/" + id)
-                .toString();
+                "fargateprofile/" + clusterName + "/" + fargateProfileName + "/" + id).toString();
 
         FargateProfile profile = new FargateProfile();
         profile.setFargateProfileName(fargateProfileName);
@@ -3068,13 +3045,55 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private void startReadinessPoller() {
         poller.scheduleAtFixedRate(this::pollClusterReadiness, 2, 3, TimeUnit.SECONDS);
+        nodeRenewer.scheduleAtFixedRate(this::renewRegisteredNodes, NODE_LEASE_RENEW_SECONDS,
+                NODE_LEASE_RENEW_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each active cluster, each cluster on
+     * a thread of its own, so a cluster whose API server is slow delays no other's heartbeat. A cluster whose last
+     * renewal still runs is skipped this time.
+     */
+    void renewRegisteredNodes() {
+        // Caught, as the readiness poller catches: a task that throws is never run again by its scheduler, and every
+        // node Floci registered would then go Unknown.
+        try {
+            for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
+                Cluster cluster = entry.value();
+                if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
+                        || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
+                    continue;
+                }
+                try {
+                    nodeRenewals.execute(() -> {
+                        try {
+                            clusterManager.renewRegisteredNodes(cluster);
+                        } catch (RuntimeException e) {
+                            LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}",
+                                    cluster.getName(), e.getMessage());
+                        } finally {
+                            renewingClusters.remove(cluster.getArn());
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    // Shutting down.
+                    renewingClusters.remove(cluster.getArn());
+                }
+            }
+        } catch (Exception e) {
+            LOG.error("Error in EKS registered node renewal", e);
+        }
     }
 
     void pollClusterReadiness() {
         try {
             for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
                 Cluster cluster = entry.value();
-                boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE && cluster.isFinalizePending();
+                // A node replaced, or started again after it exited by itself, is set up and finalized again. Only
+                // the restart read here is marked done: one during the finalize is verified by the next poll.
+                long restart = clusterManager.nodeRestart(cluster);
+                boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE
+                        && (cluster.isFinalizePending() || restart != 0);
                 if (cluster.getStatus() == ClusterStatus.CREATING || replacedNode) {
                     if (clusterManager.isReady(cluster)) {
                         clusterManager.finalizeCluster(cluster);
@@ -3087,6 +3106,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                             cluster.setFinalizePending(false);
                             cluster.setStatus(ClusterStatus.ACTIVE);
                             putCluster(cluster);
+                        }
+                        if (restart != 0) {
+                            clusterManager.restartedNodeFinalized(cluster, restart);
                         }
                         if (replacedNode) {
                             LOG.infov("Replaced k3s node of EKS cluster {0} is ready", cluster.getName());

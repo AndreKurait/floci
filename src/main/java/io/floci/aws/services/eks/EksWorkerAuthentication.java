@@ -3,7 +3,6 @@ package io.floci.aws.services.eks;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.AccessEntry;
@@ -61,7 +60,7 @@ class EksWorkerAuthentication {
         }
         Optional<Cluster> cluster = eks.findAuthenticationCluster(account, region, name)
                 .filter(value -> value.getArn() != null && value.getArn().equals(
-                        AwsArnUtils.Arn.of("eks", region, account, EksResourceType.CLUSTER.prefix() + name).toString()))
+                        AwsArnUtils.Arn.of("eks", region, account, "cluster/" + name).toString()))
                 .filter(value -> createdAt.equals(String.valueOf(value.getCreatedAt())));
         if (cluster.isEmpty()) {
             return Optional.empty();
@@ -106,7 +105,7 @@ class EksWorkerAuthentication {
             return false;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!account.equals(parsed.accountId()) || !parsed.resource().startsWith(IamResourceType.INSTANCE_PROFILE.prefix())) {
+        if (!account.equals(parsed.accountId()) || !parsed.resource().startsWith("instance-profile/")) {
             return false;
         }
         return iam.findInstanceProfile(account, arn.substring(arn.lastIndexOf('/') + 1))

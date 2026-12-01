@@ -21,7 +21,7 @@ import java.util.Optional;
 public class ElbStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "elasticloadbalancing";
-    private static final String CLASSIC = ElbResourceType.LOAD_BALANCER.prefix();
+    private static final String CLASSIC = "loadbalancer/";
 
     private final ElbV2Service elbV2;
     private final ElbClassicService classic;

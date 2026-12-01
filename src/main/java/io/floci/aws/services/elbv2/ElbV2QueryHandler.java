@@ -71,7 +71,6 @@ public class ElbV2QueryHandler {
                 case "ModifyLoadBalancerAttributes"  -> handleModifyLoadBalancerAttributes(params, region);
                 case "DescribeLoadBalancerAttributes"-> handleDescribeLoadBalancerAttributes(params, region);
                 case "DescribeCapacityReservation"   -> handleDescribeCapacityReservation(params, region);
-                case "DescribeProvisionedCapacity"   -> handleDescribeProvisionedCapacity(params, region);
                 case "SetSecurityGroups"             -> handleSetSecurityGroups(params, region);
                 case "SetSubnets"                    -> handleSetSubnets(params, region);
                 case "SetIpAddressType"              -> handleSetIpAddressType(params, region);
@@ -235,31 +234,6 @@ public class ElbV2QueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeCapacityReservationResponse");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
-    }
-
-    private Response handleDescribeProvisionedCapacity(MultivaluedMap<String, String> p, String region) {
-        List<String> versions = p.get("Version");
-        if (versions == null || versions.size() != 1 || !"2015-12-01".equals(versions.get(0))) {
-            throw new AwsException("ValidationError", "Version must be 2015-12-01.", 400);
-        }
-        List<String> arns = p.get("LoadBalancerArn");
-        if (arns == null || arns.size() != 1) {
-            throw new AwsException("ValidationError", "Exactly one LoadBalancerArn must be specified.", 400);
-        }
-        ElbV2Service.ProvisionedCapacity capacity = service.describeProvisionedCapacity(region, arns.get(0));
-        String xml = new XmlBuilder()
-                .start("DescribeProvisionedCapacityResponse", AwsNamespaces.ELB_V2)
-                .start("DescribeProvisionedCapacityResult")
-                  .start("ProvisionedCapacity")
-                    .elem("MinimumLBCapacityUnits", capacity.minimumLBCapacityUnits())
-                    .elem("Status", capacity.status())
-                    .elem("DecreasesRemaining", capacity.decreasesRemaining())
-                  .end("ProvisionedCapacity")
-                .end("DescribeProvisionedCapacityResult")
-                .raw(AwsQueryResponse.responseMetadata())
-                .end("DescribeProvisionedCapacityResponse")
-                .build();
-        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }
 
     private Response handleSetSecurityGroups(MultivaluedMap<String, String> p, String region) {
@@ -643,11 +617,7 @@ public class ElbV2QueryHandler {
             String arn = p.getFirst("RulePriorities.member." + i + ".RuleArn");
             String priorityStr = p.getFirst("RulePriorities.member." + i + ".Priority");
             if (arn == null) break;
-            if (priorityStr == null) {
-                throw new AwsException("ValidationError",
-                        "RulePriorities.member." + i + ".Priority is required.", 400);
-            }
-            arnToPriority.put(arn, parseInt(priorityStr));
+            arnToPriority.put(arn, Integer.parseInt(priorityStr));
             i++;
         }
         service.setRulePriorities(region, arnToPriority);
@@ -1231,7 +1201,7 @@ public class ElbV2QueryHandler {
             Action a = new Action();
             a.setType(type);
             String orderStr = p.getFirst(prefix + ".member." + i + ".Order");
-            if (orderStr != null) a.setOrder(parseInt(orderStr));
+            if (orderStr != null) a.setOrder(Integer.parseInt(orderStr));
 
             switch (type) {
                 case "forward" -> {
@@ -1246,7 +1216,7 @@ public class ElbV2QueryHandler {
                         Action.TargetGroupTuple t = new Action.TargetGroupTuple();
                         t.setTargetGroupArn(tgArnW);
                         String wStr = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroups.member." + j + ".Weight");
-                        if (wStr != null) t.setWeight(parseInt(wStr));
+                        if (wStr != null) t.setWeight(Integer.parseInt(wStr));
                         tuples.add(t);
                         j++;
                     }
@@ -1254,7 +1224,7 @@ public class ElbV2QueryHandler {
                     String stickyEnabled = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroupStickinessConfig.Enabled");
                     if (stickyEnabled != null) a.setStickinessEnabled(Boolean.parseBoolean(stickyEnabled));
                     String stickyDuration = p.getFirst(prefix + ".member." + i + ".ForwardConfig.TargetGroupStickinessConfig.DurationSeconds");
-                    if (stickyDuration != null) a.setStickinessDurationSeconds(parseInt(stickyDuration));
+                    if (stickyDuration != null) a.setStickinessDurationSeconds(Integer.parseInt(stickyDuration));
                 }
                 case "redirect" -> {
                     a.setRedirectProtocol(p.getFirst(prefix + ".member." + i + ".RedirectConfig.Protocol"));
@@ -1496,14 +1466,6 @@ public class ElbV2QueryHandler {
         }
     }
 
-    /**
-     * A path-pattern condition carries either glob {@code Values} or {@code RegexValues}, never both.
-     * Each regular expression is at most 128 characters and must compile.
-     */
-    static void validatePathPatternRegexValues(List<String> regexValues, boolean hasGlobValues) {
-        PathPatternRegexValues.validate(regexValues, hasGlobValues);
-    }
-
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {
         List<TargetDescription> result = new ArrayList<>();
         int i = 1;
@@ -1513,7 +1475,7 @@ public class ElbV2QueryHandler {
             TargetDescription t = new TargetDescription();
             t.setId(id);
             String portStr = p.getFirst("Targets.member." + i + ".Port");
-            if (portStr != null) t.setPort(parseInt(portStr));
+            if (portStr != null) t.setPort(Integer.parseInt(portStr));
             t.setAvailabilityZone(p.getFirst("Targets.member." + i + ".AvailabilityZone"));
             result.add(t);
             i++;
@@ -1554,15 +1516,7 @@ public class ElbV2QueryHandler {
 
     private static Integer parseIntOrNull(String s) {
         if (s == null || s.isEmpty()) return null;
-        return parseInt(s);
-    }
-
-    private static int parseInt(String s) {
-        try {
-            return Integer.parseInt(s);
-        } catch (NumberFormatException e) {
-            throw new AwsException("ValidationError", "'" + s + "' is not a valid integer.", 400);
-        }
+        return Integer.parseInt(s);
     }
 
     private static Boolean parseBoolOrNull(String s) {
