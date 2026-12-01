@@ -3,7 +3,6 @@ package io.floci.aws.services.lambdaweb;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -77,7 +76,7 @@ public class LambdaWebPolicyPrincipals {
             }
             return;
         }
-        if ("sts".equals(arn.service()) && arn.resource().startsWith(StsResourceType.FEDERATED_USER.prefix())) {
+        if ("sts".equals(arn.service()) && arn.resource().startsWith("federated-user/")) {
             return;
         }
         throw invalid();

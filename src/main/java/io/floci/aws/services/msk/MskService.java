@@ -128,7 +128,7 @@ public class MskService implements ResourceProvider {
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
+                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
 
         String kafkaVersion = request.getKafkaVersion();
         String resolvedKafkaVersion = (kafkaVersion == null || kafkaVersion.isBlank()) ? DEFAULT_KAFKA_VERSION : kafkaVersion;
@@ -347,7 +347,7 @@ public class MskService implements ResourceProvider {
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
+                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
 
         MskCluster cluster = new MskCluster(clusterArn, clusterName, DEFAULT_KAFKA_VERSION);
         cluster.setClusterType(SERVERLESS_CLUSTER_TYPE);
@@ -444,7 +444,7 @@ public class MskService implements ResourceProvider {
 
         String accountId = regionResolver.getAccountId();
         String arn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                MskResourceType.CONFIGURATION.prefix() + name + "/" + UUID.randomUUID()).toString();
+                "configuration/" + name + "/" + UUID.randomUUID()).toString();
 
         MskConfiguration configuration = new MskConfiguration(arn, name, description, kafkaVersions, serverProperties);
         configuration.setAccountId(accountId);

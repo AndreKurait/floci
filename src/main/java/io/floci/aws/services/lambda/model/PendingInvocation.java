@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.model;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 public class PendingInvocation {
 
@@ -11,35 +12,26 @@ public class PendingInvocation {
     private final String functionArn;
     private final CompletableFuture<InvokeResult> resultFuture;
     private final CompletableFuture<Void> dispatchedFuture = new CompletableFuture<>();
-    private final InvocationTimer timer;
     private volatile String clientContext;
     private volatile String traceId;
     private volatile ResponseStreamListener responseStreamListener;
 
     public PendingInvocation(String requestId, byte[] payload, long deadlineMs,
                               String functionArn, CompletableFuture<InvokeResult> resultFuture) {
-        this(requestId, payload, deadlineMs, functionArn, resultFuture, InvocationTimer.SYSTEM);
-    }
-
-    /** As above, with the deadline measured and enforced on {@code timer}, so tests can control it. */
-    public PendingInvocation(String requestId, byte[] payload, long deadlineMs,
-                              String functionArn, CompletableFuture<InvokeResult> resultFuture,
-                              InvocationTimer timer) {
         this.requestId = requestId;
         this.payload = payload;
         this.deadlineMs = deadlineMs;
-        this.timer = timer;
-        this.timeoutMs = Math.max(0, deadlineMs - timer.currentTimeMillis());
+        this.timeoutMs = Math.max(0, deadlineMs - System.currentTimeMillis());
         this.functionArn = functionArn;
         this.resultFuture = resultFuture;
     }
 
     public void prepareForDispatch() {
-        deadlineMs = timer.currentTimeMillis() + timeoutMs;
+        deadlineMs = System.currentTimeMillis() + timeoutMs;
     }
 
     public void markDispatched() {
-        timer.failAfter(resultFuture, Math.max(0, deadlineMs - timer.currentTimeMillis()));
+        resultFuture.orTimeout(Math.max(0, deadlineMs - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
         dispatchedFuture.complete(null);
     }
 

@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -66,7 +65,7 @@ public class MacieController {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("status", "ENABLED");
         response.put("serviceRole", regionResolver.buildGlobalArn("iam",
-                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("macie") + "/"
+                "role/aws-service-role/" + ServicePrincipals.of("macie") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("macie")).orElseThrow()));
         return Response.ok(response).build();
     }

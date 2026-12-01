@@ -9,7 +9,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.BuildSpec;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.Microvm;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.MicrovmBuild;
@@ -557,7 +556,7 @@ public class LambdaMicrovmsController {
     private static void putConnectors(ArrayNode node, List<String> connectors, String region, String defaultName) {
         if (connectors == null || connectors.isEmpty()) {
             node.add(AwsArnUtils.Arn.of("lambda", region, "aws",
-                    LambdaResourceType.NETWORK_CONNECTOR.resource("aws-network-connector:") + defaultName).toString());
+                    "network-connector:aws-network-connector:" + defaultName).toString());
         } else {
             connectors.forEach(node::add);
         }
