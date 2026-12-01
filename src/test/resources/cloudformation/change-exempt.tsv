@@ -59,8 +59,6 @@ AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudTrail::Trail	reads only droppedProperties; not yet on ctx.changes
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
-AWS::CloudWatch::CompositeAlarm	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::CloudWatch::Dashboard	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::CloudWatch::InsightRule	compares the prior ARN and reconciles owned rule state and tags with a rollback snapshot
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
 AWS::CodeDeploy::DeploymentConfig	compares the native immutable configuration and prior name; replacement cleanup is local
@@ -192,11 +190,8 @@ AWS::SNS::TopicPolicy	update not yet on the engine's changes (#6606)
 AWS::SQS::QueuePolicy	update not yet on the engine's changes (#6606)
 AWS::SSM::Association	compares native association identity; applies a version-checked update and snapshots prior configuration
 AWS::SSM::Document	compares native name/type/content and UpdateMethod; selects replacement or a new default version locally
-AWS::SSM::Parameter	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::SSM::PatchBaseline	compares native operating system; replaces request fields and reconciles owned tags, groups and default registration
 AWS::SSM::ResourceDataSync	compares persisted create-only inputs; rejects changed inputs under an existing name and owns replacement cleanup
-AWS::Scheduler::Schedule	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Scheduler::ScheduleGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::SecretsManager::Secret	reads only droppedProperties; not yet on ctx.changes
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)
