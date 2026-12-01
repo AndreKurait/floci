@@ -7854,7 +7854,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(dbProxyName);
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", effectiveRegion,
-                "target-group:prx-tg-" + randomResourceSuffix()));
+                RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         if ("SQLSERVER".equalsIgnoreCase(engineFamily)) {
             targetGroup.setMaxConnectionsPercent(10);
@@ -10638,7 +10638,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     && "rds".equals(arn.service())
                     && Objects.equals(accountId, arn.accountId())
                     && Objects.equals(region, arn.region())
-                    && arn.resource().matches("target-group:prx-tg-[A-Za-z0-9-]+");
+                    && arn.resource().matches(RdsResourceType.DB_PROXY_TARGET_GROUP.prefix() + "[A-Za-z0-9-]+");
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -11724,7 +11724,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(proxy.getDbProxyName());
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", region,
-                accountId, "target-group:prx-tg-" + randomResourceSuffix()));
+                accountId, RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         targetGroup.setCreatedAt(now);
         targetGroup.setUpdatedAt(now);

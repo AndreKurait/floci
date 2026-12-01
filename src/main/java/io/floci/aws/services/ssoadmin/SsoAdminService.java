@@ -94,7 +94,9 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern CUSTOMER_MANAGED_POLICY_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern CUSTOMER_MANAGED_POLICY_PATH = Pattern.compile("((/[A-Za-z0-9\\.,\\+@=_-]+)*)/");
     private static final Pattern REGION_NAME = Pattern.compile("([a-z]+-){2,3}\\d");
-    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:applicationProvider/[a-zA-Z0-9-/]+");
+    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile(
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:"
+                    + SsoResourceType.APPLICATION_PROVIDER.prefix() + "[a-zA-Z0-9-/]+");
     private static final Pattern APPLICATION_PROVIDER_ID = Pattern.compile("[a-zA-Z0-9-/]+");
     private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:"
                     + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
@@ -1516,7 +1518,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             throw validation("ApplicationProviderArn is invalid.");
         }
         if (!customApplicationProviderArn(region).equals(providerArn) && additionalApplicationProviders.stream()
-                .noneMatch(id -> globalArn("sso", region, "aws", "applicationProvider/" + id).equals(providerArn))) {
+                .noneMatch(id -> globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource(id))
+                        .equals(providerArn))) {
             throw notFound("Application provider not found: " + providerArn);
         }
         String name = required(request, "Name");
@@ -2773,7 +2776,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return value == null || value.isBlank() ? fallback : value;
     }
     private static String customApplicationProviderArn(String region) {
-        return globalArn("sso", region, "aws", "applicationProvider/custom");
+        return globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource("custom"));
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {

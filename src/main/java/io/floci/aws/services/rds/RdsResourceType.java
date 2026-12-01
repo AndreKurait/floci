@@ -13,6 +13,7 @@ public enum RdsResourceType implements ArnResourcePrefix {
     OPTION_GROUP("og:"),
     DB_USER("dbuser:"),
     DB_PROXY("db-proxy:"),
+    DB_PROXY_TARGET_GROUP("target-group:prx-tg-"),
     DB_SUBNET_GROUP("subgrp:");
 
     private final String prefix;
