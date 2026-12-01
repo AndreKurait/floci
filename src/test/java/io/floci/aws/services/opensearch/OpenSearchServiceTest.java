@@ -111,8 +111,10 @@ class OpenSearchServiceTest {
         assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
         CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
-                .until(() -> secondStarting.getCount() == 0 || second.isDone());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (secondStarting.getCount() > 0 && !second.isDone() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         releaseFirst.countDown();
 
         first.get(10, TimeUnit.SECONDS);

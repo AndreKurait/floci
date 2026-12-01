@@ -259,7 +259,7 @@ class NeptuneDockerNightlyIntegrationTest {
         given()
             .header("Authorization", AUTH)
             .contentType(FORM)
-            .formParam("Action", "RestoreDBClusterToPointInTime")
+            .formParam("Action", "RestoreDBClusterFromSnapshot")
         .when().post("/")
         .then()
             .statusCode(400)
