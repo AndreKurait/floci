@@ -7,6 +7,7 @@ public enum GlueResourceType implements ArnResourcePrefix {
     CATALOG("catalog/"),
     CONNECTION("connection/"),
     CRAWLER("crawler/"),
+    CUSTOM_ENTITY_TYPE("customEntityType/"),
     DATA_QUALITY_RULESET("dataQualityRuleset/"),
     DATABASE("database/"),
     JOB("job/"),
