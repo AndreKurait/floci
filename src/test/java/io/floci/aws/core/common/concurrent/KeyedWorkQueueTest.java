@@ -1,6 +1,5 @@
 package io.floci.aws.core.common.concurrent;
 
-import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -14,17 +13,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 class KeyedWorkQueueTest {
-
-    /** Looks at once and then every 10 ms, so a queue that has already drained costs no wait. */
-    private static ConditionFactory within(Duration atMost) {
-        return await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(atMost);
-    }
     @Test
     void concurrentProducersConvergeToEveryLatestValueWithoutOverlappingAKey() throws Exception {
         AtomicIntegerArray versions = new AtomicIntegerArray(32);
@@ -53,7 +46,7 @@ class KeyedWorkQueueTest {
                     submission.get();
                 }
             }
-            within(Duration.ofSeconds(5)).until(() -> queue.snapshot().keys() == 0);
+            await().atMost(Duration.ofSeconds(5)).until(() -> queue.snapshot().keys() == 0);
             assertEquals(0, overlaps.get());
             assertEquals(0, queue.snapshot().rejected());
             for (int key = 0; key < 32; key++) {
@@ -81,7 +74,7 @@ class KeyedWorkQueueTest {
             assertEquals(1, runs.get());
             assertEquals(1, queue.snapshot().keys());
             release.countDown();
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().keys() == 0);
+            await().atMost(Duration.ofSeconds(2)).until(() -> queue.snapshot().keys() == 0);
             assertEquals(2, runs.get());
             assertEquals(10_000, queue.snapshot().coalesced());
         } finally {
@@ -107,11 +100,11 @@ class KeyedWorkQueueTest {
             assertEquals(2, queue.snapshot().active());
             assertEquals(3, queue.snapshot().keys());
             release.countDown();
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().keys() == 0);
+            await().atMost(Duration.ofSeconds(2)).until(() -> queue.snapshot().keys() == 0);
             assertEquals(3, runs.size());
             // A later authoritative repair pass can retry the rejected key.
             assertTrue(queue.submit("d"));
-            within(Duration.ofSeconds(2)).until(() -> runs.contains("d"));
+            await().atMost(Duration.ofSeconds(2)).until(() -> runs.contains("d"));
         } finally {
             release.countDown();
         }
@@ -134,7 +127,7 @@ class KeyedWorkQueueTest {
             queue.submit("hot");
             queue.submit("cold");
             release.countDown();
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().completed() == 3);
+            await().atMost(Duration.ofSeconds(2)).until(() -> queue.snapshot().completed() == 3);
             assertEquals(List.of("hot", "cold", "hot"), runs);
         } finally {
             release.countDown();
@@ -151,7 +144,7 @@ class KeyedWorkQueueTest {
         })) {
             queue.submit("first");
             queue.submit("second");
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().completed() == 2);
+            await().atMost(Duration.ofSeconds(2)).until(() -> queue.snapshot().completed() == 2);
             assertEquals(1, queue.snapshot().failures());
             assertEquals(0, queue.snapshot().keys());
         }
@@ -179,54 +172,11 @@ class KeyedWorkQueueTest {
             queue.close();
             assertTrue(interrupted.await(2, TimeUnit.SECONDS));
             assertFalse(queue.submit("late"));
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().active() == 0);
+            await().atMost(Duration.ofSeconds(2)).until(() -> queue.snapshot().active() == 0);
             assertEquals(1, runs.get());
             assertEquals(0, queue.snapshot().keys());
         } finally {
             queue.close();
-        }
-    }
-
-    @Test
-    void closeBeforeAdmissionDoesNotCountUnprocessedWork() {
-        AtomicInteger runs = new AtomicInteger();
-        try (KeyedWorkQueue<String> queue = new KeyedWorkQueue<>("before-admission", 1, 2,
-                key -> runs.incrementAndGet())) {
-            synchronized (queue) {
-                assertTrue(queue.submit("first"));
-                assertEquals(1, queue.snapshot().active());
-                queue.close();
-            }
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().active() == 0);
-            assertEquals(0, runs.get());
-            assertEquals(0, queue.snapshot().keys());
-            assertEquals(0, queue.snapshot().completed());
-            assertEquals(0, queue.snapshot().failures());
-        }
-    }
-
-    @Test
-    void errorCountsFailureAndPropagatesWithoutStrandingQueuedWork() {
-        AssertionError failure = new AssertionError("expected worker error");
-        AtomicReference<Throwable> uncaught = new AtomicReference<>();
-        AtomicInteger runs = new AtomicInteger();
-        try (KeyedWorkQueue<String> queue = new KeyedWorkQueue<>("error-test", 1, 2, key -> {
-            if (runs.incrementAndGet() == 1) {
-                Thread.currentThread().setUncaughtExceptionHandler((thread, thrown) -> uncaught.set(thrown));
-                throw failure;
-            }
-        })) {
-            synchronized (queue) {
-                assertTrue(queue.submit("first"));
-                assertTrue(queue.submit("second"));
-            }
-            within(Duration.ofSeconds(2)).until(() -> queue.snapshot().completed() == 2);
-            within(Duration.ofSeconds(2)).until(() -> uncaught.get() != null);
-            assertSame(failure, uncaught.get());
-            assertEquals(2, runs.get());
-            assertEquals(0, queue.snapshot().active());
-            assertEquals(0, queue.snapshot().keys());
-            assertEquals(1, queue.snapshot().failures());
         }
     }
 

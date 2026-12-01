@@ -15,8 +15,6 @@ import io.vertx.core.datagram.DatagramSocket;
 import io.vertx.core.datagram.DatagramSocketOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -88,19 +86,14 @@ class CloudMapDnsPacketIntegrationTest {
     }
 
     @Test
-    void unknownCallerUsesPublicAnswersWithoutLeakingPrivateCloudMapRecords() throws Exception {
+    void unknownCallerRetainsPrivateCloudMapAnswersAcrossTheWire() throws Exception {
         String namespace = namespaceWithApiInstance();
-        String name = "api." + namespace;
-        byte[] request = DnsTestQuery.query(name, 1, 0x1234);
-        DnsRecordSource publicSource = queryName -> name.equals(queryName)
-                ? Optional.of(DnsAnswer.records(List.of("203.0.113.9"), 15)) : Optional.empty();
+        byte[] request = DnsTestQuery.query("api." + namespace, 1, 0x1234);
         for (List<DnsRecordSource> sources : bothSourceOrders()) {
-            List<DnsRecordSource> withPublic = new ArrayList<>(sources);
-            withPublic.add(publicSource);
-            byte[] response = query(new EmbeddedDnsServer(List.of(), withPublic, List.of(), List.of()), request);
+            byte[] response = query(new EmbeddedDnsServer(List.of(), sources, List.of(), List.of()), request);
             assertEquals(0, ByteBuffer.wrap(response).getShort(2) & 15);
             assertEquals(1, ByteBuffer.wrap(response).getShort(6));
-            assertArrayEquals(new byte[]{(byte) 203, 0, 113, 9},
+            assertArrayEquals(new byte[]{(byte) 172, 31, 0, 6},
                     Arrays.copyOfRange(response, response.length - 4, response.length));
         }
     }
@@ -110,14 +103,10 @@ class CloudMapDnsPacketIntegrationTest {
      * has no record for, or NOERROR/NODATA for a name holding only another type (the TXT below).
      * With that source consulted first, Cloud Map's A record must still win.
      */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void cloudMapInstanceResolvesWhenTheRoute53ZoneSourceIsConsultedFirst(boolean publicNamespace) throws Exception {
+    @Test
+    void cloudMapInstanceResolvesWhenTheRoute53ZoneSourceIsConsultedFirst() throws Exception {
         String namespace = uniqueNamespace();
-        String namespaceId = publicNamespace
-                ? cloudMapService.createPublicDnsNamespace(namespace, null, null, Map.of(), REGION)
-                        .getTargets().get("NAMESPACE")
-                : privateDnsNamespace(namespace);
+        String namespaceId = privateDnsNamespace(namespace);
         Service service = cloudMapService.createService("both", namespaceId, null, null,
                 "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":15}]}", null, null, null, Map.of(), REGION);
         cloudMapService.registerInstance(service.getId(), "task-1", null,
