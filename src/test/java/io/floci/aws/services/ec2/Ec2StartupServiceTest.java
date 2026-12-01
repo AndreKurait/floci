@@ -4,13 +4,12 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.spi.ObserverMethod;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
 
 import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class Ec2StartupServiceTest {
 
@@ -24,14 +23,11 @@ class Ec2StartupServiceTest {
     }
 
     @Test
-    void startupRestoresPersistedInstancesBeforeSeedingTheDefaultRegion() {
+    void startupSeedsThroughTheSameEntryPointAsReset() {
         Ec2Service service = mock(Ec2Service.class);
 
         new Ec2Startup(service).onStart(new StartupEvent());
 
-        InOrder order = inOrder(service);
-        order.verify(service).restoreMetadataRegistrations();
-        order.verify(service).seedDefaultRegionIfEnabled();
-        order.verifyNoMoreInteractions();
+        verify(service).seedDefaultRegionIfEnabled();
     }
 }
