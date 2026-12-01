@@ -96,8 +96,9 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup", "batch",
-    "budgets", "cloudformation", "cloudtrail",
+    "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup", "batch", "budgets",
+    "cloudformation",
+    "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -113,8 +114,6 @@ NAMESPACES = (
 NOT_COVERED = {
     "access-analyzer": "REST routes no rule maps yet",
     "airflow": "REST routes no rule maps yet",
-    "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
-                 "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
     "bedrock": "REST routes no rule maps yet",
     "bedrock-agentcore": "REST routes no rule maps yet",
@@ -258,6 +257,10 @@ QUEUED_REQUEST = "the role is a member of the request of the service the job que
 
 # Operations whose request names no role this file can read.
 NOT_READ = {
+    "appconfig:CreateExtension": "extension actions hold roles in a map of lists, Actions{}[].RoleArn, which "
+                                 "PassedRoles cannot read yet; Floci does not implement extension operations",
+    "appconfig:UpdateExtension": "extension actions hold roles in a map of lists, Actions{}[].RoleArn, which "
+                                 "PassedRoles cannot read yet; Floci does not implement extension operations",
     "batch:SubmitServiceJob": QUEUED_REQUEST,
     "config:PutConformancePack": NO_ROLE_MEMBER,
     "config:PutOrganizationConformancePack": NO_ROLE_MEMBER,
