@@ -798,7 +798,7 @@ public class ElastiCacheQueryHandler {
         xml.end("Subnets")
                 .start("SupportedNetworkTypes").elem("member", "ipv4").end("SupportedNetworkTypes")
                 .elem("ARN", AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                        regionResolver.getAccountId(), "subnetgroup:" + group.getName()).toString())
+                        regionResolver.getAccountId(), ElastiCacheResourceType.SUBNET_GROUP.prefix() + group.getName()).toString())
                 .end("CacheSubnetGroup");
     }
 
@@ -1091,7 +1091,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     private String parameterGroupArn(String name) {
         return AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                regionResolver.getAccountId(), "parametergroup:" + name).toString();
+                regionResolver.getAccountId(), ElastiCacheResourceType.PARAMETER_GROUP.prefix() + name).toString();
     }
 
     /**
@@ -1480,7 +1480,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             return u.getArn();
         }
         return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(),
-                regionResolver.getAccountId(), "user:" + u.getUserId()).toString();
+                regionResolver.getAccountId(), ElastiCacheResourceType.USER.prefix() + u.getUserId()).toString();
     }
 
     private static UserAuthentication resolveUserAuthentication(MultivaluedMap<String, String> params) {

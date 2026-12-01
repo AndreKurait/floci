@@ -114,7 +114,7 @@ public class ElastiCacheServerlessService implements Resettable {
                 cache.setDescription(request.description() == null ? "" : request.description());
                 cache.setStatus("available");
                 cache.setCreateTime(Instant.now());
-                cache.setArn(resolver.buildArn("elasticache", region, "serverlesscache:" + name));
+                cache.setArn(resolver.buildArn("elasticache", region, ElastiCacheResourceType.SERVERLESS_CACHE.resource(name)));
                 cache.setEndpoint(backing.getConfigurationEndpoint());
                 cache.setReaderEndpoint(backing.getConfigurationEndpoint());
                 cache.setRegion(region);

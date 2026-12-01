@@ -121,7 +121,7 @@ public class EfsService implements Resettable {
         fs.setCreationToken(token);
         fs.setCreationTime(Instant.now().getEpochSecond());
         fs.setLifeCycleState(LifeCycleState.available.name());
-        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, "file-system/" + fsId));
+        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.FILE_SYSTEM.prefix() + fsId));
         fs.setOwnerId(regionResolver.getAccountId());
         fs.setNumberOfMountTargets(0);
         fs.setPerformanceMode(request.getPerformanceMode() != null ? request.getPerformanceMode().name() : "generalPurpose");
@@ -617,7 +617,7 @@ public class EfsService implements Resettable {
         
         AccessPointDescription ap = new AccessPointDescription();
         ap.setAccessPointId(apId);
-        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, "access-point/" + apId));
+        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.ACCESS_POINT.resource(apId)));
         ap.setClientToken(token);
         ap.setFileSystemId(request.getFileSystemId());
         ap.setPosixUser(request.getPosixUser());
