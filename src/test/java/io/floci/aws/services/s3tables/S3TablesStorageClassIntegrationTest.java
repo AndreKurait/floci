@@ -1,5 +1,7 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -20,7 +22,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -95,11 +96,11 @@ class S3TablesStorageClassIntegrationTest {
         "{\"storageClassConfiguration\":\"STANDARD\"}",
         "{\"storageClassConfiguration\":{\"storageClass\":12}}"
     })
-    void malformedConfigurationLeavesStoredStateUnchanged(String body) {
+    void malformedConfigurationLeavesStoredStateUnchanged(String body) throws Exception {
         try (S3TablesClient client = client("us-east-1", "test"); Fixture fixture = fixture(client, null)) {
-            given().urlEncodingEnabled(false).contentType("application/json").body(body)
-                    .put("/buckets/" + URLEncoder.encode(fixture.arn, StandardCharsets.UTF_8) + "/storage-class")
-                    .then().statusCode(400);
+            String path = "/buckets/" + URLEncoder.encode(fixture.arn, StandardCharsets.UTF_8) + "/storage-class";
+            SignedRestRequests.send(endpoint, AwsRequestSigner.signedAs("test", "test", "s3tables"),
+                    "PUT", path, body, "application/json").then().statusCode(400);
             assertEquals("STANDARD", bucketClass(client, fixture.arn));
         }
     }
