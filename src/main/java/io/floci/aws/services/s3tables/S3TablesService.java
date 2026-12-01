@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -25,14 +26,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class S3TablesService {
     private static final Logger LOG = Logger.getLogger(S3TablesService.class);
-    private static final String BUCKET_PREFIX = S3TablesResourceType.BUCKET.prefix();
+    private static final String BUCKET_PREFIX = "bucket/";
     private static final String TABLE_INFIX = "/table/";
+    private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
@@ -44,7 +45,7 @@ public class S3TablesService {
     private static final String TAGGED_BUCKET_NOT_FOUND = "The specified bucket does not exist.";
     private static final String TAGGED_TABLE_NOT_FOUND = "The specified table does not exist.";
 
-    private final AccountAwareStorageBackend<TableBucket> store;
+    private final StorageBackend<String, TableBucket> store;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
 
@@ -65,7 +66,8 @@ public class S3TablesService {
             throw conflict("The table bucket " + name + " already exists.");
         }
         TableBucket bucket = new TableBucket(name, arn, now(), regionResolver.getAccountId(),
-                encryptionConfiguration, storageClassConfiguration(storageClassConfiguration), tags);
+                encryptionConfiguration, storageClassConfiguration, tags);
+        bucket.setTableBucketId(newId());
         store.put(key, bucket);
         LOG.infov("Created S3 Tables bucket {0} in region {1}", name, region);
         return bucket;
@@ -79,7 +81,7 @@ public class S3TablesService {
         if (!bucket.getArn().equals(tableBucketArn)) {
             throw notFound("The table bucket does not exist.");
         }
-        return bucket;
+        return withIds(bucket);
     }
 
     public synchronized Object getTableBucketEncryption(String tableBucketArn, String region) {
@@ -91,6 +93,7 @@ public class S3TablesService {
         return store.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(bucket -> prefix == null || bucket.getName().startsWith(prefix))
                 .sorted(Comparator.comparing(TableBucket::getName))
+                .map(this::withIds)
                 .toList();
     }
 
@@ -102,26 +105,33 @@ public class S3TablesService {
         store.delete(storageKey(region, bucket.getName()));
     }
 
-    public synchronized Map<String, String> getTableBucketStorageClass(String tableBucketArn, String region) {
-        return storageClassConfiguration(getTableBucket(tableBucketArn, region).getStorageClassConfiguration());
+    public synchronized Object getTableBucketStorageClass(String tableBucketArn, String region) {
+        Object configuration = getTableBucket(tableBucketArn, region).getStorageClassConfiguration();
+        return configuration == null ? Map.of("storageClass", "STANDARD") : configuration;
     }
 
-    public synchronized void putTableBucketStorageClass(String tableBucketArn, Object configuration, String region) {
-        if (configuration == null) {
-            throw badRequest("storageClassConfiguration is required.");
-        }
-        Map<String, String> replacement = storageClassConfiguration(configuration);
+    public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, true);
+    }
+
+    public synchronized Map<String, String> getTableBucketMetricsConfiguration(String tableBucketArn, String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
-        Map<String, String> previousDefault = storageClassConfiguration(bucket.getStorageClassConfiguration());
-        // Older snapshots did not settle a table's inherited class at creation.
-        // Preserve that effective class before replacing the bucket's default.
-        bucket.getNamespaces().values().forEach(namespace -> namespace.getTables().values().forEach(table -> {
-            if (table.getStorageClassConfiguration() == null) {
-                table.setStorageClassConfiguration(previousDefault);
-            }
-        }));
-        bucket.setStorageClassConfiguration(replacement);
-        persist(bucket, region);
+        if (!bucket.isMetricsConfigurationEnabled()) {
+            throw notFound("No such metric configuration exists");
+        }
+        return Map.of("tableBucketARN", bucket.getArn(), "id", "EntireBucket");
+    }
+
+    public synchronized void deleteTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, false);
+    }
+
+    private void setTableBucketMetricsConfiguration(String tableBucketArn, String region, boolean enabled) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        if (bucket.isMetricsConfigurationEnabled() != enabled) {
+            TableBucket updated = bucket.withMetricsConfigurationEnabled(enabled);
+            store.putAllAtomically(Map.of(storageKey(region, bucket.getName()), updated));
+        }
     }
 
     public synchronized Namespace createNamespace(String tableBucketArn, List<String> namespace, String region) {
@@ -131,6 +141,9 @@ public class S3TablesService {
             throw conflict("The namespace already exists.");
         }
         Namespace value = new Namespace(namespaceName, now());
+        value.setNamespaceId(newId());
+        value.setTableBucketId(bucket.getTableBucketId());
+        value.setOwnerAccountId(regionResolver.getAccountId());
         bucket.getNamespaces().put(namespaceName, value);
         persist(bucket, region);
         return value;
@@ -174,8 +187,9 @@ public class S3TablesService {
         // differ, and a rename keeps it.
         S3Table table = new S3Table(name, bucket.getArn() + TABLE_INFIX + UUID.randomUUID(), namespaceName, format,
                 versionToken(), metadataLocation(metadata), now(), regionResolver.getAccountId(), metadata,
-                encryptionConfiguration, storageClassConfiguration(storageClassConfiguration == null
-                        ? bucket.getStorageClassConfiguration() : storageClassConfiguration), tags);
+                encryptionConfiguration, storageClassConfiguration, tags);
+        table.setNamespaceId(namespace.getNamespaceId());
+        table.setTableBucketId(bucket.getTableBucketId());
         table.setWarehouseLocation(createWarehouse(region));
         namespace.getTables().put(name, table);
         try {
@@ -252,8 +266,8 @@ public class S3TablesService {
 
     /**
      * The ARN of the table a request names by its table bucket's ARN, its namespace and its name, as IAM asks for it
-     * before the handler runs; empty when there is no such table. Reads only: a table without a warehouse yet keeps
-     * it so.
+     * before the handler runs; empty when there is no such table. Saves nothing: a table without a warehouse yet
+     * keeps it so, and ids a bucket stored before ids existed lacks are filled in memory only.
      */
     public synchronized Optional<String> tableArn(String tableBucketArn, String namespaceName, String name,
                                                   String region) {
@@ -301,14 +315,6 @@ public class S3TablesService {
                 .orElse(Map.of());
     }
 
-    public synchronized Map<String, String> getTableStorageClass(String tableBucketArn, String namespaceName,
-                                                                String name, String region) {
-        TableBucket bucket = getTableBucket(tableBucketArn, region);
-        S3Table table = getTable(bucket, namespaceName, name);
-        return storageClassConfiguration(table.getStorageClassConfiguration() == null
-                ? bucket.getStorageClassConfiguration() : table.getStorageClassConfiguration());
-    }
-
     public synchronized List<S3Table> listTables(String tableBucketArn, String namespaceName, String prefix, String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         List<S3Table> tables = new ArrayList<>();
@@ -331,6 +337,39 @@ public class S3TablesService {
         deleteWarehouse(table.getWarehouseLocation());
         namespace.getTables().remove(name);
         persist(bucket, region);
+    }
+
+    /**
+     * Gives a table bucket, and each namespace and table in it, persisted before they had ids the ids they would
+     * keep: derived from the bucket's ARN and the namespace's name rather than minted, so every read gives the same
+     * one, after a restart too, whether or not a later save stores it. Such a namespace takes its bucket's owner as
+     * its own. A background flush can save a bucket while this fills it, so every read walks the whole bucket, even
+     * one that has its id, and fills only what is missing.
+     */
+    private TableBucket withIds(TableBucket bucket) {
+        if (bucket.getTableBucketId() == null) {
+            bucket.setTableBucketId(derivedId(bucket.getArn()));
+        }
+        for (Namespace namespace : bucket.getNamespaces().values()) {
+            if (namespace.getNamespaceId() == null) {
+                namespace.setNamespaceId(derivedId(bucket.getArn() + NAMESPACE_INFIX + namespace.getName()));
+            }
+            if (namespace.getTableBucketId() == null) {
+                namespace.setTableBucketId(bucket.getTableBucketId());
+            }
+            if (namespace.getOwnerAccountId() == null) {
+                namespace.setOwnerAccountId(bucket.getOwnerAccountId());
+            }
+            for (S3Table table : namespace.getTables().values()) {
+                if (table.getNamespaceId() == null) {
+                    table.setNamespaceId(namespace.getNamespaceId());
+                }
+                if (table.getTableBucketId() == null) {
+                    table.setTableBucketId(bucket.getTableBucketId());
+                }
+            }
+        }
+        return bucket;
     }
 
     /**
@@ -423,6 +462,7 @@ public class S3TablesService {
         }
         sourceNamespace.getTables().remove(name);
         table.setNamespace(targetNamespaceName);
+        table.setNamespaceId(targetNamespace.getNamespaceId());
         table.setName(targetName);
         touch(table);
         targetNamespace.getTables().put(targetName, table);
@@ -452,50 +492,6 @@ public class S3TablesService {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         bucket.setResourcePolicy(resourcePolicy);
         persist(bucket, region);
-    }
-
-    public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        setTableBucketMetricsConfiguration(tableBucketArn, region, true);
-    }
-
-    public synchronized Map<String, String> getTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
-        if (!bucket.isMetricsConfigurationEnabled()) {
-            throw notFound("No such metric configuration exists");
-        }
-        return Map.of("tableBucketARN", bucket.getArn(), "id", "EntireBucket");
-    }
-
-    public synchronized void deleteTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        setTableBucketMetricsConfiguration(tableBucketArn, region, false);
-    }
-
-    private void setTableBucketMetricsConfiguration(String tableBucketArn, String region, boolean enabled) {
-        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
-        if (bucket.isMetricsConfigurationEnabled() == enabled) {
-            return;
-        }
-        TableBucket replacement = bucket.withMetricsConfigurationEnabled(enabled);
-        store.putAllAtomically(Map.of(storageKey(region, bucket.getName()), replacement));
-    }
-
-    private TableBucket getMetricsTableBucket(String tableBucketArn, String region) {
-        if (!AwsArnUtils.isArnFor(tableBucketArn, "s3tables")) {
-            throw notFound("The table bucket does not exist.");
-        }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(tableBucketArn);
-        String accountId = regionResolver.getAccountId();
-        if (!accountId.equals(arn.accountId()) || !region.equals(arn.region())
-                || !regionResolver.partitionForRegion(region).equals(arn.partition())
-                || !arn.resource().startsWith(BUCKET_PREFIX)) {
-            throw notFound("The table bucket does not exist.");
-        }
-        String name = arn.resource().substring(BUCKET_PREFIX.length());
-        Predicate<TableBucket> ownedBucket = bucket -> tableBucketArn.equals(bucket.getArn())
-                && accountId.equals(bucket.getOwnerAccountId()) && name.equals(bucket.getName());
-        return store.getForAccountMigratingLegacy(accountId, storageKey(region, name), ownedBucket)
-                .filter(ownedBucket)
-                .orElseThrow(() -> notFound("The table bucket does not exist."));
     }
 
     public synchronized String getTableBucketPolicy(String tableBucketArn, String region) {
@@ -590,17 +586,6 @@ public class S3TablesService {
             throw notFound("The namespace does not exist.");
         }
         return namespace;
-    }
-
-    private Map<String, String> storageClassConfiguration(Object configuration) {
-        if (configuration == null) {
-            return Map.of("storageClass", "STANDARD");
-        }
-        if (!(configuration instanceof Map<?, ?> map) || !(map.get("storageClass") instanceof String storageClass)
-                || (!"STANDARD".equals(storageClass) && !"INTELLIGENT_TIERING".equals(storageClass))) {
-            throw badRequest("storageClassConfiguration.storageClass must be STANDARD or INTELLIGENT_TIERING.");
-        }
-        return Map.of("storageClass", storageClass);
     }
 
     private S3Table getTable(TableBucket bucket, String namespaceName, String name) {
@@ -787,6 +772,8 @@ public class S3TablesService {
 
     private String now() { return Instant.now().toString(); }
     private String versionToken() { return UUID.randomUUID().toString(); }
+    private String newId() { return UUID.randomUUID().toString(); }
+    private String derivedId(String seed) { return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString(); }
     private AwsException badRequest(String message) { return new AwsException("BadRequestException", message, 400); }
     private AwsException conflict(String message) { return new AwsException("ConflictException", message, 409); }
     private AwsException notFound(String message) { return new AwsException("NotFoundException", message, 404); }
