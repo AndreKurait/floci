@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ssoadmin.SsoResourceType;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -38,7 +39,8 @@ public class SsoOidcService implements Resettable {
             "urn:ietf:params:oauth:grant-type:device_code",
             "refresh_token");
     private static final Pattern APPLICATION_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::[0-9]{12}:application/(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::[0-9]{12}:"
+                    + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
 
     private final StorageBackend<String, RegisteredClient> clients;
     private final StorageBackend<String, DeviceAuthorization> deviceAuthorizations;

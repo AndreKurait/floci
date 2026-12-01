@@ -109,7 +109,7 @@ public class SesTenantService implements SesTaggable {
                 validateSuppressionAttributesPair(suppressedReasons, suppressionScope);
         String key = tenantKey(region, tenantName);
         String tenantId = generateTenantId();
-        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, "tenant/" + tenantName + "/" + tenantId).toString();
+        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.TENANT.resource(tenantName + "/" + tenantId)).toString();
         Tenant tenant = new Tenant(tenantName, tenantId, tenantArn, Instant.now(clock), tags,
                 "ENABLED", attrs, null, null);
         // Only the check-then-put needs to be atomic, so two concurrent creates for the same name can't

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -110,7 +111,7 @@ public class Parameter {
             AwsArnUtils.Arn stored = AwsArnUtils.parse(arn);
             if (stored.resource().equals("parameter" + name)) {
                 return new AwsArnUtils.Arn(stored.partition(), stored.service(), stored.region(),
-                        stored.accountId(), "parameter/" + name).toString();
+                        stored.accountId(), SsmResourceType.PARAMETER.prefix() + name).toString();
             }
         }
         return arn;
