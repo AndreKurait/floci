@@ -108,6 +108,8 @@ public class SelfSignedTlsProfile implements QuarkusTestProfile {
         return Map.ofEntries(
                 Map.entry("floci.tls.enabled", "true"),
                 Map.entry("floci.tls.self-signed", "true"),
+                Map.entry("quarkus.http.test-port", String.valueOf(TlsConfigSource.HTTP_INTERNAL_PORT)),
+                Map.entry("quarkus.http.test-ssl-port", String.valueOf(TlsConfigSource.HTTPS_INTERNAL_PORT)),
                 Map.entry("floci.tls.aws-https-port", String.valueOf(AWS_HTTPS_PORT)),
                 Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.iot.endpoint-address", IOT_ENDPOINT_HOST + ":8443"),
