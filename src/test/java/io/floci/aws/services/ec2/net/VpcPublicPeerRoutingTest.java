@@ -230,13 +230,16 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("first").contains("egress ip daddr 192.0.2.1 counter drop"));
     }
 
-    @Test
-    void stoppedPublicCallerWithDetachedInterfacesDoesNotQuarantineSurvivors() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stoppedPublicCallerDoesNotQuarantineSurvivors(boolean detachInterfaces) {
         prepareSharedUpstream();
         admit("first", 2, true);
         admit("second", 3, true);
         stopped("second");
-        when(docker.inspectContainerCmd("second").exec().getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        if (detachInterfaces) {
+            when(docker.inspectContainerCmd("second").exec().getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        }
 
         assertDoesNotThrow(manager::reconcile);
 
@@ -249,6 +252,22 @@ class VpcPublicPeerRoutingTest {
         verify(docker, never()).startContainerCmd("second");
         verify(docker, never()).removeContainerCmd("second");
         verify(docker, never()).stopContainerCmd("first");
+    }
+
+    @Test
+    void stoppedPublicCallerWithdrawsCachedRoutesWhenThePublicAwsApiIsOff() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        verify(docker, never()).stopContainerCmd("second");
+        stopped("second");
+
+        assertDoesNotThrow(manager::reconcile);
+
+        assertEquals(Set.of("172.18.0.2"), manager.publicInstanceAddresses());
+        assertTrue(latest("first").contains("egress ip daddr 172.18.0.3 counter drop"));
+        assertFalse(latest("first").contains("via 240.0.0.3"));
+        verify(docker, never()).startContainerCmd("second");
+        verify(docker, never()).removeContainerCmd("second");
     }
 
     @ParameterizedTest
@@ -865,6 +884,7 @@ class VpcPublicPeerRoutingTest {
         NotFoundException original = new NotFoundException("exec object absent");
         IllegalStateException inspectionFailure = new IllegalStateException("Docker inspection unavailable");
         ExecCreateCmd ordinary = docker.execCreateCmd("second");
+        InspectContainerResponse present = docker.inspectContainerCmd("second").exec();
         AtomicBoolean once = new AtomicBoolean();
         when(docker.execCreateCmd("second")).thenAnswer(invocation -> {
             if (once.compareAndSet(false, true)) {
@@ -872,7 +892,12 @@ class VpcPublicPeerRoutingTest {
             }
             return ordinary;
         });
-        when(docker.inspectContainerCmd("second").exec()).thenThrow(inspectionFailure);
+        when(docker.inspectContainerCmd("second").exec()).thenAnswer(invocation -> {
+            if (once.get()) {
+                throw inspectionFailure;
+            }
+            return present;
+        });
 
         assertSame(original, assertThrows(NotFoundException.class, manager::reconcile));
 
@@ -1084,6 +1109,21 @@ class VpcPublicPeerRoutingTest {
         eni.setSubnetId("subnet");
         eni.setPrivateIpAddress("10.0." + host + ".10");
         return eni;
+    }
+
+    @Test
+    void quarantineFailuresDoNotReplaceTheOriginalException() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        ConflictException failure = new ConflictException("Docker unavailable during quarantine");
+        when(docker.inspectContainerCmd("second").exec()).thenThrow(failure);
+        when(docker.execCreateCmd("second")).thenThrow(failure);
+        when(docker.stopContainerCmd("second")).thenThrow(failure);
+        gateway.setAttachments(List.of());
+
+        assertSame(failure, assertThrows(ConflictException.class, manager::reconcile));
+
+        assertFalse(latest("first").contains("accept"));
     }
 
     private void admit(String helper, int host, boolean internal) {
