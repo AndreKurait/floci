@@ -383,7 +383,7 @@ from regen_iam_passed_roles import (
     NAMESPACE_RE,
     OPERATION_RE,
     _shown,
-    load_models,
+    load_models as load_sdk_models,
     namespace_of,
     namespace_problems,
 )
@@ -1217,6 +1217,35 @@ def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str,
 # --------------------------------------------------------------------------- #
 # botocore
 # --------------------------------------------------------------------------- #
+def load_models(data: Path, clients: set[str]) -> dict[str, dict]:
+    """Read resource members for the APIs Floci serves. Athena retains its existing JSON API when a newer SDK
+    describes only REST: its Smithy member names remain JSON body members, never REST path or query parameters.
+    Other clients retain their modeled bindings."""
+    models = load_sdk_models(data, clients)
+    if "athena" not in models or "json" in _protocols(models["athena"]):
+        return models
+    model = models["athena"]
+    if model["metadata"].get("protocol") != "rest-json":
+        raise ValueError("Athena's JSON facade needs a JSON or REST JSON model")
+    shapes = {}
+    for name, shape in model["shapes"].items():
+        shapes[name] = shape if "members" not in shape else {
+            **shape, "members": {
+                member: {key: value for key, value in spec.items() if key not in {"location", "locationName"}}
+                for member, spec in shape["members"].items()
+            }
+        }
+    models["athena"] = {
+        **model,
+        "metadata": {**model["metadata"], "protocol": "json", "protocols": ["json"],
+                     "targetPrefix": "AmazonAthena"},
+        "operations": {name: {**spec, "http": {"method": "POST", "requestUri": "/"}}
+                       for name, spec in model["operations"].items()},
+        "shapes": shapes,
+    }
+    return models
+
+
 def _protocols(model: dict) -> set[str]:
     metadata = model["metadata"]
     return set(metadata.get("protocols") or [metadata.get("protocol")])

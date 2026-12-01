@@ -501,6 +501,33 @@ def write_models(root, models: dict[str, dict]):
         (directory / "service-2.json").write_text(json.dumps(value), encoding="utf-8")
 
 
+def test_athena_json_facade_keeps_body_resource_members_with_a_rest_only_sdk_model(tmp_path):
+    rest = model({"StartSession": {"WorkGroup": "String", "ExecutionRole": "String"}}, "rest-json")
+    rest["operations"]["StartSession"]["http"] = {
+        "method": "POST", "requestUri": "/workgroups/{WorkGroup}/sessions"}
+    rest["shapes"]["StartSessionIn"]["members"]["WorkGroup"].update(
+        location="uri", locationName="WorkGroup")
+    write_models(tmp_path, {"athena": rest, "other": rest})
+
+    loaded = r.load_models(tmp_path, {"athena", "other"})
+    formats = {"workgroup": "arn:${Partition}:athena:${Region}:${Account}:workgroup/${WorkGroupName}",
+               "session": "arn:${Partition}:athena:${Region}:${Account}:session/${SessionId}"}
+    operation = "athena:StartSession"
+    facade = {"athena": loaded["athena"]}
+    entry = r.with_read_apis(r.entry_for(
+        operation, {"action": operation, "types": ["session", "workgroup"]}, formats, facade), operation, facade)
+
+    assert entry == {
+        "action": operation, "types": ["session", "workgroup"],
+        "resources": [{"type": "session", "fill": {}, "made": True, "apis": ["json/2020-01-01"]},
+                      {"type": "workgroup", "fill": {"WorkGroupName": "WorkGroup"},
+                       "apis": ["json/2020-01-01"]}]}
+    assert loaded["athena"]["operations"]["StartSession"]["http"] == {
+        "method": "POST", "requestUri": "/"}
+    assert loaded["other"] == rest
+    assert r.load_sdk_models(tmp_path, {"athena"})["athena"] == rest
+
+
 def tables_model() -> dict:
     """A rest-json model naming a table by its table bucket's ARN, its namespace and its name, as S3 Tables does: in its
     path, documented as the table's name or holding a `TableName`, and in `GetTable`'s query string beside an optional
