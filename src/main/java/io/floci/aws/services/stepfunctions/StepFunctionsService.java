@@ -855,7 +855,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // keeps the name-derived ARN whose uniqueness AWS enforces.
         String arn = express
                 ? regionResolver.buildArn("states", region,
-                        "express:" + sm.getName() + ":" + execName + ":" + UUID.randomUUID())
+                        StepFunctionsResourceType.EXPRESS_EXECUTION.prefix() + sm.getName() + ":" + execName
+                                + ":" + UUID.randomUUID())
                 : regionResolver.buildArn("states", region, StepFunctionsResourceType.EXECUTION.prefix() + sm.getName() + ":" + execName);
 
         Execution exec;
@@ -953,7 +954,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 .withZone(ZoneOffset.UTC)
                 .format(startedAt);
         String arn = regionResolver.buildArn("states", region,
-                "express:" + sm.getName() + ":" + startDate + ":" + execName);
+                StepFunctionsResourceType.EXPRESS_EXECUTION.prefix() + sm.getName() + ":" + startDate + ":" + execName);
 
         Execution exec = new Execution();
         exec.setStartDate(EpochSeconds.fromMillis(startedAt.toEpochMilli()));
@@ -1136,7 +1137,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public ExecutionConfiguration describeStateMachineForExecution(String arn) {
         AwsArnUtils.Arn parsed = validateExecutionScope(arn);
-        if (!parsed.resource().matches("execution:[^:\\s]+:[^:\\s]+")) {
+        if (!parsed.resource().matches(StepFunctionsResourceType.EXECUTION.prefix() + "[^:\\s]+:[^:\\s]+")) {
             throw new AwsException("InvalidArn", "Invalid Arn: '" + arn + "'", 400);
         }
         Execution execution = visibleExecution(arn);
@@ -1378,7 +1379,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public List<Activity> listActivities(String region) {
-        return activityStore.scan(k -> isInRegion(k, region) && k.contains(":activity:"));
+        return activityStore.scan(k -> isInRegion(k, region)
+                && k.contains(":" + StepFunctionsResourceType.ACTIVITY.prefix()));
     }
 
     public PaginatedResult<Activity> listActivities(String region, Integer maxResults, String nextToken) {
@@ -1713,7 +1715,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     .orElse(Map.of());
         }
         String[] stateMachine = resource.split(":", -1);
-        if (!"stateMachine".equals(stateMachine[0]) || stateMachine.length < 2 || stateMachine.length > 3) {
+        if (!StepFunctionsResourceType.STATE_MACHINE.typeName().equals(stateMachine[0])
+                || stateMachine.length < 2 || stateMachine.length > 3) {
             return Map.of();
         }
         if (stateMachine.length == 2) {
@@ -2016,8 +2019,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         return baseArn;
     }
 
-    private static final String STATE_MACHINE_RESOURCE = "stateMachine";
-
     private record QualifiedStateMachineArn(String baseArn, String qualifier) {
         private boolean isVersion() {
             return qualifier.chars().allMatch(Character::isDigit);
@@ -2045,7 +2046,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         String[] segments = parsed.resource().split(":", -1);
         if (!"states".equals(parsed.service())
                 || segments.length != 3
-                || !STATE_MACHINE_RESOURCE.equals(segments[0])
+                || !StepFunctionsResourceType.STATE_MACHINE.typeName().equals(segments[0])
                 || segments[1].isEmpty()
                 || segments[2].isEmpty()) {
             return null;
