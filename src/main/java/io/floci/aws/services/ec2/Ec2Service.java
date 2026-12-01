@@ -24,6 +24,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -11892,18 +11893,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public boolean isInstanceContainerRunning(String accountId, String instanceId) {
         Instance instance = findInstanceById(accountId, instanceId);
+        ContainerLiveness liveness = instanceContainerLiveness(instance);
+        String containerId = instance == null ? null : instance.getDockerContainerId();
+        return Ec2ContainerManager.isRunningOrThrow(liveness, containerId);
+    }
+
+    public ContainerLiveness instanceContainerLiveness(String instanceId) {
+        return instanceContainerLiveness(findInstanceById(callerAccountId(), instanceId));
+    }
+
+    private ContainerLiveness instanceContainerLiveness(Instance instance) {
         if (instance == null) {
-            return false;
+            return ContainerLiveness.NOT_RUNNING;
         }
         // Mock mode and instances launched with no Docker daemon reachable have nothing to
         // inspect, so the recorded lifecycle state is the answer. Reporting those as not
         // running would make AutoScaling replace healthy instances in a loop.
         if (config.services().ec2().mock() || instance.getDockerContainerId() == null) {
             String state = instance.getState() != null ? instance.getState().getName() : null;
-            return state == null
+            boolean running = state == null
                     || (!"shutting-down".equals(state) && !"terminated".equals(state) && !"stopping".equals(state));
+            return running ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING;
         }
-        return containerManager.isContainerRunning(instance.getDockerContainerId());
+        return containerManager.probeContainer(instance.getDockerContainerId());
     }
 
     /**
@@ -21945,7 +21957,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String interfaceId = attached.getNetworkInterfaceId();
             return List.of(AwsArnUtils.Arn.of("ec2", region, account,
                             Ec2ResourceType.INSTANCE.prefix() + (instanceId == null ? "*" : instanceId)).toString(),
-                    AwsArnUtils.Arn.of("ec2", region, account, "network-interface/" + interfaceId).toString());
+                    AwsArnUtils.Arn.of("ec2", region, account,
+                            Ec2ResourceType.NETWORK_INTERFACE.prefix() + interfaceId).toString());
         }
     }
 
