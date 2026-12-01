@@ -145,7 +145,7 @@ public class AmazonMqService implements ResourceProvider {
 
             String brokerId = "b-" + UUID.randomUUID();
             String brokerArn = AwsArnUtils.Arn.of("mq", region, accountId,
-                    AmazonMqResourceType.BROKER.prefix() + name + ":" + brokerId).toString();
+                    "broker:" + name + ":" + brokerId).toString();
             String engineVersion = (params.engineVersion() == null || params.engineVersion().isBlank())
                     ? DEFAULT_ENGINE_VERSION : params.engineVersion();
 
