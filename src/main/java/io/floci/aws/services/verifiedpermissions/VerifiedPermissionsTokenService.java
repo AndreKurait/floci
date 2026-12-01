@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cognito.CognitoResourceType;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -245,8 +244,8 @@ public class VerifiedPermissionsTokenService {
             return null;
         }
         String arn = cognito.path("userPoolArn").asText("");
-        int slash = arn.indexOf(CognitoResourceType.USER_POOL.prefix());
-        return slash < 0 ? null : arn.substring(slash + CognitoResourceType.USER_POOL.prefix().length());
+        int slash = arn.indexOf("userpool/");
+        return slash < 0 ? null : arn.substring(slash + "userpool/".length());
     }
 
     /**

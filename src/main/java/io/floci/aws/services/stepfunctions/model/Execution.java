@@ -15,10 +15,8 @@ import java.util.Set;
 public class Execution {
     private String executionArn;
     private String stateMachineArn;
-    private String stateMachineIncarnationId;
     private String stateMachineVersionArn;
     private String stateMachineAliasArn;
-    private ExecutionConfiguration stateMachineConfiguration;
     private String name;
     private String status = "RUNNING"; // RUNNING, SUCCEEDED, FAILED, TIMED_OUT, ABORTED
     private String input;
@@ -41,11 +39,6 @@ public class Execution {
     public String getStateMachineArn() { return stateMachineArn; }
     public void setStateMachineArn(String stateMachineArn) { this.stateMachineArn = stateMachineArn; }
 
-    public String getStateMachineIncarnationId() { return stateMachineIncarnationId; }
-    public void setStateMachineIncarnationId(String incarnationId) {
-        this.stateMachineIncarnationId = incarnationId;
-    }
-
     public String getStateMachineVersionArn() { return stateMachineVersionArn; }
     public void setStateMachineVersionArn(String stateMachineVersionArn) {
         this.stateMachineVersionArn = stateMachineVersionArn;
@@ -54,11 +47,6 @@ public class Execution {
     public String getStateMachineAliasArn() { return stateMachineAliasArn; }
     public void setStateMachineAliasArn(String stateMachineAliasArn) {
         this.stateMachineAliasArn = stateMachineAliasArn;
-    }
-
-    public ExecutionConfiguration getStateMachineConfiguration() { return stateMachineConfiguration; }
-    public void setStateMachineConfiguration(ExecutionConfiguration configuration) {
-        this.stateMachineConfiguration = configuration;
     }
 
     public String getName() { return name; }
