@@ -60,15 +60,10 @@ public class Message {
     }
 
     public Message(String body) {
-        this(body, Instant.now());
-    }
-
-    /** A message sent at {@code sentTimestamp}, for a caller that keeps its own clock. */
-    public Message(String body, Instant sentTimestamp) {
         this.messageId = UUID.randomUUID().toString();
         this.body = body;
         this.messageAttributes = new HashMap<>();
-        this.sentTimestamp = sentTimestamp;
+        this.sentTimestamp = Instant.now();
         this.receiveCount = 0;
         this.md5OfBody = Digests.md5Hex(body.getBytes(StandardCharsets.UTF_8));
     }
@@ -116,11 +111,6 @@ public class Message {
      *  receipt handle, visibility) starts over. The source instance is untouched so a failed
      *  delivery can put it back as it was. */
     public Message copyForRedrive() {
-        return copyForRedrive(Instant.now());
-    }
-
-    /** {@link #copyForRedrive()} with the retention period starting over at {@code now}. */
-    public Message copyForRedrive(Instant now) {
         Message copy = copy();
         copy.messageId = UUID.randomUUID().toString();
         if (copy.messageAttributes == null) {
@@ -130,7 +120,7 @@ public class Message {
         copy.firstReceiveTimestamp = null;
         copy.receiptHandle = null;
         copy.visibleAt = null;
-        copy.retentionStartTimestamp = now;
+        copy.retentionStartTimestamp = Instant.now();
         return copy;
     }
 
@@ -193,13 +183,7 @@ public class Message {
 
     @JsonIgnore
     public boolean isVisible() {
-        return isVisible(Instant.now());
-    }
-
-    /** Whether the message can be received at {@code now}: it is, from the instant {@code visibleAt} on. */
-    @JsonIgnore
-    public boolean isVisible(Instant now) {
-        return visibleAt == null || !now.isBefore(visibleAt);
+        return visibleAt == null || !Instant.now().isBefore(visibleAt);
     }
 
     public void updateMd5OfMessageAttributes() {
