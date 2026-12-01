@@ -805,9 +805,7 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedWithBackendOwned(PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket) throws IOException {
-        if (!coordinator.canOwnExtendedExecute(ticket)) {
-            write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
-        }
+        write(backend.getOutputStream(), new byte[]{'H', 0, 0, 0, 4});
         BackendResponseCoordinator.GateResult gate;
         try {
             gate = coordinator.awaitExtendedExecuteTurn(ticket);

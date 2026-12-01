@@ -5,10 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
-import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -110,13 +108,13 @@ public class RedshiftZeroEtlEndpoints {
     /** Whether an ARN names a Redshift Serverless namespace. */
     public static boolean isNamespaceArn(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return "redshift-serverless".equals(parsed.service()) && parsed.resource().startsWith(RedshiftServerlessResourceType.NAMESPACE.prefix());
+        return "redshift-serverless".equals(parsed.service()) && parsed.resource().startsWith("namespace/");
     }
 
     /** The table name in a table ARN or a stream ARN. */
     public static String tableName(String tableOrStreamArn) {
         String resource = AwsArnUtils.parse(tableOrStreamArn).resource();
-        String name = resource.substring(DynamoDbResourceType.TABLE.prefix().length());
+        String name = resource.substring("table/".length());
         int stream = name.indexOf('/');
         return stream < 0 ? name : name.substring(0, stream);
     }

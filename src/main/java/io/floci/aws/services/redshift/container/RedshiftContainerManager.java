@@ -109,7 +109,7 @@ public class RedshiftContainerManager {
 
         int enginePort = 5432; // Default postgres port
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withLoopbackPortBinding(enginePort, 0);
+            specBuilder.withDynamicPort(enginePort);
         } else {
             specBuilder.withExposedPort(enginePort);
         }

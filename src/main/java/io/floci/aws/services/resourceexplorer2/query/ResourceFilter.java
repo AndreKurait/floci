@@ -1,7 +1,6 @@
 package io.floci.aws.services.resourceexplorer2.query;
 
 import io.floci.aws.core.resource.ExplorerResource;
-import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -190,11 +189,11 @@ public final class ResourceFilter {
 
     /** Extracts {@code MyApp} from {@code arn:aws:resource-groups:…:group/MyApp/0123abc}. */
     private static String applicationNameOf(String applicationArn) {
-        int groupIndex = applicationArn.indexOf(ResourceGroupsResourceType.GROUP.prefix());
+        int groupIndex = applicationArn.indexOf("group/");
         if (groupIndex < 0) {
             return null;
         }
-        String remainder = applicationArn.substring(groupIndex + ResourceGroupsResourceType.GROUP.prefix().length());
+        String remainder = applicationArn.substring(groupIndex + "group/".length());
         int separator = remainder.indexOf('/');
         return separator < 0 ? remainder : remainder.substring(0, separator);
     }
