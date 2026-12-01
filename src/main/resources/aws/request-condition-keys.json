@@ -31,6 +31,26 @@
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess"
     ],
+    "events:CreateEventSource": [
+      "events:source"
+    ],
+    "events:PutEvents": [
+      "events:detail-type",
+      "events:source"
+    ],
+    "events:PutRule": [
+      "events:detail-type",
+      "events:detail.eventTypeCode",
+      "events:detail.service",
+      "events:detail.userIdentity.principalId",
+      "events:source"
+    ],
+    "events:PutTargets": [
+      "events:TargetArn"
+    ],
+    "events:UpdateEventSource": [
+      "events:source"
+    ],
     "lambda:CreateWebFunction": [
       "lambda:Request/WebFunctionAuthType"
     ],
@@ -136,6 +156,28 @@
         "resourcesVpcConfig.endpointPublicAccess"
       ]
     },
+    "events:PutRule": {
+      "events:detail-type": [
+        "EventPattern#detail-type.*"
+      ],
+      "events:detail.eventTypeCode": [
+        "EventPattern#detail.eventTypeCode.*"
+      ],
+      "events:detail.service": [
+        "EventPattern#detail.service.*"
+      ],
+      "events:detail.userIdentity.principalId": [
+        "EventPattern#detail.userIdentity.principalId.*"
+      ],
+      "events:source": [
+        "EventPattern#source.*"
+      ]
+    },
+    "events:PutTargets": {
+      "events:TargetArn": [
+        "Targets.*.Arn"
+      ]
+    },
     "lambda:CreateWebFunction": {
       "lambda:Request/WebFunctionAuthType": [
         "endpointConfig.authType"
@@ -222,6 +264,16 @@
       "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
       "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
     },
+    "events:PutRule": {
+      "EventPattern#detail-type.*": "EventPattern",
+      "EventPattern#detail.eventTypeCode.*": "EventPattern",
+      "EventPattern#detail.service.*": "EventPattern",
+      "EventPattern#detail.userIdentity.principalId.*": "EventPattern",
+      "EventPattern#source.*": "EventPattern"
+    },
+    "events:PutTargets": {
+      "Targets.*.Arn": "TargetArn"
+    },
     "lambda:CreateWebFunction": {
       "endpointConfig.authType": "AuthType"
     },
@@ -262,6 +314,7 @@
   "protocols": {
     "account": "rest-json",
     "eks": "rest-json",
+    "events": "json",
     "lambda": "rest-json",
     "redshift": "query",
     "route53": "rest-xml",
