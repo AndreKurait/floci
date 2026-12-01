@@ -42,6 +42,41 @@ class ApiGatewayDocumentationVersionStateTest {
     private static final String REGION = "us-east-1";
     private static final String FILE = ApiGatewayStageDocumentationStore.FILE;
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void accountScopedStageReadsKeepLegacyRowsAndDetachedTags(boolean legacy) {
+        InMemoryStorage<String, JsonNode> rows = new InMemoryStorage<>();
+        ApiGatewayStageDocumentationStore store = new ApiGatewayStageDocumentationStore(
+                new InMemoryStorageFactory(ACCOUNT).withStore(FILE, rows));
+        String key = REGION + "::api::live";
+        Stage owned = new Stage();
+        owned.setStageName("live");
+        owned.getTags().put("owner", ACCOUNT);
+        store.put(key, owned);
+        if (legacy) {
+            rows.put(key, rows.get(ACCOUNT + "/" + key).orElseThrow().deepCopy());
+            rows.delete(ACCOUNT + "/" + key);
+        }
+        String otherAccount = "222233334444";
+        Stage other = new Stage();
+        other.setStageName("live");
+        other.getTags().put("owner", otherAccount);
+        rows.put(otherAccount + "/" + key, JSON.valueToTree(other));
+        Set<String> keys = Set.copyOf(rows.keys());
+        JsonNode ownedRow = rows.get(legacy ? key : ACCOUNT + "/" + key).orElseThrow().deepCopy();
+        JsonNode otherRow = rows.get(otherAccount + "/" + key).orElseThrow().deepCopy();
+
+        Stage read = store.getForAccount(ACCOUNT, key).orElseThrow();
+        assertEquals(ACCOUNT, read.getTags().get("owner"));
+        read.getTags().put("owner", "changed alias");
+        assertEquals(ACCOUNT, store.getForAccount(ACCOUNT, key).orElseThrow().getTags().get("owner"));
+        assertEquals(otherAccount, store.getForAccount(otherAccount, key).orElseThrow().getTags().get("owner"));
+        assertTrue(store.getForAccount("555566667777", key).isEmpty());
+        assertEquals(keys, rows.keys());
+        assertEquals(ownedRow, rows.get(legacy ? key : ACCOUNT + "/" + key).orElseThrow());
+        assertEquals(otherRow, rows.get(otherAccount + "/" + key).orElseThrow());
+    }
+
     @Test
     void detachedStageReadsDoNotMutateRowsAndInternalSnapshotsNeverBecomeStages() throws Exception {
         InMemoryStorage<String, JsonNode> rows = new InMemoryStorage<>();
