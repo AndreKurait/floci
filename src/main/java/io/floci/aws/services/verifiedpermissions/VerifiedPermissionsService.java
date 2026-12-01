@@ -1084,7 +1084,7 @@ public class VerifiedPermissionsService implements Resettable {
      */
     private String storeArn(String region, String id) {
         return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "verifiedpermissions",
-                regionResolver.getAccountId(), "policy-store/" + id).toString();
+                regionResolver.getAccountId(), VerifiedPermissionsResourceType.POLICY_STORE.prefix() + id).toString();
     }
 
     private String aliasArn(String region, String aliasName) {

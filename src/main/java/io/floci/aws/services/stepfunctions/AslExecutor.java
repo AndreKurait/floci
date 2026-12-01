@@ -4051,7 +4051,7 @@ public class AslExecutor {
         }
         String id = UUID.randomUUID().toString();
         return new MapRunIdentity(label, id, AwsArnUtils.Arn.of("states", region, account,
-                "mapRun:" + smName + "/" + label + ":" + id).toString());
+                StepFunctionsResourceType.MAP_RUN.prefix() + smName + "/" + label + ":" + id).toString());
     }
 
     private JsonNode applyResultWriter(String mapStateName, JsonNode stateDef, JsonNode input,

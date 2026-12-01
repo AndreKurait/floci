@@ -2101,7 +2101,7 @@ public class SwfService implements Resettable {
     }
 
     private String domainArn(String name, String region) {
-        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), "/domain/" + name).toString();
+        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), SwfResourceType.DOMAIN.resource(name)).toString();
     }
 
     public String domainArnFor(SwfDomain domain, String region) {

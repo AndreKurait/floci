@@ -17,6 +17,7 @@ import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1844,7 +1845,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 key,
                 "AWS",
                 regionResolver.buildGlobalArn("iam", "cloudfront",
-                        "user/CloudFront Origin Access Identity " + originAccessIdentityId),
+                        IamResourceType.USER.resource("CloudFront Origin Access Identity ") + originAccessIdentityId),
                 Map.of(),
                 canonicalUserId);
     }
