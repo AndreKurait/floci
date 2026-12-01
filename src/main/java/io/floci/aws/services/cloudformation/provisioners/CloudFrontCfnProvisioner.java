@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.cloudfront.CloudFrontResourceType;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.ResponseHeadersPolicyConfigCodec;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
@@ -532,7 +531,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         fn.setComment(text(config, "Comment"));
         fn.setRuntime(runtime);
 
-        String arn = cloudFrontService.arn(CloudFrontResourceType.FUNCTION.prefix() + name);
+        String arn = cloudFrontService.arn("function/" + name);
         CloudFrontFunction prior = arn.equals(ctx.priorPhysicalId())
                 ? prior(ctx, "function", this::developmentFunction, NO_SUCH_FUNCTION)
                 : null;
@@ -746,7 +745,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 config.setConnectionMode(connectionMode);
             }
             config.setAliases(cfnStringList(dc.path("Aliases"), engine));
-            config.setViewerCertificate(cfnViewerCertificate(dc.path("ViewerCertificate"), engine));
             config.setOrigins(cfnOrigins(dc, engine));
             config.setDefaultCacheBehavior(cfnDefaultCacheBehavior(dc.path("DefaultCacheBehavior"), engine));
             config.setCacheBehaviors(cfnCacheBehaviors(dc, engine));
@@ -777,11 +775,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * certificate.
      */
     private Map<String, String> cfnViewerCertificate(JsonNode node, CloudFormationTemplateEngine engine) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
+        if (node == null || !node.isObject()) {
             return null;
-        }
-        if (!node.isObject()) {
-            throw new AwsException("ValidationError", "DistributionConfig.ViewerCertificate must be an object", 400);
         }
         Map<String, String> certificate = new LinkedHashMap<>();
         putIfPresent(certificate, "ACMCertificateArn", cfnText(node, "AcmCertificateArn", engine));

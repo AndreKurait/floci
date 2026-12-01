@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -143,7 +142,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         applyLambdaReservedConcurrency(region, func, desired);
         applyLambdaCodeSigningConfig(ctx, func, desired);
-        applyLambdaRecursionConfig(ctx, func, desired);
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
@@ -220,7 +218,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         String role = ctx.resolveOrDefault(props, "Role",
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(ctx.region()), "iam", ctx.accountId(),
-                        IamResourceType.ROLE.resource("default")).toString());
+                        "role/default").toString());
         createRequest.put("Role", role);
         configRequest.put("Role", role);
 
@@ -288,11 +286,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (codeSigningConfigArn != null) {
             createRequest.put("CodeSigningConfigArn", codeSigningConfigArn);
         }
-        JsonNode recursiveLoopNode = types.readProperty(FUNCTION, props, "RecursiveLoop");
-        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.asText();
-        if (recursiveLoop != null) {
-            LambdaService.validateRecursiveLoop(recursiveLoop);
-        }
         Integer reservedConcurrentExecutions = null;
         String reserved = ctx.resolveOptional(props, "ReservedConcurrentExecutions");
         if (reserved != null) {
@@ -307,7 +300,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         types.finish();
         return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
                 createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
-                reservedConcurrentExecutions, recursiveLoop);
+                reservedConcurrentExecutions);
     }
 
     /**
@@ -488,20 +481,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         } else if (!codeSigningConfigArn.equals(fn.getCodeSigningConfigArn())) {
             lambdaService.attachFunctionCodeSigningConfig(ctx.region(), fn.getFunctionName(),
                     codeSigningConfigArn.toString());
-        }
-    }
-
-    /**
-     * Floci reconciles removal of a template-owned setting to the service default. A setting
-     * the template never declared remains under the control of direct Lambda API callers.
-     */
-    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction fn, LambdaDesiredState desired) {
-        String recursiveLoop = desired.recursiveLoop();
-        if (recursiveLoop == null && ctx.previouslyDeclared("RecursiveLoop")) {
-            recursiveLoop = "Terminate";
-        }
-        if (recursiveLoop != null && !recursiveLoop.equals(fn.getRecursiveLoop())) {
-            lambdaService.putFunctionRecursionConfig(ctx.region(), fn.getFunctionName(), recursiveLoop);
         }
     }
 
@@ -1041,8 +1020,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                                       Map<String, Object> configRequest,
                                       Map<String, String> tags,
                                       boolean reservedConcurrentExecutionsPresent,
-                                      Integer reservedConcurrentExecutions,
-                                      String recursiveLoop) {}
+                                      Integer reservedConcurrentExecutions) {}
 
     private record LambdaCodeSpec(Map<String, Object> request, String identity) {}
 }

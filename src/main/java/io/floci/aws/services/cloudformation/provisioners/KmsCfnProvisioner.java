@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -117,7 +116,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
-    /** The template's KeyPolicy as JSON, or null when it has none. */
+    /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
     private static String keyPolicy(JsonNode props, ProvisionContext ctx) {
         String policy = props == null ? null : ctx.engine().resolveJsonAttributeStrict(props.path("KeyPolicy"));
         return policy == null || policy.isBlank() ? null : policy;
@@ -169,22 +168,14 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (rotation == null && dropped.contains("EnableKeyRotation")) {
             rotation = Boolean.FALSE;
         }
-        Map<String, String> requestedTags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
-        String overrideId = ReservedTags.extractOverrideKeyId(requestedTags);
-        if (overrideId != null && !overrideId.equals(keyId)) {
-            throw new AwsException("ValidationError", "The key ID override cannot be changed.", 400);
-        }
-        Map<String, String> desiredTags = ReservedTags.stripReservedTags(requestedTags);
+        Map<String, String> desiredTags = ReservedTags.stripReservedTags(
+                parseCfnTags(props != null ? props.get("Tags") : null, ctx));
         // Only the keys the previous template or this one sets are the stack's to change or drop.
         Set<String> priorTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
-        String declaredPolicy = keyPolicy(props, ctx);
-        // AWS's KMS resource provider defaults both models before comparing their policies.
-        // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
-        String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
-                ? kmsService.buildDefaultKeyPolicy() : declaredPolicy;
+        String policy = keyPolicy(props, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("keyId", keyId);
         snapshot.put("region", region);
@@ -200,6 +191,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String finalDescription = description;
         Boolean finalEnabled = enabled;
         Boolean finalRotation = rotation;
+        // A dropped KeyPolicy keeps the current policy: no AWS documentation says it resets to the default.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, desiredTags,
                         managedTagKeys, region));
@@ -322,8 +314,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
         if (aliasName != null && targetKeyId != null) {
             if (ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId())) {
-                // The alias keeps its name, so the stack already owns it: a changed TargetKeyId
-                // repoints it in place. CreateAlias refuses a name that exists.
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
@@ -331,7 +321,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(aliasName != null
                 ? aliasName
-                : KmsResourceType.ALIAS.resource("cfn-" + UUID.randomUUID().toString().substring(0, 8)));
+                : "alias/cfn-" + UUID.randomUUID().toString().substring(0, 8));
     }
 
     @Override

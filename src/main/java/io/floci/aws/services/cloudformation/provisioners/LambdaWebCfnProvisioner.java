@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
@@ -321,9 +320,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String functionArnOf(String childArn) {
-        int child = childArn.indexOf(LambdaResourceType.WEB_REVISION.prefix());
+        int child = childArn.indexOf("/revision/");
         if (child < 0) {
-            child = childArn.indexOf(LambdaResourceType.WEB_ENDPOINT.prefix());
+            child = childArn.indexOf("/endpoint/");
         }
         return child < 0 ? childArn : childArn.substring(0, child);
     }

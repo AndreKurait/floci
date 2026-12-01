@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
@@ -198,9 +197,9 @@ public class CfnDynamicReferences {
             return "secretsmanager".equals(arn.service())
                     && !arn.region().isBlank()
                     && !arn.accountId().isBlank()
-                    && resource.startsWith(SecretsManagerResourceType.SECRET.prefix())
-                    && resource.length() > SecretsManagerResourceType.SECRET.prefix().length()
-                    && !resource.substring(SecretsManagerResourceType.SECRET.prefix().length()).contains(":");
+                    && resource.startsWith("secret:")
+                    && resource.length() > "secret:".length()
+                    && !resource.substring("secret:".length()).contains(":");
         } catch (IllegalArgumentException e) {
             return false;
         }

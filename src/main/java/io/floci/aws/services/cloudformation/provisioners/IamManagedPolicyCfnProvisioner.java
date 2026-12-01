@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -98,7 +97,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             // adopt when the existing physical id is this exact policy: a collision with a policy
             // some other stack owns must still fail like AWS does.
             boolean stackAlreadyOwnsPolicy = existingArn != null
-                    && existingArn.endsWith(":" + IamResourceType.POLICY.resource(policyName));
+                    && existingArn.endsWith(":policy/" + policyName);
             if (!stackAlreadyOwnsPolicy || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
