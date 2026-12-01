@@ -261,6 +261,19 @@ class RedshiftContainerManagerTest {
     }
 
     @Test
+    void standaloneFlociPublishesThePostgresBackendOnlyOnLoopback() {
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+
+        verify(specBuilder).withLoopbackPortBinding(5432, 0);
+        verify(specBuilder, never()).withDynamicPort(5432);
+    }
+
+    @Test
     void takeSnapshotSuccess() throws Exception {
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
