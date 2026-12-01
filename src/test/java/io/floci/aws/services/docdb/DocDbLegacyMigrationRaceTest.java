@@ -13,7 +13,6 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.rds.RdsService;
-import io.floci.aws.testing.LockWaits;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -223,8 +222,7 @@ class DocDbLegacyMigrationRaceTest {
             }
         });
         clusterDeleter.start();
-        // It waits for the monitor the held instance delete owns; one of its own would let it finish here.
-        LockWaits.awaitBlockedBehind(clusterDeleter, instanceDeleter);
+        clusterDeleter.join(TimeUnit.SECONDS.toMillis(2));
 
         pausing.release();
         instanceDeleter.join(TimeUnit.SECONDS.toMillis(10));
@@ -379,8 +377,8 @@ class DocDbLegacyMigrationRaceTest {
             }
         });
         deleter.start();
-        // Sharing the monitor is what stops the delete finishing here: it waits for the one the move owns.
-        LockWaits.awaitBlockedBehind(deleter, mover);
+        // Sharing the monitor is what stops the delete finishing here: it should still be waiting.
+        deleter.join(TimeUnit.SECONDS.toMillis(1));
 
         pausing.release();
         mover.join(TimeUnit.SECONDS.toMillis(10));

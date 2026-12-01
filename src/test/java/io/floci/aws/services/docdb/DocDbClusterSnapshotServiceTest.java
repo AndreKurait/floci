@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -151,6 +152,42 @@ class DocDbClusterSnapshotServiceTest {
         verify(containerManager).stop(argThat(handle -> "container-restored".equals(handle.getContainerId())));
     }
 
+    @Test
+    void aFailedRestoreLeavesAReplacementClusterWithTheSameIdentifierAlone() {
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+        doAnswer(invocation -> {
+            docDbService.deleteDbCluster("restored");
+            docDbService.createDbCluster("restored", "5.0.0", "replacement", "replacement-password", false);
+            throw new IllegalStateException("The original restore target was deleted");
+        }).when(containerManager).restoreCluster("container-restored", ARCHIVE);
+
+        AwsException failure = assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
+                "restored", "snap", null, DocDbClusterSettings.defaults(), Map.of()));
+
+        assertEquals("InvalidRestoreFault", failure.getErrorCode());
+        assertEquals("replacement", docDbService.getDbCluster("restored").getMasterUsername());
+    }
+
+    @Test
+    void aFailedLoadDiscardsTheRestoredClustersVolumeWhateverTheStoragePolicy() {
+        when(storageConfig.mode()).thenReturn("persistent");
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+        doThrow(new IllegalStateException("mongorestore exited 1"))
+                .when(containerManager).restoreCluster("container-restored", ARCHIVE);
+
+        assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
+                "restored", "snap", null, DocDbClusterSettings.defaults(), Map.of()));
+
+        ArgumentCaptor<String> volume = ArgumentCaptor.forClass(String.class);
+        verify(containerManager).tryStart(eq("restored"), anyString(), anyString(), anyString(), anyString(),
+                volume.capture());
+        assertNotNull(volume.getValue());
+        verify(containerManager).discardStorage(volume.getValue());
+        verify(containerManager, never()).removeStorage(any());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void anUnavailableRestoreTargetFailsAndLeavesItsSourceAndArchiveIntact(boolean pointInTime) {
@@ -181,25 +218,6 @@ class DocDbClusterSnapshotServiceTest {
         assertEquals(savedArchives, archives.scan(value -> true));
         verify(containerManager, never()).restoreCluster(anyString(), anyString());
         verify(containerManager, never()).stop(any());
-    }
-
-    @Test
-    void aFailedLoadDiscardsTheRestoredClustersVolumeWhateverTheStoragePolicy() {
-        when(storageConfig.mode()).thenReturn("persistent");
-        source(DocDbClusterSettings.defaults());
-        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
-        doThrow(new IllegalStateException("mongorestore exited 1"))
-                .when(containerManager).restoreCluster("container-restored", ARCHIVE);
-
-        assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
-                "restored", "snap", null, DocDbClusterSettings.defaults(), Map.of()));
-
-        ArgumentCaptor<String> volume = ArgumentCaptor.forClass(String.class);
-        verify(containerManager).tryStart(eq("restored"), anyString(), anyString(), anyString(), anyString(),
-                volume.capture());
-        assertNotNull(volume.getValue());
-        verify(containerManager).discardStorage(volume.getValue());
-        verify(containerManager, never()).removeStorage(any());
     }
 
     @Test

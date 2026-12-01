@@ -72,7 +72,7 @@ class AwsConfigAccountIsolationTest {
 
     @Test
     void recorderWithoutDeliveryChannelCannotStartOrAcquireStartTime() {
-        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), null);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.startConfigurationRecorder(REGION, "default"));
@@ -89,10 +89,10 @@ class AwsConfigAccountIsolationTest {
 
     @Test
     void deliveryChannelInAnotherAccountDoesNotAllowRecorderStart() {
-        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), null);
         service.putDeliveryChannel(REGION, new DeliveryChannel("default", "bucket", null, null, null, null));
         context.setAccountId(SECOND);
-        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), null);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.startConfigurationRecorder(REGION, "default"));
@@ -107,10 +107,10 @@ class AwsConfigAccountIsolationTest {
 
     @Test
     void deliveryChannelInAnotherRegionDoesNotAllowRecorderStart() {
-        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), null);
         service.putDeliveryChannel(REGION, new DeliveryChannel("default", "bucket", null, null, null, null));
         String otherRegion = "eu-west-1";
-        service.putConfigurationRecorder(otherRegion, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(otherRegion, new ConfigurationRecorder(null, "default", "role", null, null), null);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.startConfigurationRecorder(otherRegion, "default"));
@@ -124,7 +124,7 @@ class AwsConfigAccountIsolationTest {
 
     @Test
     void failedRestartAfterChannelDeletionPreservesPreviousRecorderTimes() {
-        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), List.of());
+        service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null), null);
         service.putDeliveryChannel(REGION, new DeliveryChannel("default", "bucket", null, null, null, null));
         service.startConfigurationRecorder(REGION, "default");
         service.stopConfigurationRecorder(REGION, "default");

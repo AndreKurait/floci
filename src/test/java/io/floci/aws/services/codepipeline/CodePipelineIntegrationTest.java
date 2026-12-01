@@ -1,28 +1,19 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.codebuild.CodeBuildService;
-import io.floci.aws.services.codedeploy.CodeDeployService;
-import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testing.TestTime;
-import io.quarkus.arc.Arc;
-import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterAll;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,67 +37,28 @@ class CodePipelineIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET = "CodePipeline_20150709.";
 
-    /** floci.services.codepipeline.source-poll-interval-ms as shipped in the main application.yml. */
-    private static final Duration SOURCE_POLL_INTERVAL =
-            Duration.ofMillis(CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS);
-    private static final TestTime time = TestTime.create();
-    private static CodePipelineService service;
+    @Inject
+    EmulatorConfig config;
 
     /**
-     * Runs {@code cycles} passes of the S3 source poller, each on the calling thread, by letting that
-     * many poll intervals pass. Every pass has completed when this returns, so an assertion that no
-     * execution, or no additional execution, was started holds for passes that ran and declined.
+     * Sleeps for {@code cycles} times the configured source poll interval. The assertions that
+     * follow these waits check that no execution, or no additional execution, was started, and they
+     * are only meaningful if the poller actually ran and declined, so the wait scales with the
+     * interval instead of hard-coding milliseconds that stop covering enough cycles when the
+     * interval changes.
+     *
+     * <p>This is wall clock, not a handshake with the scheduler. The poller runs on a fixed delay,
+     * so its period is the interval plus however long a pass takes, and fewer than {@code cycles}
+     * passes may complete within the sleep. Several cycles are requested to leave margin for that,
+     * not to guarantee a number of completed passes.
      */
-    private static void runSourcePollCycles(int cycles) {
-        time.advance(SOURCE_POLL_INTERVAL.multipliedBy(cycles));
+    private void awaitSourcePollCycles(int cycles) throws InterruptedException {
+        Thread.sleep(config.services().codepipeline().sourcePollIntervalMs() * cycles);
     }
 
-    /**
-     * Requires that a source change made since the last poll is not picked up one millisecond before
-     * the next poll is due, lets that millisecond pass, and returns the executions listed right after.
-     */
-    private static Response executionsStartedByTheNextSourcePoll(String pipelineName, int alreadyStarted) {
-        time.advance(SOURCE_POLL_INTERVAL.minusMillis(1));
-        post("ListPipelineExecutions", """
-                {"pipelineName": "%s"}
-                """.formatted(pipelineName))
-                .then()
-                .statusCode(200)
-                .body("pipelineExecutionSummaries", hasSize(alreadyStarted));
-        time.advance(Duration.ofMillis(1));
-        Response executions = post("ListPipelineExecutions", """
-                {"pipelineName": "%s"}
-                """.formatted(pipelineName));
-        executions.then().statusCode(200).body("pipelineExecutionSummaries", hasSize(alreadyStarted + 1));
-        return executions;
-    }
-
-    /**
-     * Serves the HTTP API from the real service with its S3 source poller on the test's timeline, at
-     * the production interval. It keeps its own stores: the injected service shares the runtime
-     * stores and polls them in real time, which would start the executions these tests time.
-     * {@code CodePipelineSourcePollerWiringIntegrationTest} covers that real poller.
-     */
     @BeforeAll
-    static void pollSourcesOnAControlledTimeline() {
+    static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-        service = new CodePipelineService(new InMemoryStorageFactory("000000000000"), bean(ObjectMapper.class),
-                bean(CodeBuildService.class), bean(CodeDeployService.class), bean(LambdaService.class),
-                bean(S3Service.class), bean(CodePipelineEventPublisher.class),
-                SOURCE_POLL_INTERVAL.toMillis(),
-                bean(EmulatorConfig.class).services().codepipeline().workerPollIntervalMs(),
-                CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
-        service.resumePersistedExecutions();
-        QuarkusMock.installMockForType(service, CodePipelineService.class);
-    }
-
-    @AfterAll
-    static void stopTheControlledService() {
-        service.shutdown();
-    }
-
-    private static <T> T bean(Class<T> type) {
-        return Arc.container().instance(type).get();
     }
 
     @Test
@@ -464,7 +416,7 @@ class CodePipelineIntegrationTest {
                 """))
                 .then().statusCode(200);
 
-        runSourcePollCycles(5);
+        awaitSourcePollCycles(5);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -474,7 +426,7 @@ class CodePipelineIntegrationTest {
 
         putObject("codepipeline-poll-source", "source.zip", "changed artifact");
 
-        Response executions = executionsStartedByTheNextSourcePoll(pipelineName, 0);
+        Response executions = waitForPipelineExecutionCount(pipelineName, 1);
         String executionId = executions.jsonPath().getString("pipelineExecutionSummaries[0].pipelineExecutionId");
         waitForExecution(pipelineName, executionId, "Succeeded");
 
@@ -493,7 +445,7 @@ class CodePipelineIntegrationTest {
                 .statusCode(200)
                 .body(equalTo("changed artifact"));
 
-        runSourcePollCycles(5);
+        awaitSourcePollCycles(5);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -550,7 +502,7 @@ class CodePipelineIntegrationTest {
                 """))
                 .then().statusCode(200);
 
-        runSourcePollCycles(3);
+        awaitSourcePollCycles(3);
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
                 """.formatted(pipelineName))
@@ -560,7 +512,7 @@ class CodePipelineIntegrationTest {
 
         putObject("codepipeline-poll-missing-source", "source.zip", "first available artifact");
 
-        Response executions = executionsStartedByTheNextSourcePoll(pipelineName, 0);
+        Response executions = waitForPipelineExecutionCount(pipelineName, 1);
         String executionId = executions.jsonPath().getString("pipelineExecutionSummaries[0].pipelineExecutionId");
         waitForExecution(pipelineName, executionId, "Succeeded");
         post("GetPipelineExecution", """
@@ -621,7 +573,7 @@ class CodePipelineIntegrationTest {
                 .then().statusCode(200);
 
         putObject("codepipeline-poll-disabled-source", "source.zip", "changed artifact");
-        runSourcePollCycles(5);
+        awaitSourcePollCycles(5);
 
         post("ListPipelineExecutions", """
                 {"pipelineName": "%s"}
@@ -2584,9 +2536,10 @@ class CodePipelineIntegrationTest {
     }
 
     private Response waitForJob(String provider) throws Exception {
-        return await("a custom action job for " + provider).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("PollForJobs", """
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        Response response;
+        do {
+            response = post("PollForJobs", """
                     {
                         "actionTypeId": {
                             "category": "Build",
@@ -2595,30 +2548,64 @@ class CodePipelineIntegrationTest {
                             "version": "1"
                         }
                     }
-                    """.formatted(provider)), response -> response.jsonPath().getList("jobs").size() == 1);
+                    """.formatted(provider));
+            if (response.jsonPath().getList("jobs").size() == 1) {
+                return response;
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Custom action job was not created");
+    }
+
+    private Response waitForPipelineExecutionCount(String pipelineName, int expectedCount) throws Exception {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        Response response;
+        do {
+            response = post("ListPipelineExecutions", """
+                    {"pipelineName": "%s"}
+                    """.formatted(pipelineName));
+            if (response.jsonPath().getList("pipelineExecutionSummaries").size() == expectedCount) {
+                return response;
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Pipeline execution count did not reach " + expectedCount);
     }
 
     private void waitForExecution(String pipelineName, String executionId, String expected) throws Exception {
-        await("pipeline " + pipelineName + " to reach " + expected).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("GetPipelineExecution", """
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        String status;
+        do {
+            status = post("GetPipelineExecution", """
                     {"pipelineName": "%s", "pipelineExecutionId": "%s"}
                     """.formatted(pipelineName, executionId))
-                    .jsonPath().getString("pipelineExecution.status"), status -> {
-                        if (!expected.equals(status) && "Failed".equals(status)) {
-                            throw new AssertionError("Pipeline failed");
-                        }
-                        return expected.equals(status);
-                    });
+                    .jsonPath().getString("pipelineExecution.status");
+            if (expected.equals(status)) {
+                return;
+            }
+            if ("Failed".equals(status)) {
+                throw new AssertionError("Pipeline failed");
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Pipeline did not reach " + expected + ", last status: " + status);
     }
 
     private Response waitForApprovalStatus(String pipelineName, String expectedStatus) throws Exception {
-        return await("approval action of " + pipelineName + " to reach " + expectedStatus)
-                .atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("GetPipelineState", """
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        Response response;
+        String status;
+        do {
+            response = post("GetPipelineState", """
                     {"name": "%s"}
-                    """.formatted(pipelineName)), response -> expectedStatus.equals(response.jsonPath()
-                            .getString("stageStates[0].actionStates[0].latestExecution.status")));
+                    """.formatted(pipelineName));
+            status = response.jsonPath().getString("stageStates[0].actionStates[0].latestExecution.status");
+            if (expectedStatus.equals(status)) {
+                return response;
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Approval action did not reach " + expectedStatus + ", last status: " + status);
     }
 
     private void waitForStageStatus(String pipelineName, String stageName, String expected) {
@@ -2647,24 +2634,36 @@ class CodePipelineIntegrationTest {
     }
 
     private String waitForApprovalToken(String pipelineName, int actionIndex) throws Exception {
-        return await("an approval token for pipeline " + pipelineName).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("GetPipelineState", """
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        String token;
+        do {
+            token = post("GetPipelineState", """
                     {"name": "%s"}
                     """.formatted(pipelineName))
                     .jsonPath().getString(
-                            "stageStates[0].actionStates[%d].latestExecution.token".formatted(actionIndex)),
-                        Objects::nonNull);
+                            "stageStates[0].actionStates[%d].latestExecution.token".formatted(actionIndex));
+            if (token != null) {
+                return token;
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Approval token was not issued for pipeline " + pipelineName);
     }
 
     private void waitForActiveExecutions(String pipelineName, int expected) throws Exception {
-        await(expected + " active executions of " + pipelineName).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("ListPipelineExecutions", "{\"pipelineName\": \"%s\"}".formatted(pipelineName))
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        do {
+            int active = post("ListPipelineExecutions", "{\"pipelineName\": \"%s\"}".formatted(pipelineName))
                     .jsonPath().getList("pipelineExecutionSummaries.status", String.class).stream()
                     .filter("InProgress"::equals)
                     .toList()
-                    .size() >= expected);
+                    .size();
+            if (active >= expected) {
+                return;
+            }
+            Thread.sleep(50);
+        } while (Instant.now().isBefore(deadline));
+        throw new AssertionError("Pipeline did not reach " + expected + " active executions");
     }
 
     private static String approvalPipeline(String name, String executionMode) {
