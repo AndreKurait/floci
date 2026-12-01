@@ -23,6 +23,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -343,6 +344,68 @@ class RedshiftInterceptingBridgeTest {
         testClientEnd.getOutputStream().flush();
 
         assertArrayEquals(packet, nextForwarded().toPacketBytes());
+    }
+
+    @Test
+    @Timeout(10)
+    void extendedSpectrumReleasesBufferedCloseBeforeTakingBackendOwnership() throws Exception {
+        String sql = "ALTER TABLE lake.events ADD PARTITION (dt='today') LOCATION 's3://bucket/today/'";
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        SpectrumQueryPreparation preparation = mock(SpectrumQueryPreparation.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        when(preparation.referencesExternal(eq(sql), any())).thenReturn(true);
+        when(interceptor.plan(eq(sql), any())).thenReturn(new SpectrumInterceptor.Plan.ExternalDdl(
+                sql, new SpectrumSession("000000000000", "000000000000:c", "dev", List.of(), false)));
+        when(interceptor.execute(any(), anyString(), anyString(), any())).thenReturn(
+                new SpectrumInterceptor.Decision.Handled("ALTER TABLE"));
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(3000);
+        testBackendEnd.setSoTimeout(3000);
+        PostgresWireDecoder backendDecoder = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        PostgresWireDecoder clientDecoder = new PostgresWireDecoder(testClientEnd.getInputStream());
+        PostgresWireDecoder.ParseMessage previous = new PostgresWireDecoder.ParseMessage("previous", "SELECT 1", List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(previous, previous.sql()));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('P', backendDecoder.nextMessage().type());
+        writeBackendFrame('1', new byte[0]);
+        assertEquals('1', clientDecoder.nextMessage().type());
+
+        PostgresWireDecoder.ParseMessage spectrum = new PostgresWireDecoder.ParseMessage("spectrum", sql, List.of());
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeParse(spectrum, sql));
+        testClientEnd.getOutputStream().write(frame('B', concat(cString("spectrum-p"), cString("spectrum"), new byte[6])));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('1', clientDecoder.nextMessage().type());
+        assertEquals('2', clientDecoder.nextMessage().type());
+        verify(interceptor, never()).execute(any(), anyString(), anyString(), any());
+
+        AtomicReference<Throwable> backendFailure = new AtomicReference<>();
+        Thread backend = Thread.ofVirtual().start(() -> {
+            try {
+                assertEquals('C', backendDecoder.nextMessage().type());
+                assertEquals('H', backendDecoder.nextMessage().type());
+                verify(interceptor, never()).execute(any(), anyString(), anyString(), any());
+                writeBackendFrame('3', new byte[0]);
+                assertEquals('S', backendDecoder.nextMessage().type());
+                writeBackendFrame('Z', new byte[]{'I'});
+            } catch (Throwable failure) {
+                backendFailure.compareAndSet(null, failure);
+            }
+        });
+        ByteArrayOutputStream pipeline = new ByteArrayOutputStream();
+        pipeline.write(frame('C', concat(new byte[]{'S'}, cString("previous"))));
+        pipeline.write(frame('E', concat(cString("spectrum-p"), new byte[4])));
+        pipeline.write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().write(pipeline.toByteArray());
+        testClientEnd.getOutputStream().flush();
+        for (char expected : new char[]{'3', 'C', 'Z'}) {
+            assertEquals(expected, clientDecoder.nextMessage().type());
+        }
+        backend.join(3000);
+        assertFalse(backend.isAlive(), "fake backend did not finish the response sequence");
+        if (backendFailure.get() != null) {
+            throw new AssertionError("fake backend failed", backendFailure.get());
+        }
+        verify(interceptor).execute(any(), anyString(), anyString(), any());
     }
 
     @Test
@@ -1100,12 +1163,13 @@ class RedshiftInterceptingBridgeTest {
         assertNotNull(put.get(), "the simulator should have written one S3 object");
     }
     private void openSockets() throws IOException {
-        clientListener = new ServerSocket(0);
-        testClientEnd = new Socket("localhost", clientListener.getLocalPort());
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        clientListener = new ServerSocket(0, 50, loopback);
+        testClientEnd = new Socket(loopback, clientListener.getLocalPort());
         bridgeClientEnd = clientListener.accept();
 
-        backendListener = new ServerSocket(0);
-        bridgeBackendEnd = new Socket("localhost", backendListener.getLocalPort());
+        backendListener = new ServerSocket(0, 50, loopback);
+        bridgeBackendEnd = new Socket(loopback, backendListener.getLocalPort());
         testBackendEnd = backendListener.accept();
     }
 

@@ -774,7 +774,7 @@ public class EmrServerlessJobRunService implements Resettable {
         run.setApplicationId(app.getApplicationId());
         run.setJobRunId(jobRunId);
         run.setArn(AwsArnUtils.Arn.of("emr-serverless", applicationArn.region(), applicationArn.accountId(),
-                applicationArn.resource() + "/jobruns/" + jobRunId).toString());
+                applicationArn.resource() + EmrServerlessResourceType.JOB_RUN.resource(jobRunId)).toString());
         run.setCreatedBy(EmrServerlessService.createdBy(iamService, requestContext, regionResolver,
                 applicationArn.accountId()));
         run.setCreatedAt(now);
