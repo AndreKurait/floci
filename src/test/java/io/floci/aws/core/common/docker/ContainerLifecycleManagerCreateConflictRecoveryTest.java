@@ -20,6 +20,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -470,14 +473,67 @@ class ContainerLifecycleManagerCreateConflictRecoveryTest {
         }
     }
 
+    @Test
+    void createRecoversOwnContainerThatAppearsAfterReadTimeoutWithoutAnotherCreate() {
+        ConflictScenario scenario = createScenario();
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        doThrow(timeout).when(scenario.createCmd()).exec();
+        AtomicLong now = new AtomicLong();
+        when(scenario.listCmd().exec()).thenAnswer(inv ->
+                now.get() < TimeUnit.SECONDS.toNanos(42) ? List.of() : List.of(scenario.owned()));
+
+        assertEquals("original-container-id", manager(now, now::addAndGet).create(scenario.spec()));
+
+        assertTrue(now.get() >= TimeUnit.SECONDS.toNanos(42));
+        assertTrue(now.get() < TimeUnit.SECONDS.toNanos(300));
+        verifyOnlyOriginalCreate(scenario);
+    }
+
+    @Test
+    void createPreservesReadTimeoutWhenAnotherCallerOwnsTheName() {
+        ConflictScenario scenario = createScenario();
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        doThrow(timeout).when(scenario.createCmd()).exec();
+        doReturn(Map.of(ContainerLifecycleManager.CREATE_ATTEMPT_LABEL, "another-call"))
+                .when(scenario.owned()).getLabels();
+        when(scenario.listCmd().exec()).thenReturn(List.of(scenario.owned()));
+        AtomicLong now = new AtomicLong();
+
+        assertSame(timeout, assertThrows(RuntimeException.class,
+                () -> manager(now, now::addAndGet).create(scenario.spec())));
+
+        assertEquals(0, now.get());
+        verifyOnlyOriginalCreate(scenario);
+    }
+
+    @Test
+    void createPreservesReadTimeoutWhenItsContainerNeverAppearsWithinRecoveryBudget() {
+        ConflictScenario scenario = createScenario();
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        doThrow(timeout).when(scenario.createCmd()).exec();
+        when(scenario.listCmd().exec()).thenReturn(List.of());
+        AtomicLong now = new AtomicLong();
+
+        assertSame(timeout, assertThrows(RuntimeException.class,
+                () -> manager(now, now::addAndGet).create(scenario.spec())));
+
+        assertEquals(TimeUnit.SECONDS.toNanos(300), now.get());
+        verifyOnlyOriginalCreate(scenario);
+    }
+
     private ConflictScenario conflictScenario() {
+        ConflictScenario scenario = createScenario();
+        when(scenario.createCmd().exec()).thenThrow(scenario.conflict());
+        return scenario;
+    }
+
+    private ConflictScenario createScenario() {
         CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
         when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> labelsCaptor = ArgumentCaptor.forClass(Map.class);
         when(createCmd.withLabels(labelsCaptor.capture())).thenReturn(createCmd);
         ConflictException conflict = new ConflictException("named container already exists");
-        when(createCmd.exec()).thenThrow(conflict);
         when(dockerConfig.apiTimeoutSeconds()).thenReturn(300);
 
         Container owned = mock(Container.class);
