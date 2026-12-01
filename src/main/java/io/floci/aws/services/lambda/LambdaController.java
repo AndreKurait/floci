@@ -911,7 +911,8 @@ public class LambdaController {
 
     private String runtimeVersionArn(LambdaFunction fn) {
         String region = regionResolver.regionOf(fn.getFunctionArn());
-        return AwsArnUtils.Arn.of("lambda", region, "", "runtime:" + runtimeVersionId(fn.getRuntime())).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "",
+                LambdaResourceType.RUNTIME_VERSION.prefix() + runtimeVersionId(fn.getRuntime())).toString();
     }
 
     /**
