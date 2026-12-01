@@ -4313,9 +4313,9 @@ public class NativeDynamoDbJsonHandler {
             streamSpecNode.put("StreamViewType", table.getStreamViewType());
             node.set("StreamSpecification", streamSpecNode);
             node.put("LatestStreamArn", table.getStreamArn());
-            String label = table.getStreamArn().contains("/stream/")
-                    ? table.getStreamArn().substring(table.getStreamArn().lastIndexOf("/stream/") + 8)
-                    : "";
+            String streamPrefix = DynamoDbResourceType.STREAM.nestedPrefix();
+            int labelPrefix = table.getStreamArn().lastIndexOf(streamPrefix);
+            String label = labelPrefix >= 0 ? table.getStreamArn().substring(labelPrefix + streamPrefix.length()) : "";
             node.put("LatestStreamLabel", label);
         }
 
