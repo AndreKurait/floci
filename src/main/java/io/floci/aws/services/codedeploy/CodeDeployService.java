@@ -25,6 +25,7 @@ import io.floci.aws.services.codedeploy.model.OnPremisesInstance;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
 import io.floci.aws.services.ecs.model.TaskSet;
@@ -1940,7 +1941,8 @@ public class CodeDeployService {
         }
 
         String targetId = clusterName + ":" + serviceName;
-        String targetArn = AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(), "service/" + clusterName + "/" + serviceName).toString();
+        String targetArn = AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.SERVICE.prefix() + clusterName + "/" + serviceName).toString();
 
         Map<String, Object> ecsTargetMap = new ConcurrentHashMap<>();
         ecsTargetMap.put("deploymentId", deploymentId);
