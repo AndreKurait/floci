@@ -1,9 +1,12 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -35,8 +38,10 @@ class WebSocketIntegrationInvokerTemplateTest {
 
     @BeforeEach
     void setUp() {
+        ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
+        when(serviceCalls.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
         invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), new ObjectMapper(),
-                vtlEngine);
+                vtlEngine, serviceCalls, new RegionResolver("us-east-1", "000000000000"), null, null);
         when(vtlEngine.evaluate(any(), any()))
                 .thenReturn(new VtlTemplateEngine.EvaluateResult("rendered", null, Map.of()));
         when(lambdaService.invokeTarget(any(), any(), any(), any())).thenReturn(new InvokeResult(
@@ -84,6 +89,6 @@ class WebSocketIntegrationInvokerTemplateTest {
         integration.setTemplateSelectionExpression("$default");
         integration.setRequestTemplates(requestTemplates);
         integration.setResponseTemplates(responseTemplates);
-        invoker.invoke("us-east-1", integration, event, Map.of(), Map.of(), Map.of());
+        invoker.invoke("us-east-1", "api-id", "live", "$default", integration, event, Map.of(), Map.of(), Map.of());
     }
 }
