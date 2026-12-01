@@ -16,6 +16,7 @@ import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -745,7 +746,7 @@ public class NativeDynamoDbTableService {
     /** The AWS managed key a table reports when SSE is KMS and no customer key was given. */
     static String defaultKmsMasterKeyArn(String region) {
         return AwsArnUtils.Arn.of("kms", region, DEFAULT_ACCOUNT_ID,
-                "key/aws-managed-dynamodb").toString();
+                KmsResourceType.KEY.resource("aws-managed-dynamodb")).toString();
     }
 
     private void enableStream(TableDefinition table, String streamViewType, String region) {
