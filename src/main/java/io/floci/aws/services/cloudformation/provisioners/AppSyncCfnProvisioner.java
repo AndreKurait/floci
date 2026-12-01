@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -23,7 +22,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -33,7 +31,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -161,28 +158,14 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      * a wedged worker cannot hang a stack operation forever, and a schema that hits this is reported
      * as a resource failure rather than left in an unknown state.
      */
-    private static final Duration SCHEMA_TIMEOUT = Duration.ofSeconds(120);
-    private static final Duration SCHEMA_POLL = Duration.ofMillis(25);
+    private static final long SCHEMA_TIMEOUT_MILLIS = 120_000L;
+    private static final long SCHEMA_POLL_MILLIS = 25L;
 
     private final AppSyncService appSyncService;
-    private final LongSupplier nanoTime;
-    private final Sleeper sleeper;
 
     @Inject
     public AppSyncCfnProvisioner(AppSyncService appSyncService) {
-        this(appSyncService, System::nanoTime, Thread::sleep);
-    }
-
-    /** For tests that put the wait for schema compilation on a timeline they control. */
-    AppSyncCfnProvisioner(AppSyncService appSyncService, LongSupplier nanoTime, Sleeper sleeper) {
         this.appSyncService = appSyncService;
-        this.nanoTime = nanoTime;
-        this.sleeper = sleeper;
-    }
-
-    @FunctionalInterface
-    interface Sleeper {
-        void sleep(Duration delay) throws InterruptedException;
     }
 
     @Override
@@ -260,7 +243,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Arn", api.getArn());
         AwsArnUtils.Arn apiArn = AwsArnUtils.parse(api.getArn());
         r.getAttributes().put("GraphQLEndpointArn", new AwsArnUtils.Arn(apiArn.partition(), apiArn.service(),
-                apiArn.region(), apiArn.accountId(), AppSyncResourceType.GRAPHQL_ENDPOINT.resource(api.getApiId())).toString());
+                apiArn.region(), apiArn.accountId(), "endpoints/graphql-api/" + api.getApiId()).toString());
         Map<String, String> uris = api.getUris() == null ? Map.of() : api.getUris();
         String graphqlUrl = uris.get("GRAPHQL");
         String realtimeUrl = uris.get("REALTIME");
@@ -312,7 +295,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      * ACTIVE is the status a schema loaded from a previous run carries.
      */
     private void awaitSchemaCreation(String apiId) {
-        long started = nanoTime.getAsLong();
+        long deadline = System.currentTimeMillis() + SCHEMA_TIMEOUT_MILLIS;
         while (true) {
             SchemaCreationStatus status = appSyncService.getSchemaCreationStatus(apiId);
             SchemaCreationStatusType type = status == null ? null : status.getStatus();
@@ -324,13 +307,13 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 throw new AwsException("ValidationError", "Schema creation failed for API " + apiId
                         + (blank(details) ? "" : ": " + details), 400);
             }
-            if (nanoTime.getAsLong() - started >= SCHEMA_TIMEOUT.toNanos()) {
+            if (System.currentTimeMillis() >= deadline) {
                 throw new AwsException("ValidationError", "Schema creation for API " + apiId
-                        + " did not complete within " + SCHEMA_TIMEOUT.toSeconds() + "s (status "
+                        + " did not complete within " + (SCHEMA_TIMEOUT_MILLIS / 1000) + "s (status "
                         + type + ").", 400);
             }
             try {
-                sleeper.sleep(SCHEMA_POLL);
+                Thread.sleep(SCHEMA_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("ValidationError",
@@ -467,7 +450,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ApiKey", key.getId());
         r.getAttributes().put("ApiKeyId", key.getId());
         r.getAttributes().put("Arn", AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
-                AppSyncResourceType.API_KEY.resource(apiId, key.getId())).toString());
+                "apis/" + apiId + "/apikeys/" + key.getId()).toString());
         r.getAttributes().put("ApiId", apiId);
     }
 

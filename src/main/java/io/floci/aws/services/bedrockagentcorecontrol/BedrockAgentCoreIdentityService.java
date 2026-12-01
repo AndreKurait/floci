@@ -54,7 +54,7 @@ public class BedrockAgentCoreIdentityService {
         WorkloadIdentity identity = new WorkloadIdentity();
         identity.setName(name);
         identity.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(name)));
+                "workload-identity-directory/default/workload-identity/" + name));
         if (allowedUrls != null) {
             identity.setAllowedResourceOauth2ReturnUrls(allowedUrls);
         }

@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -71,7 +70,7 @@ public class BedrockAgentCoreToolsService {
         Instant now = Instant.now();
         ObjectNode browser = request.deepCopy();
         browser.put("browserId", id);
-        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_CUSTOM.resource(id)));
+        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-custom/" + id));
         browser.put("status", "READY");
         browser.put("createdAt", now.toString());
         browser.put("lastUpdatedAt", now.toString());
@@ -83,7 +82,7 @@ public class BedrockAgentCoreToolsService {
         if ("aws.browser.v1".equals(browserId)) {
             ObjectNode browser = JsonNodeFactory.instance.objectNode();
             browser.put("browserId", browserId);
-            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER.resource(browserId)));
+            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser/" + browserId));
             browser.put("name", browserId);
             browser.put("status", "READY");
             browser.put("createdAt", "1970-01-01T00:00:00Z");
@@ -126,7 +125,7 @@ public class BedrockAgentCoreToolsService {
         Instant now = Instant.now();
         ObjectNode profile = request.deepCopy();
         profile.put("profileId", id);
-        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_PROFILE.resource(id)));
+        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-profile/" + id));
         profile.put("status", "READY");
         profile.put("createdAt", now.toString());
         profile.put("lastUpdatedAt", now.toString());
@@ -165,7 +164,7 @@ public class BedrockAgentCoreToolsService {
         ObjectNode interpreter = request.deepCopy();
         interpreter.put("codeInterpreterId", id);
         interpreter.put("codeInterpreterArn", regionResolver.buildArn(
-                "bedrock-agentcore", region, BedrockAgentCoreResourceType.CODE_INTERPRETER_CUSTOM.prefix() + id));
+                "bedrock-agentcore", region, "code-interpreter-custom/" + id));
         interpreter.put("status", "READY");
         interpreter.put("createdAt", now.toString());
         interpreter.put("lastUpdatedAt", now.toString());
@@ -178,7 +177,7 @@ public class BedrockAgentCoreToolsService {
             ObjectNode interpreter = JsonNodeFactory.instance.objectNode();
             interpreter.put("codeInterpreterId", codeInterpreterId);
             interpreter.put("codeInterpreterArn", AwsArnUtils.Arn.of("bedrock-agentcore", region, "aws",
-                    BedrockAgentCoreResourceType.CODE_INTERPRETER.resource("aws.codeinterpreter.v1")).toString());
+                    "code-interpreter/aws.codeinterpreter.v1").toString());
             interpreter.put("name", codeInterpreterId);
             interpreter.put("status", "READY");
             interpreter.put("createdAt", "1970-01-01T00:00:00Z");
@@ -354,8 +353,7 @@ public class BedrockAgentCoreToolsService {
             }
             String arn = executionRoleArn.asText();
             if (arn.length() < 1 || arn.length() > 2048
-                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
-                        + IamResourceType.ROLE.prefix() + ".+")) {
+                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+")) {
                 throw new AwsException("ValidationException", "executionRoleArn is invalid", 400);
             }
         }

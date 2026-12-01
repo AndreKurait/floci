@@ -8,12 +8,9 @@ import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -135,7 +132,6 @@ class SamTransformProcessor {
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources);
         Map<String, String> generatedReferences = new LinkedHashMap<>();
-        SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
 
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -149,11 +145,8 @@ class SamTransformProcessor {
             // copyResourceLevelAttributes runs once per arm, right after that arm builds its node.
             switch (type) {
                 case "AWS::Serverless::Function" -> {
-                    JsonNode functionProperties = mergeGlobals(globals, "Function", properties);
-                    String aliasId = expandServerlessFunction(logicalId, functionProperties,
+                    String aliasId = expandServerlessFunction(logicalId, mergeGlobals(globals, "Function", properties),
                             resDef, expanded, expandedResources, parameterValues);
-                    deployments.add(logicalId, aliasId, resDef, functionProperties,
-                            value -> resolveParameterRefs(value, expanded, parameterValues));
                     if (aliasId != null) {
                         generatedReferences.put(logicalId + ".Alias", aliasId);
                     }
@@ -187,7 +180,6 @@ class SamTransformProcessor {
             }
         }
 
-        deployments.finish();
         // Synthesize the implicit REST API (RestApi + resources + methods + AWS_PROXY integrations +
         // deployment + stage + lambda permissions) for functions that declare Api events without an
         // explicit RestApiId — matching SAM's implicit-API behavior so the deployed service is reachable.
@@ -887,7 +879,14 @@ class SamTransformProcessor {
     }
 
     private ObjectNode authorizerInvokeUri(JsonNode functionArn) {
-        return lambdaInvokeUri("AuthorizerArn", functionArn.deepCopy());
+        ObjectNode sub = objectMapper.createObjectNode();
+        ArrayNode args = objectMapper.createArrayNode();
+        args.add("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerArn}/invocations");
+        ObjectNode vars = objectMapper.createObjectNode();
+        vars.set("AuthorizerArn", functionArn.deepCopy());
+        args.add(vars);
+        sub.set("Fn::Sub", args);
+        return sub;
     }
 
     private void applyImplicitRestApiAuthorization(ObjectNode methodProperties, String requestedAuthorizer,
@@ -1056,24 +1055,14 @@ class SamTransformProcessor {
 
     /** Two-arg Fn::Sub producing the AWS_PROXY integration URI for a function (the form floci resolves). */
     private ObjectNode lambdaInvokeUri(String functionLogicalId) {
-        return lambdaInvokeUri("FnArn", getAtt(functionLogicalId, "Arn"));
-    }
-
-    private ObjectNode lambdaInvokeUri(String variable, JsonNode functionArn) {
         ObjectNode sub = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        arr.add(new AwsArnUtils.Arn("${AWS::Partition}", "apigateway", "${AWS::Region}", "lambda",
-                ApiGatewayIntegrationResourceType.PATH.resource("2015-03-31/functions/${" + variable + "}/invocations")).toString());
+        arr.add("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FnArn}/invocations");
         ObjectNode vars = objectMapper.createObjectNode();
-        vars.set(variable, functionArn);
+        vars.set("FnArn", getAtt(functionLogicalId, "Arn"));
         arr.add(vars);
         sub.set("Fn::Sub", arr);
         return sub;
-    }
-
-    static String awsServiceRolePolicyArn(String name) {
-        return AwsArnUtils.Arn.global("${AWS::Partition}", "iam", "aws",
-                IamResourceType.POLICY.resource("/service-role/", name)).toString();
     }
 
     private String sanitize(String s) {
@@ -1220,10 +1209,6 @@ class SamTransformProcessor {
         JsonNode aliasName = properties.path("AutoPublishAlias");
         if (aliasName.isMissingNode() || aliasName.isNull()
                 || (aliasName.isTextual() && aliasName.asText().isBlank())) {
-            if (isTruthy(properties.path("ProvisionedConcurrencyConfig"))) {
-                throw invalidResource(functionLogicalId,
-                        "'ProvisionedConcurrencyConfig' requires 'AutoPublishAlias'.");
-            }
             return null;
         }
 
@@ -1256,10 +1241,6 @@ class SamTransformProcessor {
         aliasProps.set("FunctionName", ref(functionLogicalId));
         aliasProps.set("Name", aliasName.deepCopy());
         aliasProps.set("FunctionVersion", getAtt(versionId, "Version"));
-        if (isTruthy(properties.path("ProvisionedConcurrencyConfig"))) {
-            aliasProps.set("ProvisionedConcurrencyConfig",
-                    properties.get("ProvisionedConcurrencyConfig").deepCopy());
-        }
         aliasDef.set("Properties", aliasProps);
         aliasDef.setAll(passthrough.deepCopy());
         resources.set(aliasId, aliasDef);
@@ -1867,8 +1848,9 @@ class SamTransformProcessor {
 
         ArrayNode managedPolicies = objectMapper.createArrayNode();
         JsonNode durableConfig = properties.path("DurableConfig");
-        String basicPolicyArn = awsServiceRolePolicyArn(durableConfig.isObject() && !durableConfig.isEmpty()
-                ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");
+        String basicPolicyArn = durableConfig.isObject() && !durableConfig.isEmpty()
+                ? "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicDurableExecutionRolePolicy"
+                : "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
         ObjectNode basicExecutionRole = objectMapper.createObjectNode();
         basicExecutionRole.put("Fn::Sub", basicPolicyArn);
         managedPolicies.add(basicExecutionRole);
@@ -2112,9 +2094,7 @@ class SamTransformProcessor {
         // no Body and no BodyS3Location for that case. The paths are empty either way, so the
         // runtime outcome (no method reachable) is the same, even though the stored Body differs.
         applyDefinitionSource(logicalId, properties, apiProps);
-        JsonNode stageName = properties.path("StageName");
-        new SamRestApiAuth(objectMapper).apply(properties.path("Auth"), apiProps.path("Body"),
-                stageName.isMissingNode() ? objectMapper.getNodeFactory().textNode("Prod") : stageName);
+        new SamRestApiAuth(objectMapper).apply(properties.path("Auth"), apiProps.path("Body"));
 
         apiDef.set("Properties", apiProps);
         resources.set(logicalId, apiDef);
@@ -2141,6 +2121,7 @@ class SamTransformProcessor {
         deployRef.put("Ref", deploymentLogicalId);
         stageProps.set("DeploymentId", deployRef);
 
+        JsonNode stageName = properties.path("StageName");
         if (!stageName.isMissingNode()) {
             stageProps.set("StageName", stageName.deepCopy());
         } else {

@@ -97,22 +97,22 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
                     "Tagging is not supported for this AgentCore resource: " + arn, 400);
         }
         requireLocalIdentity(region, arn, AwsArnUtils.parse(arn));
-        if (resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
+        if (resource.startsWith("gateway/")) {
             return ResourceKind.GATEWAY;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix())) {
+        if (resource.startsWith("agentEndpoint/")) {
             return ResourceKind.ENDPOINT;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix())) {
+        if (resource.startsWith("agent/")) {
             return ResourceKind.RUNTIME;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
+        if (resource.startsWith("runtime/")) {
             return resource.contains("/runtime-endpoint/") ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
+        if (resource.startsWith("memory/")) {
             return ResourceKind.MEMORY;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
+        if (resource.startsWith("harness/")) {
             return ResourceKind.HARNESS;
         }
         // Not a runtime, gateway, memory or harness → not a taggable AgentCore resource.
