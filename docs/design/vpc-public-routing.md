@@ -1,6 +1,6 @@
 # VPC public routing milestone
 
-Status: AWS SDK lifecycle and protected EC2 packet regressions qualified on
+Status: AWS SDK lifecycle and protected EC2 and Lambda packet regressions qualified on
 Linux amd64. Full native application qualification remains incomplete.
 
 Public routing connects protected IPv4 workloads in separate VPCs to managed
@@ -32,6 +32,17 @@ association or the VPC's main table, then longest prefix match. Unsupported
 targets and absent routes drop traffic instead of falling back to Docker's
 default internet route.
 
+An external client on the public transport can reach a protected frontend only
+on ports its owning service explicitly publishes. Publication checks the
+account, region, ENI and live namespace owner. Traffic still requires the
+frontend's security group and an active internet-gateway route to the caller;
+a more-specific NAT, blackhole or unsupported route denies it. Unpublished
+ports remain closed even if a process is listening and the security group
+allows them. Withdrawing all ports closes external admission. This routing
+contract does not itself start listeners or attach external client containers.
+`VpcExternalFrontendPacketIntegrationTest` verifies these checks with real
+packets, including denial and recovery without delivering denied requests.
+
 With `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true`, the transport also has an
 owned TCP bridge for the public AWS APIs. Spoofed AWS API DNS names resolve to
 `192.0.2.1` for known VPC clients; queries outside a VPC retain the usual emulator
@@ -40,6 +51,71 @@ precedence. The API address is distinct from the Classic and NAT address pools.
 The bridge forwards HTTP and TLS bytes to Floci's container-reachable API
 listener. The client keeps its AWS hostname, protocol and certificate verification.
 Use the ordinary TLS configuration and install Floci's CA for HTTPS.
+
+### Owned HTTPS listeners through the public bridge
+
+`FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_NATIVE_HTTPS=true` sends the bridge's
+port 443 connections to Floci's extra AWS HTTPS listener. TLS must be enabled,
+and `FLOCI_TLS_AWS_HTTPS_PORT` must select a different port from the API listener.
+The HTTP upstream retains its configured address and port. This option defaults
+to false.
+
+The bridge forwards the original TLS bytes and supplies the routed caller's
+public source address through a PROXY preface. Floci accepts that preface only
+from its owned bridge and only for callers admitted by the current route
+configuration. Revocation invalidates partially received prefaces. Unknown
+callers, malformed prefaces and incomplete headers cannot reach a backend.
+Direct connections retain their socket identity. Existing NAT, internet-gateway
+and security-group checks still apply; the bridge exposes only ports 80 and 443.
+
+Owned HTTPS load-balancer names select their registered SNI listener. Other
+names retain the API backend unless `FLOCI_TLS_AWS_HTTPS_FALLBACK_PORT` selects a
+separate TLS destination. Its host defaults to loopback and can be set with
+`FLOCI_TLS_AWS_HTTPS_FALLBACK_HOST`, which requires an explicit local IPv4
+address. Proxy loops and local private API destinations are rejected.
+`FLOCI_TLS_AWS_HTTPS_FALLBACK_HOSTS` optionally assigns exact DNS names to this
+destination before owned SNI lookup. These names do not imply wildcard matches.
+
+The external TLS destination receives the original TLS bytes.
+`FLOCI_TLS_AWS_HTTPS_FALLBACK_PROXY_PROTOCOL=true` additionally supplies the
+caller identity to a destination configured to trust only Floci's socket.
+This option defaults to false. Clients keep certificate and hostname
+verification; their trust store must include the selected listener's issuer.
+These options select transport destinations and do not implement a peer's
+protocol or authorization.
+
+With the native public HTTPS bridge enabled on port 443, public Route 53 A
+aliases to owned internet-facing Application Load Balancers use `192.0.2.1`
+for known VPC callers. This includes weighted aliases and does not require
+listing generated alias names in configuration. The stored load balancer and
+canonical hosted-zone ID must validate first. Internal load balancers and callers
+outside a known VPC retain their existing address selection. Literal DNS records
+are unchanged. Shared listener admission requires a hostname's aliases to agree
+on one target; weighted aliases to different targets remain ambiguous. This serves the shared
+HTTPS listener; it does not open arbitrary load-balancer ports on the bridge.
+
+When an explicit API upstream is configured and native API HTTPS routing is
+disabled, validated public ALB aliases use `192.0.2.2` for known VPC
+callers when every listener uses HTTP port 80 or HTTPS port 443. An ALB with no
+listeners or a custom-port listener retains its existing DNS address. Listener changes
+take effect on the next DNS lookup. Exact `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_HOSTS` declarations
+also retain that native ALB destination after alias validation, so TLS reaches the
+load balancer certificate rather than the emulator API certificate. The existing bridge serves HTTP port 80 and TLS port 443 on the separate ALB
+destination and forwards both through Floci's guarded port 443 proxy. API requests
+retain their configured upstream and `192.0.2.1` route. Each destination follows
+its own longest-prefix route, NAT and internet-gateway admission; security groups
+continue to check the caller's original destination.
+
+The separate ALB transport requires HTTP on port 80 and TLS on port 443. HTTPS
+accepts only an SNI name backed by a current public Route 53 alias to an owned
+internet-facing application load balancer. Every HTTP request, including
+plaintext requests, validates its Host against a current owned alias and matching
+listener. Plaintext ALB admission runs before Classic load balancer and API handlers. The transport
+identity comes from the owned bridge's socket preface, never an HTTP header.
+Unknown names, internal load balancers, wrong protocols and retired aliases cannot
+fall through to an API listener or configured TLS fallback. Clients retain the
+ALB certificate and hostname verification. This path preserves workload egress
+and ALB backend policy; it does not implement client-to-ALB frontend security-group ingress.
 
 ### Declared public endpoint handoff
 
@@ -66,6 +142,17 @@ internet-gateway route and security-group policy. Its outbound connections are
 limited to the selected address and ports. It does not give guests a route to
 the upstream's Docker address or a general internet route.
 
+For a native public EC2 instance, an explicit upstream on the same configured
+Docker bridge receives the instance's public source address. The caller's
+namespace translates only the public API's HTTP and HTTPS destinations.
+Security-group and internet-gateway route checks evaluate the original API
+destination and current upstream address. The actual outgoing interface is
+checked on every packet in POSTROUTING before source NAT; OUTPUT still reports
+the original route's interface after destination translation. Reply translation
+uses that same namespace's connection tracking. Direct requests to the upstream's Docker
+address receive no additional permission. Upstreams on other bridges, private
+callers and native HTTPS listener routing retain the TCP bridge path.
+
 Additional explicitly named public hosts may use this same destination for
 known VPC clients. Exact names may contain underscores or a single label;
 literal IP addresses are not names. Exact names do not imply suffix or wildcard matches.
@@ -75,6 +162,22 @@ names beneath AWS domain suffixes. Broad AWS spoofing must not replace a declare
 peer's address with the emulator's API listener. Other AWS names retain the
 usual emulator address. This configuration supplies a transport
 destination, not an implementation of any peer protocol or authorization.
+
+For an explicitly declared public hostname, a public Route 53 alias to an owned
+listener uses its native public ALB transport when available for known VPC clients;
+other owned listener addresses use the configured public transport. The alias target and canonical zone must validate before its emulator listener
+address is translated. This preserves the caller's NAT and security-group
+checks. Undeclared aliases, literal address records, private-zone answers and
+failed alias lookups retain their existing behavior. This configured front-door
+handoff does not implement general native Application Load Balancer frontends.
+
+Outside a VPC, the same validated public alias uses the configured upstream DNS
+resolver to reach its declared front door. Alias ownership and canonical-zone
+validation still run first. A refused, missing, ambiguous or unsupported alias
+does not fall through to upstream DNS. The internal routing hint survives public
+zone validation without changing DNS record contents. Literal records pointing
+at the emulator retain their addresses. TLS remains verified against the original
+hostname and the front door's certificate.
 
 Qualification must prove a real peer response over verified TLS and a signed
 AWS request through the selected front door, then repeat route withdrawal and
@@ -90,11 +193,13 @@ workload control-network exemption.
 
 An EC2 instance with a native public IPv4 address can instead use its subnet's
 attached internet-gateway route. Its protected namespace joins the owned public
-transport bridge, preserving its public source address without Docker masquerading.
-Managed public EC2 peers use this route, subject to the instance's security-group
-egress. The optional public API bridge joins the instance's address-owning network
-instead: Docker's masquerade rule for that network would rewrite its source if
-API traffic crossed onto the separate transport. A private neighbor cannot borrow it. Removing
+transport bridge for managed public EC2 peers. Public API traffic uses the
+native address's original Docker network when that network is not internal.
+Keeping that public source on its owning bridge prevents Docker's host
+masquerading rule from replacing it with a transport gateway address. Internal
+control networks retain the managed public transport for the routed API address.
+Both paths preserve the native public source and remain subject to the instance's
+internet route and security-group egress. A private neighbor cannot borrow them. Removing
 an Elastic IP or stopping the instance withdraws its admission; reassociation or
 start restores it when the declared public address and internet route exist.
 Removing the last NAT and public caller retires the bridge.
@@ -120,6 +225,21 @@ changes and stop/start, and repeats the private frontend and public NAT cases wi
 enabled. The bounded test client waits on dropped packets; no server delay is injected.
 
 Floci installs routing and translation rules inside owned container namespaces.
+During route replacement, the temporary default-deny guard preserves UDP and TCP
+port 53 only to the endpoint's declared resolvers, with connection-tracked replies.
+The guard and its resolver permits are installed in one nftables transaction.
+Peer traffic remains withdrawn until the new routes and policy are installed;
+initial admission and failure quarantine still deny all traffic.
+Routing reconciliation plans changes under its topology lock and applies changed
+helpers with at most four concurrent workers. Each helper's guard and route writes
+remain ordered, unchanged policies are skipped, and all writers finish before
+successful state is published or failure quarantine begins.
+While that guard is active, endpoint route installation refreshes dynamic
+neighbors for only the distinct managed next-hop IPv4 addresses and interfaces.
+Each selector is an exact `/32`. This lets a retained guest learn a recreated
+NAT gateway's new MAC without waiting for its old reachable entry to expire.
+Unrelated neighbors and permanent entries remain unchanged. A failed refresh
+keeps the guard closed; it does not publish the new packet permissions.
 Docker manages its host bridge configuration. Removing a NAT
 gateway retires forwarding before releasing its addresses. A namespace still
 used by a container retains its reservation and makes deletion retryable.
@@ -174,11 +294,12 @@ instance metadata for namespaces with identical private addresses.
 
 This milestone does not implement arbitrary internet forwarding, VPC endpoints,
 peering, transit gateways, IPv6/NAT64, regional or multi-address NAT gateways,
-network ACLs, public EC2 addresses, or Application Load Balancer frontends.
+network ACLs, arbitrary public EC2 address allocation, multiple
+frontend subnets, or Application Load Balancer frontends.
 Platform DNS and service-owned Runtime API connections retain their existing
-narrow exemptions. Protected Lambda callers, public AWS API routing and a
-complete application workflow need separate qualification before this is a
-general VPC runtime. Persisted restart recovery and Docker Desktop also need
+narrow exemptions. Direct public-instance API routes, VPC endpoints, IAM source-IP
+conditions and a complete application workflow need separate qualification before
+this is a general VPC runtime. Persisted restart recovery and Docker Desktop also need
 separate qualification.
 
 References:
