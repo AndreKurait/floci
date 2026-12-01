@@ -2275,9 +2275,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Any other daemon publishes them on the named network, so the container is created there and
      * joins it alone. A daemon that cannot be asked is treated as Docker Desktop, and the answer is
      * kept either way, so a container's create and its start always take the same path.
+     * A protected native namespace must start on its declared network.
      */
     private boolean connectsAfterStart(ContainerSpec spec) {
-        return spec.publishesPorts() && isDockerDesktop();
+        if (!spec.publishesPorts()) {
+            return false;
+        }
+        EmulatorConfig.NetworkConfig network = config.network();
+        boolean nativeRouting = network != null && network.vpcRouting() != null && network.vpcRouting().enabled();
+        boolean protectedNamespace = "true".equals(ContainerStorageHelper.labelValue(spec.labels(),
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL)) || !spec.linuxOptions().networkSysctls().isEmpty();
+        return !(nativeRouting && protectedNamespace) && isDockerDesktop();
     }
 
     private boolean isDockerDesktop() {

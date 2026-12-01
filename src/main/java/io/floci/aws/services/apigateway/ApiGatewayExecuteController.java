@@ -1563,7 +1563,7 @@ public class ApiGatewayExecuteController {
                 Decision decision;
                 if (credentials == null || credentials.isBlank()) {
                     String sourceArn = AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
-                            apiId + "/authorizers/" + auth.getId()).toString();
+                            apiId + ExecuteApiResourceType.AUTHORIZER.resource(auth.getId())).toString();
                     decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                             sourceArn, regionResolver.getAccountId());
                 } else {
@@ -1700,9 +1700,9 @@ public class ApiGatewayExecuteController {
         if (validator.isValidateRequestBody()) {
             Map<String, String> requestModels = method.getRequestModels();
             if (requestModels != null && !requestModels.isEmpty()) {
-                String contentType = headers.getMediaType() != null
-                        ? headers.getMediaType().getType() + "/" + headers.getMediaType().getSubtype()
-                        : "application/json";
+                MediaType mediaType = ResteasyRequests.mediaType(headers);
+                String contentType = mediaType == null ? MediaType.APPLICATION_JSON
+                        : mediaType.getType() + "/" + mediaType.getSubtype();
                 String modelName = requestModels.get(contentType);
                 if (modelName == null) {
                     modelName = requestModels.get("$default");
@@ -4095,7 +4095,7 @@ public class ApiGatewayExecuteController {
             Decision decision;
             if (credentials == null || credentials.isBlank()) {
                 String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
-                        apiId + "/authorizers/" + route.getAuthorizerId()).toString();
+                        apiId + ExecuteApiResourceType.AUTHORIZER.resource(route.getAuthorizerId())).toString();
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                         sourceArn, accountId);
             } else {

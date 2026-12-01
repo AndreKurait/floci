@@ -56,8 +56,23 @@ public interface DnsRecordSource {
 
     default Optional<DnsAnswer> resolveAliasTarget(String name, String hostedZoneId, int type,
                                                    String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
-        return origin == null ? resolveAliasTarget(name, hostedZoneId, type, listenerAddress)
-                : resolveAliasTargetInVpc(name, hostedZoneId, type, origin);
+        if (origin == null || !hasOriginScopedAliasResolver()) {
+            return resolveAliasTarget(name, hostedZoneId, type, listenerAddress);
+        }
+        return resolveAliasTargetInVpc(name, hostedZoneId, type, origin);
+    }
+
+    /** Only providers without a VPC override can use their legacy listener-specific answer. */
+    private boolean hasOriginScopedAliasResolver() {
+        try {
+            Class<?> originType = DnsClientVpcSource.ClientVpc.class;
+            return getClass().getMethod("resolveAliasTargetInVpc", String.class, String.class, int.class, originType)
+                    .getDeclaringClass() != DnsRecordSource.class
+                    || getClass().getMethod("resolveAliasTarget", String.class, String.class, int.class, originType)
+                    .getDeclaringClass() != DnsRecordSource.class;
+        } catch (ReflectiveOperationException failure) {
+            return true;
+        }
     }
 
     /** Preserve the caller's VPC when an owned public API target selects its transport. */
