@@ -56,14 +56,14 @@ public class EmrServerlessEventPublisher {
         }
     }
 
-    /** {@code run} has entered its state from {@code previousState}, null for a run just submitted. */
-    void jobRunStateChange(JobRun run, String previousState) {
+    /** Publishes a transition to {@code state}. A null previous state marks submission. */
+    void jobRunStateChange(JobRun run, String state, String previousState) {
         ObjectNode detail = objectMapper.createObjectNode()
                 .put("jobRunId", run.getJobRunId())
                 .put("applicationId", run.getApplicationId())
                 .put("arn", run.getArn())
                 .put("releaseLabel", run.getReleaseLabel())
-                .put("state", run.getState());
+                .put("state", state);
         if (previousState != null) {
             detail.put("previousState", previousState);
         }
