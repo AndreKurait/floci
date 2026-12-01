@@ -223,6 +223,8 @@ floci:
                                            # exists. Unset mints one, as AWS does for a new account.
                                            # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
 
+      # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only account administrators
+
     networkfirewall:
       enabled: true
 
@@ -301,6 +303,8 @@ floci:
     acm:
       enabled: true
       validation-wait-seconds: 0              # Seconds before transitioning PENDING_VALIDATION → ISSUED
+      expiry-sweep-enabled: false             # Opt in to managed renewal of private certificates and expiry events
+      expiry-sweep-seconds: 3600              # Seconds between expiry sweeps
 
     ses:
       enabled: true
