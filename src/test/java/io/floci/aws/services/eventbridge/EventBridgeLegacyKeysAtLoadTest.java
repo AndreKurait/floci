@@ -139,6 +139,6 @@ class EventBridgeLegacyKeysAtLoadTest {
                 new AccountAwareStorageBackend<>(replays, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, new ObjectMapper(), null, null, null, null, null, null);
+                regions, new ObjectMapper(), null, null, null, null, null);
     }
 }
