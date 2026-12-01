@@ -63,7 +63,7 @@ public class RekognitionCollectionService implements Resettable {
         }
         Instant now = Instant.now();
         FaceCollection collection = new FaceCollection(id,
-                regionResolver.buildArn("rekognition", region, "collection/" + id), MODEL_VERSION,
+                regionResolver.buildArn("rekognition", region, RekognitionResourceType.COLLECTION.resource(id)), MODEL_VERSION,
                 now.getEpochSecond() + now.getNano() / 1_000_000_000.0, tags);
         collections.put(key, collection);
         return mapper.createObjectNode().put("StatusCode", 200).put("CollectionArn", collection.arn())

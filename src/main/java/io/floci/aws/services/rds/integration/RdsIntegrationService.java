@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -112,7 +113,7 @@ public class RdsIntegrationService implements Resettable {
 
         Integration integration = new Integration();
         integration.setIntegrationArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "integration:" + UUID.randomUUID()));
+                RdsResourceType.INTEGRATION.prefix() + UUID.randomUUID()));
         integration.setIntegrationName(request.integrationName());
         integration.setSourceArn(request.sourceArn());
         integration.setTargetArn(request.targetArn());

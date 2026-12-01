@@ -149,7 +149,7 @@ public class RedshiftDataTargetSubmitter {
                             .toString()));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbname:" + cluster + "/" + request.path("Database").asText()).toString()));
+                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + request.path("Database").asText()).toString()));
         }
         return permissions;
     }

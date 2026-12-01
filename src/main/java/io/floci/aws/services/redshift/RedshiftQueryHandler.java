@@ -1201,7 +1201,7 @@ public class RedshiftQueryHandler {
         String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
         for (String dbGroup : dbGroups) {
             iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:JoinGroup",
-                    regionResolver.buildArn("redshift", region, "dbgroup:" + clusterId + "/" + dbGroup));
+                    regionResolver.buildArn("redshift", region, RedshiftResourceType.DB_GROUP.resource(clusterId + "/" + dbGroup)));
         }
         if (autoCreate) {
             iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:CreateClusterUser",

@@ -774,7 +774,7 @@ public class RedshiftService implements ManagedSecretRotator {
         Integration integration = new Integration();
         integration.setAccountId(integrations.accountId());
         integration.setIntegrationArn(AwsArnUtils.Arn.of("redshift", region, regionResolver.getAccountId(),
-                "integration:" + integrationId).toString());
+                RedshiftResourceType.INTEGRATION.prefix() + integrationId).toString());
         integration.setIntegrationName(integrationName);
         integration.setSourceArn(sourceArn);
         integration.setTargetArn(targetArn);
@@ -4317,11 +4317,11 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private String snapshotCopyGrantArn(String name) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotcopygrant:" + name);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_COPY_GRANT.resource(name));
     }
 
     private String snapshotScheduleArn(String scheduleIdentifier) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotschedule:" + scheduleIdentifier);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_SCHEDULE.resource(scheduleIdentifier));
     }
 
     /**
