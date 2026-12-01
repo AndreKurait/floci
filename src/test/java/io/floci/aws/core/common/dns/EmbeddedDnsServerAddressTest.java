@@ -10,6 +10,7 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
 import io.vertx.core.net.NetServer;
+import io.vertx.core.net.SocketAddress;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -26,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,6 +45,27 @@ import static org.mockito.Mockito.when;
 /** The address the embedded DNS server gives the containers Floci launches. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmbeddedDnsServerAddressTest {
+    @Test
+    void explicitListenerUsesItsAddressWithoutResolvingAContainer() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.dns().listenAddress()).thenReturn(Optional.of("127.0.0.2"));
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+
+        assertEquals("127.0.0.2", EmbeddedDnsServer.resolveServerIp(config, resolver));
+        verifyNoInteractions(resolver);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "::1", "224.0.0.1", "resolver.example.test", "not an address"})
+    void listenerRequiresAConcreteIpv4Address(String value) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.dns().listenAddress()).thenReturn(Optional.of(value));
+        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
+
+        assertThrows(IllegalArgumentException.class, () -> EmbeddedDnsServer.resolveServerIp(config, resolver));
+        verifyNoInteractions(resolver);
+    }
+
 
     @Test
     void ownAddressIsThisContainersOnTheNetworkItsContainersJoin() throws Exception {
@@ -83,13 +106,17 @@ class EmbeddedDnsServerAddressTest {
         when(containerDetector.isRunningInContainer()).thenReturn(inContainer);
         CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
         when(currentContainer.resolveContainerIp()).thenReturn(Optional.of("172.19.0.2"));
+        AtomicInteger listeningPort = new AtomicInteger();
         when(vertx.createDatagramSocket(any())).thenReturn(socket);
         when(socket.close()).thenReturn(Future.succeededFuture());
+        when(socket.localAddress()).thenAnswer(invocation -> SocketAddress.inetSocketAddress(
+                listeningPort.get(), "127.0.0.1"));
         when(vertx.createNetServer(any())).thenReturn(tcp);
         when(tcp.connectHandler(any())).thenReturn(tcp);
         when(tcp.close()).thenReturn(Future.succeededFuture());
+        when(tcp.actualPort()).thenAnswer(invocation -> listeningPort.get());
         when(tcp.listen(anyInt(), anyString())).thenAnswer(invocation -> {
-            when(tcp.actualPort()).thenReturn(invocation.getArgument(0));
+            listeningPort.set(invocation.getArgument(0));
             return Future.succeededFuture(tcp);
         });
         return new EmbeddedDnsServer(config, containerDetector, vertx, mock(Instance.class),
@@ -104,8 +131,8 @@ class EmbeddedDnsServerAddressTest {
         EmbeddedDnsServer server = server(config(OptionalInt.of(5354), true), true);
 
         assertEquals(Optional.of("172.19.0.2"), server.getServerIp());
-        verify(socket).listen(53, "172.19.0.2");
         verify(tcp).listen(53, "172.19.0.2");
+        verify(socket).listen(53, "172.19.0.2");
         verify(socket, never()).listen(5354, "127.0.0.1");
         verify(dockerBridge, never()).resolve();
     }
@@ -194,27 +221,6 @@ class EmbeddedDnsServerAddressTest {
 
         verify(socket, never()).listen(anyInt(), anyString());
     }
-    @Test
-    void explicitListenerUsesItsAddressWithoutResolvingAContainer() throws Exception {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.dns().listenAddress()).thenReturn(Optional.of("127.0.0.2"));
-        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
-
-        assertEquals("127.0.0.2", EmbeddedDnsServer.resolveServerIp(config, resolver));
-        verifyNoInteractions(resolver);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"0.0.0.0", "::1", "224.0.0.1", "resolver.example.test", "not an address"})
-    void listenerRequiresAConcreteIpv4Address(String value) {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.dns().listenAddress()).thenReturn(Optional.of(value));
-        CurrentContainerNetworkResolver resolver = mock(CurrentContainerNetworkResolver.class);
-
-        assertThrows(IllegalArgumentException.class, () -> EmbeddedDnsServer.resolveServerIp(config, resolver));
-        verifyNoInteractions(resolver);
-    }
-
     @Test
     void usesReachableContainerAddressInsteadOfSystemHostname() throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);

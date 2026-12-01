@@ -234,6 +234,31 @@ class EmbeddedDnsTcpTest {
     }
 
     @Test
+    void excessConnectionsAreClosedWhileAdmittedConnectionsRemainUsable() throws Exception {
+        int port = start(new EmbeddedDnsServer(List.of()));
+        List<Socket> admitted = new ArrayList<>();
+        byte[] request = framed(query("bucket.localhost.floci.io", 71));
+        try {
+            for (int i = 0; i < DnsTcpListener.MAX_CONNECTIONS; i++) {
+                Socket client = connect(port);
+                admitted.add(client);
+                client.getOutputStream().write(request);
+                assertAnswer(readResponse(client), 1, ADDRESS);
+            }
+            try (Socket excess = connect(port)) {
+                assertEquals(-1, excess.getInputStream().read());
+            }
+            Socket first = admitted.getFirst();
+            first.getOutputStream().write(request);
+            assertAnswer(readResponse(first), 1, ADDRESS);
+        } finally {
+            for (Socket client : admitted) {
+                client.close();
+            }
+        }
+    }
+
+    @Test
     void udpBindFailureClosesTcpAndDoesNotAdvertiseResolver() throws Exception {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
         try (DatagramSocket occupied = occupyUdpOnAvailableTcpPort()) {
