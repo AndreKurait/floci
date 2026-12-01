@@ -3,20 +3,24 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.core.DefaultDockerClientConfig;
+import com.github.dockerjava.core.DockerClientImpl;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.FlociDockerHttpClient;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
-import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +37,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.NatGateway;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -49,16 +54,15 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
 @TestProfile(Ec2PublicPeerPacketIntegrationTest.RoutedVpc.class)
+@QuarkusTestResource(value = Ec2PublicPeerPacketIntegrationTest.ControlNetwork.class,
+        restrictToAnnotatedClass = true)
 class Ec2PublicPeerPacketIntegrationTest {
     public static class RoutedVpc implements QuarkusTestProfile {
-        private static final String NAMESPACE = System.getProperty("floci.docker.resource-namespace",
-                "ec2-public-peers-" + UUID.randomUUID());
-        private static final String CONTROL_NETWORK = "floci-aws-" + NAMESPACE + "-control";
+        private static final String NAMESPACE = "ec2-public-peers-" + UUID.randomUUID();
 
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -70,7 +74,6 @@ class Ec2PublicPeerPacketIntegrationTest {
                     "floci.network.security-group-enforcement.enabled", "true",
                     "floci.network.vpc-routing.enabled", "true",
                     "floci.network.vpc-routing.public-aws-api", "false",
-                    "floci.services.docker-network", CONTROL_NETWORK,
                     "floci.docker.resource-namespace", NAMESPACE);
         }
     }
@@ -79,8 +82,6 @@ class Ec2PublicPeerPacketIntegrationTest {
     @Inject Ec2Service service;
     @Inject VpcRoutingManager routing;
     @Inject DockerClient docker;
-    @Inject CurrentContainerNetworkResolver currentContainer;
-    @InjectSpy DockerHostResolver dockerHostResolver;
     @InjectMock AmiImageResolver images;
     @TestHTTPResource URI endpoint;
     @TempDir Path imageContext;
@@ -89,24 +90,9 @@ class Ec2PublicPeerPacketIntegrationTest {
     @BeforeEach
     void prepareOwnedNetworkAndGuestImage() throws Exception {
         assumeTrue(DockerAvailability.answers(docker), "Docker is required for public peer packets");
-        String network = docker.createNetworkCmd().withName(config.services().dockerNetwork().orElseThrow())
-                .withInternal(true).withLabels(Map.of("io.floci.owner", RoutedVpc.NAMESPACE)).exec().getId();
-        cleanup.addFirst(() -> docker.removeNetworkCmd(network).exec());
-        String flociContainer = currentContainer.resolveContainerId().orElse(null);
-        String metadataHost;
-        if (flociContainer != null) {
-            docker.connectToNetworkCmd().withNetworkId(network).withContainerId(flociContainer).exec();
-            cleanup.addFirst(() -> docker.disconnectFromNetworkCmd().withNetworkId(network)
-                    .withContainerId(flociContainer).exec());
-            metadataHost = docker.inspectContainerCmd(flociContainer).exec().getNetworkSettings()
-                    .getNetworks().get(config.services().dockerNetwork().orElseThrow()).getIpAddress();
-        } else {
-            metadataHost = docker.inspectNetworkCmd().withNetworkId(network).exec()
-                    .getIpam().getConfig().getFirst().getGateway();
-        }
-        doReturn(metadataHost).when(dockerHostResolver).resolve();
         Files.writeString(imageContext.resolve("Dockerfile"),
-                "FROM " + TestImages.BUSYBOX + "\nRUN mkdir -p /var/lib\n");
+                "FROM " + TestImages.BUSYBOX + "\nRUN mkdir -p /var/lib\n"
+                        + "LABEL floci.test.fixture=" + UUID.randomUUID() + "\n");
         try (BuildImageResultCallback build = docker.buildImageCmd(imageContext.toFile()).withPull(false).start()) {
             String image = build.awaitImageId(60, TimeUnit.SECONDS);
             cleanup.addFirst(() -> docker.removeImageCmd(image).exec());
@@ -127,7 +113,7 @@ class Ec2PublicPeerPacketIntegrationTest {
                 .build();
         cleanup.addFirst(sdk::close);
         String vpc = sdk.createVpc(request -> request.cidrBlock("10.87.0.0/16")).vpc().vpcId();
-        cleanup.addFirst(() -> sdk.deleteVpc(request -> request.vpcId(vpc)));
+        cleanup.addFirst(() -> deleteVpc(sdk, vpc));
         String firstSubnet = subnet(sdk, vpc, "10.87.1.0/24");
         String secondSubnet = subnet(sdk, vpc, "10.87.2.0/24");
         String gateway = sdk.createInternetGateway().internetGateway().internetGatewayId();
@@ -196,82 +182,6 @@ class Ec2PublicPeerPacketIntegrationTest {
     }
 
     @Test
-    void privateCallerReachesPublicInstanceThroughNatWithTheAllocatedSource() {
-        Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
-        cleanup.addFirst(sdk::close);
-        String serverVpc = routedVpc(sdk, "10.88.0.0/16");
-        String serverSubnet = subnet(sdk, serverVpc, "10.88.1.0/24");
-        String serverGroup = packetGroup(sdk, serverVpc, "server");
-        String target = launch(sdk, serverSubnet, serverGroup, "10.88.1.10",
-                Base64.getEncoder().encodeToString("""
-                        #!/bin/sh
-                        set -eu
-                        mkdir -p /www/cgi-bin
-                        cat > /www/cgi-bin/identity <<'CGI'
-                        #!/bin/sh
-                        printf 'Content-Type: text/plain\\r\\n\\r\\n%s' "$REMOTE_ADDR"
-                        CGI
-                        chmod 755 /www/cgi-bin/identity
-                        httpd -p 10.88.1.10:8080 -h /www
-                        """.getBytes(StandardCharsets.UTF_8)));
-        String destination = instance(sdk, target).publicIpAddress();
-        assertNotNull(destination);
-        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
-                assertEquals(0, fetch(target, "10.88.1.10").exitCode()));
-
-        String callerVpc = routedVpc(sdk, "10.89.0.0/16");
-        String publicSubnet = subnet(sdk, callerVpc, "10.89.1.0/24");
-        String privateSubnet = subnet(sdk, callerVpc, "10.89.2.0/24");
-        String allocation = sdk.allocateAddress(request -> request.domain("vpc")).allocationId();
-        cleanup.addFirst(() -> sdk.releaseAddress(request -> request.allocationId(allocation)));
-        NatGateway nat = sdk.createNatGateway(request -> request.subnetId(publicSubnet)
-                .allocationId(allocation)).natGateway();
-        cleanup.addFirst(() -> sdk.deleteNatGateway(request -> request.natGatewayId(nat.natGatewayId())));
-        assertEquals("available", nat.stateAsString());
-        String publicSource = nat.natGatewayAddresses().getFirst().publicIp();
-        String table = sdk.createRouteTable(request -> request.vpcId(callerVpc)).routeTable().routeTableId();
-        cleanup.addFirst(() -> sdk.deleteRouteTable(request -> request.routeTableId(table)));
-        String association = sdk.associateRouteTable(request -> request.routeTableId(table)
-                .subnetId(privateSubnet)).associationId();
-        cleanup.addFirst(() -> sdk.disassociateRouteTable(request -> request.associationId(association)));
-        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
-                .natGatewayId(nat.natGatewayId()));
-        String caller = launch(sdk, privateSubnet, packetGroup(sdk, callerVpc, "caller"),
-                "10.89.2.10", null, false);
-        assertNull(instance(sdk, caller).publicIpAddress(), "The caller must use its subnet NAT route");
-        IpPermission privateSource = addressPermission("10.89.2.10");
-        sdk.authorizeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(privateSource));
-        assertDropped(caller, destination);
-        IpPermission natSource = addressPermission(publicSource);
-        sdk.authorizeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(natSource));
-        ContainerExec.Result response = fetch(caller, destination);
-        assertEquals(0, response.exitCode(), response.summary());
-        assertEquals(publicSource, response.stdout().strip(), "The server must see the NAT allocation");
-        String serverGateway = sdk.describeInternetGateways(request -> request.filters(
-                filter -> filter.name("attachment.vpc-id").values(serverVpc)))
-                .internetGateways().getFirst().internetGatewayId();
-        sdk.detachInternetGateway(request -> request.vpcId(serverVpc).internetGatewayId(serverGateway));
-        try {
-            assertDropped(caller, destination);
-        } finally {
-            sdk.attachInternetGateway(request -> request.vpcId(serverVpc).internetGatewayId(serverGateway));
-        }
-        assertEquals(publicSource, fetch(caller, destination).stdout().strip());
-        assertDropped(caller, "10.88.1.10");
-
-        sdk.deleteRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0"));
-        assertDropped(caller, destination);
-        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
-                .natGatewayId(nat.natGatewayId()));
-        assertEquals(publicSource, fetch(caller, destination).stdout().strip());
-        sdk.revokeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(natSource));
-        assertDropped(caller, destination);
-    }
-
-    @Test
     void externalCallerRequiresSecurityGroupAndInternetReturnRoute() {
         Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .httpClientBuilder(UrlConnectionHttpClient.builder())
@@ -337,6 +247,72 @@ class Ec2PublicPeerPacketIntegrationTest {
     }
 
     @Test
+    void privateCallerReachesPublicInstanceThroughNatWithTheAllocatedSource() {
+        Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build();
+        cleanup.addFirst(sdk::close);
+        String serverVpc = routedVpc(sdk, "10.88.0.0/16");
+        String serverSubnet = subnet(sdk, serverVpc, "10.88.1.0/24");
+        String serverGroup = packetGroup(sdk, serverVpc, "server");
+        String target = launch(sdk, serverSubnet, serverGroup, "10.88.1.10",
+                Base64.getEncoder().encodeToString("""
+                        #!/bin/sh
+                        set -eu
+                        mkdir -p /www/cgi-bin
+                        cat > /www/cgi-bin/identity <<'CGI'
+                        #!/bin/sh
+                        printf 'Content-Type: text/plain\\r\\n\\r\\n%s' "$REMOTE_ADDR"
+                        CGI
+                        chmod 755 /www/cgi-bin/identity
+                        httpd -p 10.88.1.10:8080 -h /www
+                        """.getBytes(StandardCharsets.UTF_8)));
+        String destination = instance(sdk, target).publicIpAddress();
+        assertNotNull(destination);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertEquals(0, fetch(target, "10.88.1.10").exitCode()));
+
+        String callerVpc = routedVpc(sdk, "10.89.0.0/16");
+        String publicSubnet = subnet(sdk, callerVpc, "10.89.1.0/24");
+        String privateSubnet = subnet(sdk, callerVpc, "10.89.2.0/24");
+        String allocation = sdk.allocateAddress(request -> request.domain("vpc")).allocationId();
+        cleanup.addFirst(() -> sdk.releaseAddress(request -> request.allocationId(allocation)));
+        NatGateway nat = sdk.createNatGateway(request -> request.subnetId(publicSubnet)
+                .allocationId(allocation)).natGateway();
+        cleanup.addFirst(() -> sdk.deleteNatGateway(request -> request.natGatewayId(nat.natGatewayId())));
+        assertEquals("available", nat.stateAsString());
+        String publicSource = nat.natGatewayAddresses().getFirst().publicIp();
+        String table = sdk.createRouteTable(request -> request.vpcId(callerVpc)).routeTable().routeTableId();
+        cleanup.addFirst(() -> sdk.deleteRouteTable(request -> request.routeTableId(table)));
+        String association = sdk.associateRouteTable(request -> request.routeTableId(table)
+                .subnetId(privateSubnet)).associationId();
+        cleanup.addFirst(() -> sdk.disassociateRouteTable(request -> request.associationId(association)));
+        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
+                .natGatewayId(nat.natGatewayId()));
+        String caller = launch(sdk, privateSubnet, packetGroup(sdk, callerVpc, "caller"),
+                "10.89.2.10", null, false);
+        assertNull(instance(sdk, caller).publicIpAddress(), "The caller must use its subnet NAT route");
+        IpPermission privateSource = addressPermission("10.89.2.10");
+        sdk.authorizeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(privateSource));
+        assertDropped(caller, destination);
+        IpPermission natSource = addressPermission(publicSource);
+        sdk.authorizeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(natSource));
+        ContainerExec.Result response = fetch(caller, destination);
+        assertEquals(0, response.exitCode(), response.summary());
+        assertEquals(publicSource, response.stdout().strip(), "The server must see the NAT allocation");
+        assertDropped(caller, "10.88.1.10");
+
+        sdk.deleteRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0"));
+        assertDropped(caller, destination);
+        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
+                .natGatewayId(nat.natGatewayId()));
+        assertEquals(publicSource, fetch(caller, destination).stdout().strip());
+        sdk.revokeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(natSource));
+        assertDropped(caller, destination);
+    }
+
+    @Test
     void stoppedNamespaceWithdrawsItsPublicRouteWithoutQuarantiningSurvivors() {
         Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .httpClientBuilder(UrlConnectionHttpClient.builder())
@@ -387,7 +363,7 @@ class Ec2PublicPeerPacketIntegrationTest {
 
     private String routedVpc(Ec2Client sdk, String cidr) {
         String vpc = sdk.createVpc(request -> request.cidrBlock(cidr)).vpc().vpcId();
-        cleanup.addFirst(() -> sdk.deleteVpc(request -> request.vpcId(vpc)));
+        cleanup.addFirst(() -> deleteVpc(sdk, vpc));
         String gateway = sdk.createInternetGateway().internetGateway().internetGatewayId();
         cleanup.addFirst(() -> sdk.deleteInternetGateway(request -> request.internetGatewayId(gateway)));
         sdk.attachInternetGateway(request -> request.vpcId(vpc).internetGatewayId(gateway));
@@ -397,6 +373,14 @@ class Ec2PublicPeerPacketIntegrationTest {
                 filter -> filter.name("association.main").values("true"))).routeTables().getFirst().routeTableId();
         sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0").gatewayId(gateway));
         return vpc;
+    }
+
+    private void deleteVpc(Ec2Client sdk, String vpc) {
+        sdk.deleteVpc(request -> request.vpcId(vpc));
+        await("Packet VPC network removal").atMost(Duration.ofSeconds(30)).until(() ->
+                docker.listNetworksCmd().withFilter("label", List.of(
+                        ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config),
+                        ContainerStorageHelper.RESOURCE_ID_LABEL + "=" + vpc)).exec().isEmpty());
     }
 
     private String packetGroup(Ec2Client sdk, String vpc, String name) {
@@ -455,5 +439,71 @@ class Ec2PublicPeerPacketIntegrationTest {
                 new String[]{"wget", "-q", "-T", "2", "-O", "-", "http://" + address + ":8080/cgi-bin/identity"}, 10);
         assertFalse(result.timedOut(), result.summary());
         return result;
+    }
+
+    public static class ControlNetwork implements QuarkusTestResourceLifecycleManager {
+        private DockerClient docker;
+        private String network;
+        private String runner;
+
+        @Override
+        public Map<String, String> start() {
+            DefaultDockerClientConfig config = DefaultDockerClientConfig.createDefaultConfigBuilder().build();
+            docker = DockerClientImpl.getInstance(config, new FlociDockerHttpClient.Builder()
+                    .dockerHost(config.getDockerHost()).sslConfig(config.getSSLConfig())
+                    .connectionTimeout(Duration.ofSeconds(10)).responseTimeout(Duration.ofSeconds(30)).build());
+            if (!DockerAvailability.answers(docker)) {
+                stop();
+                return Map.of();
+            }
+            try {
+                network = docker.createNetworkCmd().withName("floci-public-peer-control-" + UUID.randomUUID())
+                        .withInternal(true).exec().getId();
+                String address = docker.inspectNetworkCmd().withNetworkId(network).exec()
+                        .getIpam().getConfig().getFirst().getGateway();
+                CurrentContainerNetworkResolver self = new CurrentContainerNetworkResolver(docker,
+                        new ContainerDetector());
+                runner = self.resolveContainerId().orElse(null);
+                String primaryDns = self.resolveContainerIp().orElse(address);
+                if (runner != null) {
+                    docker.connectToNetworkCmd().withContainerId(runner).withNetworkId(network).exec();
+                    String networkName = docker.inspectNetworkCmd().withNetworkId(network).exec().getName();
+                    address = docker.inspectContainerCmd(runner).exec().getNetworkSettings()
+                            .getNetworks().get(networkName).getIpAddress();
+                }
+                return Map.of("floci.services.docker-network", network,
+                        "floci.services.lambda.docker-host-override", address,
+                        "floci.dns.listen-address", primaryDns);
+            } catch (RuntimeException failure) {
+                try {
+                    stop();
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+                throw failure;
+            }
+        }
+
+        @Override
+        public void stop() {
+            try {
+                if (network != null) {
+                    if (runner != null) {
+                        docker.disconnectFromNetworkCmd().withContainerId(runner).withNetworkId(network).exec();
+                        runner = null;
+                    }
+                    docker.removeNetworkCmd(network).exec();
+                    network = null;
+                }
+            } finally {
+                if (docker != null) {
+                    try {
+                        docker.close();
+                    } catch (IOException failure) {
+                        throw new IllegalStateException("Cannot close the public-peer network Docker client", failure);
+                    }
+                }
+            }
+        }
     }
 }

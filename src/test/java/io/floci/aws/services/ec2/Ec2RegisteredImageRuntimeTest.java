@@ -51,6 +51,7 @@ class Ec2RegisteredImageRuntimeTest {
     void createServiceWithExplicitCatalogBindings() throws Exception {
         Path file = directory.resolve("images.yaml");
         Files.writeString(file, """
+                includeDefaultImages: true
                 defaultDockerImage: example/fallback:1
                 images:
                   - imageId: ami-native-arm
@@ -153,6 +154,19 @@ class Ec2RegisteredImageRuntimeTest {
                 launchedImage(EAST, captured.getImageId(), "t4g.micro"));
     }
 
+    @Test
+    void createImageUsesSourceArchitectureForAnOlderInstanceWithoutIt() {
+        Instance original = launch(EAST, "ami-native-arm", "t4g.micro");
+        original.setArchitecture(null);
+        when(containerManager.commitInstance(eq(original), anyString())).thenReturn("example/captured:1");
+
+        Image captured = service.createImage(EAST, original.getInstanceId(), "legacy-instance-capture", null, true);
+
+        assertEquals("arm64", captured.getArchitecture());
+        assertEquals(new ResolvedAmiImage("example/captured:1", ResolvedAmiImage.IMAGE_RUNTIME, false, "linux/arm64"),
+                launchedImage(EAST, captured.getImageId(), "t4g.micro"));
+    }
+
     private Response query(String action, String region, String... entries) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         for (int i = 0; i < entries.length; i += 2) {
@@ -177,8 +191,7 @@ class Ec2RegisteredImageRuntimeTest {
     private ResolvedAmiImage launchedImage(String region, String imageId, String instanceType) {
         Instance instance = launch(region, imageId, instanceType);
         ArgumentCaptor<ResolvedAmiImage> resolved = ArgumentCaptor.forClass(ResolvedAmiImage.class);
-        verify(containerManager).launch(eq(instance), resolved.capture(), any(), eq(region), any(), any(), any(),
-                any(Runnable.class));
+        verify(containerManager).launch(eq(instance), resolved.capture(), any(), eq(region), any(), any(), any(), any(), any(), any());
         return resolved.getValue();
     }
 

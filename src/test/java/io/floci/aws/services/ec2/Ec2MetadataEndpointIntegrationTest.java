@@ -22,7 +22,8 @@ class Ec2MetadataEndpointIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String INSTANCE_ID = "/latest/meta-data/instance-id";
 
-    @Inject Ec2Service ec2;
+    @Inject
+    Ec2Service ec2;
 
     @Test
     void disabledEndpointRefusesReadsAndTokensUntilEnabled() throws Exception {
