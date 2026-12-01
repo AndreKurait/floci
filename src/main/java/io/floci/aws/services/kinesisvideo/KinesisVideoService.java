@@ -72,7 +72,7 @@ public class KinesisVideoService implements Resettable {
         long creationTimeMillis = Math.max(System.currentTimeMillis(), lastCreationTimeMillis + 1);
         lastCreationTimeMillis = creationTimeMillis;
         String arn = AwsArnUtils.Arn.of("kinesisvideo", region, accountId,
-                "stream/" + streamName + "/" + creationTimeMillis).toString();
+                KinesisVideoResourceType.STREAM.prefix() + streamName + "/" + creationTimeMillis).toString();
         String resolvedKmsKeyId = request.kmsKeyId() != null
                 ? request.kmsKeyId()
                 : AwsArnUtils.Arn.of("kms", region, accountId, DEFAULT_KMS_ALIAS).toString();

@@ -39,16 +39,7 @@ public class LambdaLayerService {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerService.class);
 
-    /**
-     * Arn constraint GetLayerVersionByArn enforces. Taken from the live service's own
-     * ValidationException rather than the API reference, which publishes a laxer pattern and
-     * omits the AWS-managed {@code awslayer} form entirely.
-     */
-    private static final String LAYER_VERSION_ARN_PATTERN =
-            "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))";
-    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LAYER_VERSION_ARN_PATTERN);
+    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
     private static final int MAX_LAYER_VERSION_ARN_LENGTH = 140;
     private static final int MAX_ITEMS_LIMIT = 50;
 
@@ -165,7 +156,7 @@ public class LambdaLayerService {
             String codeSha256 = zip.sha256();
 
             // Build the layer version
-            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, "layer:" + layerName).toString();
+            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
             String layerVersionArn = layerArn + ":" + nextVersion;
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();
@@ -399,7 +390,7 @@ public class LambdaLayerService {
             throw SmithyValidationErrors.validationException(
                     "Value '" + layerVersionArn + "' at 'arn' failed to satisfy"
                             + " constraint: Member must satisfy regular expression pattern: "
-                            + LAYER_VERSION_ARN_PATTERN);
+                            + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
         }
         // The live service rejects a layer from another partition outright, and with a different
         // error than an unresolvable ARN, so this precedes the lookup.

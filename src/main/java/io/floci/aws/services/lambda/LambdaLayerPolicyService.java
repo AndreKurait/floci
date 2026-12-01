@@ -186,7 +186,7 @@ public class LambdaLayerPolicyService {
                 throw e;
             }
             String layerArn = AwsArnUtils.looksLikeArn(layerName) ? layerName
-                    : AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), "layer:" + layerName)
+                    : AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), LambdaResourceType.LAYER.prefix() + layerName)
                             .toString();
             throw new AwsException("ResourceNotFoundException",
                     "Layer version " + layerArn + ":" + versionNumber + " does not exist.", 404);
