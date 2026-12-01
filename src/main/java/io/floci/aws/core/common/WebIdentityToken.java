@@ -11,6 +11,7 @@ import java.util.Map;
  *
  * @param issuer   the {@code iss} claim
  * @param subject  the {@code sub} claim. For IRSA, {@code system:serviceaccount:<ns>:<sa>}
+ * @param sourceIdentity the optional verified AWS source identity claim
  * @param audiences the {@code aud} claim, normalized to a list (JWT allows string or array)
  * @param principalTags the session tags the token passes, from either of the two claim formats
  *                      AWS publishes for them, and empty when it passes none
