@@ -116,6 +116,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
@@ -162,6 +163,22 @@ import static org.mockito.Mockito.withSettings;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class Ec2ContainerManagerTest {
+
+    @Test
+    void failedInspectPreservesUnknownContainerLiveness() {
+        LaunchHarness harness = launchHarness();
+        doReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING)
+                .when(harness.lifecycleManager).probeContainer(TEST_CONTAINER_ID);
+        try {
+            assertEquals(ContainerLiveness.UNKNOWN, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.RUNNING, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(TEST_CONTAINER_ID));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(null));
+            assertEquals(ContainerLiveness.NOT_RUNNING, harness.manager.probeContainer(" "));
+        } finally {
+            harness.manager.stop();
+        }
+    }
 
     @Test
     void metadataProxyInstallCommandInstallsLinkLocalProxyDependencies() {
@@ -516,7 +533,7 @@ class Ec2ContainerManagerTest {
         try {
             if (transientFailure) {
                 assertThrows(IllegalStateException.class, () -> manager.cancelLaunch(instance));
-                assertEquals("terminated", instance.getState().getName());
+                assertEquals("shutting-down", instance.getState().getName());
                 verify(ports, never()).release(anyInt());
                 verify(network, never()).releasePrivateIp(any(), any(), any(), any());
                 verify(network, never()).detach(any(), any(), any(), any());
@@ -1297,7 +1314,8 @@ class Ec2ContainerManagerTest {
 
     @Test
     void userDataExecutionCommandRunsScriptDirectlySoShebangIsHonored() {
-        assertArrayEquals(new String[]{"/var/lib/user-data.sh"}, Ec2ContainerManager.userDataExecutionCommand());
+        assertArrayEquals(UserDataPipeline.executionCommand(UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH),
+                Ec2ContainerManager.userDataExecutionCommand());
     }
 
     @Test
@@ -1752,6 +1770,24 @@ class Ec2ContainerManagerTest {
         assertEquals("127.0.0.1", manager.reachablePublicAddress(instance));
     }
 
+    @Test
+    void nativePublicRoutingDoesNotAdvertiseThePrivateAddressWhenThePrimaryAttachmentIsMissing() {
+        DockerClient docker = guestDocker(null, "172.20.0.9");
+        InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+        when(helper.getHostConfig()).thenReturn(HostConfig.newHostConfig().withNetworkMode("missing"));
+        Ec2ContainerManager manager = managerOnServiceNetwork(false, false, docker,
+                mock(ExecutorService.class), mock(ExecutorService.class), true);
+        Instance instance = serviceNetworkInstance();
+        instance.setContainerBridgeIp("10.84.1.10");
+
+        manager.refreshServiceNetworkIp(instance);
+
+        assertNull(manager.reachablePublicAddress(instance));
+
+        instance.setContainerPublicIp("172.20.0.10");
+        assertEquals("127.0.0.1", manager.reachablePublicAddress(instance));
+    }
+
     private static Instance serviceNetworkInstance() {
         Instance instance = new Instance();
         instance.setInstanceId("i-service-network");
@@ -1808,8 +1844,18 @@ class Ec2ContainerManagerTest {
     private static Ec2ContainerManager managerOnServiceNetwork(boolean enabled, boolean inContainer,
                                                                DockerClient docker, ExecutorService executor,
                                                                ExecutorService retryExecutor) {
+        return managerOnServiceNetwork(enabled, inContainer, docker, executor, retryExecutor, false);
+    }
+
+    private static Ec2ContainerManager managerOnServiceNetwork(boolean enabled, boolean inContainer,
+                                                               DockerClient docker, ExecutorService executor,
+                                                               ExecutorService retryExecutor, boolean nativePublicRouting) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ec2().publicIpFromServiceNetwork()).thenReturn(enabled);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(nativePublicRouting);
+        when(config.network().vpcRouting().enabled()).thenReturn(nativePublicRouting);
+        VpcNetworkManager vpc = mock(VpcNetworkManager.class);
+        when(vpc.enabled()).thenReturn(nativePublicRouting);
         ContainerDetector detector = mock(ContainerDetector.class);
         when(detector.isRunningInContainer()).thenReturn(inContainer);
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1828,7 +1874,7 @@ class Ec2ContainerManagerTest {
                 mock(Ec2PortForwardManager.class),
                 mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class),
-                mock(VpcNetworkManager.class),
+                vpc,
                 mock(ContainerReachableEndpoint.class),
                 new Ec2InstanceTypeCatalog(),
                 executor,
@@ -2411,7 +2457,8 @@ class Ec2ContainerManagerTest {
         verify(harness.builder).withCgroupnsMode("host");
         verify(harness.builder).withBind("/sys/fs/cgroup", "/sys/fs/cgroup");
         // User data runs after the sshd step, so once it has started that step is settled.
-        awaitUntil(() -> commandIndex(harness.executedCommands, "/var/lib/user-data.sh") >= 0, Duration.ofSeconds(2));
+        awaitUntil(() -> commandIndex(harness.executedCommands, Ec2ContainerManagerTest::isUserDataCommand) >= 0,
+                Duration.ofSeconds(2));
         assertEquals(-1, commandIndex(harness.executedCommands, "/usr/sbin/sshd"),
                 "a systemd guest's init starts sshd; Floci must not start a second one");
         verify(harness.lifecycleManager).create(any(ContainerSpec.class), eq("linux/arm64"));
@@ -2445,7 +2492,7 @@ class Ec2ContainerManagerTest {
                 verify(harness.dockerClient, never()).execCreateCmd(TEST_CONTAINER_ID);
                 verify(harness.dockerClient, never()).copyArchiveToContainerCmd(TEST_CONTAINER_ID);
             } else {
-                assertTrue(commandIndex(harness.executedCommands, "/var/lib/user-data.sh") >= 0,
+                assertTrue(commandIndex(harness.executedCommands, Ec2ContainerManagerTest::isUserDataCommand) >= 0,
                         "guests without an active cloud-init keep compatibility bootstrap");
             }
             if ("image".equals(runtime)) {
@@ -2481,7 +2528,7 @@ class Ec2ContainerManagerTest {
             assertTrue(helperCommands.stream().anyMatch(command -> command.contains("prepare-init")));
             assertTrue(harness.executedCommands.stream().anyMatch(command ->
                     Arrays.equals(command, new String[]{"test", "-f", Ec2SystemdV1Runtime.READY})));
-            assertEquals(-1, commandIndex(harness.executedCommands, "/var/lib/user-data.sh"));
+            assertEquals(-1, commandIndex(harness.executedCommands, Ec2ContainerManagerTest::isUserDataCommand));
             assertEquals(-1, commandIndex(harness.executedCommands, "/usr/sbin/sshd"));
             verify(harness.dockerClient, never()).copyArchiveToContainerCmd(TEST_CONTAINER_ID);
             assertEquals("#!/bin/sh\necho native-only\n", instance.getUserData());
@@ -2506,7 +2553,8 @@ class Ec2ContainerManagerTest {
                             true, null), null, "us-west-2");
             executor.shutdown();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
-            assertEquals("terminated", instance.getState().getName());
+            assertEquals("shutting-down", instance.getState().getName());
+            assertEquals(TEST_CONTAINER_ID, instance.getDockerContainerId());
             verify(harness.lifecycleManager).removeIfExistsStrict(TEST_CONTAINER_ID);
             verify(harness.lifecycleManager, never()).removeIfExists(TEST_CONTAINER_ID);
             verify(harness.lifecycleManager, never()).removeIfExistsStrict(TEST_INIT_HELPER_ID);
@@ -2517,6 +2565,8 @@ class Ec2ContainerManagerTest {
             order.verify(harness.lifecycleManager, times(2)).removeIfExistsStrict(TEST_CONTAINER_ID);
             order.verify(harness.lifecycleManager).removeIfExistsStrict(TEST_INIT_HELPER_ID);
             verify(harness.portAllocator).release(2201);
+            assertEquals("terminated", instance.getState().getName());
+            assertNull(instance.getDockerContainerId());
         } finally {
             harness.manager.stop();
         }
@@ -2529,9 +2579,18 @@ class Ec2ContainerManagerTest {
         stubPendingNativeCleanup(harness, instance);
         doThrow(new IllegalStateException("Docker removal unavailable")).doNothing()
                 .when(harness.lifecycleManager).removeIfExistsStrict(TEST_CONTAINER_ID);
+        AtomicReference<String> persistedState = new AtomicReference<>();
+        AtomicReference<String> persistedContainer = new AtomicReference<>();
+        harness.manager.setPersister(saved -> {
+            persistedState.set(saved.getState().getName());
+            persistedContainer.set(saved.getDockerContainerId());
+        });
         try {
             assertThrows(IllegalStateException.class, () -> harness.manager.cancelLaunch(instance));
-            assertEquals("terminated", instance.getState().getName());
+            assertEquals("shutting-down", instance.getState().getName());
+            assertEquals(TEST_CONTAINER_ID, instance.getDockerContainerId());
+            assertEquals("shutting-down", persistedState.get());
+            assertEquals(TEST_CONTAINER_ID, persistedContainer.get());
             verify(harness.lifecycleManager, never()).removeIfExistsStrict(TEST_INIT_HELPER_ID);
             verify(harness.vpcNetworkManager, never()).releasePrivateIp(any(), any(), any(), any());
             verify(harness.portAllocator, never()).release(2201);
@@ -2542,6 +2601,10 @@ class Ec2ContainerManagerTest {
             order.verify(harness.lifecycleManager).removeIfExistsStrict(TEST_INIT_HELPER_ID);
             order.verify(harness.vpcNetworkManager)
                     .releasePrivateIp("000000000000", "us-west-2", "subnet-lease", "10.0.1.10");
+            assertEquals("terminated", instance.getState().getName());
+            assertNull(instance.getDockerContainerId());
+            assertEquals("terminated", persistedState.get());
+            assertNull(persistedContainer.get());
             verify(harness.portAllocator).release(2201);
         } finally {
             harness.manager.stop();
@@ -2565,6 +2628,8 @@ class Ec2ContainerManagerTest {
             verify(harness.lifecycleManager, times(2)).removeIfExistsStrict(TEST_INIT_HELPER_ID);
             verify(harness.vpcNetworkManager)
                     .releasePrivateIp("000000000000", "us-west-2", "subnet-lease", "10.0.1.10");
+            assertEquals("terminated", instance.getState().getName());
+            assertNull(instance.getDockerContainerId());
             verify(harness.portAllocator).release(2201);
         } finally {
             harness.manager.stop();
@@ -3098,6 +3163,73 @@ class Ec2ContainerManagerTest {
         verify(harness.portAllocator).release(2201);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void teardownRecoversOnlyExactOwnedHelpersAfterWorkloadDisappeared(boolean securityGroupHelper) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1), executor, null);
+        Instance instance = leasedInstance("i-recovered-helper");
+        instance.setOwnerId("000000000000");
+        instance.setDockerContainerId("missing-workload");
+        instance.setSshHostPort(2201);
+        instance.setState(InstanceState.shuttingDown());
+        when(harness.dockerClient.inspectContainerCmd("missing-workload")).thenThrow(new NotFoundException("gone"));
+        when(harness.dockerClient.removeContainerCmd("missing-workload")).thenThrow(new NotFoundException("gone"));
+        String marker = securityGroupHelper ? ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL
+                : Ec2MetadataNamespace.HELPER_LABEL;
+        Map<String, String> owned = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(
+                "ec2", instance.getInstanceId(), instance.getOwnerId(), instance.getRegion()));
+        owned.put(marker, "true");
+        owned.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(harness.config));
+        List<Container> listed = new ArrayList<>();
+        Container helper = mock(Container.class);
+        when(helper.getId()).thenReturn("recovered-helper");
+        when(helper.getLabels()).thenReturn(owned);
+        listed.add(helper);
+        for (String key : List.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ACCOUNT_LABEL,
+                ContainerStorageHelper.REGION_LABEL, ContainerStorageHelper.RESOURCE_ID_LABEL,
+                ContainerStorageHelper.SERVICE_LABEL, marker)) {
+            Map<String, String> foreign = new HashMap<>(owned);
+            foreign.put(key, "foreign");
+            Container container = mock(Container.class);
+            when(container.getId()).thenReturn("foreign-" + key);
+            when(container.getLabels()).thenReturn(foreign);
+            listed.add(container);
+        }
+        stubContainerListing(harness.dockerClient, listed.toArray(Container[]::new));
+        AtomicBoolean refused = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            if (refused.get()) {
+                throw new IllegalStateException("helper still busy");
+            }
+            return null;
+        }).when(harness.lifecycleManager).removeIfExistsStrict("recovered-helper");
+        AtomicInteger callbacks = new AtomicInteger();
+        try {
+            harness.manager.terminate(instance, callbacks::incrementAndGet);
+            executor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            assertEquals("shutting-down", instance.getState().getName());
+            assertEquals("missing-workload", instance.getDockerContainerId());
+            assertEquals(0, callbacks.get());
+            verify(harness.portAllocator, never()).release(2201);
+            verify(harness.vpcNetworkManager, never())
+                    .releasePrivateIp("000000000000", "us-west-2", "subnet-lease", "10.0.1.10");
+            refused.set(false);
+            harness.time().advance(Duration.ofSeconds(1));
+            executor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            assertEquals("terminated", instance.getState().getName());
+            assertEquals(1, callbacks.get());
+            verify(harness.portAllocator).release(2201);
+            verify(harness.lifecycleManager, times(2)).removeIfExistsStrict("recovered-helper");
+            for (Container container : listed.subList(1, listed.size())) {
+                verify(harness.lifecycleManager, never()).removeIfExistsStrict(container.getId());
+            }
+        } finally {
+            harness.manager.stop();
+            executor.shutdownNow();
+        }
+    }
+
     @Test
     void failedHelperRemovalRetainsThePortAndSuppressesTeardownCallbackUntilRetry() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -3590,8 +3722,10 @@ class Ec2ContainerManagerTest {
         assertTrue(userDataStarted.await(2, TimeUnit.SECONDS), "user data should start");
         verify(copy).withRemotePath("/var/lib");
         verify(copy, never()).withRemotePath("/tmp");
-        assertTrue(harness.executedCommands.stream()
-                .anyMatch(command -> Arrays.equals(command, new String[]{"/var/lib/user-data.sh"})));
+        assertTrue(harness.executedCommands.stream().anyMatch(command ->
+                        Arrays.equals(command,
+                                UserDataPipeline.executionCommand(UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH))),
+                "launch must pass the guest logging wrapper to the user-data exec");
     }
 
     @Test
@@ -3753,7 +3887,8 @@ class Ec2ContainerManagerTest {
         harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
 
         // UserData is the next step after sshd, so its exec marks sshd startup as finished.
-        awaitUntil(() -> commandIndex(harness.executedCommands, "/var/lib/user-data.sh") >= 0, Duration.ofSeconds(2));
+        awaitUntil(() -> commandIndex(harness.executedCommands, Ec2ContainerManagerTest::isUserDataCommand) >= 0,
+                Duration.ofSeconds(2));
         assertEquals(-1, commandIndex(harness.executedCommands, "/usr/local/sbin/sshd"));
     }
 
@@ -4699,8 +4834,7 @@ class Ec2ContainerManagerTest {
         });
         when(execCreate.exec()).thenAnswer(invocation -> {
             String[] command = currentCommand.get();
-            return command != null && command.length == 1 && "/var/lib/user-data.sh".equals(command[0])
-                    ? userDataExec : metadataExec;
+            return command != null && isUserDataCommand(command) ? userDataExec : metadataExec;
         });
 
         Answer<ExecStartCmd> start = invocation -> {
@@ -4738,12 +4872,28 @@ class Ec2ContainerManagerTest {
      * Index of the first exec matching {@code expected} exactly, or -1 when it was never run.
      */
     private static int commandIndex(List<String[]> executedCommands, String... expected) {
+        return commandIndex(executedCommands, command -> Arrays.equals(command, expected));
+    }
+
+    private static int commandIndex(List<String[]> executedCommands, Predicate<String[]> predicate) {
         for (int i = 0; i < executedCommands.size(); i++) {
-            if (Arrays.equals(executedCommands.get(i), expected)) {
+            if (predicate.test(executedCommands.get(i))) {
                 return i;
             }
         }
         return -1;
+    }
+
+    private static boolean isUserDataCommand(String[] command) {
+        if (command == null) {
+            return false;
+        }
+        for (String argument : command) {
+            if (argument != null && argument.contains(UserDataPipeline.USER_DATA_SCRIPT_PATH)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Instance instance(String instanceId) {
@@ -5780,7 +5930,7 @@ class Ec2ContainerManagerTest {
             });
             when(execCreate.exec()).thenAnswer(invocation -> {
                 String[] command = currentCommand.get();
-                if (command != null && command.length == 1 && "/var/lib/user-data.sh".equals(command[0])) {
+                if (command != null && isUserDataCommand(command)) {
                     return userDataExec;
                 }
                 return metadataExec;
@@ -5853,7 +6003,8 @@ class Ec2ContainerManagerTest {
         try {
             if (refuseRemoval) {
                 assertThrows(IllegalStateException.class, () -> harness.manager.cancelLaunch(instance));
-                assertEquals("terminated", instance.getState().getName());
+                assertEquals("shutting-down", instance.getState().getName());
+                assertEquals(TEST_CONTAINER_ID, instance.getDockerContainerId());
                 verify(harness.portAllocator, never()).release(anyInt());
                 verifyNoInteractions(harness.vpcNetworkManager);
                 verify(harness.metadataServer, never()).unregisterInstance(instance);
@@ -5867,6 +6018,8 @@ class Ec2ContainerManagerTest {
             assertTrue(harness.manager.cancelLaunch(instance));
             assertTrue(harness.manager.cancelLaunch(instance));
             verify(harness.lifecycleManager, times(refuseRemoval ? 2 : 1)).removeIfExistsStrict(TEST_CONTAINER_ID);
+            assertEquals("terminated", instance.getState().getName());
+            assertNull(instance.getDockerContainerId());
             verify(harness.portAllocator).release(2201);
             verify(harness.vpcNetworkManager).detach("111122223333", "us-west-2", "vpc-lease", TEST_CONTAINER_ID);
             verify(harness.vpcNetworkManager).releasePrivateIp("111122223333", "us-west-2", "subnet-lease", "10.0.1.10");
@@ -6764,7 +6917,7 @@ class Ec2ContainerManagerTest {
         verify(harness.builder).withReadOnlyBind("/lib/modules/6.8.0-test", "/lib/modules/6.8.0-test");
         verify(harness.builder, never()).withReadOnlyBind(eq("/lib/modules"), anyString());
         harness.manager.pauseAndDrainLaunches(Duration.ofSeconds(2));
-        assertEquals(!cloudInit, commandIndex(harness.executedCommands, "/var/lib/user-data.sh") >= 0,
+        assertEquals(!cloudInit, commandIndex(harness.executedCommands, Ec2ContainerManagerTest::isUserDataCommand) >= 0,
                 "cloud-init owns user data; only compatibility images need Floci to execute it");
         assertEquals(-1, commandIndex(harness.executedCommands, "/usr/sbin/sshd"),
                 "a systemd guest's init starts sshd; Floci must not start a second one");
@@ -6806,7 +6959,66 @@ class Ec2ContainerManagerTest {
         assertFalse(spec.env().contains("container=docker"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"111111111111", "222222222222"})
+    void launchedContainerLabelsUseTheInstanceOwnerOutsideItsRequestScope(String owner) throws Exception {
+        ContainerSpec spec = launchSpecForImage(ResolvedAmiImage.minimal("ubuntu:24.04"), owner);
+
+        assertEquals(owner, spec.labels().get(ContainerStorageHelper.ACCOUNT_LABEL));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"111111111111", "222222222222"})
+    void restoringProtectedEndpointUsesTheInstanceOwnerOutsideItsRequestScope(String owner) {
+        DockerClient docker = guestDocker(null, "10.88.1.10");
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        when(firewall.enabled()).thenReturn(true);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        RegionResolver resolver = mock(RegionResolver.class);
+        when(resolver.getAccountId()).thenReturn("999999999999");
+        Ec2ContainerManager manager = new Ec2ContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                mock(DockerHostResolver.class), docker, mock(PortAllocator.class), config,
+                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), resolver,
+                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                mock(ContainerReachableEndpoint.class), firewall);
+        Instance instance = serviceNetworkInstance();
+        instance.setOwnerId(owner);
+        instance.setContainerBridgeIp("10.88.1.10");
+        instance.setVpcId("vpc-owner");
+        instance.setSecurityGroups(List.of());
+        InstanceNetworkInterface eni = new InstanceNetworkInterface();
+        eni.setNetworkInterfaceId("eni-owner");
+        eni.setPrivateIpAddress("10.88.1.10");
+        instance.setNetworkInterfaces(List.of(eni));
+        ContainerConfig helperConfig = new ContainerConfig().withLabels(Map.of(
+                Ec2ContainerManager.LABEL_OWNER, "4566",
+                Ec2ContainerManager.LABEL_SERVICE, "ec2",
+                Ec2ContainerManager.LABEL_RESOURCE_ID, instance.getInstanceId(),
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"));
+        when(docker.inspectContainerCmd("helper-1").exec().getConfig()).thenReturn(helperConfig);
+        try {
+            manager.restoreSecurityGroups(instance, "us-west-2", List.of(), Map.of());
+            ArgumentCaptor<SecurityGroupNftCompiler.Endpoint> endpoint =
+                    ArgumentCaptor.forClass(SecurityGroupNftCompiler.Endpoint.class);
+            verify(firewall).register(endpoint.capture(), eq("helper-1"), eq(Map.of()));
+            assertEquals(owner, endpoint.getValue().accountId());
+            assertEquals("us-west-2", endpoint.getValue().region());
+            assertEquals("vpc-owner", endpoint.getValue().vpcId());
+            assertEquals("eni-owner", endpoint.getValue().eniId());
+            assertEquals("10.88.1.10", endpoint.getValue().logicalAddress());
+        } finally {
+            manager.stop();
+        }
+    }
+
     private ContainerSpec launchSpecForImage(ResolvedAmiImage image) throws Exception {
+        return launchSpecForImage(image, null);
+    }
+
+    private ContainerSpec launchSpecForImage(ResolvedAmiImage image, String owner) throws Exception {
         Ec2ContainerManager.containerBridgeIpAttempts = 1;
         Ec2ContainerManager.containerBridgeIpPollMillis = 1;
         LaunchHarness harness = launchHarness();
@@ -6824,6 +7036,7 @@ class Ec2ContainerManagerTest {
         when(inspect.exec()).thenReturn(response);
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
         Instance instance = instance("i-console-settings");
+        instance.setOwnerId(owner);
 
         try {
             harness.manager.launch(instance, image, null, "us-west-2");
