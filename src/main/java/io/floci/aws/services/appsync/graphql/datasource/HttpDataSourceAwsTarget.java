@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.model.DataSource;
 import org.apache.hc.core5.http.ContentType;
 
@@ -57,13 +56,13 @@ record HttpDataSourceAwsTarget(String accountId, String sourceApiArn, String rol
                 || !RegionResolver.isKnownRegion(apiRegion)
                 || !owner.partition().equals(regions.partitionForRegion(apiRegion))
                 || !owner.partition().equals(regions.partitionForRegion(region))
-                || !owner.resource().matches(AppSyncResourceType.DATA_SOURCE.resource("[A-Za-z0-9_-]+", "[A-Za-z0-9_-]+"))
+                || !owner.resource().matches("apis/[A-Za-z0-9_-]+/datasources/[A-Za-z0-9_-]+")
                 || !AwsArnShapes.isIamRole(role) || !role.region().isEmpty() || role.resource().endsWith("/")
                 || !role.partition().equals(owner.partition()) || !role.accountId().equals(owner.accountId())) {
             throw denied("HTTP AWS_IAM service role and endpoint must share the data source's account and partition");
         }
         validateOperation(request, service);
-        String apiResource = owner.resource().substring(0, owner.resource().indexOf(AppSyncResourceType.DATA_SOURCE.segment()));
+        String apiResource = owner.resource().substring(0, owner.resource().indexOf("/datasources/"));
         String apiArn = new AwsArnUtils.Arn(owner.partition(), "appsync", owner.region(), owner.accountId(), apiResource).toString();
         return new HttpDataSourceAwsTarget(owner.accountId(), apiArn, roleArn, service, region);
     }

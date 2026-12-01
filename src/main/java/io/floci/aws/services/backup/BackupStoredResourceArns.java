@@ -10,18 +10,16 @@ import java.util.Optional;
 
 /**
  * What IAM asks Backup of the resources a request names: the tags Backup holds on a backup vault or a backup plan,
- * which an {@code aws:ResourceTag} condition reads, and the ARN of a framework named in a request.
+ * which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class BackupStoredResourceArns implements StoredResourceArns {
 
     private final BackupService backup;
-    private final BackupFrameworkService frameworks;
 
     @Inject
-    public BackupStoredResourceArns(BackupService backup, BackupFrameworkService frameworks) {
+    public BackupStoredResourceArns(BackupService backup) {
         this.backup = backup;
-        this.frameworks = frameworks;
     }
 
     @Override
@@ -29,10 +27,10 @@ public class BackupStoredResourceArns implements StoredResourceArns {
         return "backup";
     }
 
+    /** Backup stores no resource a request names but by its ARN or its format's variables: a plan's id it mints. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "framework".equals(type) && names.size() == 1
-                ? frameworks.findFrameworkArn(names.getFirst(), region) : Optional.empty();
+        return Optional.empty();
     }
 
     @Override
