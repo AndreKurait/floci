@@ -422,7 +422,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     BackendProxy proxy(String loadBalancerArn) {
         if (!enabled() || loadBalancerArn == null
-                || !AwsArnUtils.parse(loadBalancerArn).resource().startsWith("loadbalancer/app/")) {
+                || !AwsArnUtils.parse(loadBalancerArn).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())) {
             return BackendProxy.DIRECT;
         }
         List<Attachment> selected = attachments.get(loadBalancerArn);

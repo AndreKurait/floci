@@ -1086,7 +1086,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private static String serviceRoleArn(String region, String accountId) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role/aws-service-role/" + ServicePrincipals.of("guardduty") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("guardduty") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("guardduty")).orElseThrow())
                 .toString();
     }

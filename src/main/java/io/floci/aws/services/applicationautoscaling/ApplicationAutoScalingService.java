@@ -3,6 +3,7 @@ package io.floci.aws.services.applicationautoscaling;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1137,7 +1138,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         Optional<ServiceLinkedRoles.Entry> recorded = ServiceLinkedRoles.find(principal);
         if (recorded.isPresent()) {
             return regionResolver.buildGlobalArn("iam",
-                    "role/aws-service-role/" + principal + "/" + recorded.get().roleName());
+                    IamResourceType.SERVICE_LINKED_ROLE.prefix() + principal + "/" + recorded.get().roleName());
         }
         String suffix = switch (serviceNamespace) {
             case "ecs" -> "ECSService";
@@ -1148,7 +1149,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             default -> "CustomResource";
         };
         return regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of(serviceNamespace + ".application-autoscaling") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of(serviceNamespace + ".application-autoscaling") + "/"
                 + "AWSServiceRoleForApplicationAutoScaling_" + suffix);
     }
 

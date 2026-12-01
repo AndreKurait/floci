@@ -185,7 +185,7 @@ public class EksAccessEntryService {
         if (arn == null || !arn.partition().equals(clusterArn.partition())
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
                 || !(arn.resource().startsWith(IamResourceType.ROLE.prefix()) || (!node && arn.resource().startsWith(IamResourceType.USER.prefix())))
-                || arn.resource().startsWith("role/aws-service-role/")
+                || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
                 || principal.endsWith("/") || (node && !arn.accountId().equals(clusterArn.accountId()))) {
             throw invalid("principalArn must identify an IAM principal; EC2_LINUX requires a role in the cluster account");
         }

@@ -95,7 +95,8 @@ final class ElbV2TargetResolver {
 
     /** Whether a load balancer or listener ARN is an application load balancer's. */
     static boolean applicationLoadBalancer(String arn) {
-        return arn != null && (arn.contains(":loadbalancer/app/") || arn.contains(":listener/app/"));
+        return arn != null && (arn.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
+                || arn.contains(":" + ElbResourceType.APPLICATION_LISTENER.prefix()));
     }
 
     /** The load balancer whose transport health-checks {@code group}, as ElbV2VpcNetworkManager picks it. */

@@ -232,7 +232,7 @@ final class PassedRoles {
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
     /** The end of the default Auto Scaling service-linked role's ARN; passing that role needs no permission. */
     private static final String DEFAULT_AUTOSCALING_ROLE =
-            ":role/aws-service-role/" + AUTOSCALING + "/AWSServiceRoleForAutoScaling";
+            ":" + IamResourceType.SERVICE_LINKED_ROLE.resource(AUTOSCALING + "/AWSServiceRoleForAutoScaling");
 
     /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
     record PassedRole(String roleArn, String passedToService) {
