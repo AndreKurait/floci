@@ -7,6 +7,7 @@ import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -119,7 +120,7 @@ public class RdsSigV4Validator {
             return true;
         }
         String resource = AwsArnUtils.Arn.of("rds-db", binding.region(), binding.accountId(),
-                "dbuser:" + binding.resourceId() + "/" + dbUser).toString();
+                RdsResourceType.DB_USER.prefix() + binding.resourceId() + "/" + dbUser).toString();
         IamPolicyEvaluator.SimulationDecision decision =
                 POLICY_EVALUATOR.simulatePrincipalPolicy(caller, "rds-db:connect", resource, Map.of());
         if (decision != IamPolicyEvaluator.SimulationDecision.ALLOWED) {

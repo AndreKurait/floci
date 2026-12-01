@@ -1201,11 +1201,11 @@ public class RedshiftQueryHandler {
         String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
         for (String dbGroup : dbGroups) {
             iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:JoinGroup",
-                    regionResolver.buildArn("redshift", region, "dbgroup:" + clusterId + "/" + dbGroup));
+                    regionResolver.buildArn("redshift", region, RedshiftResourceType.DB_GROUP.resource(clusterId + "/" + dbGroup)));
         }
         if (autoCreate) {
             iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:CreateClusterUser",
-                    regionResolver.buildArn("redshift", region, "dbuser:" + clusterId + "/" + dbUser),
+                    regionResolver.buildArn("redshift", region, RedshiftResourceType.DB_USER.prefix() + clusterId + "/" + dbUser),
                     Map.of("redshift:DbUser", List.of(dbUser)));
         }
     }
@@ -1403,7 +1403,7 @@ public class RedshiftQueryHandler {
         // arn:aws:redshift:<region>:<account>:snapshot:<clusterIdentifier>/<snapshotIdentifier>
         String resource = arn.resource();
         int slash = resource.lastIndexOf('/');
-        if (!"redshift".equals(arn.service()) || !resource.startsWith("snapshot:")
+        if (!"redshift".equals(arn.service()) || !resource.startsWith(RedshiftResourceType.SNAPSHOT.prefix())
                 || slash < 0 || slash == resource.length() - 1) {
             throw new AwsException("InvalidParameterValue", "Invalid SnapshotArn: " + snapshotArn, 400);
         }
@@ -1415,7 +1415,7 @@ public class RedshiftQueryHandler {
             throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotArn + " not found", 404);
         }
         String owner = arn.accountId().equals(regionResolver.getAccountId()) ? null : arn.accountId();
-        String cluster = resource.substring("snapshot:".length(), slash);
+        String cluster = resource.substring(RedshiftResourceType.SNAPSHOT.prefix().length(), slash);
         if (cluster.isBlank() || snapshotClusterIdentifier != null && !snapshotClusterIdentifier.isBlank()
                 && !snapshotClusterIdentifier.equals(cluster)) {
             throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotArn + " not found", 404);
