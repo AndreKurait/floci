@@ -16,7 +16,6 @@ import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
-import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.pipes.model.DesiredState;
@@ -71,7 +70,11 @@ public class PipesPoller implements Resettable {
     private final ConcurrentHashMap<String, String> kinesisIterators = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
-    private final ExecutorService pollExecutor;
+    private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "pipes-poller");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Inject
     public PipesPoller(Vertx vertx,
@@ -84,27 +87,6 @@ public class PipesPoller implements Resettable {
                        ObjectMapper objectMapper,
                        EmulatorConfig config,
                        RegionResolver regionResolver) {
-        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
-                objectMapper, config, regionResolver, Executors.newCachedThreadPool(r -> {
-                    Thread t = new Thread(r, "pipes-poller");
-                    t.setDaemon(true);
-                    return t;
-                }));
-    }
-
-    /** For tests that decide when a poll runs: the executor each tick hands its poll to. */
-    PipesPoller(Vertx vertx,
-                SqsService sqsService,
-                KinesisService kinesisService,
-                DynamoDbStreamReader streamReader,
-                PipesKafkaConsumerManager kafkaConsumerManager,
-                PipesTargetInvoker targetInvoker,
-                PipesFilterMatcher filterMatcher,
-                ObjectMapper objectMapper,
-                EmulatorConfig config,
-                RegionResolver regionResolver,
-                ExecutorService pollExecutor) {
-        this.pollExecutor = pollExecutor;
         this.vertx = vertx;
         this.sqsService = sqsService;
         this.kinesisService = kinesisService;
@@ -115,22 +97,6 @@ public class PipesPoller implements Resettable {
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
         this.regionResolver = regionResolver;
-    }
-
-    PipesPoller(Vertx vertx, SqsService sqsService, KinesisService kinesisService,
-                DynamoDbStreamReader streamReader, PipesKafkaConsumerManager kafkaConsumerManager,
-                PipesTargetInvoker targetInvoker, PipesFilterMatcher filterMatcher, ObjectMapper objectMapper,
-                EmulatorConfig config, ExecutorService pollExecutor) {
-        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
-                objectMapper, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()), pollExecutor);
-    }
-
-    public PipesPoller(Vertx vertx, SqsService sqsService, KinesisService kinesisService,
-                       DynamoDbStreamReader streamReader, PipesKafkaConsumerManager kafkaConsumerManager,
-                       PipesTargetInvoker targetInvoker, PipesFilterMatcher filterMatcher, ObjectMapper objectMapper,
-                       EmulatorConfig config) {
-        this(vertx, sqsService, kinesisService, streamReader, kafkaConsumerManager, targetInvoker, filterMatcher,
-                objectMapper, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()));
     }
 
     void setClockForTest(LongSupplier clockMs) {
@@ -986,7 +952,7 @@ public class PipesPoller implements Resettable {
      */
     static String kinesisStreamName(String source) {
         String resource = AwsArnUtils.resourceIfArnFor(source, "kinesis").orElse(source);
-        String name = resource.startsWith(KinesisResourceType.STREAM.prefix()) ? resource.substring(KinesisResourceType.STREAM.prefix().length()) : resource;
+        String name = resource.startsWith("stream/") ? resource.substring("stream/".length()) : resource;
         int slash = name.indexOf('/');
         return slash >= 0 ? name.substring(0, slash) : name;
     }
