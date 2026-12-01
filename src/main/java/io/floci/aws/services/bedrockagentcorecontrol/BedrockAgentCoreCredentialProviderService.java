@@ -12,6 +12,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -305,7 +306,7 @@ public class BedrockAgentCoreCredentialProviderService {
 
     private String managedSecretArn(String region, String name) {
         return AwsArnUtils.Arn.of("secretsmanager", region, regionResolver.getAccountId(),
-                "secret:agentcore-" + name).toString();
+                SecretsManagerResourceType.SECRET.resource("agentcore-" + name)).toString();
     }
 
     private String oauthCredentialProviderArn(String region, String name) {
@@ -315,7 +316,7 @@ public class BedrockAgentCoreCredentialProviderService {
 
     private String managedOauthSecretArn(String region, String name) {
         return AwsArnUtils.Arn.of("secretsmanager", region, regionResolver.getAccountId(),
-                "secret:agentcore-oauth2-" + name).toString();
+                SecretsManagerResourceType.SECRET.resource("agentcore-oauth2-" + name)).toString();
     }
 
     private static ObjectNode oauthOutputConfig(String vendor, ObjectNode config) {

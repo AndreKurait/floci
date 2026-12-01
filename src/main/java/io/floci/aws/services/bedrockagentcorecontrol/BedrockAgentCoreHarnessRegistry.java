@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -47,7 +48,8 @@ public class BedrockAgentCoreHarnessRegistry {
 
     private static final Pattern HARNESS_NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,39}");
     private static final Pattern ROLE_ARN =
-            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+");
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
+                    + IamResourceType.ROLE.prefix() + ".+");
 
     private static final String RUNTIME_ENVIRONMENT = "agentCoreRuntimeEnvironment";
     private static final int DEFAULT_IDLE_SESSION_TIMEOUT = 900;

@@ -67,7 +67,7 @@ public class BedrockAgentCoreGatewayService {
         gateway.setDescription(description);
         gateway.setGatewayUrl("https://" + id + ".gateway." + AwsEndpoints.host("bedrock-agentcore", region));
         gateway.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                "workload-identity-directory/default/workload-identity/" + id));
+                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(id)));
         gateway.setCreatedAt(now);
         gateway.setUpdatedAt(now);
         gateway.setAccountId(regionResolver.getAccountId());
