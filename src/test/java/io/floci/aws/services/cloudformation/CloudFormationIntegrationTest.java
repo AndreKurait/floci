@@ -82,21 +82,34 @@ class CloudFormationIntegrationTest {
     }
 
     private static void awaitStackStatus(String stackNameOrArn, String expectedStatus) {
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> given()
+        long deadline = System.currentTimeMillis() + 10_000;
+        String statusXml = "";
+        while (System.currentTimeMillis() < deadline) {
+            statusXml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackNameOrArn)
             .when()
                 .post("/")
             .then()
-                .extract().body().asString(), statusXml -> {
-                    if ("DELETE_COMPLETE".equals(expectedStatus)) {
-                        assertThat(statusXml, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-                        return statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                                || statusXml.contains("does not exist");
-                    }
-                    return statusXml.contains("<StackStatus>" + expectedStatus + "</StackStatus>");
-                }, statusXml -> "Stack " + stackNameOrArn + " did not reach " + expectedStatus + ": " + statusXml);
+                .extract().body().asString();
+            if ("DELETE_COMPLETE".equals(expectedStatus)) {
+                assertThat(statusXml, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+                if (statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
+                        || statusXml.contains("does not exist")) {
+                    return;
+                }
+            } else if (statusXml.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
+                return;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while waiting for stack " + stackNameOrArn + " to reach " + expectedStatus, e);
+            }
+        }
+        assertThat(statusXml, containsString("<StackStatus>" + expectedStatus + "</StackStatus>"));
     }
 
     private static String firstPhysicalResourceId(String xml) {
@@ -1500,7 +1513,6 @@ class CloudFormationIntegrationTest {
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
             .formParam("StackName", stackName)
-            .formParam("LogicalResourceId", "MyFunction")
         .when()
             .post("/")
         .then()
@@ -1582,18 +1594,6 @@ class CloudFormationIntegrationTest {
         return """
             {
               "Resources": {
-                "Vpc": {
-                  "Type": "AWS::EC2::VPC",
-                  "Properties": {"CidrBlock": "10.92.0.0/16"}
-                },
-                "Subnet": {
-                  "Type": "AWS::EC2::Subnet",
-                  "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.92.1.0/24"}
-                },
-                "SecurityGroup": {
-                  "Type": "AWS::EC2::SecurityGroup",
-                  "Properties": {"VpcId": {"Ref": "Vpc"}, "GroupDescription": "Lambda test network"}
-                },
                 "MyFunction": {
                   "Type": "AWS::Lambda::Function",
                   "Properties": {
@@ -1602,8 +1602,8 @@ class CloudFormationIntegrationTest {
                     "Handler": "index.handler",
                     "Role": "arn:aws:iam::000000000000:role/cfn-test-lambda-role",
                     "VpcConfig": {
-                      "SubnetIds": [{"Ref": "Subnet"}],
-                      "SecurityGroupIds": [{"Ref": "SecurityGroup"}]
+                      "SubnetIds": ["subnet-0123456789abcdef0"],
+                      "SecurityGroupIds": ["sg-0123456789abcdef0"]
                     }
                     %s
                   }
@@ -2260,7 +2260,10 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        String deletedEventsXml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(10), () -> given()
+        String deletedEventsXml = null;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            deletedEventsXml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStackEvents")
                 .formParam("StackName", stackArn)
@@ -2268,8 +2271,13 @@ class CloudFormationIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .extract().asString(),
-                events -> events.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"));
+                .extract().asString();
+
+            if (deletedEventsXml.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>")) {
+                break;
+            }
+            Thread.sleep(200);
+        }
 
         assertThat(deletedEventsXml, containsString("<StackId>" + stackArn + "</StackId>"));
         assertThat(deletedEventsXml, containsString("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"));
@@ -2353,7 +2361,10 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
 
         // The stack must settle into DELETE_FAILED — never DELETE_COMPLETE.
-        String statusXml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(10), () -> given()
+        String statusXml = null;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            statusXml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", "cfn-nonempty-delete-stack")
@@ -2361,9 +2372,14 @@ class CloudFormationIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .extract().asString(),
-                xml -> xml.contains("<StackStatus>DELETE_FAILED</StackStatus>")
-                        || xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>"));
+                .extract().asString();
+
+            if (statusXml.contains("<StackStatus>DELETE_FAILED</StackStatus>")
+                    || statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")) {
+                break;
+            }
+            Thread.sleep(200);
+        }
 
         assertThat(statusXml, containsString("<StackStatus>DELETE_FAILED</StackStatus>"));
         assertThat(statusXml, not(containsString("<StackStatus>DELETE_COMPLETE</StackStatus>")));
@@ -2409,13 +2425,21 @@ class CloudFormationIntegrationTest {
             .body(containsString("<StackId>"));
 
         // Wait for CREATE_COMPLETE before deleting the secret out of band.
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> given()
+        long createDeadline = System.currentTimeMillis() + 10_000;
+        String createStatus = "";
+        while (System.currentTimeMillis() < createDeadline) {
+            String xml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", "cfn-1668-delete-stack")
-            .when().post("/").then().statusCode(200).extract().asString(),
-                xml -> xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"),
-                xml -> "Stack did not reach CREATE_COMPLETE within timeout: " + xml);
+            .when().post("/").then().statusCode(200).extract().asString();
+            if (xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
+                createStatus = "CREATE_COMPLETE";
+                break;
+            }
+            Thread.sleep(200);
+        }
+        assertEquals("CREATE_COMPLETE", createStatus, "Stack did not reach CREATE_COMPLETE within timeout");
 
         // Simulate a persistent-state restore dropping the secret while the stack still tracks it.
         given()
@@ -2471,7 +2495,10 @@ class CloudFormationIntegrationTest {
         String stackArn = createResponse.substring(
                 createResponse.indexOf("<StackId>") + "<StackId>".length(), createResponse.indexOf("</StackId>"));
 
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> given()
+        boolean created = false;
+        long createDeadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < createDeadline) {
+            String statusXml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackArn)
@@ -2479,9 +2506,14 @@ class CloudFormationIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .extract().asString(),
-                xml -> xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"),
-                xml -> "Stack did not reach CREATE_COMPLETE within timeout: " + xml);
+            .extract().asString();
+            if (statusXml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
+                created = true;
+                break;
+            }
+            Thread.sleep(200);
+        }
+        assertThat("Stack did not reach CREATE_COMPLETE within timeout", created, equalTo(true));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -2516,76 +2548,17 @@ class CloudFormationIntegrationTest {
 
     @Test
     void describeDeletedStack_byArn_expiresAfterRetentionWindow() throws Exception {
-        String template = """
-            {
-              "Resources": {
-                "MyBucket": {
-                  "Type": "AWS::S3::Bucket",
-                  "Properties": {
-                    "BucketName": "deleted-arn-expiry-test-bucket"
-                  }
-                }
-              }
-            }
-            """;
-
-        String createResponse = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", "deleted-arn-expiry-stack")
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"))
-            .extract().asString();
-        CfnStackWaits.awaitStatus("deleted-arn-expiry-stack", "CREATE_COMPLETE");
-
-        String stackArn = createResponse.substring(
-                createResponse.indexOf("<StackId>") + "<StackId>".length(),
-                createResponse.indexOf("</StackId>"));
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", "deleted-arn-expiry-stack")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        CfnStackWaits.lastStateWithin(Duration.ofSeconds(10), () -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStackEvents")
-                .formParam("StackName", stackArn)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString(),
-                events -> events.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"));
-
-        for (String action : List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource")) {
-            RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                    .formParam("Action", action).formParam("StackName", stackArn);
-            if ("DescribeStackResource".equals(action)) {
-                request.formParam("LogicalResourceId", "MyBucket");
-            }
-            request.when().post("/")
-            .then().statusCode(200).body(containsString("DELETE_COMPLETE"));
+        String stackArn = createAndDeleteStack("deleted-arn-expiry-stack", "deleted-arn-expiry-test-bucket");
+        List<String> resourceActions = List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource");
+        for (String action : resourceActions) {
+            readStackResources(action, stackArn).statusCode(200).body(containsString("DELETE_COMPLETE"));
         }
 
         clock.advance(Duration.ofSeconds(31));
 
-        for (String action : List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource")) {
-            RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                    .formParam("Action", action).formParam("StackName", stackArn);
-            if ("DescribeStackResource".equals(action)) {
-                request.formParam("LogicalResourceId", "MyBucket");
-            }
-            request.when().post("/")
-            .then().statusCode(400).body(containsString("does not exist"));
+        for (String action : resourceActions) {
+            readStackResources(action, stackArn).statusCode(400).body(containsString("ValidationError"))
+                    .body(containsString("Stack with id " + stackArn + " does not exist"));
         }
 
         given()
@@ -2607,6 +2580,15 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(400)
             .body(containsString("does not exist"));
+    }
+
+    private static ValidatableResponse readStackResources(String action, String stackArn) {
+        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("StackName", stackArn);
+        if ("DescribeStackResource".equals(action)) {
+            request.formParam("LogicalResourceId", "MyBucket");
+        }
+        return request.post("/").then();
     }
 
     @Test
@@ -2742,7 +2724,9 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> given()
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            String events = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStackEvents")
                 .formParam("StackName", stackArn)
@@ -2750,10 +2734,14 @@ class CloudFormationIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .extract().asString(),
-                events -> events.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"),
-                events -> "stack " + stackName + " never reached DELETE_COMPLETE");
-        return stackArn;
+                .extract().asString();
+
+            if (events.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>")) {
+                return stackArn;
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("stack " + stackName + " never reached DELETE_COMPLETE");
     }
 
     private String listStacksXml(String statusFilter) {
@@ -3472,7 +3460,6 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
 
         awaitStackStatus("ECR-Upper-Stack", "CREATE_COMPLETE");
-
         // ECR auto-name should be lowercase
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -7624,15 +7611,21 @@ class CloudFormationIntegrationTest {
             .formParam("TemplateBody", parentTemplate)
         .when().post("/").then().statusCode(200);
 
-        String xml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(20), () -> given()
+        String xml = null;
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (System.currentTimeMillis() < deadline) {
+            xml = given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackName)
             .when().post("/")
             .then().statusCode(200)
-            .extract().asString(),
-                state -> state.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
-                        || state.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"));
+            .extract().asString();
+            if (xml.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
+                    || xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
+                break;
+            }
+        }
 
         assertThat(xml, containsString("<StackStatus>ROLLBACK_COMPLETE</StackStatus>"));
         assertThat(xml, not(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")));

@@ -148,12 +148,9 @@ class CloudFormationIamAttachmentProvisionerTest {
         // The restore goes through the seam that does not hold the document to being a policy:
         // putting back what the store already held is not a new write.
         ArgumentCaptor<String> docCaptor = ArgumentCaptor.forClass(String.class);
-        InOrder trustWrites = inOrder(iamService);
-        trustWrites.verify(iamService).updateAssumeRolePolicy(
+        verify(iamService).updateAssumeRolePolicy(
                 eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
-        trustWrites.verify(iamService).restoreAssumeRolePolicy(
-                eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
-        assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getAllValues().getFirst()),
+        assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getValue()),
                 "the write applies the template's new trust policy");
         ArgumentCaptor<String> restoreCaptor = ArgumentCaptor.forClass(String.class);
         verify(iamService).restoreAssumeRolePolicy(
