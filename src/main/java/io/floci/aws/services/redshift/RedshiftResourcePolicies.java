@@ -15,7 +15,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.services.redshift.model.Cluster;
-import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -106,14 +105,14 @@ public class RedshiftResourcePolicies {
             throw new AwsException("InvalidParameterValue", "The Region in the ARN doesn't match the current "
                     + "Region. Change your current Region to the same Region in your resource ARN.", 400);
         }
-        if ("redshift-serverless".equals(arn.service()) && arn.resource().startsWith(RedshiftServerlessResourceType.NAMESPACE.prefix())) {
-            if (!UuidShapes.matchesEitherCase(arn.resource().substring(RedshiftServerlessResourceType.NAMESPACE.prefix().length()))) {
+        if ("redshift-serverless".equals(arn.service()) && arn.resource().startsWith("namespace/")) {
+            if (!UuidShapes.matchesEitherCase(arn.resource().substring("namespace/".length()))) {
                 throw new AwsException("InvalidParameterValue",
                         "The format of the provided identifier is invalid.", 400);
             }
             return Kind.NAMESPACE;
         }
-        if ("redshift".equals(arn.service()) && arn.resource().startsWith(RedshiftResourceType.CLUSTER.prefix())) {
+        if ("redshift".equals(arn.service()) && arn.resource().startsWith("cluster:")) {
             return Kind.CLUSTER;
         }
         throw new AwsException("InvalidParameterValue", "Resource type " + resourceType(arn.resource())
