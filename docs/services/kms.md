@@ -241,9 +241,6 @@ They behave as AWS's keys, not the account's:
   `CancelKeyDeletion`, `PutKeyPolicy`, `UpdateKeyDescription`, `EnableKey`, `DisableKey`,
   `EnableKeyRotation`, `DisableKeyRotation`, `RotateKeyOnDemand`, `TagResource`,
   `UntagResource` and `CreateGrant` (AWS's key policy allows grants only via the owning service).
-- Native OpenSearch encrypted-domain creation uses an authorized service-mediated grant on `alias/aws/es`
-  (or the selected customer-managed key), with a regional service principal and a `domainARN` encryption-context
-  constraint. Direct `CreateGrant` on AWS-managed keys remains denied, including for the owning account.
 - The `alias/aws/` namespace is reserved. `CreateAlias` under it is rejected with
   `InvalidAliasNameException`, and `UpdateAlias` or `DeleteAlias` against one of these aliases is
   rejected with `AccessDeniedException`.
@@ -326,3 +323,15 @@ aws kms generate-data-key \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 `CreateKey` also accepts a reserved creation-time tag key, `floci:override-id`, when tests need a deterministic `KeyId`. Floci uses the tag value as the created key id, strips the reserved tag from stored resource tags, and rejects attempts to add `floci:*` tags later via `TagResource`.
+
+### Managed-key grant compatibility flag
+
+`FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS` defaults to `true`, preserving the refusal of direct
+`CreateGrant` on AWS-managed keys. Set it to `false` only when a local client needs an explicit emulator-only
+exception. Normal KMS clients can then create grants on their own managed keys, including `DryRun` requests.
+IAM authorization, explicit denials, grant validation, account and Region isolation, and other managed-key
+administration restrictions still apply. Customer-managed keys are unaffected.
+
+This flag does not change alias creation rules or infer AWS service identity. On AWS, use a customer-managed
+key and its key policy; AWS does not provide this exception. The flag is deployment configuration, not a KMS
+request parameter.
