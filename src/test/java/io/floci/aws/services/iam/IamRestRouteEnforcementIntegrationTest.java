@@ -37,6 +37,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -989,18 +990,29 @@ class IamRestRouteEnforcementIntegrationTest {
      */
     @Test
     void appConfigDataCallsAreCheckedByTheirModeledRoutes() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-data-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-data-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"route-data-profile\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String session = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String token = adminOf("appconfig").body(session).post("/configurationsessions")
+                .then().statusCode(201).extract().path("InitialConfigurationToken");
         String user = user("route-appconfigdata");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/_appconfigdata/configuration")
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/_appconfigdata/configuration")
                 .then(), "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfig").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfigdata").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfigdata").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
     }
 
@@ -1035,32 +1047,58 @@ class IamRestRouteEnforcementIntegrationTest {
         as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then().statusCode(200);
     }
 
-    /**
-     * AppConfig Data's {@code StartConfigurationSession} is checked on the application its {@code ApplicationIdentifier}
-     * names, by its id or its name, as AWS's refusal names it by its id: a grant on that application lets the request
-     * through to AppConfig Data either way, and a grant on another application does not.
-     */
+    /** A session grant names the full configuration, resolved from either names or IDs. */
     @Test
-    void startConfigurationSessionIsCheckedOnTheApplicationItNames() {
+    void startConfigurationSessionIsCheckedOnTheConfigurationItNames() {
         String name = "route-session-" + suffix();
         String application = adminOf("appconfig").body("{\"Name\":\"" + name + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         String otherApplication = adminOf("appconfig").body("{\"Name\":\"route-session-" + suffix() + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
-        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         cleanup.register(() -> adminOf("appconfig").delete("/applications/" + otherApplication));
+        String environmentName = "route-session-environment";
+        String profileName = "route-session-profile";
+        String environment = adminOf("appconfig").body("{\"Name\":\"" + environmentName + "\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig").body("{\"Name\":\"" + profileName
+                        + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String configuration = applicationArn + "/environment/" + environment + "/configuration/" + profile;
         String user = user("route-appconfig-session");
-        policy(user, allow("appconfig:StartConfigurationSession",
-                "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application));
+        String byId = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String byName = "{\"ApplicationIdentifier\":\"" + name + "\",\"EnvironmentIdentifier\":\""
+                + environmentName + "\",\"ConfigurationProfileIdentifier\":\"" + profileName + "\"}";
 
-        // Past the check, AppConfig Data answers that the application has no such environment.
-        for (String identifier : new String[] {application, name}) {
-            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
-                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        for (String deniedResource : List.of(applicationArn,
+                configuration.replace(":application/" + application, ":application/" + otherApplication),
+                applicationArn + "/environment/other/configuration/" + profile,
+                applicationArn + "/environment/" + environment + "/configuration/other")) {
+            policy(user, allow("appconfig:StartConfigurationSession", deniedResource));
+            for (String request : List.of(byId, byName)) {
+                refused(as(user, "appconfig").body(request).post("/configurationsessions").then(),
+                        "appconfig:StartConfigurationSession");
+            }
+        }
+        policy(user, allow("appconfig:StartConfigurationSession", configuration));
+        for (String request : List.of(byId, byName)) {
+            as(user, "appconfig").body(request).post("/configurationsessions").then().statusCode(201)
+                    .body("InitialConfigurationToken", notNullValue())
+                    .body("InitialConfigurationToken", not(equalTo("")));
         }
         refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + otherApplication
                 + "\",\"EnvironmentIdentifier\":\"e\",\"ConfigurationProfileIdentifier\":\"p\"}")
                 .post("/configurationsessions").then(), "appconfig:StartConfigurationSession");
+
+        // A broad grant reaches service validation; a scoped configuration grant does not grant missing targets.
+        policy(user, allow("appconfig:StartConfigurationSession", "*"));
+        for (String identifier : List.of(application, name)) {
+            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
+                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        }
     }
 
     private String createFileSystem() {
