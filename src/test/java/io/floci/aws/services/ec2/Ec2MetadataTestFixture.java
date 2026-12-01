@@ -36,7 +36,8 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     static final String CALLER_IP = "127.0.0.1";
 
     private final MutableClock clock = new MutableClock();
-    private final HttpClient client = HttpClient.newHttpClient();
+    // These fixtures exercise IMDS content and authorization, without HTTP/2 upgrade negotiation.
+    private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     private final Instance instance = instance("i-0123456789abcdef0");
     private Vertx vertx;
     private Ec2MetadataServer server;
