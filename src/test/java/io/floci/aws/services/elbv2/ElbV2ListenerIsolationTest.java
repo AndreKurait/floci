@@ -203,6 +203,7 @@ class ElbV2ListenerIsolationTest {
         when(tls.enabled()).thenReturn(true);
         when(tls.awsHttpsPort()).thenReturn(sharedPort);
         when(config.services()).thenReturn(services);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
         when(services.elbv2()).thenReturn(elbv2);
         when(elbv2.enabled()).thenReturn(true);
         when(elbv2.mock()).thenReturn(false);
