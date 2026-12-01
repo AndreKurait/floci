@@ -1022,7 +1022,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
         if (permissionsBoundaryArn != null) {
             permissionsBoundaryArn =
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
         }
         synchronized (resourceNameLock) {
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
@@ -2021,7 +2021,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     .anyMatch(existingName -> existingName != null && existingName.equalsIgnoreCase(policyName));
             if (nameTaken) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Policy " + arn + " already exists.", 409);
+                        "A policy called " + policyName
+                                + " already exists. Duplicate names are not allowed.", 409);
             }
             String policyId = "ANPA" + randomId(16);
             IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document);
@@ -2046,19 +2047,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * The two sentences IAM answers for a managed policy ARN it cannot resolve. They are not
+     * The three sentences IAM answers for a managed policy ARN it cannot resolve. They are not
      * interchangeable and the operation decides which it answers, each recorded against a real
      * account: {@code GetPolicy} and {@code TagPolicy} answer {@link #PLAIN}, recorded 2026-10-26,
      * as do the three detach operations, recorded 2026-10-29, while the attach family answers
      * {@link #ATTACHABLE}, recorded on {@code ListEntitiesForPolicy} 2026-10-25 and on
      * {@code CreatePolicyVersion}, {@code GetPolicyVersion} and {@code ListPolicyVersions}
-     * 2026-10-29. The clause is what tells the two apart: one says the ARN names nothing, the
-     * other that it names nothing this call could attach, and AWS answers the second for both of
-     * its own cases deliberately, so a caller cannot tell them apart either.
+     * 2026-10-29. The clause is what tells the first two apart: one says the ARN names nothing,
+     * the other that it names nothing this call could attach, and AWS answers the second for both
+     * of its own cases deliberately, so a caller cannot tell them apart either. {@link #BOUNDARY}
+     * is the third, answered for a permissions boundary on a user or role, and a version id that
+     * names nothing on a policy that exists is named inside {@link #ATTACHABLE}; the AWS Emulator
+     * Evaluation Suite asserts both wordings.
      *
      * <p>The operations no recording covers answer with their own family, which is this emulator's
-     * reading rather than a measurement: the tag readers with {@code TagPolicy}, the remaining
-     * version operations and a permissions boundary with the attach family.
+     * reading rather than a measurement: the tag readers with {@code TagPolicy}, and
+     * {@code DeletePolicy} with {@code GetPolicy}.
      * {@code docs/services/iam.md} records which is which and what a later recording moves.
      */
     private enum PolicyNotFound {
@@ -2067,7 +2071,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         PLAIN("Policy %s was not found."),
 
         /** {@code Policy <arn> does not exist or is not attachable.} */
-        ATTACHABLE("Policy %s does not exist or is not attachable.");
+        ATTACHABLE("Policy %s does not exist or is not attachable."),
+
+        /** {@code Scope ARN: <arn> does not exist or is not attachable.}, a permissions boundary. */
+        BOUNDARY("Scope ARN: %s does not exist or is not attachable.");
 
         private final String template;
 
@@ -2143,7 +2150,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private String requireBoundaryPolicy(String permissionsBoundaryArn) {
         return registeredPartnerBoundary(permissionsBoundaryArn)
                 ? permissionsBoundaryArn
-                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
     }
 
     private int managedPolicyAttachmentCount(String policyArn) {
@@ -2510,8 +2517,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .orElseThrow(() -> PolicyNotFound.ATTACHABLE.of(policyArn, versionId));
         PolicyVersion version = policy.getVersions().get(versionId);
         if (version == null) {
-            throw new AwsException("NoSuchEntity",
-                    "Policy version " + versionId + " does not exist.", 404);
+            throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
         }
         return version;
     }
@@ -2527,8 +2533,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             Map<String, PolicyVersion> versions = policy.getVersions();
             synchronized (versions) {
                 if (!versions.containsKey(versionId)) {
-                    throw new AwsException("NoSuchEntity",
-                            "Policy version " + versionId + " does not exist.", 404);
+                    throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
                 versions.remove(versionId);
             }
@@ -2551,8 +2556,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             Map<String, PolicyVersion> versions = policy.getVersions();
             synchronized (versions) {
                 if (!versions.containsKey(versionId)) {
-                    throw new AwsException("NoSuchEntity",
-                            "Policy version " + versionId + " does not exist.", 404);
+                    throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
                 versions.values().forEach(v -> v.setDefaultVersion(false));
                 versions.get(versionId).setDefaultVersion(true);
@@ -2704,7 +2708,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     .map(arn -> requirePolicy(arn, PolicyNotFound.ATTACHABLE))
                     .map(IamPolicy::getArn).distinct().toList();
             if (boundaryArn != null) {
-                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.ATTACHABLE).getArn();
+                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY).getArn();
             }
             Map<String, String> checkedInline = new LinkedHashMap<>();
             for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
@@ -2761,7 +2765,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = user.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for user " + userName + ".", 404);
+                    "The user policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -2771,7 +2775,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamUser user = getUser(userName);
             if (user.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for user " + userName + ".", 404);
+                        "The user policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("User", user.getUserId(), policyName);
             users.put(userName, user);
@@ -2806,7 +2810,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = group.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for group " + groupName + ".", 404);
+                    "The group policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -2816,7 +2820,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamGroup group = getGroup(groupName);
             if (group.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for group " + groupName + ".", 404);
+                        "The group policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("Group", group.getGroupId(), policyName);
             groups.put(groupName, group);
@@ -3029,7 +3033,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String doc = role.getInlinePolicies().get(policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
-                    "Policy " + policyName + " not found for role " + roleName + ".", 404);
+                    "The role policy with name " + policyName + " cannot be found.", 404);
         }
         return doc;
     }
@@ -3041,7 +3045,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             requireNotServiceLinked(role, roleName);
             if (role.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
-                        "Policy " + policyName + " not found for role " + roleName + ".", 404);
+                        "The role policy with name " + policyName + " cannot be found.", 404);
             }
             invalidateInlinePolicyOwner("Role", role.getRoleId(), policyName);
             roles.put(roleName, role);
@@ -3179,7 +3183,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (containsNameIgnoreCase(
                     instanceProfiles, InstanceProfile::getInstanceProfileName, instanceProfileName)) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Instance profile " + instanceProfileName + " already exists.", 409);
+                        "Instance Profile " + instanceProfileName + " already exists.", 409);
             }
             String profileId = "AIPA" + randomId(16);
             String normalizedPath = normalizePath(path);
@@ -3219,7 +3223,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public InstanceProfile getInstanceProfile(String instanceProfileName) {
         return instanceProfiles.get(instanceProfileName)
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "Instance profile " + instanceProfileName + " cannot be found.", 404));
+                        "Instance Profile " + instanceProfileName + " cannot be found.", 404));
     }
 
     public void deleteInstanceProfile(String instanceProfileName) {
@@ -5288,6 +5292,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records the values {@code sessionAccessKeyId} was minted with that its requests carry, under the global keys
+     * they are carried as ({@link SessionCredential#getCarriedKeys}): its source identity as
+     * {@code aws:SourceIdentity}.
+     */
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> keys) {
+        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setCarriedKeys(keys);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * The values the credentials {@code accessKeyId} carry under the global keys they are carried as, which a session
+     * assumed from them carries on: a source identity "persists when a role is used to assume another role". A
+     * long-term key carries none, there being no session behind it.
+     */
+    public Map<String, String> callerCarriedKeys(String accessKeyId) {
+        return findSessionForCallerContext(accessKeyId)
+                .map(SessionCredential::getCarriedKeys)
+                .map(Map::copyOf)
+                .orElseGet(Map::of);
+    }
+
+    /**
      * The transitive session tags the credentials {@code accessKeyId} carry, which a session
      * assumed from them inherits: "if you used temporary credentials to perform this operation,
      * the new session inherits any transitive session tags from the calling session".
@@ -6695,10 +6726,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                              String userId, String userName, boolean permissionsBoundary,
                              Map<String, String> principalTags, SessionMfa sessionMfa,
                              PrincipalOrganization.OrganizationContext organization,
-                             Instant tokenIssueTime) {
+                             Instant tokenIssueTime, Map<String, String> carriedKeys) {
 
         public CallerArns {
             principalTags = Map.copyOf(principalTags);
+            carriedKeys = carriedKeys == null ? Map.of() : Map.copyOf(carriedKeys);
+        }
+
+        /** A caller carrying no value a session was minted with, which every caller but a session's is. */
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, principalTags,
+                    sessionMfa, organization, tokenIssueTime, Map.of());
         }
 
         /** A caller whose account's organization has not been read, which every unresolved site gives. */
@@ -6735,7 +6776,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         /** Copy of this caller with what the session it signed with says about MFA. */
         public CallerArns withSessionMfa(SessionMfa mfa) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime);
+                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, carriedKeys);
         }
 
         /**
@@ -6746,13 +6787,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         public CallerArns withOrganization(PrincipalOrganization.OrganizationContext context) {
             return context == null ? this : new CallerArns(callerArn, principalArn, principalType,
                     userId, userName, permissionsBoundary, principalTags, sessionMfa, context,
-                    tokenIssueTime);
+                    tokenIssueTime, carriedKeys);
         }
 
         /** The same caller, signing with temporary credentials issued at {@code issuedAt}. */
         public CallerArns withTokenIssueTime(Instant issuedAt) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt);
+                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, carriedKeys);
+        }
+
+        /**
+         * The same caller, carrying the values its session was minted with under the global keys they are carried as
+         * ({@link SessionCredential#getCarriedKeys}).
+         */
+        public CallerArns withCarriedKeys(Map<String, String> keys) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys);
         }
 
         /** A caller without stored principal tags, including account-root and federated identities. */
@@ -6819,6 +6869,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
          * <p>{@code aws:TokenIssueTime} follows the same rule: it is "included in the request
          * context only when the principal uses temporary credentials to make the request" and "is
          * not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys".
+         *
+         * <p>So do the keys a session carries a value it was minted with as, {@code aws:SourceIdentity} for its
+         * source identity: "after a source identity is set, the aws:SourceIdentity key is present in all subsequent
+         * requests made during the role session".
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
             context.put("aws:PrincipalArn", List.of(principalArn));
@@ -6839,6 +6893,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (tokenIssueTime != null) {
                 context.put("aws:TokenIssueTime", List.of(tokenIssueTime.toString()));
             }
+            carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
         }
 
         /**
@@ -6960,7 +7015,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // instead of at each of the identities below.
             CallerArns.SessionMfa mfa = sessionMfa(session);
             return callerForSession(session)
-                    .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt()));
+                    .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
+                            .withCarriedKeys(session.getCarriedKeys()));
         }
 
         return Optional.empty();

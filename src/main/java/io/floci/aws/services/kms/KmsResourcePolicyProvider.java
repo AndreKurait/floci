@@ -1,11 +1,14 @@
 package io.floci.aws.services.kms;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -38,4 +41,23 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
         }
         return List.of(new ResourcePolicy(kms.findKeyPolicy(resourceArn).orElse(null), parsed.get().accountId()));
     }
+
+    @Override
+    public List<ResourcePolicy> getResourcePolicies(String scope, String action, String resource) {
+        List<ResourcePolicy> policies = new ArrayList<>(getResourcePolicies(scope, resource));
+        if ("kms:CreateGrant".equals(action) && kms.admitsManagedKeyGrant(resource)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            // This emulator exception delegates only CreateGrant to the owner's IAM policies.
+            Map<String, Object> statement = Map.of(
+                    "Sid", "FlociManagedKeyGrantOverride",
+                    "Effect", "Allow",
+                    "Principal", Map.of("AWS", AwsArnUtils.Arn.global(arn.partition(), "iam", arn.accountId(), "root").toString()),
+                    "Action", "kms:CreateGrant",
+                    "Resource", resource);
+            String policy = new ObjectMapper().valueToTree(Map.of("Version", "2012-10-17", "Statement", List.of(statement))).toString();
+            policies.add(new ResourcePolicy(policy, arn.accountId()));
+        }
+        return List.copyOf(policies);
+    }
+
 }

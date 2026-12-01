@@ -1481,7 +1481,8 @@ public class Ec2QueryHandler {
     private Response handleDescribeInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<Reservation> reservations = service.describeInstances(region, ids, filters);
+        List<Reservation> reservations = service.describeInstances(region, ids, filters,
+                includeManagedResources(p));
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstancesResponse", AwsNamespaces.EC2)
@@ -1607,7 +1608,8 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
-        List<Instance> runningInstances = service.describeInstanceStatus(region, ids);
+        List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
+                includeManagedResources(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceStatusResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -1615,8 +1617,9 @@ public class Ec2QueryHandler {
         for (Instance inst : runningInstances) {
             xml.start("item")
                     .elem("instanceId", inst.getInstanceId())
-                    .elem("availabilityZone", inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : "")
-                    .start("instanceState")
+                    .elem("availabilityZone", inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : "");
+            operatorXml(xml, inst);
+            xml.start("instanceState")
                     .elem("code", String.valueOf(inst.getState().getCode()))
                     .elem("name", inst.getState().getName())
                     .end("instanceState")
@@ -2484,13 +2487,23 @@ public class Ec2QueryHandler {
         }
     }
 
+    /** {@code IncludeManagedResources}: whether a list or filter call also returns hidden managed resources. */
+    private static boolean includeManagedResources(MultivaluedMap<String, String> params) {
+        return flag(params, "IncludeManagedResources");
+    }
+
     /** The request's DryRun flag. A blank or non-boolean value is refused rather than read as false. */
     static boolean dryRun(MultivaluedMap<String, String> params) {
-        String value = params.getFirst("DryRun");
+        return flag(params, "DryRun");
+    }
+
+    /** An optional boolean parameter, false when absent; a blank value, or one that isn't a boolean, is refused. */
+    private static boolean flag(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
         if (value != null && value.isBlank()) {
-            throw new AwsException("InvalidParameterValue", "DryRun is not a valid boolean.", 400);
+            throw new AwsException("InvalidParameterValue", name + " is not a valid boolean.", 400);
         }
-        return Boolean.TRUE.equals(parseOptionalBoolean(value, "DryRun"));
+        return Boolean.TRUE.equals(parseOptionalBoolean(value, name));
     }
 
     private Response handleModifyIpam(MultivaluedMap<String, String> p, String region) {
@@ -4292,6 +4305,7 @@ public class Ec2QueryHandler {
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeregisterImage.html">DeregisterImage</a>
      */
     private Response handleDeregisterImage(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<Ec2Service.SnapshotDeletion> deletions = service.deregisterImage(
                 region,
                 p.getFirst("ImageId"),
@@ -5853,6 +5867,23 @@ public class Ec2QueryHandler {
 
     // ─── XML fragment builders ────────────────────────────────────────────────
 
+    /**
+     * An instance's {@code operator}, as AWS writes it for every instance: the service that manages a managed one,
+     * and {@code managed} and {@code hiddenByDefault} both {@code false}, with no principal, for one the account
+     * manages itself (measured on AWS, in DescribeInstances and on a DescribeInstanceStatus item alike).
+     */
+    private static void operatorXml(XmlBuilder xml, Instance inst) {
+        xml.start("operator");
+        if (inst.getOperator() == null) {
+            xml.elem("managed", "false").elem("hiddenByDefault", "false");
+        } else {
+            xml.elem("managed", String.valueOf(inst.getOperator().isManaged()))
+                    .elem("principal", inst.getOperator().getPrincipal())
+                    .elem("hiddenByDefault", String.valueOf(inst.getOperator().isHiddenByDefault()));
+        }
+        xml.end("operator");
+    }
+
     private String instanceXml(Instance inst, Map<String, String> capacityAssociations,
                                Map<String, List<VolumeAttachment>> volumeAttachments,
                                Ec2Service.ElasticAddresses elasticAddresses) {
@@ -5874,6 +5905,7 @@ public class Ec2QueryHandler {
         if (inst.isSpot()) {
             xml.elem("instanceLifecycle", "spot");
         }
+        operatorXml(xml, inst);
 
         if (inst.getPlacement() != null) {
             xml.start("placement")

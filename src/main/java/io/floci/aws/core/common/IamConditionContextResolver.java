@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -41,6 +42,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +51,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Builds the IAM request context: the condition keys a policy's Condition block can match,
@@ -70,6 +74,10 @@ public class IamConditionContextResolver {
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads a resource EC2 holds as its fields, java.time ones included. */
     private static final ObjectMapper RESOURCE_MAPPER = new ObjectMapper().findAndRegisterModules();
+    /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
+    private static final ObjectMapper DOCUMENT_MAPPER = new ObjectMapper();
+    /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
+    private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -441,6 +449,73 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The contexts a Query request for {@code action} is checked in by a policy the operation evaluates itself, as STS
+     * does the trust policy of the role an AssumeRole names: {@code context} with each key the request condition key
+     * table reads from the request's members ({@code sts:RoleSessionName}, {@code sts:ExternalId}), once for each set
+     * of tags the tag-on-create table reads from it, with that set's tags as {@code aws:RequestTag/<key>} and
+     * {@code aws:TagKeys}, as the enforcement filter checks the caller's own policies; once with the member keys alone
+     * when it carries none. A repeated parameter keeps its first value, as a Query handler reads it.
+     */
+    public static List<Map<String, List<String>>> requestContextsOfForm(String action,
+                                                                        MultivaluedMap<String, String> params,
+                                                                        Map<String, List<String>> context) {
+        Map<String, String> form = firstValues(params);
+        Map<String, List<String>> withMembers = new HashMap<>(context);
+        Map<String, List<String>> members = requestConditions(action, form::get);
+        if (members != null) {
+            withMembers.putAll(members);
+        }
+        return withRequestTags(withMembers, TagOnCreate.ofForm(action, form).filter(TagOnCreate.Tagging::requestTags)
+                .map(TagOnCreate::requestTagContexts).orElse(List.of()));
+    }
+
+    /**
+     * Whether the request names {@code member}: a Query form's parameter, or a JSON body's top-level member.
+     */
+    static boolean namesMember(ContainerRequestContext ctx, String member) {
+        if (formParameters(ctx).containsKey(member)) {
+            return true;
+        }
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        return body != null && body.has(member);
+    }
+
+    /**
+     * {@code context} with each key the request condition key table reads for {@code action} from {@code member}
+     * taking {@code value} where the context has none of its own, for a value the request does not name but its caller
+     * carries: a chained AssumeRole's source identity, for which "both the aws:SourceIdentity and sts:SourceIdentity
+     * keys are present in the request context".
+     */
+    public static Map<String, List<String>> withCarriedMember(Map<String, List<String>> context, String action,
+                                                              String member, String value) {
+        Map<String, List<String>> carried = context == null ? new HashMap<>() : new HashMap<>(context);
+        for (String key : RequestConditionKeys.requestKeys(action)) {
+            if (RequestConditionKeys.members(action, key).contains(member)) {
+                carried.putIfAbsent(key, List.of(value));
+            }
+        }
+        return carried;
+    }
+
+    /**
+     * The context once for each set of tags the request carries, with that set's keys where the context has
+     * none of its own, so each resource's tags are checked apart; the context alone when it carries none.
+     */
+    static List<Map<String, List<String>>> withRequestTags(Map<String, List<String>> context,
+                                                           List<Map<String, List<String>>> requestTags) {
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        if (requestTags.isEmpty()) {
+            contexts.add(context);
+        }
+        for (Map<String, List<String>> tags : requestTags) {
+            Map<String, List<String>> withTags = context == null ? new HashMap<>() : new HashMap<>(context);
+            tags.forEach(withTags::putIfAbsent);
+            contexts.add(withTags);
+        }
+        return contexts;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, such as an OpenTunnel remotePort, read
      * through {@code parameter} from the table in {@code request-condition-keys.json}; null when it carries none.
      */
@@ -465,29 +540,94 @@ public class IamConditionContextResolver {
         }
         String namespace = action.substring(0, action.indexOf(':'));
         String protocol = RequestConditionKeys.protocol(namespace);
-        Function<String, List<String>> values;
+        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
+                .flatMap(member -> placedMembers(member).stream()).filter(member -> !member.startsWith("?")).toList();
+        Function<String, List<String>> body;
         if ("query".equals(protocol) || "ec2".equals(protocol)) {
             Map<String, String> form = formParameters(ctx);
-            values = member -> form.containsKey(member) ? List.of(form.get(member)) : List.of();
+            body = member -> form.containsKey(member) ? List.of(form.get(member)) : List.of();
         } else if ("rest-xml".equals(protocol)) {
-            List<String> members = keys.stream()
-                    .flatMap(key -> RequestConditionKeys.members(action, key).stream()).toList();
-            Map<String, List<String>> read = XmlParser.valuesAt(bodyText(ctx), members);
+            Map<String, List<String>> read = bodyMembers.isEmpty() ? Map.of()
+                    : XmlParser.valuesAt(bodyText(ctx), bodyMembers);
             if (read == null) {
                 // The handler refuses a body it cannot read the same elements from, so nothing is checked on it.
                 return null;
             }
-            values = member -> read.getOrDefault(member, List.of());
+            body = member -> read.getOrDefault(member, List.of());
         } else if ("json".equals(protocol) || "rest-json".equals(protocol)) {
-            JsonNode body = PassedRoles.jsonBody(ctx);
-            if (body == null) {
+            JsonNode json = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+            if (json == null && !bodyMembers.isEmpty()) {
                 return null;
             }
-            values = member -> jsonValues(body, member.split("\\."), 0, new ArrayList<>());
+            body = member -> json == null ? List.of() : memberValues(json, member);
         } else {
             return null;
         }
-        return requestConditions(action, values, requestConditionSpelling(namespace));
+        MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
+        Function<String, List<String>> values = member -> member.startsWith("?")
+                ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
+                : body.apply(member);
+        return requestConditions(action, member -> formattedValues(member, values),
+                requestConditionSpelling(namespace));
+    }
+
+    /**
+     * The members a member of the table names: itself, or, for a format of members (Route 53's
+     * {@code VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}}), each member in braces in it.
+     */
+    private static List<String> placedMembers(String member) {
+        if (member.indexOf('{') < 0) {
+            return List.of(member);
+        }
+        List<String> placed = new ArrayList<>();
+        Matcher place = MEMBER_PLACE.matcher(member);
+        while (place.find()) {
+            placed.add(place.group(1));
+        }
+        return placed;
+    }
+
+    /**
+     * The values of a member of the table as {@code values} reads each member: its own, or, for a format of members,
+     * the format with each member's place holding its value, when each holds one; none when one holds none or several.
+     */
+    private static List<String> formattedValues(String member, Function<String, List<String>> values) {
+        if (member.indexOf('{') < 0) {
+            return values.apply(member);
+        }
+        StringBuilder formatted = new StringBuilder();
+        Matcher place = MEMBER_PLACE.matcher(member);
+        while (place.find()) {
+            List<String> value = values.apply(place.group(1));
+            if (value.size() != 1) {
+                return List.of();
+            }
+            place.appendReplacement(formatted, Matcher.quoteReplacement(value.getFirst()));
+        }
+        place.appendTail(formatted);
+        return List.of(formatted.toString());
+    }
+
+    /**
+     * The scalar values of the member at {@code member} in a JSON body, a path as the table writes it: the values at
+     * the path ({@link #jsonValues}), or, for a string member holding a JSON document, the path after {@code #} read
+     * in each document it holds (an EventBridge rule's {@code EventPattern#source.*}, the literal strings of its
+     * {@code source}). A document that is not JSON, which the handler refuses, names nothing.
+     */
+    private static List<String> memberValues(JsonNode body, String member) {
+        int document = member.indexOf('#');
+        if (document < 0) {
+            return jsonValues(body, member.split("\\."), 0, new ArrayList<>());
+        }
+        List<String> found = new ArrayList<>();
+        for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>())) {
+            try {
+                jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found);
+            } catch (JsonProcessingException ignored) {
+                // A document that is not JSON names nothing; the handler refuses the request.
+            }
+        }
+        return found;
     }
 
     /**
@@ -1241,13 +1381,7 @@ public class IamConditionContextResolver {
             return Map.of();
         }
         if ("GET".equalsIgnoreCase(ctx.getMethod()) && IamActionRegistry.isQueryRequest(ctx)) {
-            Map<String, String> parameters = new LinkedHashMap<>();
-            ctx.getUriInfo().getQueryParameters().forEach((key, values) -> {
-                if (!values.isEmpty()) {
-                    parameters.put(key, values.getFirst());
-                }
-            });
-            return parameters;
+            return firstValues(ctx.getUriInfo().getQueryParameters());
         }
         // Only a request the Query controller dispatches carries its members as a form. Another protocol's handler
         // reads its own body (S3's XML, a REST service's JSON) whatever Content-Type it is sent with, so a form type on
@@ -1277,6 +1411,17 @@ public class IamConditionContextResolver {
                     QueryFormDecoder.decode(value, charset, ctx));
         }
         ctx.setProperty(BUFFERED_FORM_BODY, parameters);
+        return parameters;
+    }
+
+    /** Each parameter with its first value, the one a Query handler reads through {@code getFirst}. */
+    private static Map<String, String> firstValues(MultivaluedMap<String, String> params) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        params.forEach((key, values) -> {
+            if (values != null && !values.isEmpty()) {
+                parameters.put(key, values.getFirst());
+            }
+        });
         return parameters;
     }
 

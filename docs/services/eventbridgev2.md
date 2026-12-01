@@ -32,6 +32,9 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `RotateWebhookCredentials` | Replace the credential in a webhook event source's secret, with a given or a generated one |
 | `RevokeResource` | Revoke a webhook event source or a subscriber for good, keeping it but ending its use |
 | `DeleteEventSource` | Delete a webhook event source and schedule its secret for deletion |
+| `TagResource` | Add tags to an event bus, a subscriber or an event source |
+| `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
+| `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 <!-- floci:actions:end -->
 
@@ -145,7 +148,10 @@ section covers the webhook kind. A `PartnerEventsConfiguration` always fails, as
   Basic keeps its username. A repeat of a `ClientToken` of the source with the same request changes nothing.
   Floci forgets a token 8 hours after its rotation. A rotation answers `InvalidStateException` (409) when the
   secret is scheduled for deletion or deleted.
-- `KmsKeyIdentifier` is stored and returned. It is not used for the secret.
+- `KmsKeyIdentifier` is returned as given, and the secret is encrypted with that key. An update that changes the key
+  re-encrypts the secret, and one that leaves it out or sets `""` returns the secret to the default key. A key that
+  does not exist answers `AccessDeniedException` (403), and an AWS managed key such as `alias/aws/secretsmanager`
+  answers `InvalidInputException` (400), and so does a key ARN of another Region or account.
 - `DeleteEventSource` schedules the secret for deletion at once.
 - `DescribeEventSource` and `ListEventSources` return `Revoked` once the source is revoked, and leave it out before.
 
@@ -222,6 +228,13 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
 A `PartnerEventsConfiguration` always fails with `InvalidInputException`, as AWS does for a partner event source
 that does not exist, since Floci models no partner event sources.
 
+## Tags
+
+`TagResource` refuses to take a bus, a subscriber or an event source past 50 tags with `LimitExceededException`.
+A key that starts with `aws:` in any case is refused with `AccessDeniedException` (403). A revoked subscriber or
+event source cannot be tagged or untagged, and still lists its tags. `TagResource` and `UntagResource` do not change
+`LastModifiedTime`. `DescribeEventBus`, `DescribeSubscriber` and `DescribeEventSource` return no tags.
+
 ## IAM
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
@@ -230,6 +243,8 @@ and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber o
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.
+
+The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
 
 Where the two APIs share an operation name, the API serving the request decides which resource is
 checked, not the members the request gives. An EventBridge request that adds a V2 bus's
