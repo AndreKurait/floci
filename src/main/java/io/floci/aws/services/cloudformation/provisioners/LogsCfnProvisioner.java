@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.enterprise.context.ApplicationScoped;
 
@@ -120,7 +121,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         // Written by earlier versions to tell a rename from a no-op; the engine decides that now.
         r.getAttributes().remove("FlociLogGroupNameMode");
         r.getAttributes().put("Arn", AwsArnUtils.Arn
-                .of("logs", ctx.region(), ctx.accountId(), "log-group:" + name + ":*").toString());
+                .of("logs", ctx.region(), ctx.accountId(), CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + ":*").toString());
         // createLogGroup fails on an existing name, so a replacing update always created its group.
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
