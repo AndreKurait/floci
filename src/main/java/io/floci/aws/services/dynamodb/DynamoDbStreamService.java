@@ -176,10 +176,10 @@ public class DynamoDbStreamService {
         String label;
         if (streamArn == null){
             label = STREAM_LABEL_FORMAT.format(now);
-            streamArn = tableArn + "/stream/" + label;
+            streamArn = tableArn + DynamoDbResourceType.STREAM.nestedPrefix() + label;
         }
         else {
-            label = streamArn.split("/stream/", 2)[1];
+            label = streamArn.split(DynamoDbResourceType.STREAM.nestedPrefix(), 2)[1];
         }
 
         StreamDescription sd = new StreamDescription();
