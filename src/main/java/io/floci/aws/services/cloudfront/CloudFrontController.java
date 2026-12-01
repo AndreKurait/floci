@@ -1758,6 +1758,11 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response createRealtimeLogConfig(String body) {
         try {
+            // Create is addressed by Name alone; the parser's ARN fallback serves Update.
+            if (XmlParser.extractFirst(body, "Name", "").isEmpty()) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: a real-time log configuration "
+                        + "is identified by its Name, so the Name must not be empty", 400);
+            }
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
             cfg = service.createRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
@@ -1797,7 +1802,9 @@ public class CloudFrontController {
     public Response updateRealtimeLogConfig(String body) {
         try {
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
-            cfg = service.updateRealtimeLogConfig(cfg);
+            cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "Name", null),
+                    XmlParser.extractFirst(body, "ARN", null),
+                    XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
                     .raw(xmlRealtimeLogConfigBody(cfg))
@@ -1815,7 +1822,7 @@ public class CloudFrontController {
         try {
             String name = XmlParser.extractFirst(body, "Name", null);
             String arn = XmlParser.extractFirst(body, "ARN", null);
-            service.deleteRealtimeLogConfig(name != null ? name : arn);
+            service.deleteRealtimeLogConfig(name, arn);
             return Response.noContent().build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -1947,25 +1954,11 @@ public class CloudFrontController {
     }
 
     @GET
-    @Path("/field-level-encryption/{Id}")
-    public Response getFieldLevelEncryption(@PathParam("Id") String id) {
-        try {
-            FieldLevelEncryptionConfig cfg = service.getFieldLevelEncryptionConfig(id);
-            return Response.ok(xmlFieldLevelEncryptionConfigResponse(cfg), XML)
-                    .header("ETag", cfg.getEtag()).build();
-        } catch (AwsException e) {
-            return xmlErrorResponse(e);
-        }
-    }
-
-    @GET
     @Path("/field-level-encryption/{Id}/config")
     public Response getFieldLevelEncryptionConfig(@PathParam("Id") String id) {
         try {
             FieldLevelEncryptionConfig cfg = service.getFieldLevelEncryptionConfig(id);
-            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionConfig", NS);
-            FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
-            return Response.ok(xml.end("FieldLevelEncryptionConfig").build(), XML)
+            return Response.ok(xmlFieldLevelEncryptionConfigResponse(cfg), XML)
                     .header("ETag", cfg.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -2059,20 +2052,6 @@ public class CloudFrontController {
         try {
             FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
             return Response.ok(xmlFieldLevelEncryptionProfileResponse(profile), XML)
-                    .header("ETag", profile.getEtag()).build();
-        } catch (AwsException e) {
-            return xmlErrorResponse(e);
-        }
-    }
-
-    @GET
-    @Path("/field-level-encryption-profile/{Id}/config")
-    public Response getFieldLevelEncryptionProfileConfig(@PathParam("Id") String id) {
-        try {
-            FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
-            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfileConfig", NS);
-            FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
-            return Response.ok(xml.end("FieldLevelEncryptionProfileConfig").build(), XML)
                     .header("ETag", profile.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -3138,12 +3117,7 @@ public class CloudFrontController {
                         String value = captureText.toString();
                         switch (captureField) {
                             case "Name" -> parameterDefinition.setName(value.trim());
-                            case "Required" -> stringSchema.setRequired(switch (value.trim()) {
-                                case "true", "1" -> true;
-                                case "false", "0" -> false;
-                                default -> throw invalidTenantConfig(
-                                        "The Required value in StringSchema must be a Boolean.");
-                            });
+                            case "Required" -> stringSchema.setRequired(xmlBoolean(value.trim()));
                             case "DefaultValue" -> stringSchema.setDefaultValue(value);
                             case "Comment" -> stringSchema.setComment(value);
                             default -> {
@@ -4230,16 +4204,7 @@ public class CloudFrontController {
         fn.setComment(XmlParser.extractFirst(body, "Comment", null));
         fn.setRuntime(XmlParser.extractFirst(body, "Runtime", "cloudfront-js-2.0"));
         fn.setFunctionCode(XmlParser.extractFirst(body, "FunctionCode", null));
-        List<String> storeArns = XmlParser.extractAll(body, "KeyValueStoreARN");
-        XmlParser.XmlElement associations = XmlParser.extractElementTree(body, "KeyValueStoreAssociations");
-        if (associations != null) {
-            XmlParser.XmlElement quantity = associations.child("Quantity");
-            if (quantity == null) {
-                throw new AwsException("InvalidArgument", "KeyValueStoreAssociations must include Quantity.", 400);
-            }
-            validateAssociationsQuantity(parseAssociationsQuantity(quantity.text()), storeArns.size());
-        }
-        fn.setKeyValueStoreArns(new ArrayList<>(storeArns));
+        fn.setKeyValueStoreArns(new ArrayList<>(XmlParser.extractAll(body, "KeyValueStoreARN")));
         return fn;
     }
 
@@ -4319,17 +4284,26 @@ public class CloudFrontController {
                 .elem("ARN", cfg.getArn() != null ? cfg.getArn() : "")
                 .elem("Name", cfg.getName() != null ? cfg.getName() : "")
                 .elem("SamplingRate", cfg.getSamplingRate())
-                .start("Fields")
-                .elem("Quantity", fields.size());
-        if (!fields.isEmpty()) {
-            xml.start("Items");
-            for (String f : fields) {
-                xml.elem("Field", f);
-            }
-            xml.end("Items");
+                .start("Fields");
+        // FieldList / EndPointList are plain lists in the model (no Quantity/Items wrapper).
+        for (String f : fields) {
+            xml.elem("Field", f);
         }
         xml.end("Fields");
-        xml.start("EndPoints").elem("Quantity", 0).end("EndPoints");
+        xml.start("EndPoints");
+        if (cfg.getEndPoints() != null) {
+            for (Map<String, Object> ep : cfg.getEndPoints()) {
+                xml.start("member").elem("StreamType", String.valueOf(ep.get("StreamType")));
+                if (ep.get("KinesisStreamConfig") instanceof Map<?, ?> k) {
+                    xml.start("KinesisStreamConfig")
+                            .elem("RoleARN", String.valueOf(k.get("RoleARN")))
+                            .elem("StreamARN", String.valueOf(k.get("StreamARN")))
+                            .end("KinesisStreamConfig");
+                }
+                xml.end("member");
+            }
+        }
+        xml.end("EndPoints");
         xml.end("RealtimeLogConfig");
         return xml.build();
     }
@@ -4380,26 +4354,34 @@ public class CloudFrontController {
     }
 
     private String xmlFieldLevelEncryptionConfigResponse(FieldLevelEncryptionConfig cfg) {
-        XmlBuilder xml = new XmlBuilder()
-                .start("FieldLevelEncryption", NS)
+        return new XmlBuilder()
+                .start("FieldLevelEncryption")
                 .elem("Id", cfg.getId())
                 .elem("LastModifiedTime",
                         cfg.getLastModifiedTime() != null ? cfg.getLastModifiedTime().toString() : "")
-                .start("FieldLevelEncryptionConfig");
-        FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
-        return xml.end("FieldLevelEncryptionConfig")
+                .start("FieldLevelEncryptionConfig")
+                .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
+                .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
+                .end("FieldLevelEncryptionConfig")
                 .end("FieldLevelEncryption")
                 .build();
     }
 
     private String xmlFieldLevelEncryptionProfileResponse(FieldLevelEncryptionProfile profile) {
-        XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfile", NS)
+        return new XmlBuilder()
+                .start("FieldLevelEncryptionProfile")
                 .elem("Id", profile.getId())
-                .elem("LastModifiedTime", profile.getLastModifiedTime() != null
-                        ? profile.getLastModifiedTime().toString() : "")
-                .start("FieldLevelEncryptionProfileConfig");
-        FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
-        return xml.end("FieldLevelEncryptionProfileConfig").end("FieldLevelEncryptionProfile").build();
+                .elem("LastModifiedTime",
+                        profile.getLastModifiedTime() != null ? profile.getLastModifiedTime().toString() : "")
+                .start("FieldLevelEncryptionProfileConfig")
+                .elem("Name", profile.getName() != null ? profile.getName() : "")
+                .elem("CallerReference",
+                        profile.getCallerReference() != null ? profile.getCallerReference() : "")
+                .elem("Comment", profile.getComment() != null ? profile.getComment() : "")
+                .start("EncryptionEntities").elem("Quantity", 0).end("EncryptionEntities")
+                .end("FieldLevelEncryptionProfileConfig")
+                .end("FieldLevelEncryptionProfile")
+                .build();
     }
 
     private String xmlMonitoringSubscriptionResponse(MonitoringSubscription sub) {
@@ -4442,14 +4424,52 @@ public class CloudFrontController {
 
     private RealtimeLogConfig parseRealtimeLogConfig(String body) {
         RealtimeLogConfig cfg = new RealtimeLogConfig();
-        cfg.setName(XmlParser.extractFirst(body, "Name", null));
+        String name = XmlParser.extractFirst(body, "Name", null);
+        String arn = XmlParser.extractFirst(body, "ARN", null);
+        // Name wins; otherwise the full ARN goes to the service, which matches it against the stored ARN.
+        cfg.setName(name != null && !name.isEmpty() ? name : arn);
         String sr = XmlParser.extractFirst(body, "SamplingRate", "100");
+        long rate;
         try {
-            cfg.setSamplingRate(Long.parseLong(sr));
-        } catch (NumberFormatException ignored) {
-            cfg.setSamplingRate(100);
+            rate = Long.parseLong(sr.trim());
+        } catch (NumberFormatException e) {
+            rate = 0;
         }
+        if (rate < 1 || rate > 100) {
+            throw new AwsException("InvalidArgument",
+                    "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100.", 400);
+        }
+        cfg.setSamplingRate(rate);
         cfg.setFields(XmlParser.extractAll(body, "Field"));
+        List<Map<String, Object>> endPoints = new ArrayList<>();
+        XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
+        for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
+            Map<String, Object> ep = new LinkedHashMap<>();
+            String streamType = directChildText(member, "StreamType");
+            ep.put("StreamType", streamType);
+            XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            if (!"Kinesis".equals(streamType)) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: the only valid EndPoint "
+                        + "StreamType is Kinesis but the request submits " + streamType, 400);
+            }
+            if (k == null) {
+                throw new AwsException("InvalidArgument", "An argument is invalid: an EndPoint of StreamType "
+                        + "Kinesis names the Kinesis data stream to send to, but the request submits one with "
+                        + "no KinesisStreamConfig", 400);
+            }
+            Map<String, Object> kin = new LinkedHashMap<>();
+            for (String child : List.of("RoleARN", "StreamARN")) {
+                String v = directChildText(k, child);
+                if (v == null || v.isEmpty()) {
+                    throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig "
+                            + "needs both RoleARN and StreamARN, but the request submits one with no " + child, 400);
+                }
+                kin.put(child, v);
+            }
+            ep.put("KinesisStreamConfig", kin);
+            endPoints.add(ep);
+        }
+        cfg.setEndPoints(endPoints);
         return cfg;
     }
 
@@ -4466,11 +4486,18 @@ public class CloudFrontController {
     }
 
     private FieldLevelEncryptionConfig parseFieldLevelEncryptionConfig(String body) {
-        return FieldLevelEncryptionConfigCodec.parse(body);
+        FieldLevelEncryptionConfig cfg = new FieldLevelEncryptionConfig();
+        cfg.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
+        cfg.setComment(XmlParser.extractFirst(body, "Comment", null));
+        return cfg;
     }
 
     private FieldLevelEncryptionProfile parseFieldLevelEncryptionProfile(String body) {
-        return FieldLevelEncryptionConfigCodec.parseProfile(body);
+        FieldLevelEncryptionProfile profile = new FieldLevelEncryptionProfile();
+        profile.setName(XmlParser.extractFirst(body, "Name", null));
+        profile.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
+        profile.setComment(XmlParser.extractFirst(body, "Comment", null));
+        return profile;
     }
 
     private MonitoringSubscription parseMonitoringSubscription(String body) {

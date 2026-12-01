@@ -11,7 +11,6 @@ import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -301,7 +300,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             name = ctx.generatePhysicalName(r.getLogicalId(), STEP_FUNCTIONS_NAME_MAX_LENGTH, false);
         }
         String desiredArn = AwsArnUtils.Arn.of(
-                "states", region, accountId, StepFunctionsResourceType.STATE_MACHINE.prefix() + name).toString();
+                "states", region, accountId, "stateMachine:" + name).toString();
 
         boolean nameReplacement = existing != null && !Objects.equals(existing.getName(), name);
         boolean replacement = nameReplacement || nameModeReplacement || typeReplacement;

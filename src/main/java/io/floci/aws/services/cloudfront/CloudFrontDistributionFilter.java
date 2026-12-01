@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
-import io.floci.aws.services.cloudfront.CloudFrontService.ViewerHostMatch;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
@@ -62,12 +61,7 @@ public class CloudFrontDistributionFilter implements ContainerRequestFilter {
             return;
         }
 
-        ViewerHostMatch match = cloudFront.matchViewerHost(host);
-        if (match.ambiguous()) {
-            requestContext.abortWith(Response.status(404).build());
-            return;
-        }
-        Distribution dist = match.distribution();
+        Distribution dist = cloudFront.findByHost(host);
         if (dist == null) {
             return;
         }

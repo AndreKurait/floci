@@ -7,7 +7,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
-import io.floci.aws.services.ses.SesResourceType;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Identity;
@@ -387,7 +386,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String identityArn(String identityName, String region, String accountId) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityName).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityName).toString();
     }
 
     private void populateDkimAttributes(StackResource resource, Identity identity) {

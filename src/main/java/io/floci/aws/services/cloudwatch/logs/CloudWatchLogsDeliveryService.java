@@ -11,7 +11,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
 import io.floci.aws.services.cloudwatch.logs.model.DeliveryDestination;
 import io.floci.aws.services.cloudwatch.logs.model.DeliverySource;
-import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -367,7 +366,7 @@ public class CloudWatchLogsDeliveryService {
     private static boolean isEventBus(DeliverySource source) {
         return "events".equals(source.getService()) && EVENT_BUS_LOG_TYPES.contains(source.getLogType())
                 && source.getResourceArns().stream()
-                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix()));
+                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith("event-bus/"));
     }
 
     private boolean inUse(DeliverySource source, String region) {

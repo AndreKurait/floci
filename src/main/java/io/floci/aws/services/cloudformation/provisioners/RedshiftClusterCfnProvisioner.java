@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
@@ -254,7 +253,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private String namespaceArn(ProvisionContext ctx, String clusterId) {
         UUID ns = UUID.nameUUIDFromBytes(
                 (ctx.accountId() + ":" + clusterId).getBytes(StandardCharsets.UTF_8));
-        return AwsArnUtils.Arn.of("redshift", ctx.region(), ctx.accountId(), RedshiftResourceType.NAMESPACE.resource(ns.toString())).toString();
+        return AwsArnUtils.Arn.of("redshift", ctx.region(), ctx.accountId(), "namespace:" + ns).toString();
     }
 
     private void warnUnsupported(JsonNode props, ProvisionContext ctx, String id) {

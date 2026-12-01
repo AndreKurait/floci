@@ -474,7 +474,7 @@ public class CloudHsmV2JsonHandler {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("BackupId", backup.getBackupId());
         node.put("BackupArn", AwsArnUtils.Arn.of("cloudhsm", region, "000000000000",
-                CloudHsmResourceType.BACKUP.prefix() + backup.getBackupId()).toString());
+                "backup/" + backup.getBackupId()).toString());
         node.put("BackupState", backup.getBackupState());
         node.put("ClusterId", backup.getClusterId());
         if (backup.getHsmType() != null) {
