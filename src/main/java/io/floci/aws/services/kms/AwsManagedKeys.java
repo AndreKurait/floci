@@ -35,7 +35,7 @@ final class AwsManagedKeys {
     private static final Logger LOG = Logger.getLogger(AwsManagedKeys.class);
 
     /** The alias prefix AWS reserves for its own keys. A customer alias may not use it. */
-    static final String RESERVED_ALIAS_PREFIX = "alias/aws/";
+    static final String RESERVED_ALIAS_PREFIX = KmsResourceType.ALIAS.resource("aws/");
 
     private static final String CATALOG_RESOURCE_NAME = "kms/aws-managed-keys.yaml";
 
