@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -353,7 +354,8 @@ public class BedrockAgentCoreToolsService {
             }
             String arn = executionRoleArn.asText();
             if (arn.length() < 1 || arn.length() > 2048
-                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+")) {
+                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
+                        + IamResourceType.ROLE.prefix() + ".+")) {
                 throw new AwsException("ValidationException", "executionRoleArn is invalid", 400);
             }
         }
