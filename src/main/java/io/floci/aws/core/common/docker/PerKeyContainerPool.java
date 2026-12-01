@@ -3,15 +3,11 @@ package io.floci.aws.core.common.docker;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
-import java.util.function.BiPredicate;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Lazily starts, health-checks, and reuses one container per arbitrary key. Pulled out of
@@ -41,25 +37,27 @@ public class PerKeyContainerPool {
 
     private final ContainerLifecycleManager lifecycleManager;
     private final String healthPath;
-    private final BiPredicate<String, String> healthProbe;
-    private final BiConsumer<String, String> healthWait;
     private final ConcurrentHashMap<String, StartedContainer> containers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> startLocks = new ConcurrentHashMap<>();
-    private final Object registryLock = new Object();
-    private record PendingRemoval(String key, String containerId) {}
-    private boolean refusingStarts;
-
-    private final Map<String, PendingRemoval> pendingCleanup = new ConcurrentHashMap<>();
-    private long generation;
-
+    /**
+     * Bumped by every {@link #stopAll()}. {@link #ensureReady} reads it before and after starting
+     * a container: {@code stopAll()} takes no per-key lock (it has no single key to take), so it
+     * cannot see a container that only starts registering itself after {@code stopAll()} already
+     * iterated the map. A changed generation is how a start still notices that a teardown happened
+     * while it was building, so it can stop what it just started instead of leaving it running with
+     * nothing left able to ever stop it again.
+     */
+    private final AtomicLong generation = new AtomicLong();
+    private volatile boolean refusingStarts;
     private final ConcurrentHashMap<String, Integer> activeUses = new ConcurrentHashMap<>();
-    private final Map<String, List<StartedContainer>> retiredContainers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, List<StartedContainer>> retiredContainers = new ConcurrentHashMap<>();
 
-    /** Protects containers observed by every admitted use, including an unhealthy predecessor. */
+    /** Protects every container observed during an admitted use, including an unhealthy predecessor. */
     public void beginUse(String key) {
         activeUses.merge(key, 1, Integer::sum);
     }
 
+    /** Releases a use and removes retired containers once the last admitted use has finished. */
     public void endUse(String key) {
         Object lock = startLocks.computeIfAbsent(key, k -> new Object());
         synchronized (lock) {
@@ -72,13 +70,35 @@ public class PerKeyContainerPool {
                 return active == 1 ? null : active - 1;
             });
             if (drained.get()) {
-                List<PendingRemoval> retired;
-                synchronized (registryLock) {
-                    retired = retiredContainers.getOrDefault(key, List.of()).stream()
-                            .map(container -> new PendingRemoval(key, container.containerId())).toList();
-                }
-                removeEveryOwned(retired);
+                stopRetired(key, true);
             }
+        }
+    }
+
+    private void stopRetired(String key, boolean strict) {
+        List<StartedContainer> retired = retiredContainers.get(key);
+        if (retired == null) {
+            return;
+        }
+        RuntimeException failure = null;
+        for (StartedContainer container : List.copyOf(retired)) {
+            try {
+                lifecycleManager.stopAndRemoveStrict(container.containerId(), null);
+                retired.remove(container);
+            } catch (RuntimeException e) {
+                if (strict) {
+                    failure = accumulateFailure(failure, e);
+                } else {
+                    LOG.warnv(e, "Could not remove retired sidecar container {0} for key {1}; cleanup can retry",
+                            container.containerId(), key);
+                }
+            }
+        }
+        if (retired.isEmpty()) {
+            retiredContainers.remove(key, retired);
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -92,34 +112,13 @@ public class PerKeyContainerPool {
         return failure;
     }
 
-    private void removeEveryOwned(List<PendingRemoval> removals) {
-        RuntimeException failure = null;
-        for (PendingRemoval removal : removals) {
-            try {
-                removeOwned(removal);
-            } catch (RuntimeException e) {
-                failure = accumulateFailure(failure, e);
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
-    }
-
     /**
      * @param healthPath path (e.g. {@code /-/ping}) appended to a container's base URL to probe
      *                   readiness; expected to return HTTP 200 once the container can serve
      */
     public PerKeyContainerPool(ContainerLifecycleManager lifecycleManager, String healthPath) {
-        this(lifecycleManager, healthPath, SidecarHealthHelper::probeHealth, SidecarHealthHelper::waitForHealth);
-    }
-
-    PerKeyContainerPool(ContainerLifecycleManager lifecycleManager, String healthPath,
-                        BiPredicate<String, String> healthProbe, BiConsumer<String, String> healthWait) {
         this.lifecycleManager = lifecycleManager;
         this.healthPath = healthPath;
-        this.healthProbe = healthProbe;
-        this.healthWait = healthWait;
     }
 
     /**
@@ -128,9 +127,7 @@ public class PerKeyContainerPool {
      * already past the check is still caught by the generation bump of that final stop.
      */
     public void refuseNewStarts() {
-        synchronized (registryLock) {
-            refusingStarts = true;
-        }
+        refusingStarts = true;
     }
 
     /**
@@ -140,67 +137,63 @@ public class PerKeyContainerPool {
      * only one container is ever started for it.
      */
     public String ensureReady(String key, Starter starter) {
-        return ensureReady(key, starter, true);
-    }
-
-    /** A caller with other admitted uses must keep their container alive during a failed probe. */
-    public String ensureReady(String key, Starter starter, boolean mayRestart) {
+        StartedContainer existing = containers.get(key);
+        if (existing != null && SidecarHealthHelper.probeHealth(existing.baseUrl(), healthPath)) {
+            return existing.baseUrl();
+        }
         Object lock = startLocks.computeIfAbsent(key, k -> new Object());
         synchronized (lock) {
-            StartedContainer existing = containers.get(key);
-            if (existing != null && healthProbe.test(existing.baseUrl(), healthPath)) {
-                return existing.baseUrl();
-            }
-            if (existing != null && !mayRestart) {
-                healthWait.accept(existing.baseUrl(), healthPath);
+            existing = containers.get(key);
+            if (existing != null && SidecarHealthHelper.probeHealth(existing.baseUrl(), healthPath)) {
                 return existing.baseUrl();
             }
             if (existing != null) {
                 LOG.warnv("Sidecar container for key {0} is no longer healthy; restarting it", key);
+                StartedContainer predecessor = existing;
                 AtomicBoolean retained = new AtomicBoolean();
-                synchronized (registryLock) {
-                    // Admission and detachment share a short map operation, never Docker I/O.
-                    activeUses.compute(key, (k, active) -> {
-                        retained.set(active != null);
-                        if (active != null) {
-                            retiredContainers.computeIfAbsent(key, unused -> new ArrayList<>()).add(existing);
-                            containers.remove(key, existing);
-                        }
-                        return active;
-                    });
-                }
+                // Admission and detachment share a short map operation, never startup or Docker I/O.
+                // A use admitted after detachment cannot discover the predecessor in containers.
+                activeUses.compute(key, (k, active) -> {
+                    retained.set(active != null);
+                    if (active != null) {
+                        retiredContainers.computeIfAbsent(key, unused -> new ArrayList<>()).add(predecessor);
+                    }
+                    containers.remove(key, predecessor);
+                    return active;
+                });
                 if (!retained.get()) {
-                    removeOwned(new PendingRemoval(key, existing.containerId()));
+                    lifecycleManager.stopAndRemove(existing.containerId(), null);
                 }
             }
-            long startedGeneration;
-            synchronized (registryLock) {
-                if (refusingStarts) {
-                    throw new IllegalStateException("Sidecar pool is shutting down; not starting a container for key "
-                            + key);
-                }
-                startedGeneration = generation;
+            // The generation is read before the refusal check, so a start that passes the check just
+            // before a shutdown sets the flag always sees that shutdown's later generation bump.
+            long startedGeneration = generation.get();
+            if (refusingStarts) {
+                throw new IllegalStateException("Sidecar pool is shutting down; not starting a container for key "
+                        + key);
             }
             StartedContainer started = starter.start();
-            boolean reset;
-            synchronized (registryLock) {
-                reset = generation != startedGeneration;
-                if (!reset) {
-                    containers.put(key, started);
-                }
-            }
-            if (reset) {
+            // Registered before checking the generation, not after: checking first and only then
+            // registering leaves a gap between the two where a concurrent stopAll() can run and
+            // see nothing (this container isn't in the map yet) without the generation bump alone
+            // catching it either, since that only tells this call a reset happened, not whether
+            // stopAll()'s own sweep already passed the point where it could have found this
+            // container. Registering first means stopAll() either sees it in the map and stops it,
+            // or runs entirely before this put and gets caught by the generation check below;
+            // there is no window where neither happens.
+            containers.put(key, started);
+            if (generation.get() != startedGeneration) {
+                // A stopAll() ran while this container was being built and may have already swept
+                // past this key (its forEach found nothing, since the put above hadn't happened
+                // yet) before clearing the map out from under this registration. Remove and stop
+                // it directly rather than trust the map state, which that same stopAll() may have
+                // already cleared.
                 LOG.warnv("Sidecar pool was reset while starting a container for key {0}; stopping it", key);
-                removeOwned(new PendingRemoval(key, started.containerId()));
+                containers.remove(key);
+                lifecycleManager.stopAndRemove(started.containerId(), null);
                 throw new IllegalStateException("Sidecar pool was reset while starting a container for key " + key);
             }
-            healthWait.accept(started.baseUrl(), healthPath);
-            synchronized (registryLock) {
-                if (generation != startedGeneration || containers.get(key) != started) {
-                    throw new IllegalStateException("Sidecar pool was reset while waiting for container readiness for key "
-                            + key);
-                }
-            }
+            SidecarHealthHelper.waitForHealth(started.baseUrl(), healthPath);
             return started.baseUrl();
         }
     }
@@ -217,8 +210,7 @@ public class PerKeyContainerPool {
     }
 
     /**
-     * Stops and removes the container for one key and retries its previously failed removals.
-     * Failed removal remains owned for the next per-key cleanup or pool reset.
+     * Stops and removes the container for one key, if one was ever started. No-op otherwise.
      * Shares {@link #ensureReady}'s per-key lock so a stop racing a concurrent first-use of the
      * same key serializes against it, instead of running between the moment that start commits to
      * a container and the moment it becomes visible here: without the shared lock, a stop that
@@ -240,93 +232,65 @@ public class PerKeyContainerPool {
         }
         Object lock = startLocks.computeIfAbsent(key, k -> new Object());
         synchronized (lock) {
-            List<PendingRemoval> removals;
-            synchronized (registryLock) {
-                StartedContainer container = strict ? containers.get(key) : containers.remove(key);
-                if (container != null) {
-                    pendingCleanup.put(container.containerId(), new PendingRemoval(key, container.containerId()));
-                }
-                Map<String, PendingRemoval> owned = new LinkedHashMap<>();
-                for (StartedContainer retired : retiredContainers.getOrDefault(key, List.of())) {
-                    owned.put(retired.containerId(), new PendingRemoval(key, retired.containerId()));
-                }
-                pendingCleanup.values().stream().filter(removal -> key.equals(removal.key()))
-                        .forEach(removal -> owned.put(removal.containerId(), removal));
-                removals = List.copyOf(owned.values());
+            RuntimeException failure = null;
+            try {
+                stopRetired(key, strict);
+            } catch (RuntimeException e) {
+                failure = e;
             }
-            removeEveryOwned(removals);
-        }
-    }
-
-    /**
-     * Compensates a starter failure after container creation but before it returns a ready endpoint.
-     * Failed removal remains owned for release or reset; the caller still throws its startup failure.
-     */
-    public void removeFailedStart(String key, String containerId, RuntimeException startupFailure) {
-        try {
-            removeOwned(new PendingRemoval(key, containerId));
-        } catch (RuntimeException cleanupFailure) {
-            if (cleanupFailure != startupFailure) {
-                startupFailure.addSuppressed(cleanupFailure);
+            StartedContainer container = containers.get(key);
+            if (container != null) {
+                try {
+                    if (strict) {
+                        lifecycleManager.stopAndRemoveStrict(container.containerId(), null);
+                    } else {
+                        lifecycleManager.stopAndRemove(container.containerId(), null);
+                    }
+                    containers.remove(key, container);
+                } catch (RuntimeException e) {
+                    failure = accumulateFailure(failure, e);
+                }
+            }
+            if (failure != null) {
+                throw failure;
             }
         }
     }
 
-    private void removeOwned(PendingRemoval removal) {
-        synchronized (registryLock) {
-            pendingCleanup.put(removal.containerId(), removal);
-        }
-        lifecycleManager.stopAndRemoveStrict(removal.containerId(), null);
-        synchronized (registryLock) {
-            pendingCleanup.remove(removal.containerId(), removal);
-            List<StartedContainer> retired = retiredContainers.get(removal.key());
-            if (retired != null) {
-                retired.removeIf(container -> removal.containerId().equals(container.containerId()));
-                if (retired.isEmpty()) {
-                    retiredContainers.remove(removal.key(), retired);
-                }
-            }
-            containers.computeIfPresent(removal.key(), (key, active) ->
-                    removal.containerId().equals(active.containerId()) ? null : active);
-        }
-    }
-
-    /** Detaches this generation, then retries owned removals without blocking later starts. */
+    /** Stops and removes every container this pool has started, then forgets them all. */
     public void stopAll() {
-        Map<String, PendingRemoval> detached;
-        synchronized (registryLock) {
-            generation++;
-            retiredContainers.forEach((key, retired) -> retired.forEach(container ->
-                    pendingCleanup.put(container.containerId(), new PendingRemoval(key, container.containerId()))));
-            containers.forEach((key, container) -> pendingCleanup.put(container.containerId(),
-                    new PendingRemoval(key, container.containerId())));
-            containers.clear();
-            detached = Map.copyOf(pendingCleanup);
+        generation.incrementAndGet();
+        for (String key : List.copyOf(retiredContainers.keySet())) {
+            Object lock = startLocks.computeIfAbsent(key, k -> new Object());
+            synchronized (lock) {
+                try {
+                    stopRetired(key, false);
+                } catch (RuntimeException e) {
+                    LOG.debugv(e, "Failed to stop retired sidecar containers for key {0}", key);
+                }
+            }
         }
-        if (detached.isEmpty()) {
+        if (containers.isEmpty()) {
             return;
         }
-        LOG.infov("Stopping {0} pooled sidecar container(s)", detached.size());
-        detached.forEach((containerId, removal) -> {
+        LOG.infov("Stopping {0} pooled sidecar container(s)", containers.size());
+        containers.forEach((key, container) -> {
             try {
-                removeOwned(removal);
+                lifecycleManager.stopAndRemove(container.containerId(), null);
             } catch (Exception e) {
-                LOG.debugv(e, "Failed to stop pooled sidecar container {0}; retained for retry", containerId);
+                LOG.debugv(e, "Failed to stop pooled sidecar container for key {0}", key);
             }
         });
+        containers.clear();
     }
 
     /** Stops unprotected containers, retaining failed removals for a later teardown retry. */
     public void stopAllStrictExcept(Set<String> protectedKeys) {
-        List<String> keys;
-        synchronized (registryLock) {
-            generation++;
-            Set<String> ownedKeys = new HashSet<>(containers.keySet());
-            ownedKeys.addAll(retiredContainers.keySet());
-            pendingCleanup.values().forEach(removal -> ownedKeys.add(removal.key()));
-            keys = List.copyOf(ownedKeys);
-        }
+        generation.incrementAndGet();
         RuntimeException failure = null;
+        Set<String> keys = ConcurrentHashMap.newKeySet();
+        keys.addAll(containers.keySet());
+        keys.addAll(retiredContainers.keySet());
         for (String key : keys) {
             if (protectedKeys.contains(key)) {
                 continue;
