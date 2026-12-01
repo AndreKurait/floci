@@ -6,11 +6,9 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
-
-import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * ResultSelector is not Task-only in AWS: it also transforms the raw result of Map and Parallel
@@ -57,7 +55,7 @@ class StepFunctionsResultSelectorMapParallelIntegrationTest {
         assertEquals("{\"values\":[1,2]}", run(PARALLEL_DEFINITION, "{}"));
     }
 
-    private String run(String definition, String input) {
+    private String run(String definition, String input) throws InterruptedException {
         String name = "resultselector-" + System.nanoTime();
         Response create = given()
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine")
@@ -75,9 +73,23 @@ class StepFunctionsResultSelectorMapParallelIntegrationTest {
         start.then().statusCode(200);
         String execArn = start.jsonPath().getString("executionArn");
 
-        Response d = waitForTerminalState(execArn, Duration.ofSeconds(5));
-        assertEquals("SUCCEEDED", d.jsonPath().getString("status"), "Execution failed: " + d.body().asString());
-        return d.jsonPath().getString("output");
+        for (int i = 0; i < 50; i++) {
+            Response d = given()
+                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
+                    .contentType(SFN_CONTENT_TYPE)
+                    .body("{\"executionArn\":\"" + execArn + "\"}")
+                    .when().post("/");
+            String status = d.jsonPath().getString("status");
+            if ("SUCCEEDED".equals(status)) {
+                return d.jsonPath().getString("output");
+            }
+            if ("FAILED".equals(status)) {
+                fail("Execution failed: " + d.body().asString());
+            }
+            Thread.sleep(100);
+        }
+        fail("Execution did not complete");
+        return null;
     }
 
     private static String quote(String raw) {
