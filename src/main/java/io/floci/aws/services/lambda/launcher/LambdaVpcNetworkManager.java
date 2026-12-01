@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -58,7 +59,7 @@ public class LambdaVpcNetworkManager {
     }
 
     Optional<Attachment> prepare(LambdaFunction function, String resourceId, String runtimeHost, int runtimePort,
-                                 LambdaDockerFlags flags) {
+                                 DockerFlags flags) {
         if (!firewall.enabled()) {
             return Optional.empty();
         }
@@ -95,7 +96,7 @@ public class LambdaVpcNetworkManager {
             ec2.holdNetworkInterfaceForService(region, eniId);
             namespace = firewall.createNamespace("lambda", resourceId, account, region,
                     config.services().lambda().dockerNetwork(), Map.of(), Map.of(ENI_LABEL, eniId));
-            boolean attached = vpcNetworks.attach(account, region, eni.getVpcId(), subnet,
+            boolean attached = vpcNetworks.attach(region, eni.getVpcId(), subnet,
                     namespace.helperId(), eni.getPrivateIpAddress()).isPresent();
             if (vpcNetworks.enabled() && !attached) {
                 throw new IllegalStateException("Protected Lambda namespace could not attach to its VPC");
@@ -118,9 +119,11 @@ public class LambdaVpcNetworkManager {
             if (control.isEmpty()) {
                 // Install the VPC DNS exception before resolving names inside this namespace.
                 // host.docker.internal is supplied by Docker here, not by the host JVM's resolver.
+                // Only this namespace's own policy is needed to resolve; the registration below
+                // waits for peers, so a launch burst refreshes them once instead of per launch.
                 firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
                         eni.getPrivateIpAddress(), namespace.transportAddress(), Set.copyOf(groupIds), groups,
-                        List.of(), false, privateAddresses), namespace.helperId(), prefixLists);
+                        List.of(), false, privateAddresses), namespace.helperId(), prefixLists, false);
                 control = runtimeConnections(namespace.helperId(), runtimeHost, runtimePort);
             }
             firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
@@ -144,19 +147,23 @@ public class LambdaVpcNetworkManager {
     /** Called only after the workload has been confirmed removed. */
     void release(Attachment attachment) {
         RequestScopes.callAs(attachment.accountId(), attachment.region(), () -> {
-            // Keep the ENI reserved if the helper cannot be removed.
-            lifecycle.removeIfExistsStrict(attachment.helperId());
             try {
+                // Retirement quarantines this namespace before refreshing its peers.
                 firewall.unregister(attachment.eniId());
             } catch (RuntimeException failure) {
-                // A different endpoint may fail reconciliation after this helper is gone.
+                // A peer refresh failure must not leak this attachment. Keep its ENI
+                // reserved if the captured helper cannot be removed.
                 try {
+                    lifecycle.removeIfExistsStrict(attachment.helperId());
                     releaseInterface(attachment.region(), attachment.eniId());
                 } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
+                    if (cleanupFailure != failure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
                 }
                 throw failure;
             }
+            lifecycle.removeIfExistsStrict(attachment.helperId());
             releaseInterface(attachment.region(), attachment.eniId());
             return null;
         });

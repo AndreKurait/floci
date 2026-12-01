@@ -359,14 +359,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (healthChecker != null) {
             for (StoredRegion<TargetGroup> stored : storedRegions(targetGroups, targetGroupStore)) {
-                RequestScopes.runAs(stored.accountId(), stored.region(), () -> {
-                    for (TargetGroup targetGroup : stored.resources().values()) {
-                        healthChecker.startMonitoring(targetGroup);
-                        if (!targetGroup.getTargets().isEmpty()) {
-                            healthChecker.addTargets(targetGroup.getTargetGroupArn(), targetGroup.getTargets(), targetGroup);
-                        }
+                for (TargetGroup targetGroup : stored.resources().values()) {
+                    healthChecker.startMonitoring(targetGroup);
+                    if (!targetGroup.getTargets().isEmpty()) {
+                        healthChecker.addTargets(targetGroup.getTargetGroupArn(), targetGroup.getTargets(), targetGroup);
                     }
-                });
+                }
             }
         }
         if (dataPlane != null) {
@@ -472,7 +470,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
         String typePrefix = lbTypePrefix(lbType);
         String id = randomHex16();
-        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "loadbalancer/" + typePrefix + "/" + name + "/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LOAD_BALANCER.prefix() + typePrefix + "/" + name + "/" + id).toString();
         String dnsName = loadBalancerDnsName(name, id, lbType, lbScheme, region);
         requireSubnets(region, lbType, subnets);
         String vpcId = resolveSubnetVpcId(region, lbType, subnets);
@@ -767,12 +765,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return Set.of();
         }
         String resource = parsed.resource();
-        if (resource.startsWith("listener/")) {
+        if (resource.startsWith(ElbResourceType.LISTENER.prefix())) {
             String[] parts = resource.split("/");
             if (parts.length < 5) {
                 return Set.of();
             }
-            arn = arn.substring(0, arn.indexOf(resource)) + "loadbalancer/" + parts[1] + "/" + parts[2] + "/" + parts[3];
+            arn = arn.substring(0, arn.indexOf(resource)) + ElbResourceType.LOAD_BALANCER.prefix() + parts[1] + "/" + parts[2] + "/" + parts[3];
         }
         Map<String, LoadBalancer> regionLbs = loadBalancerStore == null ? loadBalancers.get(parsed.region())
                 : loadBalancerStore.getForAccount(parsed.accountId(), parsed.region()).orElse(null);
@@ -841,7 +839,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (!"elasticloadbalancing".equals(parsed.service())
                 || !parsed.accountId().matches("[0-9]{12}")
-                || !parsed.resource().matches("loadbalancer/app/[A-Za-z0-9-]{1,32}/[0-9a-f]{16}")
+                || !parsed.resource().matches(ElbResourceType.APPLICATION_LOAD_BALANCER.resource("[A-Za-z0-9-]{1,32}/[0-9a-f]{16}"))
                 || !region.equals(parsed.region())
                 // Match createLoadBalancer's ARN derivation, including persisted custom-region ARNs.
                 || !AwsRegions.partitionFor(region).equals(parsed.partition())) {
@@ -1015,7 +1013,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
 
         String id = randomHex16();
-        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "targetgroup/" + name + "/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(),
+                ElbResourceType.TARGET_GROUP.resource(name + "/" + id)).toString();
 
         TargetGroup tg = new TargetGroup();
         tg.setTargetGroupArn(arn);
@@ -1111,7 +1110,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             throw new AwsException("ValidationError", "Path and return code are required for layer 7 health checks.",
                     400);
         }
-        Integer previousInterval = tg.getHealthCheckIntervalSeconds();
         if (healthCheckProtocol != null) tg.setHealthCheckProtocol(healthCheckProtocol);
         if (!isHttpProtocol(checkProtocol)) {
             tg.setHealthCheckPath(null);
@@ -1126,9 +1124,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (unhealthyThreshold != null)  tg.setUnhealthyThresholdCount(unhealthyThreshold);
         if (matcher != null)             tg.setMatcher(matcher);
         persistRegion(targetGroups, region);
-        if (!Objects.equals(previousInterval, tg.getHealthCheckIntervalSeconds())) {
-            healthChecker.startMonitoring(tg);
-        }
+        healthChecker.startMonitoring(tg);
     }
 
     /**
@@ -1275,7 +1271,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String typePrefix = lbTypePrefix(lbType);
         String lbId = arnId(lbArn);
         String listenerId = randomHex16();
-        String listenerArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId).toString();
+        String listenerArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId).toString();
 
         Listener listener = new Listener();
         listener.setListenerArn(listenerArn);
@@ -1550,7 +1546,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbId = arnId(listener.getLoadBalancerArn());
         String listenerId = arnId(listenerArn);
         String ruleId = randomHex16();
-        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener-rule/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
+        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER_RULE.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
 
         Rule rule = new Rule();
         rule.setRuleArn(ruleArn);
@@ -2602,7 +2598,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbType = lb.getType() != null ? lb.getType() : "application";
         String typePrefix = lbTypePrefix(lbType);
         String ruleId = randomHex16();
-        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "listener-rule/" + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
+        String ruleArn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), ElbResourceType.LISTENER_RULE.prefix() + typePrefix + "/" + lb.getLoadBalancerName() + "/" + lbId + "/" + listenerId + "/" + ruleId).toString();
 
         Rule rule = new Rule();
         rule.setRuleArn(ruleArn);
