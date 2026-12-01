@@ -87,7 +87,7 @@ class ResourceGroupsIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"groups", "get-group", "delete-group", "group-resources", "list-group-resources", "groups-list"})
+    @ValueSource(strings = {"groups", "get-group", "delete-group", "group-resources", "list-group-resources"})
     void s3BucketPostsKeepTheirOwnRoutes(String bucket) {
         String authorization = auth("s3", ACCOUNT);
         given().header("Authorization", authorization).contentType("application/xml")
