@@ -65,7 +65,7 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
         analyzer.setType(type);
         analyzer.setStatus("ACTIVE");
         analyzer.setCreatedAt(Instant.now().toString());
-        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, "analyzer/" + name));
+        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, AccessAnalyzerResourceType.ANALYZER.prefix() + name));
         analyzer.setTags(readTags(request.get("tags")));
         if (request.hasNonNull("configuration")) {
             if (!request.get("configuration").isObject()) {
@@ -114,11 +114,11 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("analyzer/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(AccessAnalyzerResourceType.ANALYZER.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(analyzers, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("analyzer/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(AccessAnalyzerResourceType.ANALYZER.prefix().length())))
                 .filter(analyzer -> arn.equals(analyzer.getArn()))
                 .map(Analyzer::getTags)
                 .orElse(Map.of());

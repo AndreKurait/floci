@@ -39,6 +39,10 @@ final class ApiGatewayStageDocumentationStore {
         return readStage(key).map(node -> JSON.convertValue(node, Stage.class));
     }
 
+    Optional<Stage> getForAccount(String accountId, String key) {
+        return readStage(accountId, key).map(node -> JSON.convertValue(node, Stage.class));
+    }
+
     void put(String key, Stage stage) {
         JsonNode value = JSON.valueToTree(stage);
         requireStage(key, value);
@@ -124,14 +128,18 @@ final class ApiGatewayStageDocumentationStore {
     }
 
     private Optional<JsonNode> readStage(String key) {
+        return readStage(rows.accountId(), key);
+    }
+
+    private Optional<JsonNode> readStage(String accountId, String key) {
         if (!stageKey(key)) {
             return Optional.empty();
         }
-        Optional<JsonNode> scoped = rows.getForAccount(rows.accountId(), key);
+        Optional<JsonNode> scoped = rows.getForAccount(accountId, key);
         if (scoped.isPresent()) {
             return scoped.filter(node -> isStage(key, node)).map(JsonNode::deepCopy);
         }
-        return rows.getLegacyForAccount(rows.accountId(), key)
+        return rows.getLegacyForAccount(accountId, key)
                 .filter(node -> isStage(key, node)).map(JsonNode::deepCopy);
     }
 

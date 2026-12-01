@@ -14,6 +14,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.model.*;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
@@ -445,6 +446,14 @@ public class ApiGatewayV2Service {
         restored.setAuthorizerResultTtlInSeconds(authorizer.getAuthorizerResultTtlInSeconds());
         restored.setEnableSimpleResponses(authorizer.getEnableSimpleResponses());
         authorizerStore.put(authorizerKey(region, apiId, restored.getAuthorizerId()), restored);
+    }
+
+    /** Replaces template-owned credentials, including clearing a removed CloudFormation property. */
+    public void replaceAuthorizerCredentials(String region, String apiId, String authorizerId,
+                                              String credentialsArn) {
+        Authorizer resource = getAuthorizer(region, apiId, authorizerId);
+        resource.setAuthorizerCredentialsArn(credentialsArn);
+        authorizerStore.put(authorizerKey(region, apiId, authorizerId), resource);
     }
 
     public Authorizer updateAuthorizer(String region, String apiId, String authorizerId,
@@ -1620,14 +1629,15 @@ public class ApiGatewayV2Service {
         String region = arn.region();
         // e.g. "/apis/abc1234567" or "/apis/abc1234567/stages/$default"
         String[] segments = arn.resource().replaceFirst("^/", "").split("/");
-        if (segments.length >= 4 && "apis".equals(segments[0]) && "stages".equals(segments[2])
+        if (segments.length >= 4 && ApiGatewayResourceType.API.segment().equals(segments[0])
+                && ApiGatewayResourceType.STAGE.segment().equals(segments[2])
                 && !segments[1].isEmpty() && !segments[3].isEmpty()) {
             return new TaggedResource(region, segments[1], segments[3], null);
         }
-        if (segments.length >= 2 && "apis".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length >= 2 && ApiGatewayResourceType.API.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, segments[1], null, null);
         }
-        if (segments.length == 2 && "vpclinks".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length == 2 && ApiGatewayResourceType.VPC_LINK.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, null, null, segments[1]);
         }
         throw new AwsException("BadRequestException",
