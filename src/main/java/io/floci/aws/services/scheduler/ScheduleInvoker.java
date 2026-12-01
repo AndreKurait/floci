@@ -25,7 +25,6 @@ import io.floci.aws.services.sns.SnsMessageAttributes;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
-import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -527,7 +526,7 @@ public class ScheduleInvoker {
             return false;
         }
         String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
+        String prefix = "stateMachine:";
         return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 

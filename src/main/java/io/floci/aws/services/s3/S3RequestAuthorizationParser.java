@@ -71,16 +71,14 @@ final class S3RequestAuthorizationParser {
         if (authorization != null && !authorization.isBlank()) {
             String accessKeyId = extractAuthorizationHeaderAccessKeyId(authorization);
             if (accessKeyId == null) {
-                // Unsupported schemes are reported as malformed auth.
+                // Only SigV4 is parsed; unsupported schemes are reported as malformed auth.
                 String message = "The authorization header is malformed; the credential scope is invalid.";
                 throw new AwsException("AuthorizationHeaderMalformed", message, 400);
             }
             String sessionToken = !isBlank(headerSessionToken)
                     ? headerSessionToken
                     : queryParameters.getFirst("X-Amz-Security-Token");
-            String trimmed = authorization.trim();
-            return new S3Service.RequestAuthorization(true, accessKeyId, sessionToken, null,
-                    trimmed.substring(0, trimmed.indexOf(' ')));
+            return new S3Service.RequestAuthorization(true, accessKeyId, sessionToken);
         }
 
         if (queryParameters.containsKey("X-Amz-Algorithm")) {
@@ -91,8 +89,7 @@ final class S3RequestAuthorizationParser {
                         AUTHORIZATION_QUERY_PARAMETERS_ERROR_STATUS);
             }
             return new S3Service.RequestAuthorization(
-                    true, accessKeyId, queryParameters.getFirst("X-Amz-Security-Token"), null,
-                    queryParameters.getFirst("X-Amz-Algorithm"));
+                    true, accessKeyId, queryParameters.getFirst("X-Amz-Security-Token"));
         }
 
         return S3Service.RequestAuthorization.unsigned();
