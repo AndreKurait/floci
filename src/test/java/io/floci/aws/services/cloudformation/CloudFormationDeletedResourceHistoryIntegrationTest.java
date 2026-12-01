@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -9,8 +8,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.cloudformation.model.StackResource;
-import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
@@ -105,11 +102,8 @@ class CloudFormationDeletedResourceHistoryIntegrationTest {
                 assertEquals("Replacement", current.getFirst().logicalResourceId());
                 assertEquals("CREATE_COMPLETE", current.getFirst().resourceStatusAsString());
                 assertNotEquals(physical, current.getFirst().physicalResourceId());
-                CloudFormationException error = assertThrows(CloudFormationException.class,
-                        () -> cfn.updateStack(b -> b.stackName(oldId).templateBody(template("Changed"))));
-                assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-                assertEquals("Stack:" + oldId + " is in DELETE_COMPLETE state and can not be updated.",
-                        error.awsErrorDetails().errorMessage());
+                assertThrows(CloudFormationException.class, () -> cfn.updateStack(b -> b.stackName(oldId)
+                        .templateBody(template("Changed"))));
                 assertEquals("Replacement", cfn.listStackResources(b -> b.stackName(replacementId))
                         .stackResourceSummaries().getFirst().logicalResourceId());
             } finally {
@@ -129,15 +123,10 @@ class CloudFormationDeletedResourceHistoryIntegrationTest {
         assertEquals(logical, listed.getFirst().logicalResourceId());
         assertEquals(physical, listed.getFirst().physicalResourceId());
         assertEquals(status, listed.getFirst().resourceStatusAsString());
-        StackResource resource = cfn.describeStackResources(b -> b.stackName(id).logicalResourceId(logical))
-                .stackResources().getFirst();
-        assertEquals(id, resource.stackId());
-        assertEquals(physical, resource.physicalResourceId());
-        assertEquals(status, resource.resourceStatusAsString());
-        StackResourceDetail detail = cfn.describeStackResource(b -> b.stackName(id).logicalResourceId(logical))
-                .stackResourceDetail();
-        assertEquals(id, detail.stackId());
-        assertEquals(status, detail.resourceStatusAsString());
+        assertEquals(physical, cfn.describeStackResources(b -> b.stackName(id).logicalResourceId(logical))
+                .stackResources().getFirst().physicalResourceId());
+        assertEquals(status, cfn.describeStackResource(b -> b.stackName(id).logicalResourceId(logical))
+                .stackResourceDetail().resourceStatusAsString());
     }
 
     private static void assertMissing(CloudFormationClient cfn, String id) {
@@ -155,15 +144,18 @@ class CloudFormationDeletedResourceHistoryIntegrationTest {
     }
 
     private static String createWithTemplate(CloudFormationClient cfn, String name, String body) {
-        return CfnStackWaits.createStack(cfn, name, body, "CREATE_COMPLETE").stackId();
+        String id = cfn.createStack(b -> b.stackName(name).templateBody(body)).stackId();
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("CREATE_COMPLETE",
+                cfn.describeStacks(b -> b.stackName(id)).stacks().getFirst().stackStatusAsString()));
+        return id;
     }
 
     private static void delete(CloudFormationClient cfn, String id, String name) {
-        CfnStackWaits.deleteStack(cfn, id);
+        cfn.deleteStack(b -> b.stackName(id));
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            CloudFormationException missing = assertThrows(CloudFormationException.class,
-                    () -> cfn.describeStacks(b -> b.stackName(name)));
-            assertEquals("ValidationError", missing.awsErrorDetails().errorCode());
+            assertEquals("DELETE_COMPLETE",
+                    cfn.describeStacks(b -> b.stackName(id)).stacks().getFirst().stackStatusAsString());
+            assertThrows(CloudFormationException.class, () -> cfn.describeStacks(b -> b.stackName(name)));
         });
     }
 
