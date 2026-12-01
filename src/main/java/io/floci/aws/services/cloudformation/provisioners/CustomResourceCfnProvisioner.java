@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.CloudFormationResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -453,7 +454,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (AwsArnUtils.isArn(stackId)) {
             return stackId;
         }
-        return AwsArnUtils.Arn.of("cloudformation", region, accountId, "stack/"
+        return AwsArnUtils.Arn.of("cloudformation", region, accountId, CloudFormationResourceType.STACK.prefix()
                 + (stackName == null ? "" : stackName) + "/" + UUID.randomUUID()).toString();
     }
 
