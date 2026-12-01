@@ -2717,7 +2717,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         Replay replay = new Replay();
         replay.setReplayName(replayName);
-        replay.setReplayArn(regionResolver.buildArn("events", region, "replay/" + replayName));
+        replay.setReplayArn(regionResolver.buildArn("events", region, EventBridgeResourceType.REPLAY.resource(replayName)));
         replay.setDescription(description);
         replay.setEventSourceArn(eventSourceArn);
         replay.setDestinationArn(destinationArn);

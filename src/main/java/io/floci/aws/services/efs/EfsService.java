@@ -581,7 +581,7 @@ public class EfsService implements Resettable {
         
         AccessPointDescription ap = new AccessPointDescription();
         ap.setAccessPointId(apId);
-        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, "access-point/" + apId));
+        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.ACCESS_POINT.resource(apId)));
         ap.setClientToken(token);
         ap.setFileSystemId(request.getFileSystemId());
         ap.setPosixUser(request.getPosixUser());

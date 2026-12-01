@@ -83,7 +83,7 @@ public class AppSyncTargetInvoker {
             String apiId = endpoint.resource().substring(AppSyncResourceType.GRAPHQL_ENDPOINT.segment().length());
             GraphqlApi api = appSync.getGraphqlApi(apiId);
             String expected = new AwsArnUtils.Arn(endpoint.partition(), "appsync", endpoint.region(), accountId,
-                    "apis/" + apiId).toString();
+                    AppSyncResourceType.API.resource(apiId)).toString();
             if (!expected.equals(api.getArn())) {
                 throw new AwsException("NotFoundException", "GraphQL API not found in the target region.", 404);
             }

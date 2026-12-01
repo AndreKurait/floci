@@ -112,7 +112,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
         Accelerator accelerator = new Accelerator();
         accelerator.setAcceleratorArn(regionResolver.buildArn("globalaccelerator", "",
-                "accelerator/" + UUID.randomUUID()));
+                GlobalAcceleratorResourceType.ACCELERATOR.prefix() + UUID.randomUUID()));
         accelerator.setName(name);
         accelerator.setIpAddressType(resolvedIpAddressType);
         accelerator.setEnabled(enabled == null || enabled);

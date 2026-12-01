@@ -238,6 +238,6 @@ final class Ec2ResourceArns {
     }
 
     private static String groupArn(String partition, String region, String account, String id) {
-        return new AwsArnUtils.Arn(partition, "ec2", region, account, "security-group/" + id).toString();
+        return new AwsArnUtils.Arn(partition, "ec2", region, account, Ec2ResourceType.SECURITY_GROUP.resource(id)).toString();
     }
 }

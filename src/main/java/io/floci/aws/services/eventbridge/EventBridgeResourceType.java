@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum EventBridgeResourceType implements ArnResourcePrefix {
+    REPLAY("replay/"),
     API_DESTINATION("api-destination/"),
     ARCHIVE("archive/"),
     CONNECTION("connection/"),

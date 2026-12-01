@@ -1428,7 +1428,7 @@ public class ElastiCacheService implements ResourceProvider {
         }
         // The group's monitor, which delete and modify take, is held while its RDB is read, so the
         // backend cannot be stopped under the SAVE; the group is read again under it.
-        synchronized (lockFor("snapshot:" + snapshotName)) {
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
             synchronized (lockFor("rg:" + sourceId)) {
                 return createSnapshotOf(snapshotName, getReplicationGroup(sourceId), cacheClusterId, tags);
             }
@@ -1474,7 +1474,7 @@ public class ElastiCacheService implements ResourceProvider {
         snapshot.setCacheNodeType(group.getCacheNodeType());
         snapshot.setNumCacheClusters(group.getNumCacheClusters());
         snapshot.setArn(regionResolver.buildArn("elasticache", regionResolver.regionOf(group.getArn()),
-                "snapshot:" + snapshotName));
+                ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName));
         snapshot.setCreatedAt(Instant.now());
         snapshot.setSizeBytes(archive.length() * 3L / 4L);
         snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
@@ -1556,7 +1556,7 @@ public class ElastiCacheService implements ResourceProvider {
         if (snapshotName == null || snapshotName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "The parameter SnapshotName must be provided.", 400);
         }
-        synchronized (lockFor("snapshot:" + snapshotName)) {
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
             ElastiCacheSnapshot snapshot = getSnapshot(snapshotName);
             snapshots.delete(snapshotName);
             snapshotArchives.delete(snapshotName);
@@ -1575,7 +1575,7 @@ public class ElastiCacheService implements ResourceProvider {
     public ReplicationGroup createReplicationGroupFromSnapshot(CreateReplicationGroupRequest request,
                                                                String snapshotName) {
         String archive;
-        synchronized (lockFor("snapshot:" + snapshotName)) {
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
             getSnapshot(snapshotName);
             archive = snapshotArchives.get(snapshotName).orElse(null);
             if (archive == null || archive.isEmpty()) {
@@ -2628,7 +2628,7 @@ public class ElastiCacheService implements ResourceProvider {
 
     /** Adds {@code tags} to a snapshot and removes {@code tagKeys}, under the lock its create and delete take. */
     private Map<String, String> updateSnapshotTags(TagResourceRef ref, Map<String, String> tags, List<String> tagKeys) {
-        synchronized (lockFor("snapshot:" + ref.id())) {
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + ref.id())) {
             ElastiCacheSnapshot snapshot = getSnapshot(ref.id());
             requireResourceArn(snapshot.getArn(), ref.resourceArn(), "SnapshotNotFoundFault", ref.id());
             snapshot.getTags().putAll(tags);
@@ -2906,7 +2906,7 @@ public class ElastiCacheService implements ResourceProvider {
             }
             ElastiCacheUserGroup userGroup = new ElastiCacheUserGroup(
                     id, normalizedEngine, members, "active", Instant.now());
-            userGroup.setArn(regionResolver.buildArn("elasticache", region, "usergroup:" + id));
+            userGroup.setArn(regionResolver.buildArn("elasticache", region, ElastiCacheResourceType.USER_GROUP.resource(id)));
             userGroup.setTags(tags);
             userGroups.put(id, userGroup);
             LOG.infov("ElastiCache user group {0} created with {1} users", id, members.size());

@@ -1130,7 +1130,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setRequiresAttributes(deriveRequiresAttributes(request));
 
         td.setTaskDefinitionArn(regionResolver.buildArn("ecs", region,
-                "task-definition/" + family + ":" + revision));
+                EcsResourceType.TASK_DEFINITION.prefix() + family + ":" + revision));
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             td.setTags(new LinkedHashMap<>(request.getTags()));
         }
