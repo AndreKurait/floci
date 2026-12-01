@@ -39,7 +39,8 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
 
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** A function, version or alias, or a durable execution under one: the name is group 1. */
-    private static final Pattern FUNCTION_RESOURCE = Pattern.compile("function:([^:/]+)(?:[:/].*)?");
+    private static final Pattern FUNCTION_RESOURCE =
+            Pattern.compile(LambdaResourceType.FUNCTION.prefix() + "([^:/]+)(?:[:/].*)?");
 
     private final LambdaService lambdaService;
     private final ObjectMapper objectMapper;
