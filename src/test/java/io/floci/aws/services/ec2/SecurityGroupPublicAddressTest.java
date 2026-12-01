@@ -64,6 +64,6 @@ class SecurityGroupPublicAddressTest {
                 "222222222222", "us-east-1", "vpc-server", "eni-server", PRIVATE_ADDRESS, PUBLIC_ADDRESS,
                 Set.of("sg-server"), List.of(), Set.of(PRIVATE_ADDRESS));
         return SecurityGroupNftCompiler.compile(caller, List.of(server), Map.of(), List.of(), false,
-                peer -> admitted, published ? Set.of(PUBLIC_ADDRESS) : Set.of());
+                peer -> admitted, List.of(), List.of(), published ? Set.of(PUBLIC_ADDRESS) : Set.of());
     }
 }

@@ -32,22 +32,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doNothing;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class VpcPublicInstanceRecoveryTest {
     private static final String ACCOUNT = "111111111111";
@@ -147,6 +133,31 @@ class VpcPublicInstanceRecoveryTest {
         verify(connect).withContainerId("helper");
         verify(connect).exec();
         verify(manager, times(3)).reconcile();
+    }
+
+    @Test
+    void registeringTheRetainedNamespacePreservesItsPublishedIdentity() {
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+        assertEquals(Set.of(PUBLIC_IP), manager.publicInstanceAddresses());
+        manager.register(identity, "helper", List.of("172.18.0.1"));
+        assertEquals(Set.of(PUBLIC_IP), manager.publicInstanceAddresses());
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+        verify(connect, times(1)).exec();
+    }
+
+    @Test
+    void changedSubnetCannotInheritTheRetainedPublicAttachment() {
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+        NetworkInterface changed = new NetworkInterface();
+        changed.setVpcId("vpc");
+        changed.setSubnetId("different-subnet");
+        changed.setPrivateIpAddress("10.0.1.10");
+        when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of("eni"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(changed), null));
+
+        assertThrows(IllegalStateException.class, () -> manager.register(identity, "helper", List.of()));
+        assertEquals(Set.of(PUBLIC_IP), manager.publicInstanceAddresses());
+        verify(connect, times(1)).exec();
     }
 
     @Test
