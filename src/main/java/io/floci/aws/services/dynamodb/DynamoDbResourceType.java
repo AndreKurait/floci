@@ -4,14 +4,27 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum DynamoDbResourceType implements ArnResourcePrefix {
-    TABLE("table/"),
-    STREAM("stream/"),
-    INDEX("index/");
+    TABLE("table"),
+    STREAM("stream"),
+    INDEX("index"),
+    BACKUP("backup");
 
+    private final String segment;
     private final String prefix;
+    private final String nestedPrefix;
 
-    DynamoDbResourceType(String prefix) {
-        this.prefix = prefix;
+    DynamoDbResourceType(String segment) {
+        this.segment = segment;
+        this.prefix = segment + "/";
+        this.nestedPrefix = "/" + prefix;
+    }
+
+    public String segment() {
+        return segment;
+    }
+
+    public String nestedPrefix() {
+        return nestedPrefix;
     }
 
     @Override

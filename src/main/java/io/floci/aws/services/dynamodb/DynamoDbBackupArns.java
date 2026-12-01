@@ -14,7 +14,9 @@ import java.util.regex.Pattern;
  */
 final class DynamoDbBackupArns {
 
-    private static final Pattern RESOURCE = Pattern.compile("table/([a-zA-Z0-9_.\\-]{3,255})/backup/([^/]{3,})");
+    private static final Pattern RESOURCE = Pattern.compile(
+            DynamoDbResourceType.TABLE.prefix() + "([a-zA-Z0-9_.\\-]{3,255})"
+                    + DynamoDbResourceType.BACKUP.nestedPrefix() + "([^/]{3,})");
     private static final Pattern BACKUP_ID = Pattern.compile("\\d{14}-[0-9a-fA-F]{8}");
 
     private DynamoDbBackupArns() {}
@@ -63,7 +65,7 @@ final class DynamoDbBackupArns {
     }
 
     static String mint(String tableArn, Instant creationDateTime) {
-        return tableArn + "/backup/" + timedId(creationDateTime);
+        return tableArn + DynamoDbResourceType.BACKUP.nestedPrefix() + timedId(creationDateTime);
     }
 
     /** AWS ids a backup and an export by their time in milliseconds and 8 random hex digits. */
@@ -73,7 +75,8 @@ final class DynamoDbBackupArns {
 
     /** AWS ends the id of a system backup with zeros instead of random hex digits. */
     static String mintSystem(String tableArn, Instant creationDateTime) {
-        return tableArn + "/backup/" + String.format("%014d", creationDateTime.toEpochMilli()) + "-00000000";
+        return tableArn + DynamoDbResourceType.BACKUP.nestedPrefix()
+                + String.format("%014d", creationDateTime.toEpochMilli()) + "-00000000";
     }
 
     private static AwsException invalidBackupArn() {
