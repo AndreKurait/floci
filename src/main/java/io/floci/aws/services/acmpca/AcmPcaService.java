@@ -594,7 +594,8 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
             String suffix = certificate ? "/certificate/[0-9a-fA-F]+" : "";
             if (!arn.accountId().matches("[0-9]{12}") || arn.region().isEmpty()
                     || !arn.partition().equals(regionResolver.partitionForRegion(arn.region()))
-                    || !arn.resource().matches("certificate-authority/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}"
+                    || !arn.resource().matches(AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix()
+                            + "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}"
                     + "-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" + suffix)) {
                 throw new IllegalArgumentException("Invalid Private CA ARN");
             }
