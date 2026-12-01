@@ -1,0 +1,22 @@
+package io.floci.aws.services.eks;
+
+import io.floci.aws.core.common.ArnResourcePrefix;
+
+/** ARN resource prefixes owned by this service. */
+public enum EksResourceType implements ArnResourcePrefix {
+    CLUSTER("cluster/"),
+    ACCESS_ENTRY("access-entry/"),
+    CLUSTER_ACCESS_POLICY("cluster-access-policy/"),
+    POD_IDENTITY_ASSOCIATION("podidentityassociation/");
+
+    private final String prefix;
+
+    EksResourceType(String prefix) {
+        this.prefix = prefix;
+    }
+
+    @Override
+    public String prefix() {
+        return prefix;
+    }
+}

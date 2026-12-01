@@ -30,6 +30,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -50,6 +51,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetAddress;
@@ -1734,12 +1736,12 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private String platformApplicationArn(String region, String platform, String name) {
-        return regionResolver.buildArn("sns", region, "app/" + platform + "/" + name);
+        return regionResolver.buildArn("sns", region, SnsResourceType.PLATFORM_APPLICATION.prefix() + platform + "/" + name);
     }
 
     private String platformEndpointArn(String region, String platform, String appName) {
         return regionResolver.buildArn("sns", region,
-                "endpoint/" + platform + "/" + appName + "/" + UUID.randomUUID());
+                SnsResourceType.PLATFORM_ENDPOINT.prefix() + platform + "/" + appName + "/" + UUID.randomUUID());
     }
 
     private static String platformAppKey(String region, String arn) {
@@ -2929,8 +2931,8 @@ public class SnsService implements Resettable, ResourceProvider {
                         region = arn.region().isEmpty() ? extractRegionFromArn(topicArn) : arn.region();
                         accountId = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
                         String resource = arn.resource();
-                        streamName = resource.startsWith("deliverystream/")
-                                ? resource.substring("deliverystream/".length())
+                        streamName = resource.startsWith(FirehoseResourceType.DELIVERY_STREAM.prefix())
+                                ? resource.substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length())
                                 : resource;
                     } else {
                         streamName = sub.getEndpoint();

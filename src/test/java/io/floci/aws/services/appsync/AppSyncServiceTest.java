@@ -794,13 +794,15 @@ class AppSyncServiceTest {
 
         SourceApiAssociation fromSource = svc.createMergedApiAssociation(
                 source.getApiId(), Map.of("mergedApiIdentifier", merged.getApiId()), "us-east-1");
-        assertTrue(fromSource.getAssociationArn().endsWith("/mergedApiAssociations/" + fromSource.getAssociationId()),
+        assertTrue(fromSource.getAssociationArn().endsWith(":apis/" + merged.getApiId()
+                + "/sourceApiAssociations/" + fromSource.getAssociationId()),
                 fromSource.getAssociationArn() + " does not name " + fromSource.getAssociationId());
 
         svc.deleteMergedApiAssociation(source.getApiId(), fromSource.getAssociationId());
         SourceApiAssociation fromMerged = svc.createSourceApiAssociation(
                 merged.getApiId(), Map.of("sourceApiId", source.getApiId()), "us-east-1");
-        assertTrue(fromMerged.getAssociationArn().endsWith("/sourceApiAssociations/" + fromMerged.getAssociationId()),
+        assertTrue(fromMerged.getAssociationArn().endsWith(":apis/" + merged.getApiId()
+                + "/sourceApiAssociations/" + fromMerged.getAssociationId()),
                 fromMerged.getAssociationArn() + " does not name " + fromMerged.getAssociationId());
     }
 

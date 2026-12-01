@@ -14,6 +14,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway;
@@ -95,7 +96,7 @@ public class SsmSessionService implements Resettable {
         ResolvedDocument document = documents.resolve(region, documentName, parameters);
         deleteExpiredHistory();
         String sessionId = sessionId(owner);
-        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), "session/" + sessionId).toString();
+        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), SsmResourceType.SESSION.prefix() + sessionId).toString();
         String url = streamUrl(sessionId, requestBaseUri);
         String key = sessionKey(region, sessionId);
         SessionRequest request = new SessionRequest(sessionId, arn, owner, node, document.name(), document.content(),

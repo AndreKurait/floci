@@ -56,23 +56,23 @@ public class AppConfigResourceArns implements StoredResourceArns {
         try {
             if ("deploymentstrategy".equals(type) && variables.containsKey("DeploymentStrategyId")) {
                 String strategy = appConfig.getDeploymentStrategy(variables.get("DeploymentStrategyId")).getId();
-                return Optional.of(regions.buildArn("appconfig", region, "deploymentstrategy/" + strategy));
+                return Optional.of(regions.buildArn("appconfig", region, AppConfigResourceType.DEPLOYMENT_STRATEGY.resource(strategy)));
             }
             if (!APPLICATION_TYPES.contains(type) || !variables.containsKey("ApplicationId")) {
                 return Optional.empty();
             }
             String application = appConfig.resolveApplication(variables.get("ApplicationId")).getId();
-            String parent = "application/" + application;
+            String parent = AppConfigResourceType.APPLICATION.resource(application);
             String resource = switch (type) {
                 case "application" -> parent;
-                case "environment" -> parent + "/environment/" + environment(application, variables);
+                case "environment" -> AppConfigResourceType.ENVIRONMENT.resource(application, environment(application, variables));
                 case "configurationprofile", "hostedconfigurationversion" ->
-                        parent + "/configurationprofile/" + profile(application, variables);
-                case "configuration" -> parent + "/environment/" + environment(application, variables)
-                        + "/configuration/" + profile(application, variables);
+                        AppConfigResourceType.CONFIGURATION_PROFILE.resource(application, profile(application, variables));
+                case "configuration" -> AppConfigResourceType.CONFIGURATION.resource(application, environment(application, variables),
+                        profile(application, variables));
                 case "deployment" -> variables.containsKey("DeploymentNumber")
-                        ? parent + "/environment/" + environment(application, variables)
-                                + "/deployment/" + variables.get("DeploymentNumber") : null;
+                        ? AppConfigResourceType.DEPLOYMENT.resource(application, environment(application, variables),
+                                variables.get("DeploymentNumber")) : null;
                 default -> null;
             };
             return Optional.ofNullable(resource).map(value -> regions.buildArn("appconfig", region, value));
@@ -91,8 +91,8 @@ public class AppConfigResourceArns implements StoredResourceArns {
         }
         Map<String, String> ids = data.configurationForToken(value);
         return List.of(regions.buildArn("appconfig", region,
-                "application/" + ids.get("ApplicationId") + "/environment/" + ids.get("EnvironmentId")
-                        + "/configuration/" + ids.get("ConfigurationProfileId")));
+                AppConfigResourceType.CONFIGURATION.resource(ids.get("ApplicationId"), ids.get("EnvironmentId"),
+                        ids.get("ConfigurationProfileId"))));
     }
 
     private String environment(String application, Map<String, String> variables) {

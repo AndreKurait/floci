@@ -3864,10 +3864,10 @@ public class DynamoDbService {
         if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(AwsRegions.partitionFor(region))) {
             throw invalidParameter("Invalid resource Arn: " + sourceTableArn);
         }
-        if (!arn.resource().startsWith("table/")) {
+        if (!arn.resource().startsWith(DynamoDbResourceType.TABLE.prefix())) {
             throw invalidParameter("sourceTableArn is not a valid ARN");
         }
-        String tableName = arn.resource().substring("table/".length());
+        String tableName = arn.resource().substring(DynamoDbResourceType.TABLE.prefix().length());
         if (tableName.length() < 3 || 255 < tableName.length()
                 || !DynamoDbTableNames.TABLE_NAME_CHARS.matcher(tableName).matches()) {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
@@ -6198,7 +6198,7 @@ public class DynamoDbService {
         Instant time = exportTime != null ? exportTime : startTime;
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
-        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId).toString();
+        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix() + table.getTableName() + "/export/" + exportId).toString();
 
         ExportDescription desc = new ExportDescription();
         desc.setExportArn(exportArn);
@@ -6784,7 +6784,7 @@ public class DynamoDbService {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         String importArn = AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + newJobId()).toString();
+                DynamoDbResourceType.TABLE.prefix() + tableName + "/import/" + newJobId()).toString();
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);

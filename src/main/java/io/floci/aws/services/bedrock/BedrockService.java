@@ -119,7 +119,7 @@ public class BedrockService implements ResourceProvider {
     private static final Pattern GUARDRAIL_PROFILE_ID_PATTERN =
             Pattern.compile("[a-z0-9-]+[.]guardrail[.]v[0-9:]+");
 
-    private static final String GUARDRAIL_RESOURCE_PREFIX = "guardrail/";
+    private static final String GUARDRAIL_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL.prefix();
     private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = "guardrail-profile/";
 
     /**
@@ -201,7 +201,7 @@ public class BedrockService implements ResourceProvider {
         }
 
         String guardrailId = newGuardrailId();
-        String guardrailArn = regionResolver.buildArn("bedrock", region, "guardrail/" + guardrailId);
+        String guardrailArn = regionResolver.buildArn("bedrock", region, BedrockResourceType.GUARDRAIL.prefix() + guardrailId);
         Map<String, String> tags = parseTagList(request.get("tags"));
         if (tags.size() > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrailArn, tags.size());

@@ -371,10 +371,10 @@ public class SsmPatchBaselineService implements Resettable {
         }
         if (!parsed.partition().equals(AwsRegions.partitionFor(region)) || !parsed.service().equals("ssm")
                 || !parsed.region().equals(region) || !parsed.accountId().equals(regions.getAccountId())
-                || !parsed.resource().startsWith("patchbaseline/")) {
+                || !parsed.resource().startsWith(SsmResourceType.PATCH_BASELINE.prefix())) {
             throw new AwsException("DoesNotExistException", "Patch baseline " + value + " does not exist.", 400);
         }
-        return parsed.resource().substring("patchbaseline/".length());
+        return parsed.resource().substring(SsmResourceType.PATCH_BASELINE.prefix().length());
     }
 
     private static ObjectNode configuration(JsonNode request) {

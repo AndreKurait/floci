@@ -14,7 +14,7 @@ public final class MemoryDbParameterGroupTarget {
             "memorydb:UpdateParameterGroup", "memorydb:ResetParameterGroup");
     private static final Set<String> TAG_ACTIONS = Set.of(
             "memorydb:ListTags", "memorydb:TagResource", "memorydb:UntagResource");
-    private static final String PREFIX = "parametergroup/";
+    private static final String PREFIX = MemoryDbResourceType.PARAMETER_GROUP.prefix();
 
     private MemoryDbParameterGroupTarget() {}
 

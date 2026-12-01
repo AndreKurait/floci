@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -84,7 +85,7 @@ public final class RedshiftRoleAccess {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: malformed ARN", e);
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: not an IAM role ARN", null);
         }
@@ -138,7 +139,7 @@ public final class RedshiftRoleAccess {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

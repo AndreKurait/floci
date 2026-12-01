@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -114,8 +115,8 @@ public class LambdaIssuedIdentityVerifier {
             AwsArnUtils.Arn functionArn = AwsArnUtils.parse(binding.functionArn());
             require("lambda".equals(functionArn.service()) && binding.accountId().equals(functionArn.accountId())
                     && binding.region().equals(functionArn.region())
-                    && (functionArn.resource().equals("function:" + binding.functionName())
-                    || functionArn.resource().equals("function:" + binding.functionName() + ":" + binding.version())));
+                    && (functionArn.resource().equals(LambdaResourceType.FUNCTION.prefix() + binding.functionName())
+                    || functionArn.resource().equals(LambdaResourceType.FUNCTION.prefix() + binding.functionName() + ":" + binding.version())));
             LambdaFunction function = functions.getForAccount(binding.accountId(), binding.region(),
                     binding.functionName(), binding.version()).orElseThrow(LambdaIssuedIdentityVerifier::refused);
             require(!function.isHotReload() && Objects.equals(binding.functionArn(), function.getFunctionArn())

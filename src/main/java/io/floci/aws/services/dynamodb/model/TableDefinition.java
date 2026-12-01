@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -97,7 +98,7 @@ public class TableDefinition {
         this.creationDateTime = Instant.now();
         this.itemCount = 0;
         this.tableSizeBytes = 0;
-        this.tableArn = AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString();
+        this.tableArn = AwsArnUtils.Arn.of("dynamodb", region, accountId, DynamoDbResourceType.TABLE.prefix() + tableName).toString();
         this.tableId = UUID.randomUUID().toString();
         this.provisionedThroughput = new ProvisionedThroughput(5, 5);
         this.warmReadUnitsPerSecond = 5;

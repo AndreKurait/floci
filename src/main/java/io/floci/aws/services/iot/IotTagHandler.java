@@ -71,6 +71,6 @@ public class IotTagHandler implements TagHandler {
     }
 
     private static boolean isAuthorizer(String arn) {
-        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith("authorizer/");
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.AUTHORIZER.prefix());
     }
 }

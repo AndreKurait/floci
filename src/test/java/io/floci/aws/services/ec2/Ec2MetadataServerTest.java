@@ -86,6 +86,46 @@ class Ec2MetadataServerTest {
     }
 
     @Test
+    void dnsSuspensionSurvivesRefreshingTheRegisteredSnapshot() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance original = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        original.setInstanceId("i-dns-refresh");
+        Instance current = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        current.setInstanceId(original.getInstanceId());
+        server.registerContainer("192.0.2.1", original.getInstanceId(), original);
+        Ec2MetadataServer.DnsSuspension earlier = server.suspendDns(original);
+        server.refreshInstance(current);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "Refreshing metadata must preserve a stopped origin");
+        Ec2MetadataServer.DnsSuspension latest = server.suspendDns(current);
+        server.resumeDns(original, earlier);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "An older restart must not undo the newer suspension");
+        server.resumeDns(original, latest);
+        assertEquals(Optional.of(new ClientVpc("111111111111", "us-west-2", "vpc-one")),
+                server.vpcForClient("192.0.2.1"));
+    }
+
+    @Test
+    void aStopOfTheOriginalSnapshotRevokesItsCurrentRegisteredOrigin() {
+        Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        Instance original = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        original.setInstanceId("i-dns-stop-refresh");
+        Instance current = dnsInstance("111111111111", "us-west-2", "vpc-one");
+        current.setInstanceId(original.getInstanceId());
+        Instance otherAccount = dnsInstance("222222222222", "us-west-2", "vpc-other");
+        otherAccount.setInstanceId(original.getInstanceId());
+        server.registerContainer("192.0.2.1", original.getInstanceId(), original);
+        server.registerContainer("192.0.2.2", otherAccount.getInstanceId(), otherAccount);
+        server.refreshInstance(current);
+        Ec2MetadataServer.DnsSuspension suspension = server.suspendDns(original);
+        assertTrue(server.vpcForClient("192.0.2.1").isEmpty(), "The stopped snapshot must revoke the current alias");
+        assertEquals(Optional.of(new ClientVpc("222222222222", "us-west-2", "vpc-other")),
+                server.vpcForClient("192.0.2.2"));
+        server.resumeDns(current, suspension);
+        assertEquals(Optional.of(new ClientVpc("111111111111", "us-west-2", "vpc-one")),
+                server.vpcForClient("192.0.2.1"));
+    }
+
+    @Test
     void dnsOriginPreservesReplacementOwnerWhenOldInstanceCleansUp() {
         Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
         Instance first = dnsInstance("111111111111", "us-west-2", "vpc-one");

@@ -309,7 +309,7 @@ public class SsmSessionService implements Resettable {
     String createDataChannel(Caller caller, String sessionId, JsonNode request) {
         if (request == null || !"1.0".equals(request.path("MessageSchemaVersion").asText())
                 || request.path("RequestId").asText("").length() < 16
-                || request.path("ClientId").asText("").isEmpty()) {
+                || !request.path("ClientId").isTextual()) {
             throw new AwsException("ValidationException", "Invalid data-channel request.", 400);
         }
         Live state = live.get(liveKey(caller.account(), caller.region(), sessionId));
@@ -467,9 +467,7 @@ public class SsmSessionService implements Resettable {
             String reported = mapper.readTree(SsmAgentMessage.decode(frame).payload()).path("SessionState").asText();
             if ("Connected".equals(reported)) {
                 state.agentConnected = true;
-                if (state.client != null) {
-                    status(state, "Connected");
-                }
+                status(state, "Connected");
             } else if ("Terminating".equals(reported)) {
                 status(state, "Terminating");
             }
@@ -603,7 +601,7 @@ public class SsmSessionService implements Resettable {
     }
 
     private String sessionArn(Live state) {
-        return regions.buildArn("ssm", state.region, state.account, "session/" + state.sessionId);
+        return regions.buildArn("ssm", state.region, state.account, SsmResourceType.SESSION.prefix() + state.sessionId);
     }
 
     private static String documentName(String name) {
@@ -612,8 +610,8 @@ public class SsmSessionService implements Resettable {
         }
         if (AwsArnUtils.looksLikeArn(name) && AwsArnUtils.isArnFor(name, "ssm")) {
             String resource = AwsArnUtils.parse(name).resource();
-            if (resource.startsWith("document/")) {
-                name = resource.substring("document/".length());
+            if (resource.startsWith(SsmResourceType.DOCUMENT.prefix())) {
+                name = resource.substring(SsmResourceType.DOCUMENT.prefix().length());
             }
         }
         if (!DOCUMENT_NAME.matcher(name).matches()) {

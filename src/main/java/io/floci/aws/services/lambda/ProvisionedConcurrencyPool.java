@@ -319,7 +319,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         }
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, null);
         String owner = ref.account() == null ? account : ref.account();
-        String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, "function:" + ref.name()).toString();
+        String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, LambdaResourceType.FUNCTION.prefix() + ref.name()).toString();
         functions.getForAccount(owner, region, ref.name())
                 .orElseThrow(() -> missing("Function not found: " + functionArn));
         reconcile();
@@ -842,7 +842,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         account = ref.account() != null ? ref.account() : account;
         boolean publishedVersion = isPublishedVersion(qualifier);
         String qualifiedArn = AwsArnUtils.Arn.of("lambda", region, account,
-                "function:" + ref.name() + ":" + qualifier).toString();
+                LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + qualifier).toString();
         String notFoundMessage = (publishedVersion ? "Function not found: " : "Cannot find alias arn: ")
                 + qualifiedArn;
         LambdaFunction latest = functions.getForAccount(account, region, ref.name())
@@ -899,7 +899,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private static String baseArn(LambdaFunction fn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
         return new AwsArnUtils.Arn(arn.partition(), "lambda", arn.region(), arn.accountId(),
-                "function:" + fn.getFunctionName()).toString();
+                LambdaResourceType.FUNCTION.prefix() + fn.getFunctionName()).toString();
     }
 
     private void erase(Configuration value) {

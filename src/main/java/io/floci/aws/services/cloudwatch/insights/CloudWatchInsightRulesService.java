@@ -10,6 +10,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.insights.model.InsightContribution;
 import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
@@ -263,11 +264,11 @@ public class CloudWatchInsightRulesService implements Resettable {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-        return "cloudwatch".equals(arn.service()) && arn.resource().startsWith("insight-rule/");
+        return "cloudwatch".equals(arn.service()) && arn.resource().startsWith(CloudWatchResourceType.INSIGHT_RULE.prefix());
     }
 
     public String arn(String name, String region) {
-        return regions.buildArn("cloudwatch", region, "insight-rule/" + name);
+        return regions.buildArn("cloudwatch", region, CloudWatchResourceType.INSIGHT_RULE.prefix() + name);
     }
 
     private InsightRule requireArn(String resourceArn, String region) {

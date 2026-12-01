@@ -193,7 +193,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
 
         String viewId = UUID.randomUUID().toString();
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
-                "view/" + DEFAULT_VIEW_NAME + "/" + viewId);
+                ResourceExplorer2ResourceType.VIEW.prefix() + DEFAULT_VIEW_NAME + "/" + viewId);
         View view = new View(viewArn, DEFAULT_VIEW_NAME, accountId,
                 regionResolver.buildGlobalArn("iam", accountId, "root"),
                 null,
@@ -345,7 +345,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         }
         String accountId = regionResolver.getAccountId();
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
-                "view/" + viewName + "/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.VIEW.prefix() + viewName + "/" + UUID.randomUUID());
         String effectiveScope = (scope != null) ? scope : regionResolver.buildGlobalArn("iam", accountId, "root");
         View view = new View(viewArn, viewName, accountId,
                 effectiveScope,
@@ -538,7 +538,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         Optional<String> stored = defaultViewStore.get(region);
         Optional<String> found = stored.isPresent() || !region.equals(regionResolver.getDefaultRegion())
                 || defaultRegionIndexed() ? stored
-                : Optional.of(regionResolver.buildArn("resource-explorer-2", region, "view/" + DEFAULT_VIEW_NAME + "/*"));
+                : Optional.of(regionResolver.buildArn("resource-explorer-2", region, ResourceExplorer2ResourceType.VIEW.prefix() + DEFAULT_VIEW_NAME + "/*"));
         requestContext.pinCheckedDefaultView(region, found.orElse(""));
         return found;
     }

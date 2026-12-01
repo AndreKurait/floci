@@ -68,6 +68,7 @@ import org.jspecify.annotations.Nullable;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLEncoder;
@@ -452,7 +453,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPool pool = new UserPool();
         pool.setId(id);
         pool.setName(name);
-        pool.setArn(regionResolver.buildArn("cognito-idp", region, "userpool/" + id));
+        pool.setArn(regionResolver.buildArn("cognito-idp", region, CognitoResourceType.USER_POOL.prefix() + id));
         pool.setClientIdOverride(getClientIdOverride(userPoolTags));
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
@@ -1153,11 +1154,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("userpool/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(CognitoResourceType.USER_POOL.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(poolStore, parsed.accountId(),
-                        parsed.resource().substring("userpool/".length()))
+                        parsed.resource().substring(CognitoResourceType.USER_POOL.prefix().length()))
                 .filter(pool -> pool.getArn() == null || arn.equals(pool.getArn()))
                 .map(UserPool::getUserPoolTags)
                 .orElse(Map.of());
@@ -1179,10 +1180,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
         String resource = arn.resource();
-        if (!resource.startsWith("userpool/")) {
+        if (!resource.startsWith(CognitoResourceType.USER_POOL.prefix())) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
-        String poolId = resource.substring("userpool/".length());
+        String poolId = resource.substring(CognitoResourceType.USER_POOL.prefix().length());
         if (poolId.isBlank()) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
@@ -1869,7 +1870,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final String CERTIFICATE_NOT_USABLE = "The specified SSL certificate doesn't exist, "
             + "isn't in us-east-1 region, isn't valid, or doesn't include a valid certificate chain."; // partition-literal: AWS's message text
     /** The partitions where AWS documents user pool custom domains as not available. */
-    private static final Set<String> CUSTOM_DOMAIN_UNAVAILABLE_PARTITIONS = Set.of("aws-us-gov", "aws-eusc");
+    private static final Set<String> CUSTOM_DOMAIN_UNAVAILABLE_PARTITIONS = Set.of("aws-us-gov", "aws-eusc", "aws-cn");
 
     /**
      * Creates either an Amazon Cognito prefix domain ({@code customDomainConfig == null})
@@ -2094,8 +2095,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * User pool custom domains are not available in AWS GovCloud (US) or in the AWS European
      * Sovereign Cloud: both guides say "Custom domains for user pools are not available"
      * (https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html,
-     * https://docs.aws.eu/esc/latest/userguide/cognito.html). Prefix domains are. No source shows
-     * AWS's message for the refusal, so the wording is Floci's own.
+     * https://docs.aws.eu/esc/latest/userguide/cognito.html). Nor in the China Regions, whose guides
+     * say "Amazon Cognito User Pools are not currently available in the China (Beijing) Region"
+     * (https://docs.amazonaws.cn/en_us/aws/latest/userguide/cognito.html) and "Amazon CloudFront in
+     * the China Regions currently does not support Amazon Certificate Manager"
+     * (https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), so no ACM certificate
+     * could front one. Prefix domains are. No source shows AWS's message for the refusal, so the
+     * wording is Floci's own.
      */
     private static void requireCustomDomainsAvailable(String region) {
         AwsPartition partition = AwsPartitions.forRegionOrCommercial(region);

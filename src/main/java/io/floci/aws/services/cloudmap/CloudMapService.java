@@ -64,8 +64,8 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_RESOURCE = "namespace/";
-    private static final String SERVICE_RESOURCE = "service/";
+    private static final String NAMESPACE_RESOURCE = CloudMapResourceType.NAMESPACE.prefix();
+    private static final String SERVICE_RESOURCE = CloudMapResourceType.SERVICE.prefix();
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;

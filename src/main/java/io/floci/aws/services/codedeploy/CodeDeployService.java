@@ -22,6 +22,7 @@ import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentConfig;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.codedeploy.model.OnPremisesInstance;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ecs.EcsService;
@@ -31,6 +32,7 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -1043,7 +1045,7 @@ public class CodeDeployService {
 
         // Build initial target map
         String targetId = appSpec.functionName + ":" + appSpec.aliasName;
-        String targetArn = AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), "function:" + appSpec.functionName + ":" + appSpec.aliasName).toString();
+        String targetArn = AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), LambdaResourceType.FUNCTION.prefix() + appSpec.functionName + ":" + appSpec.aliasName).toString();
         Map<String, Object> lambdaTargetMap = new ConcurrentHashMap<>();
         lambdaTargetMap.put("deploymentId", deploymentId);
         lambdaTargetMap.put("targetId", targetId);
@@ -1190,7 +1192,7 @@ public class CodeDeployService {
         OnPremisesInstance inst = new OnPremisesInstance();
         inst.setInstanceName(instanceName);
         inst.setInstanceArn(AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(),
-                "instance/" + instanceName).toString());
+                Ec2ResourceType.INSTANCE.prefix() + instanceName).toString());
         inst.setIamSessionArn(iamSessionArn);
         inst.setIamUserArn(iamUserArn);
         inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));

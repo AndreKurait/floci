@@ -21,7 +21,7 @@ import java.util.Optional;
 public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "logs";
-    private static final String LOG_GROUP = "log-group:";
+    private static final String LOG_GROUP = CloudWatchLogsResourceType.LOG_GROUP.prefix();
     private static final String ALL_STREAMS = ":*";
 
     private final CloudWatchLogsService logs;

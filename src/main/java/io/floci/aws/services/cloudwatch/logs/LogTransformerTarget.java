@@ -23,11 +23,11 @@ public record LogTransformerTarget(String name, String arn) {
                 // A malformed ARN must not be treated as a literal log group name.
                 throw ParseJsonTransformer.invalid("Invalid log group ARN.");
             }
-            if (!parsed.resource().startsWith("log-group:")) {
+            if (!parsed.resource().startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
                 throw ParseJsonTransformer.invalid("Invalid log group ARN.");
             }
-            name = parsed.resource().substring("log-group:".length());
-            String expected = new AwsArnUtils.Arn(partition, "logs", region, account, "log-group:" + name).toString();
+            name = parsed.resource().substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
+            String expected = new AwsArnUtils.Arn(partition, "logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + name).toString();
             if (!identifier.equals(expected)) {
                 throw new AwsException("ResourceNotFoundException", "The specified log group does not exist.", 400);
             }
@@ -36,6 +36,6 @@ public record LogTransformerTarget(String name, String arn) {
             throw ParseJsonTransformer.invalid("Invalid log group name.");
         }
         return new LogTransformerTarget(name,
-                new AwsArnUtils.Arn(partition, "logs", region, account, "log-group:" + name).toString());
+                new AwsArnUtils.Arn(partition, "logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + name).toString());
     }
 }

@@ -44,7 +44,7 @@ public class AthenaStoredResourceArns implements StoredResourceArns {
         return switch (type) {
             case "workgroup" -> Optional.of(regionResolver.buildArn("athena", region, "workgroup/primary"));
             case "datacatalog" -> Optional.of(regionResolver.buildArn("athena", region,
-                    "datacatalog/" + AthenaService.DEFAULT_CATALOG));
+                    AthenaResourceType.DATA_CATALOG.prefix() + AthenaService.DEFAULT_CATALOG));
             default -> Optional.empty();
         };
     }
@@ -75,7 +75,7 @@ public class AthenaStoredResourceArns implements StoredResourceArns {
 
     private String workGroupArn(String region, String group) {
         return regionResolver.buildArn("athena", region,
-                "workgroup/" + (group == null || group.isBlank() ? "primary" : group));
+                AthenaResourceType.WORKGROUP.prefix() + (group == null || group.isBlank() ? "primary" : group));
     }
 
     @Override

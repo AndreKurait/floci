@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -38,7 +39,7 @@ public class LambdaImagePullService {
             throw denied("The function identity is unavailable.");
         }
         AwsArnUtils.Arn source = AwsArnUtils.parse(function.getFunctionArn());
-        if (!source.resource().startsWith("function:") || source.resource().equals("function:")
+        if (!source.resource().startsWith(LambdaResourceType.FUNCTION.prefix()) || source.resource().equals(LambdaResourceType.FUNCTION.prefix())
                 || function.getAccountId() != null && !source.accountId().equals(function.getAccountId())) {
             throw denied("The function identity is unavailable.");
         }

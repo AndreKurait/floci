@@ -107,7 +107,7 @@ public class LambdaAliasStore {
         return result.filter(alias -> functionName.equals(alias.getFunctionName()) && aliasName.equals(alias.getName()))
                 .filter(alias -> accountId.equals(AwsArnUtils.accountOrDefault(alias.getAliasArn(), "")))
                 .filter(alias -> AwsArnUtils.Arn.of("lambda", region, accountId,
-                        "function:" + functionName + ":" + aliasName).toString().equals(alias.getAliasArn()));
+                        LambdaResourceType.FUNCTION.prefix() + functionName + ":" + aliasName).toString().equals(alias.getAliasArn()));
     }
 
     public Optional<LambdaAlias> getByUrlId(String urlId) {

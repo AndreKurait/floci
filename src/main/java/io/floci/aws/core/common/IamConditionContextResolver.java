@@ -18,13 +18,16 @@ import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestRoute;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTesting;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupTagTarget;
 import io.floci.aws.services.cloudwatch.logs.LogTransformerTarget;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
@@ -39,6 +42,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kms.KmsGrantConditions;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.lambda.LambdaRuntimeManagementService;
@@ -53,6 +57,7 @@ import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ObjectKeys;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3SignatureConditions;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -726,14 +731,14 @@ public class IamConditionContextResolver {
         if (keyId == null) {
             return null;
         }
-        if (keyId.startsWith("alias/")) {
+        if (keyId.startsWith(KmsResourceType.ALIAS.prefix())) {
             return keyId;
         }
         if (!AwsArnUtils.isArn(keyId)) {
             return null;
         }
         String resource = AwsArnUtils.parse(keyId).resource();
-        return resource.startsWith("alias/") ? resource : null;
+        return resource.startsWith(KmsResourceType.ALIAS.prefix()) ? resource : null;
     }
 
     private Map<String, List<String>> memoryDbParameterGroupConditions(String action, ContainerRequestContext ctx) {
@@ -871,18 +876,18 @@ public class IamConditionContextResolver {
                 || !partition.equals(arn.partition())) {
             return conditions;
         }
-        if ("ec2".equals(arn.service()) && arn.resource().startsWith("instance/")) {
-            String instance = arn.resource().substring("instance/".length());
+        if ("ec2".equals(arn.service()) && arn.resource().startsWith(Ec2ResourceType.INSTANCE.prefix())) {
+            String instance = arn.resource().substring(Ec2ResourceType.INSTANCE.prefix().length());
             addResourceTags(conditions, instance);
             new LinkedHashMap<>(conditions).forEach((key, value) -> {
                 if (key.startsWith(RESOURCE_TAG_PREFIX)) {
                     conditions.put("ssm:resourceTag/" + key.substring(RESOURCE_TAG_PREFIX.length()), value);
                 }
             });
-        } else if ("ssm".equals(arn.service()) && arn.resource().startsWith("document/")
+        } else if ("ssm".equals(arn.service()) && arn.resource().startsWith(SsmResourceType.DOCUMENT.prefix())
                 && ssmService != null && ssmService.isResolvable()) {
             try {
-                ssmService.get().listDocumentTags(arn.resource().substring("document/".length()), region)
+                ssmService.get().listDocumentTags(arn.resource().substring(SsmResourceType.DOCUMENT.prefix().length()), region)
                         .forEach((key, value) -> conditions.put(RESOURCE_TAG_PREFIX + key, List.of(value)));
             } catch (AwsException expected) {
                 if (!"InvalidResourceId".equals(expected.getErrorCode())) {
@@ -1056,7 +1061,7 @@ public class IamConditionContextResolver {
         String taggedArn = body.path("resourceArn").asText();
         if (direct && (CloudWatchLogsDeliveryService.isDeliveryResourceArn(taggedArn)
                 || AwsArnUtils.isArnFor(taggedArn, "logs")
-                && AwsArnUtils.parse(taggedArn).resource().startsWith("destination:"))) {
+                && AwsArnUtils.parse(taggedArn).resource().startsWith(CloudWatchLogsResourceType.DESTINATION.prefix()))) {
             // A destination or delivery resource is not a log group; its own table-backed tags apply.
             return conditions.isEmpty() ? null : conditions;
         }
@@ -1880,7 +1885,7 @@ public class IamConditionContextResolver {
             String partition = requestContext.getPartition() == null
                     ? AwsRegions.partitionFor(region) : requestContext.getPartition();
             conditions.put("ec2:LaunchTemplate", List.of(new AwsArnUtils.Arn(
-                    partition, "ec2", region, account, "launch-template/" + template.getLaunchTemplateId()).toString()));
+                    partition, "ec2", region, account, Ec2ResourceType.LAUNCH_TEMPLATE.prefix() + template.getLaunchTemplateId()).toString()));
         }
         return conditions.isEmpty() ? null : conditions;
     }
@@ -1928,8 +1933,8 @@ public class IamConditionContextResolver {
         conditions.keySet().removeIf(key -> key.startsWith(RESOURCE_TAG_PREFIX));
         if (AwsArnUtils.isArn(resource)) {
             String id = AwsArnUtils.parse(resource).resource();
-            if (id.startsWith("instance/")) {
-                addResourceTags(conditions, id.substring("instance/".length()));
+            if (id.startsWith(Ec2ResourceType.INSTANCE.prefix())) {
+                addResourceTags(conditions, id.substring(Ec2ResourceType.INSTANCE.prefix().length()));
             }
         }
         return conditions;
@@ -2383,7 +2388,7 @@ public class IamConditionContextResolver {
         if (AwsArnUtils.isArn(reference)) {
             return reference.equals(resourceArn);
         }
-        return AwsArnUtils.parse(resourceArn).resource().equals("table/" + reference);
+        return AwsArnUtils.parse(resourceArn).resource().equals(DynamoDbResourceType.TABLE.prefix() + reference);
     }
 
     private JsonNode bufferedJsonBody(ContainerRequestContext ctx) {

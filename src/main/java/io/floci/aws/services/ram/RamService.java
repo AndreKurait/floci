@@ -72,7 +72,7 @@ public class RamService implements StoredResourceArns {
      * permission reports the same times in every share and does not move when a share changes.
      */
     private static final Instant MANAGED_PERMISSION_TIME = Instant.parse("2018-11-14T00:00:00Z");
-    private static final String RESOURCE_SHARE_PREFIX = "resource-share/";
+    private static final String RESOURCE_SHARE_PREFIX = RamResourceType.RESOURCE_SHARE.prefix();
     /** An AWS account id, as opposed to an organization/OU principal ARN. */
     private static final Pattern ACCOUNT_ID_PRINCIPAL = Pattern.compile("\\d{12}");
 
@@ -137,7 +137,7 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
-        String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, "resource-share/" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, RamResourceType.RESOURCE_SHARE.prefix() + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
                 arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals,
                 "ACTIVE", clock.instant(), null, Map.of());

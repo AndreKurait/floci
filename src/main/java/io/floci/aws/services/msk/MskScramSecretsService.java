@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
@@ -19,6 +20,7 @@ import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskScramAssociations;
 import io.floci.aws.services.msk.model.ScramSecretAssociation;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -328,14 +330,14 @@ public class MskScramSecretsService {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(secretArn);
         AwsArnUtils.Arn owner = AwsArnUtils.parse(clusterArn);
-        if (!"secretsmanager".equals(arn.service()) || !arn.resource().startsWith("secret:")
+        if (!"secretsmanager".equals(arn.service()) || !arn.resource().startsWith(SecretsManagerResourceType.SECRET.prefix())
                 || !owner.partition().equals(arn.partition()) || !owner.region().equals(arn.region())
                 || !owner.accountId().equals(arn.accountId())) {
             throw new AwsException("BadRequestException",
                     "Secret must belong to the cluster's account, region and partition.", 400,
                     Map.of("invalidParameter", "secretArnList"));
         }
-        String secretName = arn.resource().substring("secret:".length());
+        String secretName = arn.resource().substring(SecretsManagerResourceType.SECRET.prefix().length());
         if (!secretName.startsWith("AmazonMSK_")) {
             throw new AwsException("BadRequestException",
                     "The name of secrets associated with an Amazon MSK cluster must have the prefix AmazonMSK_.", 400,
@@ -351,8 +353,8 @@ public class MskScramSecretsService {
     private void validateSecretEncryption(Secret secret) {
         String region = AwsArnUtils.parse(secret.getArn()).region();
         String keyId = secret.getKmsKeyId();
-        boolean hasAliasPrefix = keyId != null && keyId.startsWith("alias/");
-        boolean hasAliasArn = AwsArnUtils.isArnFor(keyId, "kms") && AwsArnUtils.parse(keyId).resource().startsWith("alias/");
+        boolean hasAliasPrefix = keyId != null && keyId.startsWith(KmsResourceType.ALIAS.prefix());
+        boolean hasAliasArn = AwsArnUtils.isArnFor(keyId, "kms") && AwsArnUtils.parse(keyId).resource().startsWith(KmsResourceType.ALIAS.prefix());
         if (hasAliasPrefix || hasAliasArn) {
             throw new AwsException("BadRequestException",
                     "SCRAM secrets must reference a KMS key ID or key ARN instead of an alias.", 400,

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -74,7 +75,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceBucketTags(name, tags, ctx.region());
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3TablesResourceType.BUCKET.prefix() + name);
             bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region());
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
@@ -101,7 +102,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceIndexTags(bucketName, name, tags, ctx.region());
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + bucketName + "/index/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3TablesResourceType.BUCKET.prefix() + bucketName + "/index/" + name);
             JsonNode metadataKeys = props.path("MetadataConfiguration").path("NonFilterableMetadataKeys");
             List<String> keys = new ArrayList<>();
             if (!metadataKeys.isMissingNode()) {

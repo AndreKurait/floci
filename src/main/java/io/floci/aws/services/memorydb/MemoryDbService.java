@@ -892,14 +892,14 @@ public class MemoryDbService {
     private TaggedResource taggedResource(String resourceArn) {
         String resource = AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("");
         String region = currentRegion();
-        if (resource.startsWith("user/")) {
-            User user = resourceGet(users, resource.substring("user/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.USER.prefix())) {
+            User user = resourceGet(users, resource.substring(MemoryDbResourceType.USER.prefix().length()), region)
                     .filter(u -> resourceArn.equals(u.getArn()))
                     .orElseThrow(() -> new AwsException("UserNotFoundFault", "User not found.", 400));
             return new TaggedResource(user.getTags(), () -> users.put(key(region, user.getName()), user));
         }
-        if (resource.startsWith("acl/")) {
-            Acl acl = resourceGet(acls, resource.substring("acl/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.ACL.prefix())) {
+            Acl acl = resourceGet(acls, resource.substring(MemoryDbResourceType.ACL.prefix().length()), region)
                     .filter(a -> resourceArn.equals(a.getArn()))
                     .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
             return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));

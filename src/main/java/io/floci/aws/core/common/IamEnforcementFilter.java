@@ -35,6 +35,7 @@ import io.floci.aws.services.iam.StsSessionTags;
 import io.floci.aws.services.iam.StsSourceIdentity;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.s3.S3ObjectActions;
@@ -1456,7 +1457,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
-        return arn.resource().startsWith("key/") && !arn.accountId().equals(accountId);
+        return arn.resource().startsWith(KmsResourceType.KEY.prefix()) && !arn.accountId().equals(accountId);
     }
 
     /** The same contexts with every object-tag key removed, keeping the principal and global keys. */
@@ -1854,7 +1855,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** The user ARN a message names a caller by when IAM resolves no ARN for its key: the key in the user's place. */
     private String keyUserArn(String accountId, String akid) {
-        return AwsArnUtils.Arn.global(requestPartition(), "iam", accountId, "user/" + akid).toString();
+        return AwsArnUtils.Arn.global(requestPartition(), "iam", accountId, IamResourceType.USER.prefix() + akid).toString();
     }
 
     /**

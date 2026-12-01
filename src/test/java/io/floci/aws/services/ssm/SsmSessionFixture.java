@@ -2,11 +2,13 @@ package io.floci.aws.services.ssm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.core.command.BuildImageResultCallback;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.AwsTestClients;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -15,10 +17,12 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.InvalidInstanceIdException;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.StartSessionResponse;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Stock Linux agent with signed heartbeat readiness and, for sessions, an open control channel. */
 final class SsmSessionFixture implements AutoCloseable {
-    static final String IMAGE = "floci-ssm-session-test:local";
+    static final String IMAGE = "floci-ssm-session-test:" + UUID.randomUUID();
     static final String AGENT_VERSION = "3.3.5828.0";
     static final String ACCOUNT = "000000000000";
     static final Region REGION = Region.US_EAST_1;
@@ -66,17 +70,23 @@ final class SsmSessionFixture implements AutoCloseable {
     String guest;
     boolean roleCreated;
     boolean profileCreated;
+    boolean guestTerminationConfirmed;
 
     SsmSessionFixture(DockerClient docker, ContainerBuilder builder, ContainerLifecycleManager lifecycle,
                       Ec2Service instances, int httpPort, int tlsPort) {
+        this(docker, builder, lifecycle, instances, URI.create("http://"
+                + docker.inspectNetworkCmd().withNetworkId("bridge").exec().getIpam().getConfig()
+                        .getFirst().getGateway() + ":" + httpPort), tlsPort);
+    }
+
+    SsmSessionFixture(DockerClient docker, ContainerBuilder builder, ContainerLifecycleManager lifecycle,
+                      Ec2Service instances, URI endpoint, int tlsPort) {
         this.docker = docker;
         this.builder = builder;
         this.lifecycle = lifecycle;
         this.instances = instances;
         this.tlsPort = tlsPort;
-        String gateway = docker.inspectNetworkCmd().withNetworkId("bridge").exec().getIpam().getConfig()
-                .getFirst().getGateway();
-        endpoint = URI.create("http://" + gateway + ":" + httpPort);
+        this.endpoint = endpoint;
     }
 
     void start() throws Exception {
@@ -124,7 +134,12 @@ final class SsmSessionFixture implements AutoCloseable {
                 .metadataOptions(m -> m.httpTokens("required").httpEndpoint("enabled"))
                 .userData(Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8))))
                 .instances().getFirst().instanceId();
-        await().pollInterval(Duration.ofMillis(500)).atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+        Instance launched = instances.getInstance(REGION.id(), instance).orElseThrow();
+        instances.awaitContainerLaunch(launched);
+        guest = launched.getDockerContainerId();
+        assertNotNull(guest, "Owned guest launch must publish its container before registration polling");
+        await().ignoreException(InvalidInstanceIdException.class).pollInterval(Duration.ofMillis(500))
+                .atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
             assertTrue(ssm.describeInstanceInformation(r -> r.filters(f -> f.key("InstanceIds").values(instance)))
                     .instanceInformationList().stream().anyMatch(i -> instance.equals(i.instanceId())
                             && AGENT_VERSION.equals(i.agentVersion()) && "Online".equals(i.pingStatusAsString())));
@@ -174,6 +189,7 @@ final class SsmSessionFixture implements AutoCloseable {
     String container(List<String> command) {
         String id = lifecycle.createAndStartEphemeral(builder.newContainer(IMAGE)
                 .withName(name + "-client-" + containers.size()).withHostDockerInternalOnLinux()
+                .withExtraHost("localhost.floci.io", "host-gateway")
                 .withEntrypoint(command).build()).containerId();
         containers.add(id);
         return id;
@@ -185,7 +201,10 @@ final class SsmSessionFixture implements AutoCloseable {
         String network = docker.createNetworkCmd().withName(name + "-remote-" + networks.size())
                 .withInternal(true).exec().getId();
         networks.add(network);
-        docker.connectToNetworkCmd().withNetworkId(network).withContainerId(guest).exec();
+        InspectContainerResponse inspected = docker.inspectContainerCmd(guest).exec();
+        String mode = inspected.getHostConfig().getNetworkMode();
+        String namespace = mode != null && mode.startsWith("container:") ? mode.substring("container:".length()) : guest;
+        docker.connectToNetworkCmd().withNetworkId(network).withContainerId(namespace).exec();
         ContainerBuilder.Builder spec = builder.newContainer(postgres ? "postgres:17" : IMAGE)
                 .withName(name + "-remote-" + containers.size()).withDockerNetwork(Optional.of(network));
         if (postgres) {
@@ -199,7 +218,7 @@ final class SsmSessionFixture implements AutoCloseable {
         String networkName = docker.inspectNetworkCmd().withNetworkId(network).exec().getName();
         String address = docker.inspectContainerCmd(id).exec().getNetworkSettings().getNetworks()
                 .get(networkName).getIpAddress();
-        String guestAddress = docker.inspectContainerCmd(guest).exec().getNetworkSettings().getNetworks()
+        String guestAddress = docker.inspectContainerCmd(namespace).exec().getNetworkSettings().getNetworks()
                 .get(networkName).getIpAddress();
         if (postgres) {
             // The image starts a temporary Unix socket server to initialise the database.
@@ -256,6 +275,15 @@ final class SsmSessionFixture implements AutoCloseable {
                     + " AWS_SSM_PLUGIN_ADDITIONAL_STREAM_HOSTS=" + quote(host)
                     + " session-manager-plugin " + quote(payload) + " us-east-1 StartSession '' "
                     + quote(request) + " " + quote(endpoint.toString());
+        }
+
+        SessionConnectProxy transportProxy() throws IOException {
+            String gateway = docker.inspectNetworkCmd().withNetworkId("bridge").exec().getIpam().getConfig()
+                    .getFirst().getGateway();
+            String peer = docker.inspectContainerCmd(clientContainer()).exec().getNetworkSettings().getNetworks()
+                    .values().stream().map(network -> network.getIpAddress())
+                    .filter(address -> address != null && !address.isBlank()).findFirst().orElseThrow();
+            return new SessionConnectProxy(endpoint, InetAddress.getByName(gateway), InetAddress.getByName(peer));
         }
 
         String clientContainer() {
@@ -335,6 +363,15 @@ final class SsmSessionFixture implements AutoCloseable {
         }
     }
 
+    private Executable afterGuestTermination(Executable action) {
+        return () -> {
+            if (instance != null && !guestTerminationConfirmed) {
+                throw new IllegalStateException("Retaining guest IAM identity until owned termination is confirmed");
+            }
+            action.execute();
+        };
+    }
+
     @Override
     public void close() throws Exception {
         List<Executable> cleanup = new ArrayList<>();
@@ -343,15 +380,29 @@ final class SsmSessionFixture implements AutoCloseable {
         }
         if (instance != null) {
             cleanup.add(() -> {
-                String id = instances.getInstance(REGION.id(), instance).orElseThrow().getDockerContainerId();
-                ContainerExec.Result log = exec(id, "cat /var/log/amazon/ssm/amazon-ssm-agent.log", 5);
-                Files.writeString(logs.resolve("agent.log"), log.stdout() + log.stderr());
+                String id = instances.getInstance(REGION.id(), instance)
+                        .map(owned -> owned.getDockerContainerId()).orElse(null);
+                if (id != null) {
+                    ContainerExec.Result log = exec(id, "cat /var/log/amazon/ssm/amazon-ssm-agent.log", 5);
+                    Files.writeString(logs.resolve("agent.log"), log.stdout() + log.stderr());
+                }
             });
             cleanup.add(() -> {
-                String id = instances.getInstance(REGION.id(), instance).orElseThrow().getDockerContainerId();
+                Instance owned = instances.getInstance(REGION.id(), instance).orElse(null);
+                String id = owned == null ? null : owned.getDockerContainerId();
                 ec2.terminateInstances(r -> r.instanceIds(instance));
-                await().atMost(Duration.ofSeconds(30)).until(() -> docker.listContainersCmd()
-                        .withShowAll(true).withIdFilter(List.of(id)).exec().isEmpty());
+                await().atMost(Duration.ofSeconds(30)).until(() -> instances.getInstance(REGION.id(), instance)
+                        .map(current -> "terminated".equals(current.getState().getName())).orElse(true));
+                if (owned != null) {
+                    synchronized (owned) {
+                        assertEquals("terminated", owned.getState().getName(), "Owned guest termination must finish");
+                    }
+                }
+                if (id != null) {
+                    await().atMost(Duration.ofSeconds(30)).until(() -> docker.listContainersCmd()
+                            .withShowAll(true).withIdFilter(List.of(id)).exec().isEmpty());
+                }
+                guestTerminationConfirmed = true;
             });
         }
         for (String container : containers) {
@@ -369,13 +420,13 @@ final class SsmSessionFixture implements AutoCloseable {
             cleanup.add(() -> iam.deleteUser(r -> r.userName(key.userName())));
         }
         if (profileCreated) {
-            cleanup.add(() -> iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name)));
-            cleanup.add(() -> iam.deleteInstanceProfile(r -> r.instanceProfileName(name)));
+            cleanup.add(afterGuestTermination(() -> iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name))));
+            cleanup.add(afterGuestTermination(() -> iam.deleteInstanceProfile(r -> r.instanceProfileName(name))));
         }
         if (roleCreated) {
-            cleanup.add(() -> iam.detachRolePolicy(r -> r.roleName(name)
-                    .policyArn("arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore")));
-            cleanup.add(() -> iam.deleteRole(r -> r.roleName(name)));
+            cleanup.add(afterGuestTermination(() -> iam.detachRolePolicy(r -> r.roleName(name)
+                    .policyArn("arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"))));
+            cleanup.add(afterGuestTermination(() -> iam.deleteRole(r -> r.roleName(name))));
         }
         try {
             assertAll("SSM fixture cleanup", cleanup);

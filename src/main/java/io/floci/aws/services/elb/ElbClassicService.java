@@ -28,6 +28,7 @@ import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import jakarta.annotation.PostConstruct;
@@ -1158,7 +1159,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
         for (ListenerCertificate served : listenerCertificates()) {
             ClassicLoadBalancer lb = served.loadBalancer();
             String loadBalancerArn = AwsArnUtils.Arn.of("elasticloadbalancing", lb.getRegion(),
-                    lb.getAccountId(), "loadbalancer/" + lb.getLoadBalancerName()).toString();
+                    lb.getAccountId(), ElbResourceType.LOAD_BALANCER.prefix() + lb.getLoadBalancerName()).toString();
             references.add(new CertificateReference(served.certificateId(), loadBalancerArn));
         }
         return references;

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -594,10 +595,10 @@ public class FlowLogService {
      */
     static String logGroupFromArn(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "logs").orElse("");
-        if (!resource.startsWith("log-group:")) {
+        if (!resource.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
             return null;
         }
-        String name = resource.substring("log-group:".length());
+        String name = resource.substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
         name = name.endsWith(":*") ? name.substring(0, name.length() - 2) : name;
         return name.isBlank() ? null : name;
     }

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -663,7 +664,7 @@ public class BackupService {
         String planId = UUID.randomUUID().toString();
         BackupPlan plan = new BackupPlan();
         plan.setBackupPlanId(planId);
-        plan.setBackupPlanArn(regionResolver.buildArn("backup", region, "backup-plan:" + planId));
+        plan.setBackupPlanArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_PLAN.prefix() + planId));
         plan.setBackupPlanName(planName);
         plan.setTags(tags);
         plan.setCreationDate(clock.instant().getEpochSecond());
@@ -941,6 +942,19 @@ public class BackupService {
         applyTags(resourceArn, tags);
     }
 
+    /**
+     * The tags Backup holds on the backup vault or the backup plan {@code resourceArn} names, which an
+     * {@code aws:ResourceTag} condition reads; none for a resource it does not hold. Reads only.
+     */
+    Map<String, String> storedTags(String resourceArn) {
+        try {
+            return StoredResourceArns.withEmptyValues(findTagsByArn(resourceArn));
+        } catch (AwsException expected) {
+            // findTagsByArn refuses an ARN naming no vault or plan Backup holds, which has no stored tags.
+            return Map.of();
+        }
+    }
+
     public void untagResource(String resourceArn, List<String> tagKeys) {
         if (frameworkService != null && BackupFrameworkService.isFrameworkArn(resourceArn)) {
             frameworkService.untag(regionResolver.getRegion(), resourceArn, tagKeys);
@@ -1112,8 +1126,8 @@ public class BackupService {
 
     private BackupPlan findPlanByArn(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
-                .filter(resource -> resource.startsWith("backup-plan:"))
-                .map(resource -> resource.substring("backup-plan:".length()))
+                .filter(resource -> resource.startsWith(BackupResourceType.BACKUP_PLAN.prefix()))
+                .map(resource -> resource.substring(BackupResourceType.BACKUP_PLAN.prefix().length()))
                 .flatMap(planStore::get)
                 .filter(plan -> arn.equals(plan.getBackupPlanArn()) && plan.getDeletionDate() == null
                         && regionResolver.inRequestRegion(arn))

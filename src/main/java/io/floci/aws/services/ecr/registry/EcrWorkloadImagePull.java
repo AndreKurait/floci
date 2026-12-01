@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ecr.EcrResourceType;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,7 +54,7 @@ public class EcrWorkloadImagePull {
         Repository repository = ecr.registryRepository(image.repository(), image.registryId(), image.region())
                 .orElseThrow(() -> new AwsException("NAME_UNKNOWN", "Repository does not exist", 404));
         String resource = AwsArnUtils.Arn.of("ecr", image.region(), image.registryId(),
-                "repository/" + image.repository()).toString();
+                EcrResourceType.REPOSITORY.prefix() + image.repository()).toString();
         Map<String, List<String>> conditions = repositoryConditions(repository);
         String registry = imageUri.substring(0, imageUri.indexOf('/'));
         try (EcrRegistryAuthorization.PullLease lease = authorization.issueEmrServerlessPull(
@@ -72,7 +73,7 @@ public class EcrWorkloadImagePull {
         Repository repository = ecr.registryRepository(image.repository(), image.registryId(), image.region())
                 .orElseThrow(() -> new AwsException("NAME_UNKNOWN", "Repository does not exist", 404));
         String resource = AwsArnUtils.Arn.of("ecr", image.region(), image.registryId(),
-                "repository/" + image.repository()).toString();
+                EcrResourceType.REPOSITORY.prefix() + image.repository()).toString();
         Map<String, List<String>> conditions = repositoryConditions(repository);
         String registry = imageUri.substring(0, imageUri.indexOf('/'));
         EcrRegistryAuthorization.PullLease issued;

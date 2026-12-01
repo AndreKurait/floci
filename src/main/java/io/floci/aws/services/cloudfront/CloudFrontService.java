@@ -276,7 +276,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             validateViewerCertificate(dist.getConfig());
             String id = generateDistributionId();
             dist.setId(id);
-            dist.setArn(arn("distribution/" + id));
+            dist.setArn(arn(CloudFrontResourceType.DISTRIBUTION.prefix() + id));
             dist.setDomainName(domainNameFor(id));
             dist.setStatus("Deployed");
             dist.setLastModifiedTime(Instant.now());
@@ -749,7 +749,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         distStore.delete(id);
         invalidationStore.delete(id);
         tagStore.delete(existing.getArn());
-        tagStore.delete("distribution/" + id);
+        tagStore.delete(CloudFrontResourceType.DISTRIBUTION.prefix() + id);
         clearViewerFallbackReferences(id);
     }
 
@@ -765,7 +765,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (existing != null) {
             tagStore.delete(existing.getArn());
         }
-        tagStore.delete("distribution/" + id);
+        tagStore.delete(CloudFrontResourceType.DISTRIBUTION.prefix() + id);
         clearViewerFallbackReferences(id);
     }
 
@@ -2575,7 +2575,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /** The ARN of the function {@code name}, which is the one its tags are kept under. */
     public String functionArn(String name) {
-        return arn("function/" + name);
+        return arn(CloudFrontResourceType.FUNCTION.prefix() + name);
     }
 
     public CloudFrontFunction describeFunction(String name, String stage) {
@@ -3178,7 +3178,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     // ── Realtime Log Configs ──────────────────────────────────────────────────
 
     public synchronized RealtimeLogConfig createRealtimeLogConfig(RealtimeLogConfig cfg) {
-        String arn = arn("realtime-log-config/" + cfg.getName());
+        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.prefix() + cfg.getName());
         cfg.setArn(arn);
         realtimeLogConfigStore.put(cfg.getName(), cfg);
         return cfg;
@@ -3198,7 +3198,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {
         getRealtimeLogConfig(updated.getName());
-        String arn = arn("realtime-log-config/" + updated.getName());
+        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.prefix() + updated.getName());
         updated.setArn(arn);
         realtimeLogConfigStore.put(updated.getName(), updated);
         return updated;

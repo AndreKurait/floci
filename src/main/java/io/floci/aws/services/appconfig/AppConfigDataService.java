@@ -53,8 +53,8 @@ public class AppConfigDataService {
      */
     public Optional<String> configurationArn(String token, String region) {
         return token == null ? Optional.empty() : sessionStore.get(token).map(session -> regions.buildArn("appconfig",
-                region, "application/" + session.getApplicationId() + "/environment/" + session.getEnvironmentId()
-                        + "/configuration/" + session.getConfigurationProfileId()));
+                region, AppConfigResourceType.CONFIGURATION.resource(session.getApplicationId(),
+                        session.getEnvironmentId(), session.getConfigurationProfileId())));
     }
 
     public String startConfigurationSession(Map<String, Object> request) {

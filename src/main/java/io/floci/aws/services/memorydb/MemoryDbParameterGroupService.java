@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class MemoryDbParameterGroupService implements Resettable, StoredResourceArns {
     private static final Pattern NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9-]{0,254}");
-    private static final String GROUP_PREFIX = "parametergroup/";
+    private static final String GROUP_PREFIX = MemoryDbResourceType.PARAMETER_GROUP.prefix();
     private final AccountAwareStorageBackend<MemoryDbParameterGroup> groups;
     private final MemoryDbParameterCatalog catalog;
     private final RegionResolver regions;

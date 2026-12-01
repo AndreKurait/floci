@@ -216,7 +216,7 @@ public class BedrockAgentCoreHarnessRegistry {
     }
 
     public String arn(Harness harness, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "harness/" + harness.getHarnessId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.HARNESS.prefix() + harness.getHarnessId());
     }
 
     /** Every configuration member, in the order {@code GetHarness} returns them. */
@@ -250,10 +250,10 @@ public class BedrockAgentCoreHarnessRegistry {
     /** The harness a harness ARN names; ValidationException for any other ARN, ResourceNotFoundException when gone. */
     public Harness getByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("harness/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
             throw validation("Unsupported resource ARN: " + arn);
         }
-        return find(resource.substring("harness/".length()), region);
+        return find(resource.substring(BedrockAgentCoreResourceType.HARNESS.prefix().length()), region);
     }
 
     private Harness find(String id, String region) {
@@ -273,7 +273,7 @@ public class BedrockAgentCoreHarnessRegistry {
         String runtimeId = existing != null && existing.hasNonNull("agentRuntimeId")
                 ? existing.get("agentRuntimeId").asText()
                 : runtimeName + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
-        runtime.put("agentRuntimeArn", regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtimeId));
+        runtime.put("agentRuntimeArn", regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId));
         runtime.put("agentRuntimeName", runtimeName);
         runtime.put("agentRuntimeId", runtimeId);
 

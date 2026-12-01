@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
@@ -95,7 +96,7 @@ public class AppSyncTargetInvoker {
             String roleName = target.getRoleArn() == null ? null
                     : target.getRoleArn().substring(target.getRoleArn().lastIndexOf('/') + 1);
             String callerArn = roleName == null ? null : AwsArnUtils.Arn.global(endpoint.partition(), "sts", accountId,
-                    "assumed-role/" + roleName + "/EventBridge").toString();
+                    StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/EventBridge").toString();
             AppSyncAuthContext auth = new AppSyncAuthContext(
                     IdentityBuilder.iam(accountId, null, roleName, callerArn, List.of()),
                     AppSyncAuth.AUTH_TYPE_IAM, AuthenticationType.AWS_IAM, Set.of(), api, null, endpoint.region(), accountId);

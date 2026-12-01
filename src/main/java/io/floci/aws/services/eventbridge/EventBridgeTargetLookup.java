@@ -47,7 +47,7 @@ final class EventBridgeTargetLookup {
         Scope scope = new Scope(account, partition, region, busName(busName, account, partition, region));
         Optional<EventBus> bus = read(buses, account, "bus:" + region + ":" + scope.bus());
         if (bus.isPresent()) {
-            if (!scope.bus().equals(bus.get().getName()) || !scope.arn("event-bus/" + scope.bus()).equals(bus.get().getArn())) {
+            if (!scope.bus().equals(bus.get().getName()) || !scope.arn(EventBridgeResourceType.EVENT_BUS.prefix() + scope.bus()).equals(bus.get().getArn())) {
                 throw missingBus(scope.bus());
             }
         } else if (!"default".equals(scope.bus())) {
@@ -100,7 +100,7 @@ final class EventBridgeTargetLookup {
                 || (rule.getAccountId() != null && !scope.account().equals(rule.getAccountId()))) {
             return false;
         }
-        String resource = "default".equals(scope.bus()) ? "rule/" + name : "rule/" + scope.bus() + "/" + name;
+        String resource = "default".equals(scope.bus()) ? EventBridgeResourceType.RULE.prefix() + name : EventBridgeResourceType.RULE.prefix() + scope.bus() + "/" + name;
         return scope.arn(resource).equals(rule.getArn());
     }
 
@@ -119,10 +119,10 @@ final class EventBridgeTargetLookup {
             } catch (IllegalArgumentException malformed) {
                 throw new AwsException("ValidationException", "Invalid EventBridge event bus ARN.", 400);
             }
-            if (!"events".equals(arn.service()) || !arn.resource().startsWith("event-bus/")) {
+            if (!"events".equals(arn.service()) || !arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix())) {
                 throw new AwsException("ValidationException", "Invalid EventBridge event bus ARN.", 400);
             }
-            name = arn.resource().substring("event-bus/".length());
+            name = arn.resource().substring(EventBridgeResourceType.EVENT_BUS.prefix().length());
             if (!partition.equals(arn.partition()) || !account.equals(arn.accountId()) || !region.equals(arn.region())) {
                 throw missingBus(supplied);
             }

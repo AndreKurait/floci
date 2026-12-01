@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageJson;
+import io.floci.aws.services.glue.GlueResourceType;
 import io.floci.aws.services.glue.schemaregistry.model.MetadataInfo;
 import io.floci.aws.services.glue.schemaregistry.model.Registry;
 import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
@@ -668,14 +669,14 @@ public class GlueSchemaRegistryService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         Map<String, String> tags = null;
-        if (resource.startsWith("registry/")) {
+        if (resource.startsWith(GlueResourceType.REGISTRY.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(registryStore, parsed.accountId(),
-                            registryKey(parsed.region(), resource.substring("registry/".length())))
+                            registryKey(parsed.region(), resource.substring(GlueResourceType.REGISTRY.prefix().length())))
                     .filter(registry -> arn.equals(registry.getRegistryArn()))
                     .map(Registry::getTags)
                     .orElse(null);
-        } else if (resource.startsWith("schema/")) {
-            String[] names = resource.substring("schema/".length()).split("/", 2);
+        } else if (resource.startsWith(GlueResourceType.SCHEMA.prefix())) {
+            String[] names = resource.substring(GlueResourceType.SCHEMA.prefix().length()).split("/", 2);
             if (names.length == 2) {
                 tags = AccountAwareStorageBackend.readInAccount(schemaStore, parsed.accountId(),
                                 schemaKey(parsed.region(), names[0], names[1]))
@@ -921,11 +922,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String[] parseSchemaArn(String arn) {
-        int idx = arn.indexOf("schema/");
+        int idx = arn.indexOf(GlueResourceType.SCHEMA.prefix());
         if (idx < 0) {
             throw new AwsException("InvalidInputException", "Invalid schema ARN: " + arn, 400);
         }
-        String tail = arn.substring(idx + "schema/".length());
+        String tail = arn.substring(idx + GlueResourceType.SCHEMA.prefix().length());
         int slash = tail.indexOf('/');
         if (slash < 0 || slash == tail.length() - 1) {
             throw new AwsException("InvalidInputException", "Invalid schema ARN: " + arn, 400);
@@ -1078,11 +1079,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String parseRegistryNameFromArn(String arn) {
-        int slash = arn.indexOf("registry/");
+        int slash = arn.indexOf(GlueResourceType.REGISTRY.prefix());
         if (slash < 0) {
             throw new AwsException("InvalidInputException", "Invalid registry ARN: " + arn, 400);
         }
-        String name = arn.substring(slash + "registry/".length());
+        String name = arn.substring(slash + GlueResourceType.REGISTRY.prefix().length());
         if (name.isBlank()) {
             throw new AwsException("InvalidInputException", "Invalid registry ARN: " + arn, 400);
         }
@@ -1090,11 +1091,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String buildRegistryArn(String region, String name) {
-        return regionResolver.buildArn("glue", region, "registry/" + name);
+        return regionResolver.buildArn("glue", region, GlueResourceType.REGISTRY.prefix() + name);
     }
 
     private String buildSchemaArn(String region, String registryName, String schemaName) {
-        return regionResolver.buildArn("glue", region, "schema/" + registryName + "/" + schemaName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.SCHEMA.prefix() + registryName + "/" + schemaName);
     }
 
     /** A registry's key: registries are Regional, so it holds their Region and name. */
@@ -1176,7 +1177,7 @@ public class GlueSchemaRegistryService {
     /** {@code registry} as a registry of {@code region}, in {@code accountId}, its ARN naming that Region. */
     private Registry copyIn(Registry registry, String region, String accountId) {
         Registry copy = StorageJson.copy(registry);
-        copy.setRegistryArn(regionResolver.buildArn("glue", region, accountId, "registry/" + registry.getRegistryName()));
+        copy.setRegistryArn(regionResolver.buildArn("glue", region, accountId, GlueResourceType.REGISTRY.prefix() + registry.getRegistryName()));
         return copy;
     }
 

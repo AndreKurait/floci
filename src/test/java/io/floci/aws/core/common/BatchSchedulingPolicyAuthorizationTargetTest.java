@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -70,7 +71,8 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
         MultivaluedHashMap<String, String> parameters = new MultivaluedHashMap<>();
         parameters.putSingle("arn", arn);
         when(uri.getPathParameters()).thenReturn(parameters);
-        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/tags/unrelated%2Fpath"));
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/tags/"
+                + URLEncoder.encode(arn, StandardCharsets.UTF_8)));
         ResourceInfo route = mock(ResourceInfo.class);
         doReturn(V1TagsController.class).when(route).getResourceClass();
         doReturn(AbstractTagsController.class.getMethod(
@@ -85,6 +87,8 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);
         when(request.getUriInfo()).thenReturn(uri);
+        when(request.getMethod()).thenReturn("POST");
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
         when(uri.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/createschedulingpolicy"));

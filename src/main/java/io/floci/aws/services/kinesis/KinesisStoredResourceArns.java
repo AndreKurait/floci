@@ -15,7 +15,7 @@ import java.util.Optional;
 public class KinesisStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "kinesis";
-    private static final String STREAM = "stream/";
+    private static final String STREAM = KinesisResourceType.STREAM.prefix();
     private static final String CONSUMER = "/consumer/";
 
     private final KinesisService kinesis;

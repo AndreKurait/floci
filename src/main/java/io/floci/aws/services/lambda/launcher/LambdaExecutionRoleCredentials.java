@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.LambdaExecutionBinding;
@@ -85,7 +86,7 @@ public class LambdaExecutionRoleCredentials {
         String roleName;
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
                 return Optional.empty();
             }
             roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

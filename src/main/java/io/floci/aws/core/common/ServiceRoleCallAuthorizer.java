@@ -132,7 +132,7 @@ public class ServiceRoleCallAuthorizer {
             return Decision.DENY;
         }
         AwsArnUtils.Arn roleId = AwsArnUtils.parse(roleArn);
-        if (!roleId.region().isEmpty() || !roleId.resource().startsWith("role/")
+        if (!roleId.region().isEmpty() || !roleId.resource().startsWith(IamResourceType.ROLE.prefix())
                 || !roleId.accountId().equals(ownerAccount) || !roleId.partition().equals(partition)) {
             return Decision.DENY;
         }

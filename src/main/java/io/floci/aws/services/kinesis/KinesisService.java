@@ -232,7 +232,7 @@ public class KinesisService implements ResourceProvider {
             }
             validateTagCapacity(Map.of(), tags);
 
-            String arn = regionResolver.buildArn("kinesis", region, "stream/" + streamName);
+            String arn = regionResolver.buildArn("kinesis", region, KinesisResourceType.STREAM.prefix() + streamName);
             KinesisStream stream = new KinesisStream(streamName, arn);
             stream.setStreamCreationTimestamp(clock.instant());
             stream.setAccountId(regionResolver.getAccountId());
@@ -556,14 +556,14 @@ public class KinesisService implements ResourceProvider {
         if (!arn.accountId().equals(regionResolver.getAccountId())) {
             throw new AwsException("ResourceNotFoundException", "Kinesis resource not found", 400);
         }
-        if (!arn.resource().startsWith("stream/")) {
+        if (!arn.resource().startsWith(KinesisResourceType.STREAM.prefix())) {
             throw new AwsException("InvalidArgumentException", "ResourceARN must name a stream or consumer", 400);
         }
         return arn.resource().contains("/consumer/");
     }
 
     private String streamNameFromTagArn(String resourceArn) {
-        return AwsArnUtils.parse(resourceArn).resource().substring("stream/".length());
+        return AwsArnUtils.parse(resourceArn).resource().substring(KinesisResourceType.STREAM.prefix().length());
     }
 
     private KinesisConsumer resolveConsumerForTags(String key) {

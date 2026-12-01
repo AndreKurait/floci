@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -74,7 +75,7 @@ public class CodeDeployAgentJsonHandler {
         if (!"ec2".equals(host.service()) || !host.partition().equals(AwsRegions.partitionFor(region))
                 || !host.region().equals(region) || !host.accountId().equals(account)
                 || !account.equals(verified.getOriginAccountId())
-                || !host.resource().equals("instance/" + verified.getEc2InstanceId())) {
+                || !host.resource().equals(Ec2ResourceType.INSTANCE.prefix() + verified.getEc2InstanceId())) {
             throw denied();
         }
         return host.toString();

@@ -418,6 +418,63 @@ class EcsContainerManagerSecurityGroupTest {
     }
 
     @Test
+    void reconcilerPolicyRetirementCanStillWriteToTheHelperNamespace() {
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of(), Map.of(), null, "eni-1", "us-east-1");
+        AtomicBoolean helperExists = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            helperExists.set(false);
+            return null;
+        }).when(firewallManager).removeNamespaceStrict("eni-1");
+        doAnswer(invocation -> {
+            assertTrue(helperExists.get(), "Policy retirement needs the helper until its writers finish");
+            return null;
+        }).when(firewallManager).unregister("eni-1");
+
+        manager.cleanupStoppedTask(handle);
+
+        assertFalse(helperExists.get());
+        assertFalse(handle.isNamespaceHelperPending());
+        verify(ec2Service, never()).deleteNetworkInterface(any(), any());
+    }
+
+    @Test
+    void reconcilerFailedPolicyRetirementRetainsCleanupForRetry() {
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of(), Map.of(), null, "eni-1", "us-east-1");
+        doThrow(new IllegalStateException("Policy writer not drained")).doNothing()
+                .when(firewallManager).unregister("eni-1");
+
+        manager.cleanupStoppedTask(handle);
+
+        assertTrue(handle.isNamespaceHelperPending());
+        verify(firewallManager, never()).removeNamespaceStrict("eni-1");
+        verify(ec2Service, never()).deleteNetworkInterface(any(), any());
+
+        manager.cleanupStoppedTask(handle);
+
+        assertFalse(handle.isNamespaceHelperPending());
+        verify(firewallManager).removeNamespaceStrict("eni-1");
+        verify(firewallManager, times(2)).unregister("eni-1");
+    }
+
+    @Test
+    void reconcilerFailedHelperRemovalRetainsCleanupForRetry() {
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of(), Map.of(), null, "eni-1", "us-east-1");
+        doThrow(new IllegalStateException("Helper still running")).doNothing()
+                .when(firewallManager).removeNamespaceStrict("eni-1");
+
+        manager.cleanupStoppedTask(handle);
+
+        assertTrue(handle.isNamespaceHelperPending());
+        verify(ec2Service, never()).deleteNetworkInterface(any(), any());
+
+        manager.cleanupStoppedTask(handle);
+
+        assertFalse(handle.isNamespaceHelperPending());
+        verify(firewallManager, times(2)).removeNamespaceStrict("eni-1");
+        verify(firewallManager, times(2)).unregister("eni-1");
+    }
+
+    @Test
     void firelensRouterAndAppBothJoinTheHelperNamespace() {
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(firewallManager.enabled()).thenReturn(true);

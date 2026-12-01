@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -639,8 +640,8 @@ public class GuardDutyService implements StoredResourceArns {
         boolean iamRole;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(role);
-            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith("role/")
-                    && arn.resource().length() > "role/".length();
+            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                    && arn.resource().length() > IamResourceType.ROLE.prefix().length();
         } catch (IllegalArgumentException e) {
             iamRole = false;
         }

@@ -13,6 +13,7 @@ import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
 import io.floci.aws.services.organizations.AccountPlacementListener;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -239,7 +240,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             return Optional.empty();
         }
         return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
-                organization.getMasterAccountId(), "account/" + organization.getId() + "/" + requestedAccountId)
+                organization.getMasterAccountId(), OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + requestedAccountId)
                 .toString());
     }
 
@@ -276,7 +277,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             return Optional.empty();
         }
         return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
-                organization.getMasterAccountId(), "account/" + organization.getId() + "/" + names.getFirst())
+                organization.getMasterAccountId(), OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + names.getFirst())
                 .toString());
     }
 

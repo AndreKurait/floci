@@ -71,7 +71,7 @@ public class DlmService implements Resettable, TagHandler {
         policy.setDateCreated(now);
         policy.setDateModified(now);
         policy.setPolicyArn(AwsArnUtils.Arn.of(
-                SERVICE, region, policies.accountId(), "policy/" + policyId).toString());
+                SERVICE, region, policies.accountId(), DlmResourceType.POLICY.prefix() + policyId).toString());
         policy.setPolicyDetails(readPolicyDetails(request.get("PolicyDetails")));
         policy.setTags(readTags(request.get("Tags"), false));
         policy.setDefaultPolicyType(optionalEnum(request, "DefaultPolicy", DEFAULT_POLICY_TYPES));

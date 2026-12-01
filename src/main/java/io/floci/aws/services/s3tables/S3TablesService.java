@@ -29,7 +29,7 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class S3TablesService {
     private static final Logger LOG = Logger.getLogger(S3TablesService.class);
-    private static final String BUCKET_PREFIX = "bucket/";
+    private static final String BUCKET_PREFIX = S3TablesResourceType.BUCKET.prefix();
     private static final String TABLE_INFIX = "/table/";
     private static final int LIST_PAGE_SIZE = 1000;
 

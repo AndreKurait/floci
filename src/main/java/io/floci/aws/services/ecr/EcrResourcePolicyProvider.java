@@ -29,10 +29,10 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         if (!arn.accountId().matches("\\d{12}") || arn.region().isBlank()
-                || !arn.resource().startsWith("repository/")) {
+                || !arn.resource().startsWith(EcrResourceType.REPOSITORY.prefix())) {
             return List.of();
         }
-        String name = arn.resource().substring("repository/".length());
+        String name = arn.resource().substring(EcrResourceType.REPOSITORY.prefix().length());
         String policy = service.registryRepository(name, arn.accountId(), arn.region())
                 .map(Repository::getRepositoryPolicyText).orElse(null);
         return List.of(new ResourcePolicy(policy, arn.accountId()));

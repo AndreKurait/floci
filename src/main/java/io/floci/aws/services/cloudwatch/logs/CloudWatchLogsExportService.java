@@ -103,7 +103,7 @@ public class CloudWatchLogsExportService implements Resettable {
         List<LogExportPlan.Chunk> chunks = LogExportPlan.build(prefix, id, snapshot);
         List<String> keys = chunks.isEmpty() ? List.of(LogExportPlan.emptyPermissionKey(prefix, id))
                 : chunks.stream().map(LogExportPlan.Chunk::key).toList();
-        String sourceArn = AwsArnUtils.Arn.of("logs", region, account, "log-group:" + group).toString();
+        String sourceArn = AwsArnUtils.Arn.of("logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + group).toString();
         LogExportDestination receipt = s3.readLogExportDestination(account, region, destination);
         for (String key : keys) {
             if (iam != null) {
