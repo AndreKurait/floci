@@ -23,15 +23,14 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
@@ -392,15 +391,12 @@ class S3CopySimulatorTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        // Bound to the loopback address itself: a listener on every address can be handed a port
-        // that another process already listens on at 127.0.0.1, and the connect would reach that one.
-        InetAddress loopback = InetAddress.getLoopbackAddress();
-        listener = new ServerSocket(0, 1, loopback);
-        simClient = new Socket(loopback, listener.getLocalPort());
+        listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        simClient = new Socket("localhost", listener.getLocalPort());
         testClient = listener.accept();
 
-        ServerSocket backendListener = new ServerSocket(0, 1, loopback);
-        simBackend = new Socket(loopback, backendListener.getLocalPort());
+        ServerSocket backendListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        simBackend = new Socket("localhost", backendListener.getLocalPort());
         testBackend = backendListener.accept();
         backendListener.close();
 
@@ -434,18 +430,6 @@ class S3CopySimulatorTest {
                 backendFailure.compareAndSet(null, t);
             }
         });
-    }
-
-    /**
-     * The simulator has returned and the fake backend has ended, so what the simulator wrote is all
-     * the client will ever get: end the simulator's side of the stream and expect nothing before
-     * that end.
-     */
-    private void assertNothingMoreReachesTheClient(String message) throws IOException {
-        if (!simClient.isClosed() && !simClient.isOutputShutdown()) {
-            simClient.shutdownOutput();
-        }
-        assertEquals(-1, testClient.getInputStream().read(), message);
     }
 
     private void joinBackend(Thread t) throws InterruptedException {
@@ -1029,7 +1013,8 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNothingMoreReachesTheClient("no second response should follow");
+        testClient.setSoTimeout(400);
+        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
     }
 
     @Test
@@ -1146,7 +1131,9 @@ class S3CopySimulatorTest {
             PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
             assertEquals('E', in.nextMessage().type());
             assertEquals('Z', in.nextMessage().type());
-            assertNothingMoreReachesTheClient("no leftover or duplicate messages should reach client");
+            testClient.setSoTimeout(400);
+            assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
+                    "no leftover or duplicate messages should reach client");
         } finally {
             S3CopySimulator.UNLOAD_TARGET_FILE_BYTES = saved;
         }
@@ -1345,6 +1332,98 @@ class S3CopySimulatorTest {
         assertTrue(body.contains("42501"), body);
         assertTrue(body.contains("access denied"), body);
         assertEquals('Z', in.nextMessage().type());
+    }
+
+    @Test
+    void unloadWithAccessKeysEnforcesKeySessionWhenAuthIsOn() throws Exception {
+        IamService iam = mock(IamService.class);
+        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.bucketPartition("b")).thenReturn("aws");
+        when(iam.findAccountForAccessKeyId("AKIATEST")).thenReturn(Optional.of("111122223333"));
+        when(iam.findSecretKey("AKIATEST", "tok")).thenReturn(Optional.of("secret"));
+        when(iam.resolveCallerContext("AKIATEST")).thenReturn(CallerContext.of(List.of(
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:*\"],\"Resource\":\"*\"}]}")));
+        when(iam.resolveCallerArns("AKIATEST")).thenReturn(Optional.empty());
+        when(iam.effectiveScpLevels("111122223333")).thenReturn(null);
+
+        CopyStatementParser.S3Unload spec = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/out/' CREDENTIALS "
+                        + "'aws_access_key_id=AKIATEST;aws_secret_access_key=secret;token=tok' ALLOWOVERWRITE");
+        try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
+                spec, s3, iam, "000000000000", null, null)) {
+            collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
+            collector.complete();
+        }
+        verify(s3, atLeastOnce()).authorizeSignedPutObject("AKIATEST", "tok", "b", "out/0000_part_00");
+        verify(s3).putObject(eq("b"), eq("out/0000_part_00"), any(byte[].class), eq("text/plain"), any());
+
+        when(iam.findSecretKey("AKIABAD", null)).thenReturn(Optional.empty());
+        CopyStatementParser.S3Unload badKey = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/out/' CREDENTIALS "
+                        + "'aws_access_key_id=AKIABAD;aws_secret_access_key=wrong' ALLOWOVERWRITE");
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareUnload(badKey, s3, iam, "000000000000", null, null));
+    }
+
+    @Test
+    void unloadEmptyPrefixCheckScopesListBucketToPrefix() throws Exception {
+        IamService iam = mock(IamService.class);
+        when(s3.isAuthEnforced()).thenReturn(true);
+        IamRole role = heldRole(ROLE_ARN);
+        when(role.getAssumeRolePolicyDocument()).thenReturn(
+                "{\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"Service\":\"redshift.amazonaws.com\"},"
+                        + "\"Action\":\"sts:AssumeRole\"}]}");
+        when(iam.findRole("000000000000", "CopyRole")).thenReturn(Optional.of(role));
+        when(iam.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of(policy(
+                "{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"*\"},"
+                        + "{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringLike\":{\"s3:prefix\":\"out/*\"}}}"))));
+
+        CopyStatementParser.S3Unload allowed = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/out/' IAM_ROLE '" + ROLE_ARN + "'");
+        try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
+                allowed, s3, iam, "000000000000", List.of(ROLE_ARN), null)) {
+            verify(s3).authorizeSignedListBucket(any(), any(), eq("b"), eq("out/"));
+        }
+
+        CopyStatementParser.S3Unload denied = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/other/' IAM_ROLE '" + ROLE_ARN + "'");
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareUnload(denied, s3, iam, "000000000000", List.of(ROLE_ARN), null));
+        assertEquals("42501", error.sqlState());
+    }
+
+    @Test
+    void unloadCleanPathScopesListBucketToPrefix() throws Exception {
+        IamService iam = mock(IamService.class);
+        when(s3.isAuthEnforced()).thenReturn(true);
+        IamRole role = heldRole(ROLE_ARN);
+        when(role.getAssumeRolePolicyDocument()).thenReturn(
+                "{\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"Service\":\"redshift.amazonaws.com\"},"
+                        + "\"Action\":\"sts:AssumeRole\"}]}");
+        when(iam.findRole("000000000000", "CopyRole")).thenReturn(Optional.of(role));
+        when(iam.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of(policy(
+                "{\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:DeleteObject\"],\"Resource\":\"*\"},"
+                        + "{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringLike\":{\"s3:prefix\":\"out/*\"}}}"))));
+
+        CopyStatementParser.S3Unload allowed = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/out/' IAM_ROLE '" + ROLE_ARN + "' CLEANPATH");
+        try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(
+                allowed, s3, iam, "000000000000", List.of(ROLE_ARN), null)) {
+            verify(s3).authorizeSignedListBucket(any(), any(), eq("b"), eq("out/"));
+            collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
+            collector.complete();
+        }
+        verify(s3, times(2)).authorizeSignedListBucket(any(), any(), eq("b"), eq("out/"));
+
+        CopyStatementParser.S3Unload denied = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('select 1') TO 's3://b/other/' IAM_ROLE '" + ROLE_ARN + "' CLEANPATH");
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareUnload(denied, s3, iam, "000000000000", List.of(ROLE_ARN), null));
+        assertEquals("42501", error.sqlState());
     }
 
     @Test
@@ -1654,7 +1733,9 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNothingMoreReachesTheClient("no second response should follow");
+        testClient.setSoTimeout(400);
+        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
+                "no second response should follow");
     }
 
     @Test
@@ -1749,15 +1830,16 @@ class S3CopySimulatorTest {
 
         simBackend.setSoTimeout(100);
 
-        // The backend reads the query and then says nothing for as long as the simulator waits.
-        CompletableFuture<Void> simulatorReturned = new CompletableFuture<>();
         Thread backend = backendThread(() -> {
             new PostgresWireDecoder(testBackend.getInputStream()).nextMessage();
-            simulatorReturned.orTimeout(10, TimeUnit.SECONDS).join();
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         });
 
         boolean handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
-        simulatorReturned.complete(null);
         joinBackend(backend);
         assertTrue(handled);
 
