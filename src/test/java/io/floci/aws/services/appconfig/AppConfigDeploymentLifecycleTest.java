@@ -564,6 +564,29 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("COMPLETE", current.getState());
     }
 
+    @ParameterizedTest
+    @CsvSource(value = {"7, 7", "0, 0", "null, 1"}, nullValues = "null")
+    void legacySummaryKeepsStoredBakeTimeAfterRestart(Integer storedBake, int expectedBake) {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        Deployment deployment = deploy(service, scope, "1", scope.bake());
+        deployment.setDeploymentDurationInMinutes(null);
+        deployment.setFinalBakeTimeInMinutes(storedBake);
+        new AppConfigStorage<Deployment>(first, new RegionResolver("us-east-1", "000000000000"),
+                "appconfig", "appconfig-deployments.json", new TypeReference<>() {})
+                .put(scope.app() + "::" + scope.env() + "::" + deployment.getDeploymentNumber(), deployment);
+        close(first);
+
+        StorageFactory second = factory();
+        AppConfigService restarted = service(second, START);
+        DeploymentSummary summary = restarted.listDeployments(scope.app(), scope.env(), 50, null).items().getFirst();
+        assertEquals(expectedBake, summary.getFinalBakeTimeInMinutes());
+        assertEquals(deployment.getDeploymentNumber(), summary.getDeploymentNumber());
+        assertEquals(0, summary.getDeploymentDurationInMinutes());
+        close(second);
+    }
+
     private void seedPreviousVersion(StorageFactory storage, AppConfigService service, Scope scope,
                                      String version) {
         // These controls exercise history written before hosted selector admission was enforced.

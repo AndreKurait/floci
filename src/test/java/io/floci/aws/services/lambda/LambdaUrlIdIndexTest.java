@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -22,6 +23,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LambdaUrlIdIndexTest {
 
     private static final String REGION = "us-east-1";
+
+    @Test
+    void savingAnotherAccountsMutatedInstanceRemovesOnlyItsOldUrlId() {
+        String defaultAccount = "000000000000";
+        String otherAccount = "222222222222";
+        LambdaFunctionStore store = new LambdaFunctionStore(
+                AccountAwareStorageBackend.<LambdaFunction>inMemory(defaultAccount));
+        LambdaFunction defaultFunction = function("orders");
+        defaultFunction.setAccountId(defaultAccount);
+        defaultFunction.setUrlConfig(urlConfig("default123"));
+        store.saveForAccount(defaultAccount, REGION, defaultFunction);
+        LambdaFunction otherFunction = function("orders");
+        otherFunction.setAccountId(otherAccount);
+        otherFunction.setUrlConfig(urlConfig("other123"));
+        store.saveForAccount(otherAccount, REGION, otherFunction);
+
+        LambdaFunction stored = store.getForAccount(otherAccount, REGION, "orders").orElseThrow();
+        assertSame(otherFunction, stored);
+        stored.setUrlConfig(null);
+        store.saveForAccount(otherAccount, REGION, stored);
+
+        assertFalse(store.getByUrlId("other123").isPresent());
+        assertSame(defaultFunction, store.getByUrlId("default123").orElseThrow());
+        assertSame(defaultFunction, store.getForAccount(defaultAccount, REGION, "orders").orElseThrow());
+        assertSame(otherFunction, store.getForAccount(otherAccount, REGION, "orders").orElseThrow());
+    }
 
     @Test
     void aFunctionSavedWithoutItsUrlConfigIsNoLongerFoundByItsUrlId() {

@@ -261,4 +261,25 @@ class CloudWatchConsolePutMetricDataIntegrationTest {
                 .when().post("/")
                 .then().statusCode(200).body("Datapoints.Sum", hasItem(5f));
     }
+
+    @Test
+    void zeroWeightedSamplesRemainZeroThroughStorageAndSdkReadback() {
+        String namespace = namespace();
+        long timestamp = Instant.now().getEpochSecond();
+        put().body("""
+                {"Namespace":"%s","MetricData":[
+                  {"MetricName":"Zero","Values":[7,11],"Counts":[0,0],"Timestamp":%d}]}
+                """.formatted(namespace, timestamp))
+                .when().post("/")
+                .then().statusCode(200);
+        assertSum(namespace, "Zero", timestamp, 0);
+        request("GraniteServiceVersion20100801.GetMetricStatistics")
+                .body("""
+                        {"Namespace":"%s","MetricName":"Zero","StartTime":%d,"EndTime":%d,
+                         "Period":60,"Statistics":["SampleCount","Minimum","Maximum"]}
+                        """.formatted(namespace, timestamp - 120, timestamp + 120))
+                .when().post("/")
+                .then().statusCode(200).body("Datapoints.SampleCount", hasItem(0f))
+                .body("Datapoints.Minimum", hasItem(7f)).body("Datapoints.Maximum", hasItem(11f));
+    }
 }
