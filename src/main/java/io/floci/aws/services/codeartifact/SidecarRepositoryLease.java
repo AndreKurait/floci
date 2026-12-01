@@ -21,8 +21,6 @@ final class SidecarRepositoryLease {
         private boolean releasing;
         private boolean stopping;
         private boolean stopped;
-        private boolean repairPending;
-        private boolean checking;
     }
 
     SidecarRepositoryLease(String sidecarName, PerKeyContainerPool pool) {
@@ -50,70 +48,13 @@ final class SidecarRepositoryLease {
         if (use == null) {
             throw new IllegalStateException("No " + sidecarName + " repository lease for " + repositoryId);
         }
-        while (true) {
-            synchronized (use) {
-                awaitReadiness(use);
-                if (use.releasing) {
-                    throw new IllegalStateException(sidecarName + " sidecar is being released for repository "
-                            + repositoryId);
-                }
-                if (!use.repairPending || use.active != 0) {
-                    pool.beginUse(repositoryId);
-                    use.active++;
-                    return;
-                }
+        synchronized (use) {
+            if (use.releasing) {
+                throw new IllegalStateException(sidecarName + " sidecar is being released for repository "
+                        + repositoryId);
             }
-            stopIfUnused(repositoryId, use);
-        }
-    }
-
-    String ensureReady(String repositoryId, PerKeyContainerPool.Starter starter) {
-        UseState use = uses.computeIfAbsent(repositoryId, key -> new UseState());
-        boolean allowReplacement;
-        while (true) {
-            synchronized (use) {
-                awaitReadiness(use);
-                if (use.releasing && use.active == 0) {
-                    throw new IllegalStateException(sidecarName + " sidecar is being released for repository "
-                            + repositoryId);
-                }
-                if (!use.repairPending || use.active != 0) {
-                    use.checking = true;
-                    allowReplacement = use.active == 0;
-                    break;
-                }
-            }
-            stopIfUnused(repositoryId, use);
-        }
-        boolean healthy = false;
-        try {
-            String ready = pool.ensureReady(repositoryId, starter, allowReplacement);
-            healthy = true;
-            return ready;
-        } finally {
-            synchronized (use) {
-                use.repairPending = !healthy;
-                use.checking = false;
-                use.notifyAll();
-            }
-            try {
-                stopIfUnused(repositoryId, use);
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "Could not retire {0} sidecar for repository {1} after readiness; "
-                        + "teardown or the next admission can retry cleanup.", sidecarName, repositoryId);
-            }
-        }
-    }
-
-    /** Waiters release the repository monitor; readiness and cleanup I/O never hold it. */
-    private void awaitReadiness(UseState use) {
-        while (use.checking || use.stopping) {
-            try {
-                use.wait();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting for " + sidecarName + " readiness", e);
-            }
+            pool.beginUse(repositoryId);
+            use.active++;
         }
     }
 
@@ -157,8 +98,7 @@ final class SidecarRepositoryLease {
 
     private void stopIfUnused(String repositoryId, UseState use) {
         synchronized (use) {
-            if ((!use.releasing && !use.repairPending) || use.active != 0 || use.checking
-                    || use.stopping || use.stopped) {
+            if (!use.releasing || use.active != 0 || use.stopping || use.stopped) {
                 return;
             }
             use.stopping = true;
@@ -185,15 +125,11 @@ final class SidecarRepositoryLease {
             stopped = true;
         } finally {
             synchronized (use) {
-                use.stopped = stopped && use.releasing;
+                use.stopped = stopped;
                 use.stopping = false;
-                if (stopped) {
-                    use.repairPending = false;
-                    if (use.releasing && use.active == 0) {
-                        uses.remove(repositoryId, use);
-                    }
+                if (stopped && use.active == 0) {
+                    uses.remove(repositoryId, use);
                 }
-                use.notifyAll();
             }
         }
     }

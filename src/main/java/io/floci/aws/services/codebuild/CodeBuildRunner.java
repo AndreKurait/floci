@@ -21,7 +21,6 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedBuildspec;
 import io.floci.aws.services.codebuild.model.Build;
@@ -241,7 +240,6 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             if (stopFlag.get()) { finishStopped(build); return; }
 
-            String accountId = AwsArnUtils.parse(build.getArn()).accountId();
             String logGroup = "/aws/codebuild/" + project.getName();
             String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
 
@@ -257,7 +255,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":log-stream:" + logStream).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(), "log-group:" + logGroup + ":log-stream:" + logStream).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
@@ -287,7 +285,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             runningContainers.put(executionId, containerId);
             joinVpcNetwork(region, build, containerId);
 
-            logHandle = logStreamer.attachForAccount(accountId, containerId, logGroup, logStream, region, "codebuild:" + buildId);
+            logHandle = logStreamer.attach(containerId, logGroup, logStream, region, "codebuild:" + buildId);
 
             String containerSrcDir = "/codebuild/output/src/src";
             int timeoutMinutes = build.getTimeoutInMinutes() != null ? build.getTimeoutInMinutes() : 60;
@@ -320,8 +318,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "INSTALL");
             build.setCurrentPhase("INSTALL");
             PhaseResult installResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.installCommands(), timeoutMinutes, stopFlag,
-                        logStreamer.execLineLogCallbackForAccount(accountId, logGroup, logStream, region));
+                    buildspec.installCommands(), timeoutMinutes, stopFlag);
             if (installResult.stopped()) { finishStopped(build); return; }
             if (installResult.failed()) {
                 completePhaseWithError(build, "INSTALL", "FAILED", installResult.errorMessage());
@@ -336,8 +333,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "PRE_BUILD");
                 build.setCurrentPhase("PRE_BUILD");
                 PhaseResult preBuildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag,
-                        logStreamer.execLineLogCallbackForAccount(accountId, logGroup, logStream, region));
+                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag);
                 if (preBuildResult.stopped()) { finishStopped(build); return; }
                 if (preBuildResult.failed()) {
                     completePhaseWithError(build, "PRE_BUILD", "FAILED", preBuildResult.errorMessage());
@@ -355,8 +351,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "BUILD");
                 build.setCurrentPhase("BUILD");
                 PhaseResult buildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.buildCommands(), timeoutMinutes, stopFlag,
-                        logStreamer.execLineLogCallbackForAccount(accountId, logGroup, logStream, region));
+                        buildspec.buildCommands(), timeoutMinutes, stopFlag);
                 if (buildResult.stopped()) { finishStopped(build); return; }
                 if (buildResult.failed()) {
                     completePhaseWithError(build, "BUILD", "FAILED", buildResult.errorMessage());
@@ -373,8 +368,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "POST_BUILD");
             build.setCurrentPhase("POST_BUILD");
             PhaseResult postBuildResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag,
-                        logStreamer.execLineLogCallbackForAccount(accountId, logGroup, logStream, region));
+                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag);
             if (postBuildResult.stopped()) { finishStopped(build); return; }
             if (postBuildResult.failed()) {
                 completePhaseWithError(build, "POST_BUILD", "FAILED", postBuildResult.errorMessage());
@@ -723,12 +717,6 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
     PhaseResult runPhase(String containerId, String workDir, List<String> env,
                                  List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
-        return runPhase(containerId, workDir, env, commands, timeoutMinutes, stopFlag, null);
-    }
-
-    PhaseResult runPhase(String containerId, String workDir, List<String> env,
-                         List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag,
-                         ResultCallback.Adapter<Frame> logCallback) {
         if (commands.isEmpty()) {
             return PhaseResult.ofSuccess();
         }
@@ -753,57 +741,39 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             CountDownLatch latch = new CountDownLatch(1);
             OutputTail outputCapture = new OutputTail();
 
-            try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
+            phaseOutput = streamingDockerClient.execStartCmd(execId).exec(new ResultCallback.Adapter<Frame>() {
                 @Override
                 public void onNext(Frame frame) {
-                    if (frame != null && frame.getPayload() != null) {
+                    if (frame.getPayload() != null) {
                         outputCapture.write(frame.getPayload());
-                        if (logCallback != null) {
-                            logCallback.onNext(frame);
-                        }
                     }
                 }
                 @Override
-                public void onComplete() {
-                    if (logCallback != null) {
-                        logCallback.onComplete();
-                    }
-                    latch.countDown();
-                }
+                public void onComplete() { latch.countDown(); }
                 @Override
-                public void onError(Throwable t) {
-                    if (logCallback != null) {
-                        logCallback.onError(t);
-                    }
-                    latch.countDown();
-                }
-            }) {
-                phaseOutput = streamingDockerClient.execStartCmd(execId).exec(callback);
+                public void onError(Throwable t) { latch.countDown(); }
+            });
 
-                boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
-                if (!completed) {
-                    return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
-                }
-                if (stopFlag.get()) {
-                    return PhaseResult.ofStopped();
-                }
-
-                Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-                if (exitCode != null && exitCode != 0) {
-                    String output = outputCapture.asString().stripTrailing();
-                    String msg = "Exit code " + exitCode;
-                    if (!output.isBlank()) {
-                        msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
-                    }
-                    return PhaseResult.ofFailure(msg);
-                }
-                return PhaseResult.ofSuccess();
-            } finally {
+            boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
+            if (!completed) {
+                // Its output would otherwise hold a streaming connection for as long as the command runs on.
                 closePhaseOutput(phaseOutput);
-                if (logCallback != null) {
-                    logCallback.onComplete();
-                }
+                return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
             }
+            if (stopFlag.get()) {
+                return PhaseResult.ofStopped();
+            }
+
+            Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
+            if (exitCode != null && exitCode != 0) {
+                String output = outputCapture.asString().stripTrailing();
+                String msg = "Exit code " + exitCode;
+                if (!output.isBlank()) {
+                    msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
+                }
+                return PhaseResult.ofFailure(msg);
+            }
+            return PhaseResult.ofSuccess();
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
