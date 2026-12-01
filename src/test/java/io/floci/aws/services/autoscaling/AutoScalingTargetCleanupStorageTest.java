@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WalStorage;
@@ -67,7 +68,9 @@ class AutoScalingTargetCleanupStorageTest {
             failNextTargetWrite(targets);
             return invocation.callRealMethod();
         }).when(elb).deregisterTargets(eq(REGION), eq(SECOND), anyList());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, mock(Ec2Service.class), elb);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        when(ec2.instanceContainerLiveness("i-owned")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, ec2, elb);
 
         assertThrows(UncheckedIOException.class, () -> reconciler.reconcile(group));
 
@@ -79,7 +82,7 @@ class AutoScalingTargetCleanupStorageTest {
         scaling = scalingService();
         AutoScalingGroup restored = scaling.requireGroup(REGION, "cleanup-group");
         assertEquals(List.of("i-owned"), restored.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        new AutoScalingReconciler(scaling, mock(Ec2Service.class), elbService()).reconcile(restored);
+        new AutoScalingReconciler(scaling, ec2, elbService()).reconcile(restored);
         factory.shutdownAll();
         factory = StorageFactories.open(directory, "wal", ACCOUNT);
 
