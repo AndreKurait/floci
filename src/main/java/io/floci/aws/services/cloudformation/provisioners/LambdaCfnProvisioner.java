@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -142,7 +143,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         applyLambdaReservedConcurrency(region, func, desired);
         applyLambdaCodeSigningConfig(ctx, func, desired);
-        applyLambdaRecursionConfig(ctx, func, desired.recursiveLoop());
+        applyLambdaRecursionConfig(ctx, func, desired);
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
@@ -219,7 +220,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         String role = ctx.resolveOrDefault(props, "Role",
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(ctx.region()), "iam", ctx.accountId(),
-                        "role/default").toString());
+                        IamResourceType.ROLE.resource("default")).toString());
         createRequest.put("Role", role);
         configRequest.put("Role", role);
 
@@ -288,7 +289,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             createRequest.put("CodeSigningConfigArn", codeSigningConfigArn);
         }
         JsonNode recursiveLoopNode = types.readProperty(FUNCTION, props, "RecursiveLoop");
-        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.textValue();
+        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.asText();
         if (recursiveLoop != null) {
             LambdaService.validateRecursiveLoop(recursiveLoop);
         }
@@ -490,13 +491,17 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction function, String recursiveLoop) {
+    /**
+     * Floci reconciles removal of a template-owned setting to the service default. A setting
+     * the template never declared remains under the control of direct Lambda API callers.
+     */
+    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction fn, LambdaDesiredState desired) {
+        String recursiveLoop = desired.recursiveLoop();
         if (recursiveLoop == null && ctx.previouslyDeclared("RecursiveLoop")) {
-            recursiveLoop = LambdaService.DEFAULT_RECURSIVE_LOOP;
+            recursiveLoop = "Terminate";
         }
-        String current = Objects.requireNonNullElse(function.getRecursiveLoop(), LambdaService.DEFAULT_RECURSIVE_LOOP);
-        if (recursiveLoop != null && !recursiveLoop.equals(current)) {
-            lambdaService.putFunctionRecursionConfig(ctx.region(), function.getFunctionName(), recursiveLoop);
+        if (recursiveLoop != null && !recursiveLoop.equals(fn.getRecursiveLoop())) {
+            lambdaService.putFunctionRecursionConfig(ctx.region(), fn.getFunctionName(), recursiveLoop);
         }
     }
 

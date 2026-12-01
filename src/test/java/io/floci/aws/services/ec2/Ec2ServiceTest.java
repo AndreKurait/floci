@@ -141,6 +141,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -351,7 +352,7 @@ class Ec2ServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void routeTableDeleteWaitsForGatewayRetirementWithoutResurrection(boolean nat) throws Exception {
+    void routeTableDeletionDuringGatewayRetirementCannotResurrectItsRoutes(boolean nat) throws Exception {
         String region = "us-east-1";
         ParkingStore<RouteTable> parked = new ParkingStore<>();
         AccountAwareStorageBackend<RouteTable> tables =
@@ -381,6 +382,25 @@ class Ec2ServiceTest {
         table.getRoutes().add(route);
         tables.put(region + "::" + table.getRouteTableId(), table);
         parked.parkNextWrite();
+        CountDownLatch notified = new CountDownLatch(1);
+        CountDownLatch resumeNotification = new CountDownLatch(1);
+        AtomicBoolean firstNotification = new AtomicBoolean(true);
+        if (nat) {
+            service.addRouteTableListener((updatedRegion, view) -> {
+                if (table.getRouteTableId().equals(view.getRouteTableId())
+                        && firstNotification.compareAndSet(true, false)) {
+                    assertEquals("blackhole", view.getRoutes().stream()
+                            .filter(value -> gateway.equals(value.getNatGatewayId())).findFirst().orElseThrow().getState());
+                    notified.countDown();
+                    try {
+                        assertTrue(resumeNotification.await(5, TimeUnit.SECONDS), "notification should be released");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                }
+            });
+        }
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> retirement = pool.submit(() -> {
@@ -390,15 +410,28 @@ class Ec2ServiceTest {
                     service.deleteEgressOnlyInternetGateway(region, gateway);
                 }
             });
-            assertTrue(parked.awaitParked(), "gateway retirement must reach the route write");
+            if (nat) {
+                assertTrue(notified.await(2, TimeUnit.SECONDS), "NAT retirement must publish its projected route state");
+                assertEquals("active", tables.get(region + "::" + table.getRouteTableId()).orElseThrow().getRoutes()
+                        .stream().filter(value -> gateway.equals(value.getNatGatewayId())).findFirst().orElseThrow().getState(),
+                        "NAT retirement must not rewrite stored routes");
+            } else {
+                assertTrue(parked.awaitParked(), "egress-only gateway retirement must reach the route write");
+            }
             AtomicReference<Thread> deleting = new AtomicReference<>();
             Future<?> deletion = pool.submit(() -> {
                 deleting.set(Thread.currentThread());
                 service.deleteRouteTable(region, table.getRouteTableId());
             });
             awaitBlockedOrDone(deleting, deletion);
-            assertFalse(deletion.isDone(), "deletion must wait for the in-flight route write");
+            if (nat) {
+                deletion.get(2, TimeUnit.SECONDS);
+                assertFalse(retirement.isDone(), "retirement notification remains paused while deletion completes");
+            } else {
+                assertFalse(deletion.isDone(), "deletion must wait for the in-flight route write");
+            }
             parked.release();
+            resumeNotification.countDown();
             retirement.get(2, TimeUnit.SECONDS);
             deletion.get(2, TimeUnit.SECONDS);
             assertTrue(tables.get(region + "::" + table.getRouteTableId()).isEmpty());
@@ -408,6 +441,7 @@ class Ec2ServiceTest {
             assertEquals("InvalidRouteTableID.NotFound", missing.getErrorCode());
         } finally {
             parked.release();
+            resumeNotification.countDown();
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
         }
