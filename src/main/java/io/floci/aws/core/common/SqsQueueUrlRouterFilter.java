@@ -91,7 +91,7 @@ public class SqsQueueUrlRouterFilter implements ContainerRequestFilter {
             }
         }
 
-        MediaType mt = ctx.getMediaType();
+        MediaType mt = ResteasyRequests.mediaType(ctx);
         if (mt == null) {
             return;
         }
