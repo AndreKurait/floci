@@ -9,7 +9,6 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotAuthorizer;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -17,7 +16,6 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.X509EncodedKeySpec;
-import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -46,7 +44,6 @@ public class IotAuthorizerService {
 
     private final StorageBackend<String, IotAuthorizer> store;
     private final RegionResolver regionResolver;
-    private final Clock clock;
     /** Guards every read-modify-write on the store, the default-authorizer flag included. */
     private final Object lock = new Object();
 
@@ -57,13 +54,8 @@ public class IotAuthorizerService {
     }
 
     IotAuthorizerService(StorageBackend<String, IotAuthorizer> store, RegionResolver regionResolver) {
-        this(store, regionResolver, Clock.systemUTC());
-    }
-
-    IotAuthorizerService(StorageBackend<String, IotAuthorizer> store, RegionResolver regionResolver, Clock clock) {
         this.store = store;
         this.regionResolver = regionResolver;
-        this.clock = clock;
     }
 
     public IotAuthorizer createAuthorizer(String name, JsonNode body, String region) {
@@ -93,14 +85,14 @@ public class IotAuthorizerService {
 
         IotAuthorizer authorizer = new IotAuthorizer();
         authorizer.setAuthorizerName(name);
-        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, IotResourceType.AUTHORIZER.prefix() + name));
+        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, "authorizer/" + name));
         authorizer.setAuthorizerFunctionArn(functionArn);
         authorizer.setTokenKeyName(tokenKeyName);
         authorizer.setTokenSigningPublicKeys(keys);
         authorizer.setStatus(status == null ? "INACTIVE" : status);
         authorizer.setSigningDisabled(signingDisabled);
         authorizer.setEnableCachingForHttp(body.path("enableCachingForHttp").asBoolean(false));
-        Instant now = clock.instant();
+        Instant now = Instant.now();
         authorizer.setCreationDate(now);
         authorizer.setLastModifiedDate(now);
         authorizer.setTags(IotDomainConfigurationService.parseTags(body.path("tags")));
@@ -158,7 +150,7 @@ public class IotAuthorizerService {
             }
             // ponytail: AWS bumps on any member sent; whether an unchanged value bumps it is unmeasured.
             if (functionArn != null || status != null || tokenKeyName != null || keys != null || caching.isBoolean()) {
-                authorizer.setLastModifiedDate(clock.instant());
+                authorizer.setLastModifiedDate(Instant.now());
             }
             store.put(key(region, name), authorizer);
             return authorizer;
@@ -276,7 +268,7 @@ public class IotAuthorizerService {
     }
 
     private static String nameFromArn(AwsArnUtils.Arn arn) {
-        return arn.resource().substring(IotResourceType.AUTHORIZER.prefix().length());
+        return arn.resource().substring("authorizer/".length());
     }
 
     private static String status(String status) {
@@ -361,7 +353,7 @@ public class IotAuthorizerService {
     }
 
     private static void requireFunctionArn(String name, String functionArn) {
-        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith(LambdaResourceType.FUNCTION.prefix())).isEmpty()) {
+        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith("function:")).isEmpty()) {
             throw invalid("Lambda function arn for authorizer " + name + " is not in proper ARN syntax");
         }
     }
