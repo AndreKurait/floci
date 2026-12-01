@@ -314,10 +314,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Organization organization = new Organization();
         organization.setId(organizationId);
-        organization.setArn(arn(callerAccountId, "organization/" + organizationId));
+        organization.setArn(arn(callerAccountId, OrganizationsResourceType.ORGANIZATION.prefix() + organizationId));
         organization.setFeatureSet(resolvedFeatureSet);
         organization.setMasterAccountId(callerAccountId);
-        organization.setMasterAccountArn(arn(callerAccountId, "account/" + organizationId + "/" + callerAccountId));
+        organization.setMasterAccountArn(arn(callerAccountId, OrganizationsResourceType.ACCOUNT.prefix() + organizationId + "/" + callerAccountId));
         organization.setMasterAccountEmail(managementAccountEmail != null
                 ? managementAccountEmail
                 : "master@" + callerAccountId + ".example.com");
@@ -325,7 +325,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Root root = new Root();
         root.setId(rootId);
-        root.setArn(arn(callerAccountId, "root/" + organizationId + "/" + rootId));
+        root.setArn(arn(callerAccountId, OrganizationsResourceType.ROOT.prefix() + organizationId + "/" + rootId));
         root.setName("Root");
         // A new root has no policy types enabled, whatever the feature set: callers enable SCPs with
         // EnablePolicyType, and Terraform's enabled_policy_types does exactly that right after
@@ -431,7 +431,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         OrganizationalUnit unit = new OrganizationalUnit();
         unit.setId(ouId);
-        unit.setArn(arn(organization.getMasterAccountId(), "ou/" + organization.getId() + "/" + ouId));
+        unit.setArn(arn(organization.getMasterAccountId(), OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix() + organization.getId() + "/" + ouId));
         unit.setName(name);
         unit.setOrganizationId(organization.getId());
         unit.setParentId(parentId);
@@ -1230,6 +1230,24 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     // ──────────────────────────── Tags ────────────────────────────
 
+
+
+    /** The organization this account manages, which is the one holding no member row for it. */
+
+
+    /**
+     * The path an account's principals carry, which stops at the account's parent rather than at
+     * the account: the published condition for the key compares a path ending in an OU. An
+     * account the organization holds no row for is at its root, which is where the management
+     * account sits.
+     *
+     * <p>A chain that cannot be walked, an account naming a parent the organization no longer
+     * holds, is no path rather than a failed call: the caller asked for an authorization decision,
+     * and a key with no value is answered by every condition written on it. {@link
+     * #effectiveScpLevels} answers an organization it cannot resolve the same way.
+     */
+
+
     public Map<String, String> listTagsForResource(String callerAccountId, String resourceId) {
         Organization organization = requireOrganizationForCaller(callerAccountId);
         return new LinkedHashMap<>(resolveTagOwner(organization, resourceId).tags());
@@ -1358,7 +1376,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             String policyId = "rp-" + randomId(8);
             organization.setResourcePolicyId(policyId);
             organization.setResourcePolicyArn(
-                    arn(organization.getMasterAccountId(), "resourcepolicy/" + organization.getId() + "/" + policyId));
+                    arn(organization.getMasterAccountId(), OrganizationsResourceType.RESOURCE_POLICY.prefix() + organization.getId() + "/" + policyId));
             if (tags != null) {
                 organization.getResourcePolicyTags().putAll(tags);
             }
@@ -1982,7 +2000,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         OrganizationAccount account = new OrganizationAccount();
         account.setId(accountId);
         account.setArn(arn(organization.getMasterAccountId(),
-                "account/" + organization.getId() + "/" + accountId));
+                OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + accountId));
         account.setEmail(email);
         account.setName(name);
         account.setStatus(STATUS_ACTIVE);
@@ -2030,7 +2048,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         handshake.setExpirationTimestamp(now.plus(HANDSHAKE_TTL_DAYS, ChronoUnit.DAYS));
         handshake.setOrganizationId(organization.getId());
         handshake.setArn(arn(organization.getMasterAccountId(),
-                "handshake/" + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
+                OrganizationsResourceType.HANDSHAKE.prefix() + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
                         + "/" + handshake.getId()));
         return handshake;
     }
@@ -2156,7 +2174,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private String policyArn(Organization organization, String policyId, String type) {
         return arn(organization.getMasterAccountId(),
-                "policy/" + organization.getId() + "/" + type.toLowerCase(Locale.ROOT) + "/" + policyId);
+                OrganizationsResourceType.POLICY.prefix() + organization.getId() + "/"
+                        + type.toLowerCase(Locale.ROOT) + "/" + policyId);
     }
 
     /** Organizations ARNs carry no region; they take the request's partition. */
