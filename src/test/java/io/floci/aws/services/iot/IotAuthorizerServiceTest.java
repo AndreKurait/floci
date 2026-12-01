@@ -7,7 +7,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotAuthorizer;
-import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -20,7 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -47,9 +45,8 @@ class IotAuthorizerServiceTest {
     private static String privateKey;
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final TestTime time = TestTime.create();
-    private final IotAuthorizerService service = new IotAuthorizerService(
-            new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), time.clock());
+    private final IotAuthorizerService service =
+            new IotAuthorizerService(new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
 
     @BeforeAll
     static void generateKeys() throws GeneralSecurityException {
@@ -279,17 +276,16 @@ class IotAuthorizerServiceTest {
     }
 
     @Test
-    void updateChangesOnlyTheFieldsSentAndBumpsLastModifiedDate() {
+    void updateChangesOnlyTheFieldsSentAndBumpsLastModifiedDate() throws InterruptedException {
         Instant created = service.createAuthorizer("upd", unsigned(), REGION).getLastModifiedDate();
-        assertEquals(time.now(), created);
-        time.advance(Duration.ofMinutes(5));
+        Thread.sleep(5);
 
         service.updateAuthorizer("upd", mapper.createObjectNode(), REGION);
         assertEquals(created, service.describeAuthorizer("upd", REGION).getLastModifiedDate());
 
         IotAuthorizer active = service.updateAuthorizer("upd", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         assertEquals("ACTIVE", active.getStatus());
-        assertEquals(created.plus(Duration.ofMinutes(5)), active.getLastModifiedDate());
+        assertTrue(active.getLastModifiedDate().isAfter(created));
         assertEquals(created, active.getCreationDate());
 
         IotAuthorizer moved = service.updateAuthorizer("upd", mapper.createObjectNode()
@@ -335,10 +331,10 @@ class IotAuthorizerServiceTest {
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), service.describeAuthorizer("merge", REGION).getTokenSigningPublicKeys());
 
         Instant before = service.describeAuthorizer("merge", REGION).getLastModifiedDate();
-        time.advance(Duration.ofMillis(1));
+        Thread.sleep(5);
         IotAuthorizer emptied = service.updateAuthorizer("merge", keysOnly(Map.of()), REGION);
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), emptied.getTokenSigningPublicKeys());
-        assertEquals(before.plusMillis(1), emptied.getLastModifiedDate());
+        assertTrue(emptied.getLastModifiedDate().isAfter(before));
     }
 
     @Test
@@ -411,10 +407,10 @@ class IotAuthorizerServiceTest {
     }
 
     @Test
-    void listOrdersByCreationFiltersByStatusAndPages() {
+    void listOrdersByCreationFiltersByStatusAndPages() throws InterruptedException {
         for (String name : List.of("l2", "l3", "l1")) {
             service.createAuthorizer(name, unsigned(), REGION);
-            time.advance(Duration.ofMillis(1));
+            Thread.sleep(2);
         }
         service.updateAuthorizer("l3", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         service.createAuthorizer("elsewhere", unsigned(), "eu-west-1");

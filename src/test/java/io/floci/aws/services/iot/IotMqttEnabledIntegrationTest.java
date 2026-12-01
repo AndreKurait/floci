@@ -38,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -209,6 +209,87 @@ class IotMqttEnabledIntegrationTest {
         }
 
         awaitPublishedEvent(topic, payload);
+    }
+
+    /** As documented for AWS IoT: one member of a shared subscription group gets each message. */
+    @Test
+    void sharedSubscriptionGroupGetsEachPublishOnceWhileAPlainSubscriberGetsEveryOne() throws Exception {
+        String topic = "shared/" + uniqueClientId("group") + "/events";
+        String sharedFilter = "$share/workers/" + topic;
+        String markerTopic = topic + "/done";
+        List<String> sent = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            sent.add(Integer.toString(i));
+        }
+
+        try (MqttTestClient first = connectMqtt("shared-first");
+             MqttTestClient second = connectMqtt("shared-second");
+             MqttTestClient plain = connectMqtt("shared-plain")) {
+            for (MqttTestClient member : List.of(first, second)) {
+                member.subscribe(sharedFilter);
+                member.subscribe(markerTopic);
+            }
+            plain.subscribe(topic);
+
+            try (MqttTestClient publisher = connectMqtt("shared-pub")) {
+                for (String message : sent) {
+                    publisher.publish(topic, json(message));
+                }
+                publisher.publish(markerTopic, json("done"));
+            }
+
+            for (String message : sent) {
+                plain.assertNextPublish(topic, json(message));
+            }
+            // Each member's copies arrive in publish order, so its marker comes after its share.
+            List<String> shared = new ArrayList<>();
+            for (MqttTestClient member : List.of(first, second)) {
+                for (MqttPublish publish : member.takePublishesUntil(markerTopic)) {
+                    assertEquals(topic, publish.topic());
+                    shared.add(new String(publish.payload(), StandardCharsets.UTF_8));
+                }
+            }
+            shared.sort(Comparator.comparingInt(Integer::parseInt));
+            assertEquals(sent, shared);
+        }
+    }
+
+    @Test
+    void eachSharedSubscriptionGroupGetsItsOwnCopy() throws Exception {
+        String topic = "shared/" + uniqueClientId("groups") + "/events";
+        byte[] payload = json("{}");
+
+        try (MqttTestClient alpha = connectMqtt("shared-alpha");
+             MqttTestClient beta = connectMqtt("shared-beta")) {
+            alpha.subscribe("$share/alpha/shared/+/events");
+            beta.subscribe("$share/beta/" + topic);
+
+            try (MqttTestClient publisher = connectMqtt("shared-groups-pub")) {
+                publisher.publish(topic, payload);
+            }
+
+            alpha.assertNextPublish(topic, payload);
+            beta.assertNextPublish(topic, payload);
+        }
+    }
+
+    /**
+     * As documented for AWS IoT: a share name is required and is at most 128 characters. Paho refuses a
+     * + or # in it before sending, so {@code IotMqttBrokerServiceTest} covers those.
+     */
+    @Test
+    void subscribeRefusesASharedSubscriptionWithoutAValidShareName() throws Exception {
+        List<String> invalid = List.of(
+                "$share/devices",
+                "$share//devices/#",
+                "$share/" + "s".repeat(129) + "/devices/#");
+
+        try (MqttTestClient client = connectMqtt("shared-invalid")) {
+            for (String filter : invalid) {
+                assertThrows(MqttException.class, () -> client.subscribe(filter), filter);
+            }
+            client.subscribe("$share/" + "s".repeat(128) + "/devices/#");
+        }
     }
 
     /** Measured on AWS IoT: a data plane Publish reaches every matching subscriber and runs the matching rule once. */
@@ -976,23 +1057,30 @@ class IotMqttEnabledIntegrationTest {
     }
 
     /** The first non-empty receive on the queue within two seconds. */
-    private List<String> awaitMessages(String queueUrl) {
-        return await("a message on " + queueUrl).atMost(Duration.ofSeconds(2))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
-                .until(() -> receiveMessages(queueUrl), received -> !received.isEmpty());
+    private List<String> awaitMessages(String queueUrl) throws InterruptedException {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
+        while (Instant.now().isBefore(deadline)) {
+            List<String> received = receiveMessages(queueUrl);
+            if (!received.isEmpty()) {
+                return received;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("No message arrived on " + queueUrl);
     }
 
     /** Receives until {@code count} messages arrived or ten seconds passed, then once more, so a surplus one shows too. */
     private List<JsonNode> awaitMessages(String queueUrl, int count) throws Exception {
         List<JsonNode> messages = new ArrayList<>();
-        await(count + " messages on " + queueUrl).atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
-                .until(() -> {
-                    for (String body : receiveMessages(queueUrl)) {
-                        messages.add(OBJECT_MAPPER.readTree(body));
-                    }
-                    return messages.size() >= count;
-                });
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
+        while (messages.size() < count && Instant.now().isBefore(deadline)) {
+            for (String body : receiveMessages(queueUrl)) {
+                messages.add(OBJECT_MAPPER.readTree(body));
+            }
+            if (messages.size() < count) {
+                Thread.sleep(50);
+            }
+        }
         for (String body : receiveMessages(queueUrl)) {
             messages.add(OBJECT_MAPPER.readTree(body));
         }
@@ -1082,9 +1170,14 @@ class IotMqttEnabledIntegrationTest {
 
     private void awaitPublishedEvents(Predicate<IotPublishEvent> matches, int count, String failure)
             throws InterruptedException {
-        await(failure).atMost(Duration.ofSeconds(2))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
-                .until(() -> eventRecorder.recentEvents().stream().filter(matches).count() >= count);
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
+        while (Instant.now().isBefore(deadline)) {
+            if (eventRecorder.recentEvents().stream().filter(matches).count() >= count) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError(failure);
     }
 
     /** An MQTT 3.1.1 CONNECT over a plain socket, so the test decides exactly which packets follow it. */
@@ -1182,16 +1275,31 @@ class IotMqttEnabledIntegrationTest {
                     .orElseThrow(() -> new AssertionError("No MQTT publish received"));
         }
 
+        /** Every publish before the first one on {@code markerTopic}, which is consumed. */
+        List<MqttPublish> takePublishesUntil(String markerTopic) throws InterruptedException {
+            List<MqttPublish> taken = new ArrayList<>();
+            MqttPublish next;
+            while (!(next = takePublish()).topic().equals(markerTopic)) {
+                taken.add(next);
+            }
+            return taken;
+        }
+
         void assertNextPublish(String topic, byte[] payload) throws InterruptedException {
             MqttPublish next = takePublish();
             assertEquals(topic, next.topic());
             assertArrayEquals(payload, next.payload());
         }
 
-        void awaitDisconnected() {
-            await("the MQTT connection to close").atMost(Duration.ofSeconds(2))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
-                    .until(() -> !client.isConnected());
+        void awaitDisconnected() throws InterruptedException {
+            Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
+            while (Instant.now().isBefore(deadline)) {
+                if (!client.isConnected()) {
+                    return;
+                }
+                Thread.sleep(25);
+            }
+            throw new AssertionError("MQTT connection stayed open");
         }
 
         /** Drops the TCP connection without sending DISCONNECT, as a crashed device would. */

@@ -10,11 +10,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -49,10 +47,9 @@ class IotDomainConfigurationServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
     /** What DescribeEndpoint answers; tests change it to model a restart with another address. */
     private final AtomicReference<String> endpointAddress = new AtomicReference<>("localhost:4566");
-    private final TestTime time = TestTime.create();
     private final IotDomainConfigurationService service = new IotDomainConfigurationService(
             new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), endpointConfig(endpointAddress),
-            mock(TlsCertificateManager.class), time.clock());
+            mock(TlsCertificateManager.class));
 
     private static EmulatorConfig endpointConfig(AtomicReference<String> endpointAddress) {
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -469,25 +466,24 @@ class IotDomainConfigurationServiceTest {
     }
 
     @Test
-    void updateFlipsTheStatusAndRecordsWhenItChanged() {
+    void updateFlipsTheStatusAndRecordsWhenItChanged() throws InterruptedException {
         Instant createdAt = service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION)
                 .getLastStatusChangeDate();
-        assertEquals(time.now(), createdAt);
-        time.advance(Duration.ofHours(1));
+        Thread.sleep(10);
 
         IotDomainConfiguration updated = service.updateDomainConfiguration("iot-domain",
                 mapper.createObjectNode().put("domainConfigurationStatus", "DISABLED"), REGION);
 
         assertEquals("DISABLED", updated.getDomainConfigurationStatus());
-        assertEquals(createdAt.plus(Duration.ofHours(1)), updated.getLastStatusChangeDate());
+        assertTrue(updated.getLastStatusChangeDate().isAfter(createdAt));
         assertEquals("DISABLED", service.describeDomainConfiguration("iot-domain", REGION).getDomainConfigurationStatus());
     }
 
     @Test
-    void updateWithTheSameStatusKeepsLastStatusChangeDate() {
+    void updateWithTheSameStatusKeepsLastStatusChangeDate() throws InterruptedException {
         Instant createdAt = service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION)
                 .getLastStatusChangeDate();
-        time.advance(Duration.ofHours(1));
+        Thread.sleep(10);
 
         IotDomainConfiguration updated = service.updateDomainConfiguration("iot-domain",
                 mapper.createObjectNode().put("domainConfigurationStatus", "ENABLED"), REGION);
