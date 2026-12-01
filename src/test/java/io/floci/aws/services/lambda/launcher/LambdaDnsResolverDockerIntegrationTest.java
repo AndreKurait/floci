@@ -9,7 +9,6 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -79,7 +78,6 @@ class LambdaDnsResolverDockerIntegrationTest {
     @Test
     void ordinaryResolutionWorksDuringNonRootInitializationAndRestart() throws Exception {
         String network = docker.createNetworkCmd().withName("lambda-dns-test-" + UUID.randomUUID())
-                .withLabels(ContainerStorageHelper.defaultLabels(config))
                 .withInternal(true).exec().getId();
         String peer = null;
         String runtime = null;

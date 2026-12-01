@@ -13,8 +13,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.NatGateway;
@@ -43,11 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(VpcPublicAwsApiPacketIntegrationTest.PublicAwsApis.class)
 class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketIntegrationTest {
-    private String requestHost = "ec2.us-east-1.amazonaws.com";
-
     public static class PublicAwsApis extends PublicRouting {
-        private static final String NAMESPACE = System.getProperty("floci.docker.resource-namespace",
-                "vpc-api-packets-" + UUID.randomUUID()) + "-api";
+        private static final String NAMESPACE = "vpc-api-packets-" + UUID.randomUUID();
         private static final Path TLS = prepareTls();
 
         private static Path prepareTls() {
@@ -56,7 +51,7 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
                 Files.createDirectories(directory);
                 FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(directory);
                 CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate(
-                        "ec2.us-east-1.amazonaws.com", List.of("ec2.us-east-1.amazonaws.com", "peer-api.example"),
+                        "ec2.us-east-1.amazonaws.com", List.of("ec2.us-east-1.amazonaws.com"),
                         KeyAlgorithm.RSA_2048, null);
                 Files.writeString(directory.resolve("server.crt"), leaf.certificatePem());
                 Files.writeString(directory.resolve("server.key"), leaf.privateKeyPem());
@@ -72,7 +67,6 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
             Map<String, String> overrides = new HashMap<>(super.getConfigOverrides());
             overrides.put("floci.docker.resource-namespace", NAMESPACE);
             overrides.put("floci.network.vpc-routing.public-aws-api", "true");
-            overrides.put("floci.network.vpc-routing.public-aws-api-hosts", "peer-api.example");
             overrides.put("floci.services.ec2.container-ips-routable", "true");
             overrides.put("floci.dns.spoof-aws-endpoints", "true");
             overrides.put("floci.tls.enabled", "true");
@@ -82,12 +76,11 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
             overrides.put("quarkus.tls.key-store.pem.0.cert", TLS.resolve("server.crt").toString());
             overrides.put("quarkus.tls.key-store.pem.0.key", TLS.resolve("server.key").toString());
             overrides.put("quarkus.http.insecure-requests", "enabled");
-            // This profile supplies TLS directly, so mirror the private listener transport contract.
-            overrides.put("quarkus.http.proxy.use-proxy-protocol", "true");
             overrides.put("floci.services.ec2.imds-port", "19169");
             // The production protocol proxy forwards to these two internal listeners.
             overrides.put("quarkus.http.test-port", "4510");
             overrides.put("quarkus.http.test-ssl-port", "4511");
+            overrides.put("quarkus.http.proxy.use-proxy-protocol", "true");
             return overrides;
         }
     }
@@ -95,14 +88,13 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
     @Override
     @BeforeEach
     void prepare() throws Exception {
-        endpoint = URI.create("http://127.0.0.1:" + config.port());
+        endpoint = URI.create(System.getProperty("audit.packet.control-endpoint",
+                "http://127.0.0.1:" + config.port()));
         super.prepare();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"ec2.us-east-1.amazonaws.com", "peer-api.example"})
-    void standardAwsHostnameRequiresEgressNatAndInternetRoutesForHttpAndVerifiedTls(String hostname) throws Exception {
-        requestHost = hostname;
+    @Test
+    void standardAwsHostnameRequiresEgressNatAndInternetRoutesForHttpAndVerifiedTls() throws Exception {
         Network network = network(ec2, "10.87.0.0/16", "10.87.2.0/24");
         String privateSubnet = subnet(ec2, network.vpc(), "10.87.1.0/24");
         String privateRoutes = routes(ec2, network.vpc(), privateSubnet);
@@ -117,7 +109,7 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
 
         assertVpcResponse(helper, network.vpc(), false);
         assertVpcResponse(helper, network.vpc(), true);
-        assertEquals("192.0.2.1", exec(helper, "getent", "ahostsv4", hostname)
+        assertEquals("192.0.2.1", exec(helper, "getent", "ahostsv4", "ec2.us-east-1.amazonaws.com")
                 .stdout().lines().findFirst().orElseThrow().split("\\s+")[0]);
         String bridge = apiBridge();
         String sourceIp = nat.natGatewayAddresses().getFirst().publicIp();
@@ -278,7 +270,7 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
         return exec(helper, "curl", "--silent", "--show-error", "--fail-with-body", "--max-time", "2",
                 "--cacert", "/tmp/api-root-ca.pem", "--aws-sigv4", "aws:amz:us-east-1:ec2",
                 "--user", "test:test", "--data", "Action=DescribeVpcs&Version=2016-11-15&VpcId.1=" + vpc,
-                (tls ? "https" : "http") + "://" + requestHost + "/");
+                (tls ? "https" : "http") + "://ec2.us-east-1.amazonaws.com/");
     }
 
     private void assertVpcResponse(String helper, String vpc, boolean tls) {

@@ -222,10 +222,10 @@ class ElbV2VpcBackendDockerIntegrationTest {
                 () -> ec2Service.releaseNetworkInterfaceFromService(REGION, eniId)));
         SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("fixture", "alb-target-" + suffix,
                 ACCOUNT, REGION, config.services().dockerNetwork(), Map.of());
-        cleanup.addFirst(() -> lifecycle.removeIfExistsStrict(namespace.helperId()));
         cleanup.addFirst(() -> firewall.unregister(eniId));
+        cleanup.addFirst(() -> lifecycle.removeIfExistsStrict(namespace.helperId()));
         assertTrue(RequestScopes.callAs(ACCOUNT, REGION, () -> vpcNetworks.attach(
-                ACCOUNT, REGION, eni.vpcId(), subnet, namespace.helperId(), eni.privateIpAddress())).isPresent());
+                REGION, eni.vpcId(), subnet, namespace.helperId(), eni.privateIpAddress())).isPresent());
         List<SecurityGroup> groups = RequestScopes.callAs(ACCOUNT, REGION, () ->
                 ec2Service.describeSecurityGroups(REGION, List.of(group), List.of(), Map.of()));
         firewall.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, eni.vpcId(), eniId,

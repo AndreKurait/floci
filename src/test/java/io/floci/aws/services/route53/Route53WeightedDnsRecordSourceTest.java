@@ -125,6 +125,8 @@ class Route53WeightedDnsRecordSourceTest {
         alias.setHostedZoneId("ZONE");
         record.setAliasTarget(alias);
         EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
+        when(dns.resolveAliasTarget("target.example.test.", "ZONE", 1, (String) null))
+                .thenReturn(Optional.of(DnsAnswer.noData()));
         when(dns.resolvePublicAliasTarget(NAME, "target.example.test.", "ZONE", 1, null, null))
                 .thenReturn(Optional.of(DnsAnswer.records(List.of("192.0.2.20"), 73).viaUpstream()));
         DnsAnswer answer = source(List.of(record), draw(1, 0), dns)
@@ -143,31 +145,6 @@ class Route53WeightedDnsRecordSourceTest {
         assertEquals(0, answer.responseCode());
         assertTrue(answer.records().isEmpty());
         assertTrue(answer.nameExists());
-        assertNotNull(answer.authority());
-    }
-
-    @Test
-    void selectedPublicAliasKeepsItsDeclaredFrontDoorAndOwnedAuthority() {
-        ResourceRecordSet record = weighted("declared", 1, "192.0.2.1");
-        record.setRecords(null);
-        record.setTtl(null);
-        AliasTarget alias = new AliasTarget();
-        alias.setDnsName("target.example.test.");
-        alias.setHostedZoneId("ZONE");
-        record.setAliasTarget(alias);
-        EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
-        when(dns.resolveAliasTarget("target.example.test.", "ZONE", 1, (String) null))
-                .thenReturn(Optional.of(DnsAnswer.noData()));
-        when(dns.resolvePublicAliasTarget(NAME, "target.example.test.", "ZONE", 1, null, null))
-                .thenReturn(Optional.of(DnsAnswer.records(List.of("192.0.2.20"), 73).viaUpstream()));
-
-        DnsAnswer answer = source(List.of(record), draw(1, 0), dns)
-                .resolveAuthoritative(NAME, 1).orElseThrow();
-
-        assertEquals(0, answer.responseCode());
-        assertEquals(List.of("192.0.2.20"), answer.addresses());
-        assertEquals(73, answer.ttlSeconds());
-        assertTrue(answer.upstream());
         assertNotNull(answer.authority());
     }
 
