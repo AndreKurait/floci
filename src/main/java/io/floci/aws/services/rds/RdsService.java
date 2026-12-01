@@ -31,6 +31,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
@@ -4074,7 +4075,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             Secret secret = secretsManagerService.describeSecret(secretArn, region);
             String keyId = secret.getKmsKeyId();
             return keyId != null ? keyId : RequestScopes.callAs(accountIdFromArn(secretArn), region,
-                    () -> kmsService.describeKey("alias/aws/secretsmanager", region).getArn());
+                    () -> kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn());
         } catch (RuntimeException e) {
             // Old metadata remains readable if its secret or key is temporarily unavailable.
             LOG.debugv(e, "Could not recover the managed key for secret {0}", secretArn);
@@ -4088,7 +4089,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
         return kmsKeyId != null ? kmsKeyId
-                : kmsService.describeKey("alias/aws/secretsmanager", region).getArn();
+                : kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn();
     }
 
     private void attachManagedMasterUserSecret(DbInstance instance, String region, String kmsKeyId,
