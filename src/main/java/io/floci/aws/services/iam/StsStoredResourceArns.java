@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,7 +16,7 @@ import java.util.Optional;
 public class StsStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "sts";
-    private static final String ROLE = IamResourceType.ROLE.prefix();
+    private static final String ROLE = "role/";
 
     private final IamService iam;
 

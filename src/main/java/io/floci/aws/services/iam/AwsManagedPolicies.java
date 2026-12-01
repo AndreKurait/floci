@@ -7,7 +7,6 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.IamResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
 
@@ -67,7 +66,7 @@ final class AwsManagedPolicies {
     private static final String COMMERCIAL_PARTITION = "aws";
     /** {@code arn:<partition>:iam::aws:policy/}, the owner slot literally {@code aws} in every partition. */
     private static final Pattern MANAGED_POLICY_ARN = Pattern.compile(
-            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::aws:" + IamResourceType.POLICY.prefix());
+            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::aws:policy/");
     /** Every commercial ARN inside a document; the whole prefix up to and including the second colon. */
     private static final Pattern COMMERCIAL_ARN = Pattern.compile("arn:aws:"); // partition-literal: the commercial prefix this rewrites away
     /**

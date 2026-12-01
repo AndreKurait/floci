@@ -3,7 +3,6 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.model.DelegationRequest;
@@ -166,7 +165,7 @@ public class DelegationNotifier {
      */
     private static String sourceArn(Notice notice) {
         return AwsArnUtils.Arn.global(AwsArnUtils.parse(notice.topicArn()).partition(), "iam",
-                notice.requestorAccountId(), IamResourceType.DELEGATION_REQUEST.prefix() + notice.requestId()).toString();
+                notice.requestorAccountId(), "delegation-request/" + notice.requestId()).toString();
     }
 
     /**

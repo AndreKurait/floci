@@ -3,7 +3,6 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -60,12 +59,6 @@ public class ServiceRoleAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, List<Permission> permissions) {
-        return refusal(roleArn, accountId, servicePrincipal, sourceArn, accountId, permissions);
-    }
-
-    /** As above, with the source account independent of the account that owns the service role. */
-    public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
-                                    String sourceArn, String sourceAccountId, List<Permission> permissions) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -75,7 +68,7 @@ public class ServiceRoleAuthorizer {
         } catch (IllegalArgumentException e) {
             return Optional.of("The role " + roleArn + " is not a valid ARN.");
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
             return Optional.of("The role " + roleArn + " is not an IAM role.");
         }
         if (!accountId.equals(parsed.accountId())) {
@@ -88,7 +81,7 @@ public class ServiceRoleAuthorizer {
             return Optional.of("The role " + roleArn + " does not exist.");
         }
         if (!trustEvaluator.allowsService(role.get(), servicePrincipal,
-                sourceArn, sourceAccountId)) {
+                sourceArn, accountId)) {
             return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
         }
         CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());

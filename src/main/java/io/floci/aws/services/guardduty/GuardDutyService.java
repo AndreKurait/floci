@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -640,8 +639,8 @@ public class GuardDutyService implements StoredResourceArns {
         boolean iamRole;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(role);
-            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix())
-                    && arn.resource().length() > IamResourceType.ROLE.prefix().length();
+            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith("role/")
+                    && arn.resource().length() > "role/".length();
         } catch (IllegalArgumentException e) {
             iamRole = false;
         }
@@ -1064,12 +1063,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private List<AdminAccount> organizationAdminAccounts(String region) {
         String prefix = region + "::";
-        if (adminAccountStore instanceof AccountAwareStorageBackend<AdminAccount> accountAware) {
-            return accountAware.scanAllAccountEntries(key -> key.startsWith(prefix)).stream()
-                    .map(AccountAwareStorageBackend.AccountEntry::value)
-                    .toList();
-        }
-        return adminAccountStore.scan(key -> key.startsWith(prefix));
+        return AccountAwareStorageBackend.valuesInEveryAccount(adminAccountStore, key -> key.startsWith(prefix));
     }
 
     private static String readAdminAccountId(JsonNode request) {
@@ -1086,7 +1080,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private static String serviceRoleArn(String region, String accountId) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("guardduty") + "/"
+                "role/aws-service-role/" + ServicePrincipals.of("guardduty") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("guardduty")).orElseThrow())
                 .toString();
     }
