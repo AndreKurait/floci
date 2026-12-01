@@ -4272,7 +4272,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (events != null && (resourceType == null || "eventsubscription".equalsIgnoreCase(resourceType))) {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
-                                "eventsubscription:" + subscription.getCustSubscriptionId()),
+                                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId())),
                         "eventsubscription", subscription.getTags(), tagKeysFilter);
             }
         }
@@ -4365,7 +4365,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     private String eventSubscriptionTagName(String resourceName) {
         String resource = requireTagArn(resourceName).resource();
-        String prefix = "eventsubscription:";
+        String prefix = RedshiftResourceType.EVENT_SUBSCRIPTION.prefix();
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : null;
     }
 

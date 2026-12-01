@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
@@ -1132,7 +1133,7 @@ public class IamConditionContextResolver {
                         : AwsArnUtils.Arn.global(AwsPartitions.forRegion(region).map(AwsPartition::id)
                                 .orElseGet(() -> RegionResolver.effectivePartition(
                                         config.defaultRegion(), config.partitions().id())), "acm-pca", "",
-                                "template/EndEntityCertificate/V1").toString();
+                                AcmPcaResourceType.TEMPLATE.resource("EndEntityCertificate/V1")).toString();
                 conditions.put("acm-pca:TemplateArn", List.of(value));
             }
         }
