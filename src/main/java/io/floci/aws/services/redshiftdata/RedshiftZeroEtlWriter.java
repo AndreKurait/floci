@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -629,7 +630,7 @@ public class RedshiftZeroEtlWriter {
                     workgroup.port(), database != null ? database : workgroup.database(),
                     workgroup.masterUsername(), workgroup.masterPassword());
         }
-        String clusterIdentifier = AwsArnUtils.parse(targetArn).resource().substring("cluster:".length());
+        String clusterIdentifier = AwsArnUtils.parse(targetArn).resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
         Cluster cluster;
         try {
             cluster = redshiftService.describeClustersForAccount(accountId, clusterIdentifier).get(0);
@@ -642,7 +643,7 @@ public class RedshiftZeroEtlWriter {
             throw new AwsException("InvalidClusterState", "Redshift cluster runtime is not available.", 400);
         }
         return new RedshiftDataResourceResolver.DatabaseTarget(
-                "cluster:" + clusterIdentifier,
+                RedshiftResourceType.CLUSTER.prefix() + clusterIdentifier,
                 cluster.getContainerHost(),
                 cluster.getContainerPort(),
                 database != null ? database : "dev",

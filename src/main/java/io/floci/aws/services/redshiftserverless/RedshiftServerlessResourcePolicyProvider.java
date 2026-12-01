@@ -17,7 +17,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class RedshiftServerlessResourcePolicyProvider implements ResourcePolicyProvider {
 
-    private static final String SNAPSHOT_PREFIX = "snapshot/";
+    private static final String SNAPSHOT_PREFIX = RedshiftServerlessResourceType.SNAPSHOT.prefix();
 
     private final RedshiftServerlessService serverless;
     private final RedshiftServerlessResourcePolicyService policies;

@@ -8,6 +8,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.redshift.RedshiftResourceType;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -61,9 +63,9 @@ public class RedshiftDataTargetSubmitter {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         ObjectNode request = objectMapper.createObjectNode();
         String resource = arn.resource();
-        if ("redshift".equals(arn.service()) && resource.startsWith("cluster:")) {
-            request.put("ClusterIdentifier", resource.substring("cluster:".length()));
-        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith("workgroup/")) {
+        if ("redshift".equals(arn.service()) && resource.startsWith(RedshiftResourceType.CLUSTER.prefix())) {
+            request.put("ClusterIdentifier", resource.substring(RedshiftResourceType.CLUSTER.prefix().length()));
+        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith(RedshiftServerlessResourceType.WORKGROUP.prefix())) {
             request.put("WorkgroupName", targetArn);
         } else {
             LOG.warnv("Redshift Data target has an unsupported resource ARN: {0}", targetArn);
@@ -109,7 +111,7 @@ public class RedshiftDataTargetSubmitter {
         // cluster the role has to be allowed on.
         String statementTarget = request.has("ClusterIdentifier")
                 ? AwsArnUtils.Arn.of("redshift", region, account,
-                        "cluster:" + request.path("ClusterIdentifier").asText()).toString()
+                        RedshiftResourceType.CLUSTER.prefix() + request.path("ClusterIdentifier").asText()).toString()
                 : targetArn;
         List<Permission> permissions = permissions(
                 batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement",
@@ -143,10 +145,11 @@ public class RedshiftDataTargetSubmitter {
             String cluster = request.path("ClusterIdentifier").asText();
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbuser:" + cluster + "/" + request.path("DbUser").asText()).toString()));
+                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + request.path("DbUser").asText())
+                            .toString()));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbname:" + cluster + "/" + request.path("Database").asText()).toString()));
+                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + request.path("Database").asText()).toString()));
         }
         return permissions;
     }
