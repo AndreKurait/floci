@@ -26,6 +26,7 @@ import io.floci.aws.services.applicationautoscaling.model.ScheduledAction.State;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
+import io.floci.aws.services.autoscaling.AutoScalingResourceType;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -414,7 +415,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 action.setScheduledActionName(name);
                 action.setCreationTime(now.getEpochSecond() + now.getNano() / 1_000_000_000.0);
                 action.setScheduledActionArn(regionResolver.buildArn("autoscaling", region,
-                        "scheduledAction:" + UUID.randomUUID() + ":resource/" + namespace + "/" + resourceId
+                        AutoScalingResourceType.SCHEDULED_ACTION.prefix() + UUID.randomUUID() + ":resource/" + namespace + "/" + resourceId
                                 + ":scheduledActionName/" + name));
             }
             if (schedule != null) {
@@ -1111,7 +1112,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      */
     private String buildScalableTargetArn(String region) {
         String id = UUID.randomUUID().toString().replace("-", "");
-        return regionResolver.buildArn("application-autoscaling", region, "scalable-target/" + id);
+        return regionResolver.buildArn("application-autoscaling", region, ApplicationAutoScalingResourceType.SCALABLE_TARGET.resource(id));
     }
 
     /**

@@ -96,7 +96,7 @@ public class CostExplorerJsonHandler {
         if (view.isEmpty()) {
             return;
         }
-        if (!regionResolver.buildGlobalArn("billing", "billingview/primary").equals(view)) {
+        if (!regionResolver.buildGlobalArn("billing", BillingResourceType.BILLING_VIEW.resource("primary")).equals(view)) {
             throw new AwsException("ResourceNotFoundException", "The specified ARN in the request doesn't exist.", 400);
         }
     }

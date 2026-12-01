@@ -352,7 +352,7 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        "launchConfiguration:" + name).toString());
+                        AutoScalingResourceType.LAUNCH_CONFIGURATION.prefix() + name).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -546,7 +546,7 @@ public class AutoScalingService implements PassedRoleLookup {
         asg.setAutoScalingGroupName(name);
         asg.setMetricsIncarnation(UUID.randomUUID().toString());
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "autoScalingGroup:" + name).toString());
+                AutoScalingResourceType.AUTO_SCALING_GROUP.prefix() + name).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
@@ -2414,7 +2414,7 @@ public class AutoScalingService implements PassedRoleLookup {
             ScalingPolicy policy = policies.computeIfAbsent(key, k -> new ScalingPolicy());
             policy.setPolicyName(policyName);
             policy.setPolicyArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                    "scalingPolicy:" + asgName + ":" + policyName).toString());
+                    AutoScalingResourceType.SCALING_POLICY.prefix() + asgName + ":" + policyName).toString());
             policy.setAutoScalingGroupName(asgName);
             policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
             policy.setAdjustmentType(adjustmentType);
@@ -2464,7 +2464,7 @@ public class AutoScalingService implements PassedRoleLookup {
             action.setScheduledActionName(actionName);
             action.setAutoScalingGroupName(asgName);
             action.setScheduledActionArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                    "scheduledUpdateGroupAction:" + asgName + ":" + actionName).toString());
+                    AutoScalingResourceType.SCHEDULED_UPDATE_GROUP_ACTION.prefix() + asgName + ":" + actionName).toString());
             action.setStartTime(startTime);
             action.setEndTime(endTime);
             action.setRecurrence(recurrence);

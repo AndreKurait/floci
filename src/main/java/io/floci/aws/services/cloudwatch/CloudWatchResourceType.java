@@ -4,6 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum CloudWatchResourceType implements ArnResourcePrefix {
+    DASHBOARD("dashboard/"),
+    METRIC_STREAM("metric-stream/"),
     ALARM("alarm:"),
     INSIGHT_RULE("insight-rule/");
 

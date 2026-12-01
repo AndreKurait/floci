@@ -6,6 +6,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -259,7 +260,7 @@ public class WebSocketIntegrationInvoker {
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                         sourceArn, accountId);
             } else if (credentials.equals(AwsArnUtils.Arn.global(
-                    regionResolver.getPartition(), "iam", "*", "user/*").toString())) {
+                    regionResolver.getPartition(), "iam", "*", IamResourceType.USER.resource("*")).toString())) {
                 decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
                         caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                         "lambda:InvokeFunction", functionArn, regionResolver.getPartition());

@@ -2578,11 +2578,11 @@ public class CodeDeployService {
     }
 
     public String applicationArn(String region, String name) {
-        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), "application:" + name).toString();
+        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), CodeDeployResourceType.APPLICATION.resource(name)).toString();
     }
 
     public String deploymentGroupArn(String region, String appName, String groupName) {
-        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), "deploymentgroup:" + appName + "/" + groupName).toString();
+        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), CodeDeployResourceType.DEPLOYMENT_GROUP.resource(appName + "/" + groupName)).toString();
     }
 
     @SuppressWarnings("unchecked")

@@ -645,7 +645,7 @@ public class ControlTowerService {
     }
 
     private static String baselineArn(String region, String baselineId) {
-        return AwsArnUtils.Arn.of("controltower", region, "", "baseline/" + baselineId).toString();
+        return AwsArnUtils.Arn.of("controltower", region, "", ControlTowerResourceType.BASELINE.resource(baselineId)).toString();
     }
 
     private static String shortId() {

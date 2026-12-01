@@ -815,7 +815,7 @@ public class AppSyncService {
         dn.setCertificateArn((String) request.get("certificateArn"));
         applyCloudFrontFront(dn, regionResolver.getRegion());
         dn.setDomainNameArn(regionResolver.buildArn("appsync", regionResolver.getRegion(),
-            "domainnames/" + domainName));
+            AppSyncResourceType.DOMAIN_NAME.resource(domainName)));
 
         Object tagsObj = request.get("tags");
         if (tagsObj instanceof Map<?, ?> tagMap) {

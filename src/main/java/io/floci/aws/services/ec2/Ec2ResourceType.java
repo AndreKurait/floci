@@ -4,6 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum Ec2ResourceType implements ArnResourcePrefix {
+    SECURITY_GROUP("security-group/"),
+    INSTANCE_CONNECT_ENDPOINT("instance-connect-endpoint/"),
     INSTANCE("instance/"),
     SUBNET("subnet/"),
     CAPACITY_RESERVATION("capacity-reservation/"),

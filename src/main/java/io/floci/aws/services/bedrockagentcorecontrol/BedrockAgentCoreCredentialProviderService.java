@@ -301,7 +301,7 @@ public class BedrockAgentCoreCredentialProviderService {
 
     private String credentialProviderArn(String region, String name) {
         return AwsArnUtils.Arn.of("acps", region, regionResolver.getAccountId(),
-                "token-vault/default/apikeycredentialprovider/" + name).toString();
+                BedrockAgentCoreResourceType.API_KEY_CREDENTIAL_PROVIDER.prefix() + name).toString();
     }
 
     private String managedSecretArn(String region, String name) {
@@ -311,7 +311,7 @@ public class BedrockAgentCoreCredentialProviderService {
 
     private String oauthCredentialProviderArn(String region, String name) {
         return AwsArnUtils.Arn.of("acps", region, regionResolver.getAccountId(),
-                "token-vault/default/oauth2credentialprovider/" + name).toString();
+                BedrockAgentCoreResourceType.OAUTH2_CREDENTIAL_PROVIDER.prefix() + name).toString();
     }
 
     private String managedOauthSecretArn(String region, String name) {
