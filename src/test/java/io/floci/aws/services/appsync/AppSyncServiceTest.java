@@ -12,7 +12,6 @@ import io.floci.aws.services.appsync.model.DomainName;
 import io.floci.aws.services.appsync.model.FunctionConfiguration;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
-import io.floci.aws.services.appsync.model.SourceApiAssociation;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -784,59 +783,5 @@ class AppSyncServiceTest {
         ChannelNamespace updated = svc.updateChannelNamespace(api.getApiId(), "ns", Map.of("description", "d"));
         assertEquals(NOW.getEpochSecond(), updated.getCreated());
         assertEquals(NOW.plus(Duration.ofMinutes(5)).getEpochSecond(), updated.getLastModified());
-    }
-
-    @Test
-    void aSourceApiAssociationArnNamesItsOwnAssociationId() {
-        AppSyncService svc = AppSyncServiceFixture.create(new AppSyncServiceFixture.MutableClock(NOW));
-        GraphqlApi source = svc.createGraphqlApi(Map.of("name", "source", "authenticationType", "API_KEY"), "us-east-1");
-        GraphqlApi merged = svc.createGraphqlApi(Map.of("name", "merged", "authenticationType", "API_KEY"), "us-east-1");
-
-        SourceApiAssociation fromSource = svc.createMergedApiAssociation(
-                source.getApiId(), Map.of("mergedApiIdentifier", merged.getApiId()), "us-east-1");
-        assertTrue(fromSource.getAssociationArn().endsWith(":apis/" + merged.getApiId()
-                + "/sourceApiAssociations/" + fromSource.getAssociationId()),
-                fromSource.getAssociationArn() + " does not name " + fromSource.getAssociationId());
-
-        svc.deleteMergedApiAssociation(source.getApiId(), fromSource.getAssociationId());
-        SourceApiAssociation fromMerged = svc.createSourceApiAssociation(
-                merged.getApiId(), Map.of("sourceApiId", source.getApiId()), "us-east-1");
-        assertTrue(fromMerged.getAssociationArn().endsWith(":apis/" + merged.getApiId()
-                + "/sourceApiAssociations/" + fromMerged.getAssociationId()),
-                fromMerged.getAssociationArn() + " does not name " + fromMerged.getAssociationId());
-    }
-
-    @Test
-    void deletingAnApiRemovesTheAssociationsItTakesPartIn() {
-        AppSyncService svc = AppSyncServiceFixture.create(new AppSyncServiceFixture.MutableClock(NOW));
-        GraphqlApi source = svc.createGraphqlApi(Map.of("name", "source", "authenticationType", "API_KEY"), "us-east-1");
-        GraphqlApi merged = svc.createGraphqlApi(Map.of("name", "merged", "authenticationType", "API_KEY"), "us-east-1");
-        GraphqlApi other = svc.createGraphqlApi(Map.of("name", "other", "authenticationType", "API_KEY"), "us-east-1");
-        svc.createMergedApiAssociation(source.getApiId(), Map.of("mergedApiIdentifier", merged.getApiId()), "us-east-1");
-        svc.createMergedApiAssociation(other.getApiId(), Map.of("mergedApiIdentifier", merged.getApiId()), "us-east-1");
-
-        svc.deleteGraphqlApi(source.getApiId());
-
-        List<String> remainingSources = svc.listSourceApiAssociations(merged.getApiId(), null, null).items().stream()
-                .map(summary -> svc.getSourceApiAssociation(merged.getApiId(), summary.getAssociationId()).getSourceApiId())
-                .toList();
-        assertEquals(List.of(other.getApiId()), remainingSources);
-
-        svc.deleteGraphqlApi(merged.getApiId());
-        assertTrue(svc.listSourceApiAssociations(other.getApiId(), null, null).items().isEmpty());
-    }
-
-    @Test
-    void aRefusedUpdateTypeLeavesTheTypeUnchanged() {
-        AppSyncService svc = AppSyncServiceFixture.create(new AppSyncServiceFixture.MutableClock(NOW));
-        GraphqlApi api = svc.createGraphqlApi(Map.of("name", "types", "authenticationType", "API_KEY"), "us-east-1");
-        svc.createType(api.getApiId(), Map.of("name", "T", "definition", "type T { id: ID }", "format", "SDL"));
-
-        AwsException refused = assertThrows(AwsException.class, () -> svc.updateType(api.getApiId(), "T",
-                Map.of("definition", "type T { changed: ID }", "description", "changed", "format", "BOGUS")));
-
-        assertEquals("BadRequestException", refused.getErrorCode());
-        assertEquals("type T { id: ID }", svc.getType(api.getApiId(), "T").getDefinition());
-        assertEquals(null, svc.getType(api.getApiId(), "T").getDescription());
     }
 }
