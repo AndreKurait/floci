@@ -321,7 +321,8 @@ class WebSocketLambdaAuthorizerTest {
 
         WebSocket ws = connectWebSocket(wsApiId, "test");
         assertNotNull(ws, "WebSocket connection should succeed when authorizer returns Allow");
-        WebSocketTestSupport.closeAndAwait(ws);
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        Thread.sleep(500);
     }
 
     // ──────────────────────────── Test 2: Authorizer denies connection ────────────────────────────
@@ -399,7 +400,8 @@ class WebSocketLambdaAuthorizerTest {
             JsonNode requestContext = event.get("requestContext");
             assertNotNull(requestContext, "Event should have requestContext");
 
-            WebSocketTestSupport.closeAndAwait(ws);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+            Thread.sleep(500);
         } finally {
             given().when().delete("/v2/apis/" + wsApiId + "/routes/" + defaultRouteId);
         }
@@ -425,7 +427,8 @@ class WebSocketLambdaAuthorizerTest {
         // Now connect WITH the Authorization header — should succeed
         WebSocket ws = connectWebSocketWithHeader(wsApiId, "test", "Authorization", "Bearer test-token");
         assertNotNull(ws, "Connection should succeed when identity source header is present");
-        WebSocketTestSupport.closeAndAwait(ws);
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        Thread.sleep(500);
     }
 
     // ──────────────────────────── Test 6: Authorizer event payload matches AWS format ────────────────────────────
@@ -466,7 +469,8 @@ class WebSocketLambdaAuthorizerTest {
             JsonNode messageEvent = wrapper.get("proxyEvent");
             assertNotNull(messageEvent, "Response should contain proxyEvent");
 
-            WebSocketTestSupport.closeAndAwait(ws);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+            Thread.sleep(500);
 
             WebSocketTestSupport.MessageCapture capture2 = new WebSocketTestSupport.MessageCapture();
             WebSocket ws2 = connectWebSocketWithQueryAndListener(wsApiId, "test", "token=verify123", capture2);
@@ -498,7 +502,8 @@ class WebSocketLambdaAuthorizerTest {
             assertTrue(authEvent.get("methodArn").asText().contains("$connect"),
                     "methodArn should contain $connect");
 
-            WebSocketTestSupport.closeAndAwait(ws2);
+            ws2.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+            Thread.sleep(500);
         } finally {
             given().when().delete("/v2/apis/" + wsApiId + "/routes/" + defaultRouteId);
         }
