@@ -3529,7 +3529,8 @@ public class NativeDynamoDbJsonHandler {
      */
     private static final Pattern DYNAMODB_TABLE_ARN_PATTERN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX
-                    + ":dynamodb:[a-z0-9-]+:\\d{12}:table/[a-zA-Z0-9._-]+$");
+                    + ":dynamodb:[a-z0-9-]+:\\d{12}:" + DynamoDbResourceType.TABLE.prefix()
+                    + "[a-zA-Z0-9._-]+$");
 
     private static boolean isValidDynamoDbTableArn(String arn) {
         return arn != null && DYNAMODB_TABLE_ARN_PATTERN.matcher(arn).matches();

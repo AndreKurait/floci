@@ -321,7 +321,9 @@ public class S3ControlController {
         return S3ControlArnUtils.parse(resourceArn).filter(S3ControlArnUtils::namesBucket)
                 .orElseThrow(() -> new AwsException("InvalidRequest",
                         "Unsupported resource type. Only S3 bucket ARNs are supported " +
-                        "(arn:aws:s3:<region>:<account>:bucket/<name> or arn:aws:s3:::<name>).", 400)); // partition-literal: AWS's message text
+                        "(arn:aws:s3:<region>:<account>:" // partition-literal: AWS's message text
+                                + S3ResourceType.REGIONAL_BUCKET.prefix()
+                                + "<name> or arn:aws:s3:::<name>).", 400)); // partition-literal: AWS's message text
     }
 
     /**
