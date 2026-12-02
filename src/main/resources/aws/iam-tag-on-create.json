@@ -63,6 +63,9 @@
     "cloudformation": [
       "cloudformation"
     ],
+    "cloudfront": [
+      "cloudfront"
+    ],
     "cloudhsm": [
       "cloudhsmv2"
     ],
@@ -319,7 +322,6 @@
     "aws-marketplace": "REST routes no rule maps yet",
     "batch": "only CreateSchedulingPolicy is read; CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says which of its tag members each is for",
     "bedrock-agentcore": "REST routes no rule maps yet",
-    "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "connect": "REST routes no rule maps yet",
     "detective": "REST routes no rule maps yet",
     "dlm": "REST routes no rule maps yet",
@@ -1357,6 +1359,123 @@
       "tags": [
         {
           "member": "Tags[]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateAnycastIpList": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateConnectionFunction": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateConnectionGroup": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateDistributionTenant": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateDistributionWithTags": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateFunction": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateKeyValueStore": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateTrustStore": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
+          "key": "Key",
+          "value": "Value"
+        }
+      ]
+    },
+    "cloudfront:CreateVpcOrigin": {
+      "tagging": [
+        "cloudfront:TagResource"
+      ],
+      "requestTags": true,
+      "tags": [
+        {
+          "member": "Tags.Items[Tag]",
           "key": "Key",
           "value": "Value"
         }
