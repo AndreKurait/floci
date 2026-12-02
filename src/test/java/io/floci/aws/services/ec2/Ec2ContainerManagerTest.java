@@ -2802,6 +2802,13 @@ class Ec2ContainerManagerTest {
             assertTrue(harness.manager.isContainerRunning(guest));
             assertFalse(harness.manager.isContainerRunning(guest));
             assertEquals("running", guest.getState().getName());
+            doReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING)
+                    .when(harness.lifecycleManager).probeContainer(TEST_CONTAINER_ID);
+            assertThrows(IllegalStateException.class, () -> harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertTrue(harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertFalse(harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertFalse(harness.manager.isContainerRunning((String) null));
+            assertFalse(harness.manager.isContainerRunning(" "));
         } finally {
             harness.manager.stop();
         }
