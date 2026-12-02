@@ -130,8 +130,11 @@ jobs:
       - name: Prefetch the checks' Docker images (background)
         run: .github/ci/prefetch-images.sh nightly.txt || true
 
+      - name: Test Maven dependency retries
+        run: python3 -m unittest discover -s .github/ci -p test_maven_compile.py
+
       - name: Compile
-        run: ./mvnw test-compile -B
+        run: python3 .github/ci/maven_compile.py
 
       # A check that runs Floci in a container, as a user's Docker setup does, runs this image: this commit's own
       # build, made from the compiled application as docker/Dockerfile.jvm-package describes.
