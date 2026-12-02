@@ -237,6 +237,8 @@ Query clients such as Boto 2 can send signed `GET` requests to `/<account>/<queu
 
 ## Queue policies under IAM enforcement
 
+`GetQueueUrl` accepts `QueueOwnerAWSAccountId` to look up a named queue in another account, in both Query and JSON requests. Without an owner it looks in the caller's account. With IAM enforcement enabled, a cross-account lookup requires both the caller's identity policy and the owner's queue policy to allow `sqs:GetQueueUrl` on the owner's queue ARN; an explicit deny still refuses the request. `CreateQueue` always creates in the caller's account.
+
 With `floci.services.iam.enforcement-enabled` on, a queue's `Policy` attribute, written by
 `SetQueueAttributes` or `AddPermission`, takes part in the decision as IAM's policy evaluation logic
 describes. Within one account either the policy or the caller's identity policies can allow a call,
@@ -246,8 +248,7 @@ cross-account call: the queue's policy and the caller's identity policies both h
 `GetQueueUrl` and `CreateQueue` authorize the queue named by `QueueName`, including
 legacy Query GET and POST requests and SDK JSON requests. An unrelated `QueueUrl`
 does not select their authorization resource. Other queue operations continue to
-authorize their `QueueUrl`. `GetQueueUrl` currently selects the caller's account;
-the optional `QueueOwnerAWSAccountId` is not implemented.
+authorize their `QueueUrl`.
 
 A dead-letter queue redrive is checked as each action the Service Reference lists it as authorized by, on the queue
 the [developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
