@@ -1018,7 +1018,7 @@ public class AwsConfigService {
                             hasAccounts ? accountSources : null, orgSource, existing.creationTime(), now, filters)
                     : new ConfigurationAggregator(name,
                             AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                                    "config-aggregator/config-aggregator-" + shortId()).toString(),
+                                    AwsConfigResourceType.CONFIGURATION_AGGREGATOR.prefix() + "config-aggregator-" + shortId()).toString(),
                             hasAccounts ? accountSources : null, orgSource, now, now, filters);
             if (existing == null && tagList != null && !tagList.isEmpty()) {
                 applyTags(aggregator.configurationAggregatorArn(), tagList);

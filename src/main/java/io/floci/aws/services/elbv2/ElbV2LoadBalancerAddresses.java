@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -20,6 +21,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
@@ -27,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -56,6 +60,7 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     private final DockerHostResolver dockerHostResolver;
     private final VpcAddressRelays relays;
     private final VpcAddressRelays.Placements placements;
+    private final Supplier<String> listenerHost;
     /** Locks by load balancer, striped so they stay bounded: one load balancer's nodes change one way at a time. */
     private final Object[] locks = new Object[LOCK_STRIPES];
 
@@ -75,20 +80,65 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         this(config, regionResolver, dockerHostResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "ELBv2", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(), null,
-                placements), placements);
+                placements), placements, () -> listenerHost(dockerHostResolver,
+                        containerBuilder.resolveDockerNetwork(Optional.empty()).orElse(null), lifecycleManager));
     }
 
     ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
                                DockerHostResolver dockerHostResolver, VpcAddressRelays relays,
                                VpcAddressRelays.Placements placements) {
+        this(config, regionResolver, dockerHostResolver, relays, placements, () -> "127.0.0.1");
+    }
+
+    private ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
+                                      DockerHostResolver dockerHostResolver, VpcAddressRelays relays,
+                                      VpcAddressRelays.Placements placements, Supplier<String> listenerHost) {
         this.config = config;
         this.regionResolver = regionResolver;
         this.dockerHostResolver = dockerHostResolver;
         this.relays = relays;
         this.placements = placements;
+        this.listenerHost = listenerHost;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
         }
+    }
+
+    String dedicatedListenerHost() {
+        return listenerHost.get();
+    }
+
+    static String listenerHost(DockerHostResolver resolver, String network, ContainerLifecycleManager lifecycle) {
+        Optional<String> attached = resolver.attachedAddressOn(network);
+        if (attached.isPresent()) {
+            return requireListenerAddress(attached.get());
+        }
+        if (network == null) {
+            Optional<String> container = resolver.resolveContainerIp();
+            if (container.isPresent()) {
+                return requireListenerAddress(container.get());
+            }
+        }
+        if (!resolver.isLinuxHost()) {
+            return "127.0.0.1";
+        }
+        String gateway = BridgeGatewayRelay.gatewayOf(lifecycle.getDockerClient().inspectNetworkCmd()
+                .withNetworkId("bridge").exec());
+        if (gateway == null) {
+            throw new IllegalStateException("ELBv2 node listeners need the Docker bridge gateway");
+        }
+        return requireListenerAddress(gateway);
+    }
+
+    private static String requireListenerAddress(String address) {
+        try {
+            if (address == null || address.isBlank() || InetAddress.getByName(address).isAnyLocalAddress()) {
+                throw new IllegalStateException("ELBv2 node listeners need a specific control-network address");
+            }
+        } catch (UnknownHostException failure) {
+            throw new IllegalStateException("ELBv2 node control-network address cannot be resolved", failure);
+        }
+        return address;
     }
 
     /** Whether load balancers get addresses in their VPC: the setting on, outside mock mode, with Docker-backed VPCs. */

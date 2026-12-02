@@ -13,11 +13,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -25,11 +27,14 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -48,6 +53,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetAddress;
@@ -58,6 +64,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -86,6 +93,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -156,7 +164,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
     private static final Pattern IAM_ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:"
+                    + IamResourceType.ROLE.prefix() + "[A-Za-z0-9+=,.@_/-]+");
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
@@ -166,6 +175,8 @@ public class SnsService implements Resettable, ResourceProvider {
             "aws-controltower-AggregateSecurityNotifications";
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
             List.of("http", "https", "email", "email-json", "sms");
+    private static final Set<String> CONFIRMATION_STATE_ATTRIBUTES =
+            Set.of("PendingConfirmation", "ConfirmationToken", "ConfirmationWasAuthenticated");
     /** Mobile-push platforms Floci mocks. iOS and Android only — anything else is rejected. */
     private static final Set<String> SUPPORTED_PUSH_PLATFORMS = Set.of(
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
@@ -192,11 +203,13 @@ public class SnsService implements Resettable, ResourceProvider {
     private final RegionResolver regionResolver;
     private final SqsService sqsService;
     private final LambdaService lambdaService;
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final FirehoseService firehoseService;
     private final String baseUrl;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
+    private final Clock clock;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -205,11 +218,20 @@ public class SnsService implements Resettable, ResourceProvider {
     private final AtomicLong deliveryEpoch = new AtomicLong();
     private static final HexFormat HEX = HexFormat.of();
     
-    @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
                       ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+        this(storageFactory, config, regionResolver, sqsService, lambdaService, firehoseService,
+                objectMapper, messageSigner, null);
+    }
+
+    @Inject
+    public SnsService(StorageFactory storageFactory, EmulatorConfig config,
+                      RegionResolver regionResolver, SqsService sqsService,
+                      LambdaService lambdaService, FirehoseService firehoseService,
+                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+                      ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -239,6 +261,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
+                serviceCallAuthorizer, Clock.systemUTC(),
                 ContainerCaBundle.sslContext(config).orElse(null),
                 RetryScheduler.daemon()
         );
@@ -282,6 +305,30 @@ public class SnsService implements Resettable, ResourceProvider {
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService,
                FirehoseService firehoseService) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
+                regionResolver, sqsService, lambdaService, firehoseService, null);
+    }
+
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               ServiceCallAuthorizer serviceCallAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, regionResolver,
+                sqsService, lambdaService, firehoseService, serviceCallAuthorizer, Clock.systemUTC());
+    }
+
+    /** As above, with the clock that dates messages and measures the FIFO deduplication window. */
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock) {
+        this.clock = clock;
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -292,6 +339,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.firehoseService = firehoseService;
         this.baseUrl = "http://localhost:4566";
         this.objectMapper = new ObjectMapper();
@@ -383,6 +431,40 @@ public class SnsService implements Resettable, ResourceProvider {
                 firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
     }
 
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
+                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer,
+                Clock.systemUTC());
+    }
+
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
+                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, clock, null,
+                RetryScheduler.daemon());
+    }
+
     private SnsService(StorageBackend<String, Topic> topicStore,
                        StorageBackend<String, Subscription> subscriptionStore,
                        StorageBackend<String, PlatformApplication> platformAppStore,
@@ -394,6 +476,25 @@ public class SnsService implements Resettable, ResourceProvider {
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                        SSLContext sslContext, RetryScheduler retryScheduler) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
+                firehoseService, baseUrl, objectMapper, messageSigner, null, Clock.systemUTC(),
+                sslContext, retryScheduler);
+    }
+
+    private SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock, SSLContext sslContext,
+               RetryScheduler retryScheduler) {
+        this.clock = clock;
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -404,6 +505,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.firehoseService = firehoseService;
         this.baseUrl = baseUrl;
         this.objectMapper = objectMapper;
@@ -662,6 +764,53 @@ public class SnsService implements Resettable, ResourceProvider {
                 "The phone number is not in the SMS sandbox.", 404);
     }
 
+    /** A native, read-only projection: no legacy migration, synthesized policy or subscription scan. */
+    public synchronized DriftTopic readTopicForDrift(String topicArn, String region, String account) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(topicArn);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new AwsException("ValidationError", "Invalid SNS physical topic ARN for drift", 400);
+        }
+        if (!"sns".equals(arn.service()) || !region.equals(arn.region()) || !account.equals(arn.accountId())
+                || !AwsRegions.partitionFor(region).equals(arn.partition()) || arn.resource().isEmpty()
+                || arn.resource().contains(":") || arn.resource().contains("/")) {
+            throw new AwsException("ValidationError", "SNS physical topic is outside the stack scope", 400);
+        }
+        String key = topicKey(region, topicArn);
+        Topic topic;
+        if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
+            topic = aware.getForAccount(account, key)
+                    .or(() -> aware.getLegacyForAccount(account, key)).orElse(null);
+        } else {
+            topic = topicStore.get(key).orElse(null);
+        }
+        if (topic == null) {
+            return new DriftTopic(topicArn, arn.resource(), null, Map.of(), Map.of(), true);
+        }
+        if (!topicArn.equals(topic.getTopicArn()) || !arn.resource().equals(topic.getName())
+                || topic.getAttributes() == null || topic.getTags() == null
+                || topic.getCreatedAt() == null
+                || topic.getAttributes().containsKey("TopicArn")
+                && !topicArn.equals(topic.getAttributes().get("TopicArn"))) {
+            throw new AwsException("ValidationError", "Stored SNS topic identity is corrupt or foreign", 400);
+        }
+        try {
+            return new DriftTopic(topicArn, topic.getName(), topic.getCreatedAt(),
+                    topic.getAttributes(), topic.getTags(), false);
+        } catch (NullPointerException invalid) {
+            throw new AwsException("ValidationError", "Stored SNS topic attributes or tags are corrupt", 400);
+        }
+    }
+
+    public record DriftTopic(String arn, String name, Instant createdAt, Map<String, String> attributes,
+                             Map<String, String> tags, boolean absent) {
+        public DriftTopic {
+            attributes = Map.copyOf(attributes);
+            tags = Map.copyOf(tags);
+        }
+    }
+
     public Topic createTopic(String name, Map<String, String> attributes,
                              Map<String, String> tags, String region) {
         return createTopicWithStatus(name, attributes, tags, region).topic();
@@ -712,8 +861,14 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         Set<String> deleted = new HashSet<>();
         for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
             deleted.add(sub.getSubscriptionArn());
+        }
+        if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+            aware.deleteAllAccountsMatching(sub -> topicArn.equals(sub.getTopicArn()));
+        } else {
+            for (AccountEntry<Subscription> entry : subscriptionEntriesByTopic(topicArn, region)) {
+                subscriptionStore.delete(entry.key());
+            }
         }
         topicStore.delete(key);
         cancelPendingRetries(deleted);
@@ -726,12 +881,16 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public boolean topicExists(String topicArn, String region) {
+        return findTopic(topicArn, region).isPresent();
+    }
+
+    private Optional<Topic> findTopic(String topicArn, String region) {
         if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
             String accountId = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
             return aware.getForAccountMigratingLegacy(accountId, topicKey(region, topicArn),
-                    topic -> topicArn.equals(topic.getTopicArn())).isPresent();
+                    topic -> topicArn.equals(topic.getTopicArn()));
         }
-        return topicStore.get(topicKey(region, topicArn)).isPresent();
+        return topicStore.get(topicKey(region, topicArn));
     }
 
     public Map<String, String> getTopicAttributes(String topicArn, String region) {
@@ -1034,7 +1193,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** The topic's configured {@code MaximumMessageSize}, or the AWS default when unset. */
     private int topicMaxMessageSize(String topicArn, String region) {
-        return topicStore.get(topicKey(region, topicArn))
+        return findTopic(topicArn, region)
                 .map(SnsService::maxMessageSize)
                 .orElse(DEFAULT_MAX_MESSAGE_SIZE);
     }
@@ -1081,8 +1240,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
-        String topicKey = topicKey(region, topicArn);
-        if (topicStore.get(topicKey).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
+        if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         if (protocol == null || protocol.isBlank()) {
@@ -1102,33 +1260,40 @@ public class SnsService implements Resettable, ResourceProvider {
         if (topicMaxMessageSize(topicArn, region) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadProtocol(protocol);
         }
+        if (attributes != null) {
+            attributes.keySet().forEach(SnsService::requireWritableConfirmationAttribute);
+        }
 
-        Subscription subscription;
+        Subscription subscription = null;
+        boolean created = false;
         synchronized (this) {
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {
                     requireMatchingSubscriptionAttributes(existing, attributes);
-                    return new SubscriptionCreation(existing, false);
+                    subscription = existing;
+                    break;
                 }
             }
-
-            String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
-            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
-                    regionResolver.getAccountId());
-            subscription.setAccountId(regionResolver.getAccountId());
-            if (attributes != null) subscription.getAttributes().putAll(attributes);
-
-            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol)) {
-                String token = UUID.randomUUID().toString().replace("-", "")
-                        + UUID.randomUUID().toString().replace("-", "");
-                subscription.getAttributes().put("PendingConfirmation", "true");
-                subscription.getAttributes().put("ConfirmationToken", token);
-                LOG.infov("Subscription pending confirmation for {0} ({1}) to topic {2} in {3}",
-                        endpoint, protocol, topicArn, region);
+            if (subscription == null) {
+                String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
+                subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
+                        regionResolver.getAccountId());
+                subscription.setAccountId(regionResolver.getAccountId());
+                if (attributes != null) {
+                    subscription.getAttributes().putAll(attributes);
+                }
+                boolean foreignQueue = "sqs".equals(protocol) && AwsArnUtils.isArnFor(endpoint, "sqs")
+                        && !regionResolver.getAccountId().equals(AwsArnUtils.parse(endpoint).accountId());
+                if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
+                    String token = UUID.randomUUID().toString().replace("-", "")
+                            + UUID.randomUUID().toString().replace("-", "");
+                    subscription.getAttributes().put("PendingConfirmation", "true");
+                    subscription.getAttributes().put("ConfirmationToken", token);
+                }
+                subscriptionStore.put(subKey(region, subscriptionArn), subscription);
+                created = true;
             }
-
-            subscriptionStore.put(subKey(region, subscriptionArn), subscription);
         }
         if (attributes == null || attributes.isEmpty()) {
             LOG.infov("Subscribed {0} ({1}) to topic {2} in {3}", endpoint, protocol, topicArn, region);
@@ -1136,11 +1301,12 @@ public class SnsService implements Resettable, ResourceProvider {
             LOG.infov("Subscribed {0} ({1}) to topic {2} in {3} with attributes: {4}", endpoint, protocol, topicArn, region, attributes);
         }
 
-        if (("http".equals(protocol) || "https".equals(protocol)) && endpoint != null) {
+        if ("true".equals(subscription.getAttributes().get("PendingConfirmation"))
+                && Set.of("http", "https", "sqs").contains(protocol) && endpoint != null) {
             sendSubscriptionConfirmation(subscription, topicArn, region);
         }
 
-        return new SubscriptionCreation(subscription, true);
+        return new SubscriptionCreation(subscription, created);
     }
 
     private boolean ensureControlTowerManagedTopic(String topicArn, String region) {
@@ -1154,14 +1320,27 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
-        if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+        if (!AwsArnUtils.isArnFor(topicArn, "sns") || token == null || token.isBlank()) {
+            throw new AwsException("InvalidParameter", "TopicArn and Token are required.", 400);
+        }
+        // The confirmation link is unsigned. Its topic identifies the owner and Region; the
+        // emulator's default account and the recipient's identity must not select another store.
+        String topicRegion = AwsArnUtils.parse(topicArn).region();
+        if (findTopic(topicArn, topicRegion).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+        for (AccountEntry<Subscription> entry : subscriptionEntriesByTopic(topicArn, topicRegion)) {
+            Subscription sub = entry.value();
             if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
                 sub.getAttributes().put("PendingConfirmation", "false");
                 sub.getAttributes().remove("ConfirmationToken");
-                subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
+                if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                    aware.getForAccountMigratingLegacy(entry.accountId(), entry.key(),
+                            legacy -> sub.getSubscriptionArn().equals(legacy.getSubscriptionArn()));
+                    aware.putForAccount(entry.accountId(), entry.key(), sub);
+                } else {
+                    subscriptionStore.put(entry.key(), sub);
+                }
                 LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
                 return sub.getSubscriptionArn();
             }
@@ -1243,10 +1422,31 @@ public class SnsService implements Resettable, ResourceProvider {
                     400);
         }
 
-        String topicStoreKey = topicKey(region, effectiveArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(effectiveArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
+                messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
+    }
 
+    /**
+     * Runs a publish's fan-out as the account that owns the topic. A Publish may name another
+     * account's topic: AWS resolves the topic in the account its ARN names and authorizes the
+     * caller by that topic's access policy, which IAM enforcement evaluates against the topic's
+     * own account before the request reaches this service. Delivery then happens on the topic
+     * owner's behalf, so every account-scoped lookup it makes must see the owner, not the caller.
+     */
+    private <T> T asTopicOwner(String topicArn, Supplier<T> fanOut) {
+        String owner = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
+        if (owner == null || owner.equals(regionResolver.getAccountId())) {
+            return fanOut.get();
+        }
+        return RequestScopes.callAs(owner, fanOut);
+    }
+
+    private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
+                                  String subject, String messageStructure,
+                                  Map<String, MessageAttributeValue> messageAttributes,
+                                  String messageGroupId, String messageDeduplicationId, String region) {
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
 
         validateTopicMessageStructure(message, messageStructure);
@@ -1270,7 +1470,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
         String messageId = UUID.randomUUID().toString();
         Notification notification = new Notification(messageId,
-                MESSAGE_TIMESTAMP.format(Instant.now()), signatureVersion(topic), new HashMap<>());
+                MESSAGE_TIMESTAMP.format(clock.instant()), signatureVersion(topic), new HashMap<>());
         JsonNode parsedBody = null;
         boolean bodyParseAttempted = false;
         for (Subscription sub : subscriptionsByTopic(effectiveArn, region)) {
@@ -1495,7 +1695,7 @@ public class SnsService implements Resettable, ResourceProvider {
         String messageId = UUID.randomUUID().toString();
         recordPushNotification(new PushNotification(
                 endpoint.getArn(), app.getArn(), app.getPlatform(), endpoint.getToken(),
-                payload, subject, messageAttributes, messageId, Instant.now()));
+                payload, subject, messageAttributes, messageId, clock.instant()));
         LOG.debugv("Captured push notification {0} -> {1} ({2})", messageId, endpoint.getArn(), app.getPlatform());
         return messageId;
     }
@@ -1613,20 +1813,20 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private static boolean isEndpointArn(String arn) {
-        return arn != null && arn.contains(":endpoint/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_ENDPOINT.prefix()));
     }
 
     private static boolean isPlatformApplicationArn(String arn) {
-        return arn != null && arn.contains(":app/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_APPLICATION.prefix()));
     }
 
     private String platformApplicationArn(String region, String platform, String name) {
-        return regionResolver.buildArn("sns", region, "app/" + platform + "/" + name);
+        return regionResolver.buildArn("sns", region, SnsResourceType.PLATFORM_APPLICATION.prefix() + platform + "/" + name);
     }
 
     private String platformEndpointArn(String region, String platform, String appName) {
         return regionResolver.buildArn("sns", region,
-                "endpoint/" + platform + "/" + appName + "/" + UUID.randomUUID());
+                SnsResourceType.PLATFORM_ENDPOINT.prefix() + platform + "/" + appName + "/" + UUID.randomUUID());
     }
 
     private static String platformAppKey(String region, String arn) {
@@ -1685,6 +1885,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        requireWritableConfirmationAttribute(attributeName);
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
@@ -1693,6 +1894,12 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         sub.getAttributes().put(attributeName, attributeValue);
         subscriptionStore.put(key, sub);
+    }
+
+    private static void requireWritableConfirmationAttribute(String name) {
+        if (name != null && CONFIRMATION_STATE_ATTRIBUTES.contains(name)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
+        }
     }
 
     private static void requireFirehoseRoleArn(String roleArn) {
@@ -1707,10 +1914,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
-        String topicStoreKey = topicKey(region, topicArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
+    }
 
+    private BatchPublishResult publishBatchToTopic(Topic topic, String topicArn, List<Map<String, Object>> entries,
+                                                   String region) {
         int batchSize = 0;
         for (Map<String, Object> entry : entries) {
             String message = (String) entry.get("Message");
@@ -1729,7 +1939,7 @@ public class SnsService implements Resettable, ResourceProvider {
         boolean groupScopedDedup = isGroupScopedDeduplication(topic);
         List<String[]> successful = new ArrayList<>();
         List<String[]> failed = new ArrayList<>();
-        String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
+        String timestamp = MESSAGE_TIMESTAMP.format(clock.instant());
         String version = signatureVersion(topic);
         List<Subscription> subscriptions = subscriptionsByTopic(topicArn, region);
         for (Map<String, Object> entry : entries) {
@@ -1850,7 +2060,7 @@ public class SnsService implements Resettable, ResourceProvider {
             resources.add(new ExplorerResource(
                     arn, "sns:topic", "sns",
                     parsed.region(), parsed.accountId(),
-                    topic.getCreatedAt() != null ? topic.getCreatedAt() : Instant.now(),
+                    topic.getCreatedAt() != null ? topic.getCreatedAt() : clock.instant(),
                     topic.getTags() != null ? topic.getTags() : Map.of()));
         }
         return resources;
@@ -2613,7 +2823,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 ? "group:" + messageGroupId.length() + ":" + messageGroupId + deduplicationId
                 : "topic:" + deduplicationId;
         String cacheKey = topicArn + ":" + scopedId;
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Instant existing = fifoDeduplicationCache.get(cacheKey);
         if (existing != null && existing.plus(FIFO_DEDUP_WINDOW).isAfter(now)) {
             return true;
@@ -2672,18 +2882,23 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private List<Subscription> subscriptionsByTopic(String topicArn, String region) {
-        List<Subscription> result = new ArrayList<>();
+        return subscriptionEntriesByTopic(topicArn, region).stream().map(AccountEntry::value).toList();
+    }
+
+    private List<AccountEntry<Subscription>> subscriptionEntriesByTopic(String topicArn, String region) {
         String prefix = "sub::" + region + "::";
-        List<Subscription> regional;
         if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
-            String rawPrefix = AccountAwareStorageBackend.rawKey(aware.accountId(), prefix);
-            regional = aware.scanRaw(raw -> raw.startsWith(rawPrefix));
-        } else {
-            regional = subscriptionStore.scan(k -> k.startsWith(prefix));
+            return aware.scanAllAccountEntries(key -> key.startsWith(prefix)).stream()
+                    .filter(entry -> topicArn.equals(entry.value().getTopicArn())).toList();
         }
-        for (Subscription sub : regional) {
-            if (topicArn.equals(sub.getTopicArn())) {
-                result.add(sub);
+        List<AccountEntry<Subscription>> result = new ArrayList<>();
+        for (String k : subscriptionStore.keys()) {
+            if (k.startsWith(prefix)) {
+                subscriptionStore.get(k).ifPresent(sub -> {
+                    if (topicArn.equals(sub.getTopicArn())) {
+                        result.add(new AccountEntry<>(regionResolver.getAccountId(), k, sub));
+                    }
+                });
             }
         }
         return result;
@@ -2724,6 +2939,12 @@ public class SnsService implements Resettable, ResourceProvider {
                             messageDeduplicationId, sqsAttributes, region, rawDelivery);
                 }
                 case "lambda" -> {
+                    AwsArnUtils.Arn source = AwsArnUtils.parse(topicArn);
+                    if (serviceCallAuthorizer != null && serviceCallAuthorizer.authorize(
+                            "sns", "lambda:InvokeFunction", sub.getEndpoint(), topicArn,
+                            source.accountId()) != Decision.ALLOW) {
+                        throw new AwsException("AccessDeniedException", "SNS cannot invoke the Lambda target", 403);
+                    }
                     String region = extractRegionFromArn(sub.getEndpoint());
                     String eventJson = buildSnsLambdaEvent(topicArn, notification, protocolMessage,
                             subject, messageAttributes, sub.getSubscriptionArn());
@@ -2803,8 +3024,8 @@ public class SnsService implements Resettable, ResourceProvider {
                         region = arn.region().isEmpty() ? extractRegionFromArn(topicArn) : arn.region();
                         accountId = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
                         String resource = arn.resource();
-                        streamName = resource.startsWith("deliverystream/")
-                                ? resource.substring("deliverystream/".length())
+                        streamName = resource.startsWith(FirehoseResourceType.DELIVERY_STREAM.prefix())
+                                ? resource.substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length())
                                 : resource;
                     } else {
                         streamName = sub.getEndpoint();
@@ -2842,7 +3063,7 @@ public class SnsService implements Resettable, ResourceProvider {
             // times larger. A topic left at the 262144-byte default clears an ordinary queue
             // with room to spare; a queue configured with a smaller MaximumMessageSize crosses
             // the limit more easily. Either way the message is dropped here.
-            LOG.warnv("Failed to deliver SNS message to {0}: {1}", sub.getEndpoint(), e.getMessage());
+            LOG.warnv(e, "Failed to deliver SNS message to {0}: {1}", sub.getEndpoint(), e.getMessage());
         }
     }
 
@@ -2853,6 +3074,7 @@ public class SnsService implements Resettable, ResourceProvider {
         RuntimeException deliveryFailure = null;
         for (int attempt = 1; attempt <= SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS; attempt++) {
             try {
+                requireSqsDeliveryAllowed(sub.getTopicArn(), sub.getEndpoint());
                 sqsService.sendMessage(queueUrl, body, null, messageGroupId,
                         messageDeduplicationId, sqsAttributes, null, ServicePrincipals.of("sns"), region);
                 LOG.debugv("Delivered SNS message to SQS: {0} ({1}) raw={2}",
@@ -2884,6 +3106,7 @@ public class SnsService implements Resettable, ResourceProvider {
             return false;
         }
         try {
+            requireSqsDeliveryAllowed(sub.getTopicArn(), deadLetterTargetArn);
             String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
             if (deadLetterRegion == null) {
                 deadLetterRegion = region;
@@ -3081,11 +3304,14 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private void sendSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
-        if (httpClient == null) return;
+        boolean sqs = "sqs".equals(subscription.getProtocol());
+        if (!sqs && httpClient == null) {
+            return;
+        }
         try {
             String token = subscription.getAttributes().get("ConfirmationToken");
             String subscribeUrl = baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token;
-            String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
+            String timestamp = MESSAGE_TIMESTAMP.format(clock.instant());
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Type", "SubscriptionConfirmation");
             node.put("MessageId", UUID.randomUUID().toString());
@@ -3094,10 +3320,20 @@ public class SnsService implements Resettable, ResourceProvider {
             node.put("Message", "You have chosen to subscribe to the topic " + topicArn + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
             node.put("SubscribeURL", subscribeUrl);
             node.put("Token", token);
-            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+            messageSigner.sign(node, signatureVersion(findTopic(topicArn, region).orElse(null)),
                     "SigningCertURL");
             String body = objectMapper.writeValueAsString(node);
 
+            if (sqs) {
+                requireSqsDeliveryAllowed(topicArn, subscription.getEndpoint());
+                AwsArnUtils.Arn queue = AwsArnUtils.parse(subscription.getEndpoint());
+                boolean fifo = queue.resource().endsWith(".fifo");
+                String messageId = node.path("MessageId").asText();
+                sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body, null,
+                        fifo ? messageId : null, fifo ? messageId : null, Map.of(), null,
+                        ServicePrincipals.of("sns"), queue.region());
+                return;
+            }
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getEndpoint()))
                     .timeout(Duration.ofSeconds(5))
@@ -3110,6 +3346,14 @@ public class SnsService implements Resettable, ResourceProvider {
             postScreenedAsync(request, subscription.getEndpoint(), "Sent SubscriptionConfirmation");
         } catch (Exception e) {
             LOG.warnv("Failed to send SubscriptionConfirmation to {0}: {1}", subscription.getEndpoint(), e.getMessage());
+        }
+    }
+
+    private void requireSqsDeliveryAllowed(String topicArn, String queueArn) {
+        if (serviceCallAuthorizer != null && serviceCallAuthorizer.authorize(
+                "sns", "sqs:SendMessage", queueArn, topicArn,
+                AwsArnUtils.parse(topicArn).accountId()) != Decision.ALLOW) {
+            throw new AwsException("AccessDenied", "SNS cannot send to the SQS queue.", 403);
         }
     }
 
@@ -3390,7 +3634,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private String recordSms(String phoneNumber, String message, String subject, String region) {
         String messageId = UUID.randomUUID().toString();
         String effectiveRegion = region != null ? region : regionResolver.getDefaultRegion();
-        SentSms sms = new SentSms(messageId, effectiveRegion, phoneNumber, message, subject, Instant.now());
+        SentSms sms = new SentSms(messageId, effectiveRegion, phoneNumber, message, subject, clock.instant());
         smsStore.put("sms::" + effectiveRegion + "::" + messageId, sms);
         LOG.debugv("SNS SMS published: messageId={0} phone={1}", messageId, phoneNumber);
         return messageId;
