@@ -4962,8 +4962,12 @@ public class S3Controller {
         String action = source.versionId() == null ? "s3:GetObject" : "s3:GetObjectVersion";
         String resource = S3ResourceArns.object(
                 s3Service.bucketPartition(source.bucket()), source.bucket(), source.objectKey());
+        S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
+                s3Service.signedPrincipalResourcePolicyDecision(
+                        source.bucket(), action, resource, authorization);
         iamEnforcementFilter.authorizeAdditionalResource(iamCredential(httpHeaders, uriInfo), action, resource,
-                null, null, S3SignatureConditions.request(
+                resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId(),
+                S3SignatureConditions.request(
                         httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
         s3Service.authorizeGetObject(
                 source.bucket(), source.objectKey(), source.versionId(), authorization);

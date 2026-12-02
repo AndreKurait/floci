@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -145,7 +146,7 @@ public class NestedTaskCredentials {
     }
 
     private static boolean isLambdaFunctionArn(String resource) {
-        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":function:");
+        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix());
     }
 
     static void validateShape(JsonNode credentials) {

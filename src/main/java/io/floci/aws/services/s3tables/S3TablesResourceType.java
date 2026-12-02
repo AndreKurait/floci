@@ -4,7 +4,9 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum S3TablesResourceType implements ArnResourcePrefix {
-    BUCKET("bucket/");
+    BUCKET("bucket/"),
+    TABLE("/table/"),
+    NAMESPACE("/namespace/");
 
     private final String prefix;
 

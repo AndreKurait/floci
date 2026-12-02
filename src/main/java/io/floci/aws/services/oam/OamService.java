@@ -246,9 +246,9 @@ public class OamService implements StoredResourceArns {
             return Map.of();
         }
         Optional<Map<String, String>> tags = Optional.empty();
-        if (arn.contains(":sink/")) {
+        if (arn.contains(":" + OamResourceType.SINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(sinks, account, arn).map(OamSink::getTags);
-        } else if (arn.contains(":link/")) {
+        } else if (arn.contains(":" + OamResourceType.LINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(links, account, arn).map(OamLink::getTags);
         }
         Map<String, String> held = new LinkedHashMap<>();
@@ -264,21 +264,21 @@ public class OamService implements StoredResourceArns {
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
         String owner = arnAccount(arn);
-        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":sink/")
+        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":" + OamResourceType.SINK.prefix())
                 && sinkAcrossAccounts(arn).isPresent();
     }
 
     private Map<String, String> resourceTags(String arn) {
-        if (arn != null && arn.contains(":sink/")) return getOwnedSink(arn).getTags();
-        if (arn != null && arn.contains(":link/")) return getLink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) return getOwnedSink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) return getLink(arn).getTags();
         throw notFound("Resource", arn);
     }
 
     private void saveTags(String arn, Map<String, String> tags) {
-        if (arn != null && arn.contains(":sink/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) {
             OamSink sink = getOwnedSink(arn); sink.setTags(tags); sinks.put(arn, sink); return;
         }
-        if (arn != null && arn.contains(":link/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) {
             OamLink link = getLink(arn); link.setTags(tags); links.put(arn, link); return;
         }
         throw notFound("Resource", arn);

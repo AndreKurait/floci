@@ -4,7 +4,9 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this resource category. */
 public enum GlobalAcceleratorResourceType implements ArnResourcePrefix {
-    ACCELERATOR("accelerator/");
+    ACCELERATOR("accelerator/"),
+    LISTENER("/listener/"),
+    ENDPOINT_GROUP("/endpoint-group/");
 
     private final String prefix;
 

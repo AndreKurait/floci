@@ -95,7 +95,7 @@ public record StatesIntegration(String partition, String service, String api, bo
 
     /** The id without its suffix, as an error message names it. */
     public String withoutSuffix() {
-        return AwsArnUtils.Arn.global(partition, "states", "", (sdk ? "aws-sdk:" : "") + service + ":" + api).toString();
+        return AwsArnUtils.Arn.global(partition, "states", "", (sdk ? StepFunctionsResourceType.AWS_SDK.prefix() : "") + service + ":" + api).toString();
     }
 
     @Override

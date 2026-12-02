@@ -1730,11 +1730,11 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private static boolean isEndpointArn(String arn) {
-        return arn != null && arn.contains(":endpoint/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_ENDPOINT.prefix()));
     }
 
     private static boolean isPlatformApplicationArn(String arn) {
-        return arn != null && arn.contains(":app/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_APPLICATION.prefix()));
     }
 
     private String platformApplicationArn(String region, String platform, String name) {

@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum DsqlResourceType implements ArnResourcePrefix {
-    CLUSTER("cluster/");
+    CLUSTER("cluster/"),
+    STREAM("/stream/");
 
     private final String prefix;
 

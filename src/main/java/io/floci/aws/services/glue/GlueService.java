@@ -3249,7 +3249,7 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.tagResource(arn, tags, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
             validateResourceExists(arn);
@@ -3261,7 +3261,7 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.untagResource(arn, tagKeys, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
             validateResourceExists(arn);
@@ -3273,7 +3273,7 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             return customEntities.getTags(arn, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             return schemaRegistryService.getTags(arn, region);
         } else {
             validateResourceExists(arn);

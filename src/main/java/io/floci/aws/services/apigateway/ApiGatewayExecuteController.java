@@ -26,6 +26,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.CookieHeaders;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -58,6 +59,7 @@ import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
 import io.floci.aws.services.apigatewayv2.websocket.ConnectionInfo;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -334,7 +336,8 @@ public class ApiGatewayExecuteController {
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
     static final Pattern ELB_LISTENER_ARN = Pattern.compile(
-            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticloadbalancing:([^:]+):[^:]*:listener/(?:app|net)/.+$");
+            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticloadbalancing:([^:]+):[^:]*:(?:"
+                    + ElbResourceType.APPLICATION_LISTENER.prefix() + "|" + ElbResourceType.NETWORK_LISTENER.prefix() + ").+$");
 
     private record AuthorizerResult(Response errorResponse, String principalId, Map<String, Object> context,
                                     String usageIdentifierKey) {
@@ -1025,7 +1028,7 @@ public class ApiGatewayExecuteController {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
         return arn.partition().equals(regionResolver.getPartition()) && arn.region().isEmpty()
-                && "*".equals(arn.accountId()) && "user/*".equals(arn.resource());
+                && "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 
     // ──────────────────────────── HTTP_PROXY ────────────────────────────

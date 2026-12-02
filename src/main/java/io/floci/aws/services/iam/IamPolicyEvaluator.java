@@ -1399,7 +1399,7 @@ public class IamPolicyEvaluator {
     private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
                                                   String action, String resource, Map<String, List<String>> ctx) {
         if (principal.type() != RequestPrincipal.Type.IAM
-                || principal.arn() == null || !principal.arn().contains(":user/")) {
+                || principal.arn() == null || !principal.arn().contains(":" + IamResourceType.USER.prefix())) {
             return false;
         }
         String principalArn = principal.arn();

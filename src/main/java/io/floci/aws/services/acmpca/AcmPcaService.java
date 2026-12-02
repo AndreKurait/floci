@@ -180,7 +180,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
                 csr, authority.privateKeyPem(), parent, pathLength, notBefore, notAfter);
         AwsArnUtils.Arn caArn = AwsArnUtils.parse(authority.arn());
         String arn = regionResolver.buildArn("acm-pca", region,
-                caArn.resource() + "/certificate/" + certificate.getSerialNumber().toString(16));
+                caArn.resource() + "/" + AcmPcaResourceType.CERTIFICATE.resource(certificate.getSerialNumber().toString(16)));
         IssuedCertificate issued = new IssuedCertificate(
                 PrivateCaCertificates.pem(certificate), root ? null : chainOf(authority));
         save(authority.issued(arn, issued, token, now));
@@ -591,7 +591,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
                 throw new IllegalArgumentException("Not a Private CA ARN");
             }
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-            String suffix = certificate ? "/certificate/[0-9a-fA-F]+" : "";
+            String suffix = certificate ? "/" + AcmPcaResourceType.CERTIFICATE.prefix() + "[0-9a-fA-F]+" : "";
             if (!arn.accountId().matches("[0-9]{12}") || arn.region().isEmpty()
                     || !arn.partition().equals(regionResolver.partitionForRegion(arn.region()))
                     || !arn.resource().matches(AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix()

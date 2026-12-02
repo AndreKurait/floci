@@ -11,7 +11,9 @@ public enum CloudFrontResourceType implements ArnResourcePrefix {
     KEY_VALUE_STORE("key-value-store/"),
     CONNECTION_GROUP("connection-group/"),
     DISTRIBUTION_TENANT("distribution-tenant/"),
-    STREAMING_DISTRIBUTION("streaming-distribution/");
+    STREAMING_DISTRIBUTION("streaming-distribution/"),
+    FIELD_LEVEL_ENCRYPTION_PROFILE("field-level-encryption-profile/"),
+    FIELD_LEVEL_ENCRYPTION_CONFIG("field-level-encryption-config/");
 
     private final String prefix;
 

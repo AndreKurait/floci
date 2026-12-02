@@ -68,6 +68,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1006,6 +1007,30 @@ class IamConditionContextResolverTest {
                 mock(Instance.class), mock(Instance.class),
                 spellings(), instance, requestContext, new RegionResolver("us-east-1", "123456789012"), config,
                 null, serviceCatalog, Clock.systemUTC());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resourceTagReadersSharingANamespaceKeepEachOthersResourceTypes(boolean groupsFirst) {
+        String user = "arn:aws:memorydb:us-east-1:123456789012:user/blue-user";
+        String group = "arn:aws:memorydb:us-east-1:123456789012:parametergroup/cache";
+        StoredResourceArns users = mock(StoredResourceArns.class);
+        StoredResourceArns groups = mock(StoredResourceArns.class);
+        when(users.namespace()).thenReturn("memorydb");
+        when(groups.namespace()).thenReturn("memorydb");
+        when(users.storedTags(anyString())).thenReturn(Map.of());
+        when(groups.storedTags(anyString())).thenReturn(Map.of());
+        when(users.storedTags(user)).thenReturn(Map.of("team", "blue"));
+        when(groups.storedTags(group)).thenReturn(Map.of("team", "cache"));
+        IamConditionContextResolver reading = groupsFirst
+                ? resolverReading(groups, users) : resolverReading(users, groups);
+
+        Map<String, List<String>> userTags = reading.resourceTags("memorydb:DeleteUser", user);
+        assertNotNull(userTags);
+        assertEquals(List.of("blue"), userTags.get("aws:ResourceTag/team"));
+        Map<String, List<String>> groupTags = reading.resourceTags("memorydb:DeleteParameterGroup", group);
+        assertNotNull(groupTags);
+        assertEquals(List.of("cache"), groupTags.get("aws:ResourceTag/team"));
     }
 
     @ParameterizedTest

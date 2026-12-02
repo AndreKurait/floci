@@ -1482,6 +1482,15 @@ public class ElbV2DataPlane {
             req.response().setStatusCode(502).end("No listener for host");
             return;
         }
+        if (behindProxy && proxyConfig != null) {
+            // Check forwarding headers against the peer accepted by the TLS proxy, while
+            // retaining the listener selected by SNI for this connection.
+            RoutedListener pinnedListener = listener;
+            Handler<HttpServerRequest> handler = ElbV2ProxyHandler.create(proxyConfig, vertx,
+                    forwarded -> handleListener(forwarded, forwarded.remoteAddress(), pinnedListener));
+            handler.handle(ElbV2ProxyHandler.withClientAddress(req, client));
+            return;
+        }
         handleListener(req, client, listener);
     }
 
@@ -2332,9 +2341,6 @@ public class ElbV2DataPlane {
             return "";
         }
         String pathComponent = path != null ? path : "";
-        if (pathComponent.startsWith("/")) {
-            pathComponent = pathComponent.substring(1);
-        }
         String result = template
                 .replace("#{host}", host != null ? host : "")
                 .replace("#{port}", port != null ? port : "")

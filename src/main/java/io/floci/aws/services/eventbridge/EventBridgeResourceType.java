@@ -9,7 +9,8 @@ public enum EventBridgeResourceType implements ArnResourcePrefix {
     ARCHIVE("archive/"),
     CONNECTION("connection/"),
     EVENT_BUS("event-bus/"),
-    RULE("rule/");
+    RULE("rule/"),
+    PARTNER_EVENT_SOURCE("event-source/");
 
     private final String prefix;
 

@@ -115,7 +115,9 @@ public class LambdaWebService implements Resettable {
     private static final Pattern FUNCTION_NAME = Pattern.compile("(?![-_])[a-zA-Z0-9_-]{2,64}(?<![-_])");
     private static final Pattern REVISION_ID = Pattern.compile("rev-[a-z0-9]{5}");
     private static final Pattern WEB_FUNCTION_ARN = Pattern.compile(
-            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/(revision|endpoint)/([^/]+))?");
+            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/("
+                    + LambdaResourceType.WEB_REVISION.prefix().replace("/", "") + "|"
+                    + LambdaResourceType.WEB_ENDPOINT.prefix().replace("/", "") + ")/([^/]+))?");
     static final Pattern RESOURCE_ARN = Pattern.compile(
             "arn:[^:]+:lambda:[^:]+:\\d{12}:" + LambdaResourceType.WEB_FUNCTION.prefix() + "[^/]+");
     static final Pattern ROLE_ARN = Pattern.compile(
@@ -1788,7 +1790,7 @@ public class LambdaWebService implements Resettable {
         String id = revisionIdOrArn;
         Matcher arn = revisionIdOrArn == null ? null : WEB_FUNCTION_ARN.matcher(revisionIdOrArn);
         if (arn != null && arn.matches()) {
-            if (!"revision".equals(arn.group(4))) {
+            if (!LambdaResourceType.WEB_REVISION.prefix().equals("/" + arn.group(4) + "/")) {
                 throw invalidRevisionId(revisionIdOrArn);
             }
             requireOwn(region, arn, revisionIdOrArn, action);
@@ -1806,7 +1808,7 @@ public class LambdaWebService implements Resettable {
         if (arn == null || !arn.matches()) {
             return endpointNameOrArn;
         }
-        if (!"endpoint".equals(arn.group(4))) {
+        if (!LambdaResourceType.WEB_ENDPOINT.prefix().equals("/" + arn.group(4) + "/")) {
             throw new AwsException("ValidationException", "Invalid endpoint name or ARN '" + endpointNameOrArn + "'", 400);
         }
         requireOwn(region, arn, endpointNameOrArn, action);

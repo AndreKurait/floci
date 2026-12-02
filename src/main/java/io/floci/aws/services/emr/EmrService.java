@@ -142,7 +142,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The resource of a cluster's ARN, before its id.
     static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
-    static final String SESSION_SEGMENT = "/session/";
+    static final String SESSION_SEGMENT = EmrResourceType.SESSION.prefix();
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
     // (hashicorp/terraform-provider-aws#4378) and the Management Guide's VPC errors page quotes it.
     private static final String BOOTSTRAP_ACTION_FAILED =

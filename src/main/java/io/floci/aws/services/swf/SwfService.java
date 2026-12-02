@@ -1676,11 +1676,11 @@ public class SwfService implements Resettable {
         if (resourceArn == null || resourceArn.isEmpty()) {
             throw SwfFaults.missingRequired("resourceArn");
         }
-        int marker = resourceArn.indexOf("/domain/");
+        int marker = resourceArn.indexOf(SwfResourceType.DOMAIN.prefix());
         if (marker < 0) {
             throw SwfFaults.unknownDomain(resourceArn);
         }
-        String name = resourceArn.substring(marker + "/domain/".length());
+        String name = resourceArn.substring(marker + SwfResourceType.DOMAIN.prefix().length());
         // arn:aws:swf:<region>:<account>:/domain/<name>
         String arnRegion = AwsArnUtils.isArn(resourceArn)
                 ? AwsArnUtils.parse(resourceArn).region()

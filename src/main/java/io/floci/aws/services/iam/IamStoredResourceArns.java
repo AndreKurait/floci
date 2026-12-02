@@ -179,7 +179,7 @@ public class IamStoredResourceArns implements StoredResourceArns {
             tags = iam.findUser(parsed.accountId(), name)
                     .filter(user -> namesTheSameResource(parsed, user.getArn()))
                     .map(IamUser::getTags);
-        } else if (resource.startsWith("saml-provider/")) {
+        } else if (resource.startsWith(IamResourceType.SAML_PROVIDER.prefix())) {
             tags = samlProviders.isUnsatisfied() ? Optional.empty() : Optional.of(samlProviders.get().heldTags(arn));
         } else {
             tags = Optional.of(iam.heldTags(arn));

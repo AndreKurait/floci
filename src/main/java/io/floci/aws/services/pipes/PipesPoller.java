@@ -19,6 +19,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
@@ -884,7 +885,7 @@ public class PipesPoller implements Resettable {
 
     private static boolean isLambdaTarget(Pipe pipe) {
         String targetArn = pipe.getTarget();
-        return targetArn.contains(":lambda:") || targetArn.contains(":function:");
+        return targetArn.contains(":lambda:") || targetArn.contains(":" + LambdaResourceType.FUNCTION.prefix());
     }
 
     private static boolean isStateMachineTarget(Pipe pipe) {

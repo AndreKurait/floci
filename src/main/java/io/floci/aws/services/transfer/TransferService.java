@@ -351,13 +351,13 @@ public class TransferService {
         }
         String resource = parsed.resource();
         Optional<Map<String, String>> tags = Optional.empty();
-        if (resource.startsWith("server/")) {
-            String key = resource.substring("server/".length());
+        if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
+            String key = resource.substring(TransferResourceType.SERVER.prefix().length());
             tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             server -> arn.equals(server.getArn()))
                     .map(Server::getTags);
-        } else if (resource.startsWith("user/")) {
-            String key = resource.substring("user/".length());
+        } else if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String key = resource.substring(TransferResourceType.USER.prefix().length());
             tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             user -> arn.equals(user.getArn()))
                     .map(User::getTags);

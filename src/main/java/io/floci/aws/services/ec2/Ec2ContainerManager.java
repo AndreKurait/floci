@@ -2527,8 +2527,8 @@ public class Ec2ContainerManager {
                     if (!Objects.equals(namespace.privateAddress(), namespace.transportAddress())) {
                         registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
                     }
-                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instance, dockerHostResolver.resolve(),
-                            config.services().ec2().imdsPort(), true);
+                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
+                            metadataHost(instance, namespace.helperId()), config.services().ec2().imdsPort(), true);
                     preparePublicAddressRouting(namespace.helperId(), instance);
                     if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, true)) {
                         exposeReachablePublicAddress(instance);

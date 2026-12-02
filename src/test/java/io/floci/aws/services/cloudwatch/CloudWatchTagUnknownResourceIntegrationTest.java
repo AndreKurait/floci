@@ -215,13 +215,26 @@ class CloudWatchTagUnknownResourceIntegrationTest {
     }
 
     /**
-     * Both handlers route every ARN that is not a dashboard and not a metric stream to the
-     * alarm path, so a Contributor Insights ARN, which AWS documents as taggable and Floci
-     * does not serve, lands there. Reporting it as not found is right; calling it an alarm
-     * that was not found is not, so the refusal carries no message at all.
+     * An ARN with an unsupported resource kind reaches the alarm fallback. Reporting it as
+     * not found is right; calling it an alarm that was not found is not, so the refusal
+     * carries no message. Contributor Insights has its own handler and is tested separately.
      */
     @Test
     void anArnOfAKindFlociDoesNotServeIsReportedWithoutAMessage() {
+        query("TagResource")
+                .formParam("ResourceARN", PREFIX + "unsupported-resource/no-such-resource")
+                .formParam("Tags.member.1.Key", "env")
+                .formParam("Tags.member.1.Value", "prod")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("ResourceNotFoundException"))
+                .body(not(containsString("<Message")));
+    }
+
+    @Test
+    void aMissingInsightRuleUsesItsSupportedResourceHandler() {
         query("TagResource")
                 .formParam("ResourceARN", PREFIX + "insight-rule/no-such-rule")
                 .formParam("Tags.member.1.Key", "env")
@@ -231,7 +244,7 @@ class CloudWatchTagUnknownResourceIntegrationTest {
             .then()
                 .statusCode(404)
                 .body("ErrorResponse.Error.Code", equalTo("ResourceNotFoundException"))
-                .body(not(containsString("<Message")));
+                .body("ErrorResponse.Error.Message", containsString("No CloudWatch resource matches the ARN"));
     }
 
     /**

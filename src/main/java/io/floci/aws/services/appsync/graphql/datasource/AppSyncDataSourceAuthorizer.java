@@ -147,7 +147,7 @@ public class AppSyncDataSourceAuthorizer {
         String index = normalized.path("index").asText(null);
         if (index != null && !index.isBlank()
                 && ("dynamodb:Query".equals(action) || "dynamodb:Scan".equals(action))) {
-            resource += "/index/" + index;
+            resource += DynamoDbResourceType.INDEX.nestedPrefix() + index;
         }
         return List.of(new Permission(action, resource));
     }

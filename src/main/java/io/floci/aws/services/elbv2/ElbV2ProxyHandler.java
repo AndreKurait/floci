@@ -32,6 +32,10 @@ final class ElbV2ProxyHandler implements Handler<HttpServerRequest> {
         return new ElbV2ProxyHandler(config, vertx, delegate);
     }
 
+    static HttpServerRequest withClientAddress(HttpServerRequest request, SocketAddress address) {
+        return new ClientAddressRequest(request, address);
+    }
+
     private ElbV2ProxyHandler(ProxyConfig config, Vertx vertx, Handler<HttpServerRequest> delegate) {
         this.delegate = delegate;
         this.proxy = HttpServerCommonHandlers.applyProxy(config, this::forward, () -> vertx,

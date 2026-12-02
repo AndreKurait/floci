@@ -137,20 +137,20 @@ class PricingIntegrationTest {
             .body("PriceList[0]", containsString("AmazonEC2"));
     }
 
-    /** The filter types of botocore's FilterType enum, against the three EC2 products of the us-east-1 snapshot. */
+    /** The filter types of botocore's FilterType enum, against the four EC2 products of the us-east-1 snapshot. */
     @Test
     void getProducts_appliesEachFilterType() {
         assertEquals(List.of("t3.micro"), instanceTypes("EQUALS", "t3.micro"));
         assertEquals(List.of("c5.large", "m5.large"), instanceTypes("CONTAINS", "5.large"));
         assertEquals(List.of("c5.large", "t3.micro"), instanceTypes("ANY_OF", "t3.micro, c5.large"));
-        assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
+        assertEquals(List.of("m5.large", "m6g.large"), instanceTypes("NONE_OF", "t3.micro,c5.large"));
     }
 
     /** Only an exact regionCode picks a Region's snapshot; any other type filters the products the bundle has. */
     @Test
     void getProducts_appliesANonExactRegionFilterToTheProducts() {
-        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("CONTAINS", "us-east"));
-        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("ANY_OF", "us-east-1,us-west-2"));
+        assertEquals(List.of("c5.large", "m5.large", "m6g.large", "t3.micro"), regionFiltered("CONTAINS", "us-east"));
+        assertEquals(List.of("c5.large", "m5.large", "m6g.large", "t3.micro"), regionFiltered("ANY_OF", "us-east-1,us-west-2"));
         assertEquals(List.of(), regionFiltered("NONE_OF", "us-east-1"));
     }
 

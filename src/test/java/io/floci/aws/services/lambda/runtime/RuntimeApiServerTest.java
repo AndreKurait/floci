@@ -46,6 +46,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +67,60 @@ class RuntimeApiServerTest {
     private RuntimeApiServer server;
     private int port;
     private HttpClient httpClient;
+
+    @Test
+    @Timeout(15)
+    void boundListenerSignalsStartupBeforeItsLogSinkReturns() throws Exception {
+        int freshPort = findFreePort();
+        RuntimeApiServer freshServer = new RuntimeApiServer(vertx, freshPort);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Logger logger = Logger.getLogger(RuntimeApiServer.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler blocker = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                Object[] parameters = record.getParameters();
+                if (!"RuntimeApiServer started on port {0}".equals(record.getMessage())
+                        || parameters == null || parameters.length == 0
+                        || !String.valueOf(freshPort).equals(parameters[0])) {
+                    return;
+                }
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        throw new AssertionError("startup log sink was not released");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.setLevel(Level.INFO);
+        logger.addHandler(blocker);
+        try {
+            CompletableFuture<Void> started = freshServer.start();
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "startup logging was not reached");
+            started.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            try {
+                freshServer.stop().get(5, TimeUnit.SECONDS);
+            } finally {
+                logger.removeHandler(blocker);
+                logger.setLevel(previousLevel);
+            }
+        }
+    }
 
     @Test
     void runtimeFailureNotifiesEarlyAndLateListenersOnlyOnce() {

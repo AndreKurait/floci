@@ -314,7 +314,7 @@ public class CloudWatchDashboardsService {
         // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
         // (an alarm named x:dashboard/y).
         return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
-                .filter(resource -> resource.startsWith("dashboard/")).isPresent();
+                .filter(resource -> resource.startsWith(CloudWatchResourceType.DASHBOARD.prefix())).isPresent();
     }
 
     /**

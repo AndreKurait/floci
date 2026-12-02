@@ -58,7 +58,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private static final String EVENT_VERSION = "1.11";
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
-    private static final String TRAIL_RESOURCE = "trail/";
+    private static final String TRAIL_RESOURCE = CloudTrailResourceType.TRAIL.prefix();
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 

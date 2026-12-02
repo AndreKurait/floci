@@ -8,7 +8,8 @@ public enum StepFunctionsResourceType implements ArnResourcePrefix {
     ACTIVITY("activity"),
     EXECUTION("execution"),
     EXPRESS_EXECUTION("express"),
-    STATE_MACHINE("stateMachine");
+    STATE_MACHINE("stateMachine"),
+    AWS_SDK("aws-sdk");
 
     private final String typeName;
     private final String prefix;

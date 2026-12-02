@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -55,9 +56,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     private static final int MAX_EMAIL_SUBSCRIBERS = 10;
 
     /** What a budget's ARN resource starts with, its name following. */
-    private static final String BUDGET_RESOURCE = "budget/";
+    private static final String BUDGET_RESOURCE = BudgetsResourceType.BUDGET.prefix();
     /** What follows a budget's ARN in the ARN of one of its actions, the action's id following. */
-    private static final String ACTION_SEGMENT = "/action/";
+    private static final String ACTION_SEGMENT = BudgetsResourceType.ACTION.prefix();
 
     private final AccountAwareStorageBackend<BudgetRecord> budgets;
     private final AccountAwareStorageBackend<BudgetActionRecord> actions;
@@ -726,7 +727,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (create || request.has("ExecutionRoleArn")) {
             String arn = text(request, "ExecutionRoleArn");
             String account = requireAccount(request);
-            if (arn == null || !arn.matches("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + account + ":role/.+$")) {
+            if (arn == null || !arn.matches("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + account + ":" + IamResourceType.ROLE.prefix() + ".+$")) {
                 throw invalid("ExecutionRoleArn is invalid or belongs to another account.");
             }
         }

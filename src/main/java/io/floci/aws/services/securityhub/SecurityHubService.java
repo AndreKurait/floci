@@ -39,7 +39,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             "ALL_REGIONS", "ALL_REGIONS_EXCEPT_SPECIFIED", "SPECIFIED_REGIONS", "NO_REGIONS");
 
     /** What a configuration policy's ARN resource starts with, its id following. */
-    private static final String POLICY_RESOURCE = "configuration-policy/";
+    private static final String POLICY_RESOURCE = SecurityHubResourceType.CONFIGURATION_POLICY.prefix();
 
     private final AccountAwareStorageBackend<SecurityHubState> states;
     private final RegionResolver regionResolver;

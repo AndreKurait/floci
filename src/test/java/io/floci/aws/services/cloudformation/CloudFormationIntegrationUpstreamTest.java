@@ -1511,7 +1511,8 @@ class CloudFormationIntegrationUpstreamTest {
         awaitStackStatus(stackName, "UPDATE_COMPLETE");
         String resourceXml = given()
             .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeStackResources")
+            .formParam("Action", "DescribeStackResource")
+            .formParam("LogicalResourceId", "MyFunction")
             .formParam("StackName", stackName)
         .when()
             .post("/")
@@ -1594,6 +1595,24 @@ class CloudFormationIntegrationUpstreamTest {
         return """
             {
               "Resources": {
+                "LambdaVpc": {
+                  "Type": "AWS::EC2::VPC",
+                  "Properties": { "CidrBlock": "10.87.0.0/16" }
+                },
+                "LambdaSubnet": {
+                  "Type": "AWS::EC2::Subnet",
+                  "Properties": {
+                    "VpcId": { "Ref": "LambdaVpc" },
+                    "CidrBlock": "10.87.1.0/24"
+                  }
+                },
+                "LambdaSecurityGroup": {
+                  "Type": "AWS::EC2::SecurityGroup",
+                  "Properties": {
+                    "VpcId": { "Ref": "LambdaVpc" },
+                    "GroupDescription": "Lambda file-system configuration fixture"
+                  }
+                },
                 "MyFunction": {
                   "Type": "AWS::Lambda::Function",
                   "Properties": {
@@ -1602,8 +1621,8 @@ class CloudFormationIntegrationUpstreamTest {
                     "Handler": "index.handler",
                     "Role": "arn:aws:iam::000000000000:role/cfn-test-lambda-role",
                     "VpcConfig": {
-                      "SubnetIds": ["subnet-0123456789abcdef0"],
-                      "SecurityGroupIds": ["sg-0123456789abcdef0"]
+                      "SubnetIds": [{ "Ref": "LambdaSubnet" }],
+                      "SecurityGroupIds": [{ "Ref": "LambdaSecurityGroup" }]
                     }
                     %s
                   }

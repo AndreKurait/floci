@@ -115,6 +115,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -6426,6 +6427,34 @@ class Ec2ContainerManagerTest {
         verify(dockerClient, never()).execCreateCmd(TEST_CONTAINER_ID);
     }
 
+    @Test
+    void protectedRestartKeepsTheMetadataTargetOnTheHelpersVpcNetwork() throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        String network = "floci-vpc-4566-us-west-2-vpc-1";
+        Instance instance = startProtectedInstance(mock(Ec2MetadataServer.class), metadataHelperLabels(), docker,
+                () -> { }, existing -> {
+                    existing.setOwnerId("000000000000");
+                    existing.setRegion("us-west-2");
+                    existing.setVpcId("vpc-1");
+                    existing.setContainerBridgeIp("10.0.1.10");
+                }, (hostResolver, networks) -> {
+                    when(hostResolver.attachedAddressOn(network)).thenReturn(Optional.of("10.0.0.2"));
+                    when(networks.networkNameFor("000000000000", "us-west-2", "vpc-1"))
+                            .thenReturn(Optional.of(network));
+                    NetworkSettings settings = docker.inspectContainerCmd("helper-1").exec().getNetworkSettings();
+                    when(settings.getNetworks()).thenReturn(Map.of(
+                            network, new ContainerNetwork().withIpv4Address("10.0.1.10"),
+                            "bridge", new ContainerNetwork().withIpv4Address("172.17.0.7")));
+                });
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of(List.of(Ec2MetadataProxy.ec2NamespaceInstallCommand()),
+                List.of(Ec2MetadataProxy.ec2NamespaceStartCommand("10.0.0.2", 9169, true))),
+                commands.stream().limit(2).toList());
+        verify(docker, never()).execCreateCmd(TEST_CONTAINER_ID);
+    }
+
     @ParameterizedTest
     @CsvSource({"enabled", "disabled"})
     void metadataNamespaceRoutingCompletesBeforeRestart(String endpoint) throws Exception {
@@ -6635,6 +6664,13 @@ class Ec2ContainerManagerTest {
 
     private Instance startProtectedInstance(Ec2MetadataServer metadataServer, Map<String, String> helperLabels,
                                             DockerClient dockerClient, Runnable onStart, Consumer<Instance> beforeStart) {
+        return startProtectedInstance(metadataServer, helperLabels, dockerClient, onStart, beforeStart,
+                (hostResolver, networks) -> { });
+    }
+
+    private Instance startProtectedInstance(Ec2MetadataServer metadataServer, Map<String, String> helperLabels,
+                                            DockerClient dockerClient, Runnable onStart, Consumer<Instance> beforeStart,
+                                            BiConsumer<DockerHostResolver, VpcNetworkManager> networkSetup) {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
 
@@ -6679,6 +6715,8 @@ class Ec2ContainerManagerTest {
         if (!hasMetadataExec) {
             stubMetadataExecs(dockerClient, "helper-1");
         }
+        VpcNetworkManager networks = mock(VpcNetworkManager.class);
+        networkSetup.accept(hostResolver, networks);
         Ec2ContainerManager manager = new Ec2ContainerManager(
                 mock(ContainerBuilder.class),
                 lifecycleManager,
@@ -6692,7 +6730,7 @@ class Ec2ContainerManagerTest {
                 mock(Ec2PortForwardManager.class),
                 mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class),
-                mock(VpcNetworkManager.class),
+                networks,
                 mock(ContainerReachableEndpoint.class),
                 mock(SecurityGroupFirewallManager.class));
 

@@ -18,7 +18,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class DmsStoredResourceArns implements StoredResourceArns {
 
-    private static final String SUBNET_GROUP = "subgrp:";
+    private static final String SUBNET_GROUP = DmsResourceType.SUBNET_GROUP.prefix();
 
     private final DmsService dms;
 

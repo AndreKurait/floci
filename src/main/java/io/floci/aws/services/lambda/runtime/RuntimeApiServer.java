@@ -654,8 +654,9 @@ public class RuntimeApiServer {
         httpServer.connectionHandler(RequestTrailers::install);
         httpServer.requestHandler(router).listen(port, "0.0.0.0", result -> {
             if (result.succeeded()) {
-                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
+                // The listener is ready; startup must not wait for a log sink.
                 started.complete(null);
+                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
             } else {
                 if (System.currentTimeMillis() < deadline) {
                     LOG.debugv("RuntimeApiServer failed to bind on port {0}, retrying in 100ms...", String.valueOf(port));

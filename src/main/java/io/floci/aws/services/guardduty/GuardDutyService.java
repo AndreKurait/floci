@@ -84,8 +84,8 @@ public class GuardDutyService implements StoredResourceArns {
     /** The documented default page size of ListMalwareProtectionPlans. */
     private static final int PLAN_PAGE_SIZE = 100;
     private static final String PLAN_TOKEN_PREFIX = "guardduty:v1:plan:";
-    private static final String PLAN_ARN_RESOURCE_PREFIX = "malware-protection-plan/";
-    private static final String DETECTOR_ARN_RESOURCE_PREFIX = "detector/";
+    private static final String PLAN_ARN_RESOURCE_PREFIX = GuardDutyResourceType.MALWARE_PROTECTION_PLAN.prefix();
+    private static final String DETECTOR_ARN_RESOURCE_PREFIX = GuardDutyResourceType.DETECTOR.prefix();
     static final String PLAN_NOT_FOUND_MESSAGE =
             "The request is rejected because the input malwareProtectionPlanId is not owned by the current account.";
     private static final Set<String> ORG_AUTO_ENABLE_VALUES = Set.of("NEW", "NONE", "ALL");

@@ -38,7 +38,7 @@ import java.util.function.Function;
 @ApplicationScoped
 public class RekognitionCollectionService implements Resettable {
 
-    private static final String COLLECTION_PREFIX = "collection/";
+    private static final String COLLECTION_PREFIX = RekognitionResourceType.COLLECTION.prefix();
     static final String MODEL_VERSION = "7.0";
     private final StorageBackend<String, FaceCollection> collections;
     private final AccountAwareStorageBackend<Map<String, IndexedFace>> indexedFaces;

@@ -3489,18 +3489,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         String resource = parsed.resource();
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         Optional<Map<String, String>> tags;
-        if (resource.startsWith("policy/")) {
+        if (resource.startsWith(IamResourceType.POLICY.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(policies, account, arn).map(IamPolicy::getTags);
-        } else if (resource.startsWith("instance-profile/")) {
+        } else if (resource.startsWith(IamResourceType.INSTANCE_PROFILE.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(instanceProfiles, account, name)
                     .filter(profile -> arn.equals(profile.getArn())).map(InstanceProfile::getTags);
-        } else if (resource.startsWith("oidc-provider/")) {
+        } else if (resource.startsWith(IamResourceType.OIDC_PROVIDER.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(oidcProviders, account, arn)
                     .map(OpenIDConnectProvider::getTags);
-        } else if (resource.startsWith("server-certificate/")) {
+        } else if (resource.startsWith(IamResourceType.SERVER_CERTIFICATE.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(serverCertificates, account, name)
                     .filter(certificate -> arn.equals(certificate.getArn())).map(ServerCertificate::getTags);
-        } else if (resource.startsWith("mfa/")) {
+        } else if (resource.startsWith(IamResourceType.MFA.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(virtualMfaDevices, account, arn)
                     .map(VirtualMfaDevice::getTags);
         } else {
@@ -7754,7 +7754,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * the caller of this method.
      */
     public Optional<CallerArns> simulationPrincipalKeys(String principalArn) {
-        if (principalArn == null || !principalArn.contains(":user/")) {
+        if (principalArn == null || !principalArn.contains(":" + IamResourceType.USER.prefix())) {
             return Optional.empty();
         }
         // The simulator requires callers to supply tag context explicitly, even for a tagged user.
@@ -8122,7 +8122,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("InvalidInput",
                     "Invalid ARN provided in the request: " + principalArn, 400);
         }
-        if (principalArn.contains(":user/")) {
+        if (principalArn.contains(":" + IamResourceType.USER.prefix())) {
             String userName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
             NamedPolicies held = namedUserPolicies(principalArn, exclusions, withAccountGrants);
             if (held == null) {
@@ -8131,7 +8131,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return CallerContext.named(held.documents(), held.sources(),
                     resolveUserBoundaryDocument(principalArn, exclusions));
         }
-        if (principalArn.contains(":role/")) {
+        if (principalArn.contains(":" + IamResourceType.ROLE.prefix())) {
             String roleName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
             NamedPolicies held = namedRolePolicies(principalArn, exclusions);
             if (held == null) {

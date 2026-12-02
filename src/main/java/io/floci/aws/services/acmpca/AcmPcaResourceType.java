@@ -5,7 +5,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** ARN resource prefixes owned by this service. */
 public enum AcmPcaResourceType implements ArnResourcePrefix {
     CERTIFICATE_AUTHORITY("certificate-authority/"),
-    TEMPLATE("template/");
+    TEMPLATE("template/"),
+    CERTIFICATE("certificate/");
 
     private final String prefix;
 

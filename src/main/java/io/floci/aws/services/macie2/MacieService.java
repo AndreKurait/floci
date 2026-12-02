@@ -22,7 +22,7 @@ import java.util.Objects;
 
 @ApplicationScoped
 public class MacieService implements Resettable {
-    private static final String MEMBER_PREFIX = "member/";
+    private static final String MEMBER_PREFIX = MacieResourceType.MEMBER.prefix();
 
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;

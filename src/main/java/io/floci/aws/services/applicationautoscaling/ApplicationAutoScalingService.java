@@ -1120,7 +1120,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * {@code application-autoscaling} — and embed the resource path and policy name.
      */
     private String buildPolicyArn(String region, String serviceNamespace, String resourceId, String policyName) {
-        String resource = "scalingPolicy:" + UUID.randomUUID()
+        String resource = AutoScalingResourceType.SCALING_POLICY.prefix() + UUID.randomUUID()
                 + ":resource/" + serviceNamespace + "/" + resourceId
                 + ":policyName/" + policyName;
         return regionResolver.buildArn("autoscaling", region, resource);

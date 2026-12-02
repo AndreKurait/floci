@@ -453,7 +453,8 @@ public class ResourceArnBuilder {
                 "cloudfront:GetFieldLevelEncryptionProfileConfig").contains(operation)) {
             String id = ctx.getUriInfo().getPathParameters().getFirst("Id");
             String type = operation.startsWith("cloudfront:GetFieldLevelEncryptionProfile")
-                    ? "field-level-encryption-profile/" : "field-level-encryption-config/";
+                    ? CloudFrontResourceType.FIELD_LEVEL_ENCRYPTION_PROFILE.prefix()
+                    : CloudFrontResourceType.FIELD_LEVEL_ENCRYPTION_CONFIG.prefix();
             return id == null ? List.of("*")
                     : List.of(AwsArnUtils.Arn.global(partition, "cloudfront", accountId, type + id).toString());
         }
@@ -671,8 +672,8 @@ public class ResourceArnBuilder {
         if (id == null) {
             return "*";
         }
-        if (id.startsWith("/delegationset/")) {
-            id = id.substring(15);
+        if (id.startsWith(("/" + Route53ResourceType.DELEGATION_SET.prefix()))) {
+            id = id.substring(1 + Route53ResourceType.DELEGATION_SET.prefix().length());
         }
         return AwsArnUtils.Arn.global(partition, "route53", "", Route53ResourceType.DELEGATION_SET.prefix() + id).toString();
     }
@@ -743,7 +744,7 @@ public class ResourceArnBuilder {
         }
         String name = body.path("logGroupName").asText();
         String resource = CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + (stream
-                ? ":log-stream:" + body.path("logStreamName").asText()
+                ? ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(body.path("logStreamName").asText())
                 : "logs:CreateExportTask".equals(action) ? "" : ":*");
         return List.of(new AwsArnUtils.Arn(partition, "logs", region, accountId, resource).toString());
     }
@@ -1703,10 +1704,10 @@ public class ResourceArnBuilder {
         if (cluster == null) {
             cluster = segmentAfterPrefix(path, "/clusters/");
         }
-        String streamCluster = segmentAfterPrefix(path, "/stream/");
+        String streamCluster = segmentAfterPrefix(path, DsqlResourceType.STREAM.prefix());
         if (streamCluster != null) {
-            String stream = segmentAfterPrefix(path, "/stream/" + streamCluster + "/");
-            cluster = stream == null ? streamCluster : streamCluster + "/stream/" + stream;
+            String stream = segmentAfterPrefix(path, DsqlResourceType.STREAM.prefix() + streamCluster + "/");
+            cluster = stream == null ? streamCluster : streamCluster + DsqlResourceType.STREAM.prefix() + stream;
         }
         if (cluster != null) {
             return new AwsArnUtils.Arn(partition, "dsql", region, accountId, DsqlResourceType.CLUSTER.resource(cluster)).toString();

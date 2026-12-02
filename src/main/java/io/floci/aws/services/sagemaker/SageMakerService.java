@@ -113,7 +113,7 @@ public class SageMakerService {
         }
         ModelResource model = new ModelResource();
         model.modelName = name;
-        model.modelArn = arn(region, "model/" + name);
+        model.modelArn = arn(region, SageMakerResourceType.MODEL.resource(name));
         model.executionRoleArn = text(request, "ExecutionRoleArn");
         model.creationTime = nowMillis();
         model.region = region;
@@ -202,7 +202,7 @@ public class SageMakerService {
         }
         EndpointConfigResource cfg = new EndpointConfigResource();
         cfg.endpointConfigName = name;
-        cfg.endpointConfigArn = arn(region, "endpoint-config/" + name);
+        cfg.endpointConfigArn = arn(region, SageMakerResourceType.ENDPOINT_CONFIG.resource(name));
         cfg.productionVariants = variants;
         cfg.creationTime = nowMillis();
         cfg.region = region;
@@ -366,7 +366,7 @@ public class SageMakerService {
         }
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = name;
-        job.trainingJobArn = arn(region, "training-job/" + name);
+        job.trainingJobArn = arn(region, SageMakerResourceType.TRAINING_JOB.resource(name));
         job.trainingJobStatus = "InProgress";
         job.secondaryStatus = "Starting";
         job.creationTime = nowMillis();

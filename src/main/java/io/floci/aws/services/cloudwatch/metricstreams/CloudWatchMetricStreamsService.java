@@ -207,7 +207,7 @@ public class CloudWatchMetricStreamsService {
         // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
         // (an alarm named x:metric-stream/y).
         return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
-                .filter(resource -> resource.startsWith("metric-stream/")).isPresent();
+                .filter(resource -> resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix())).isPresent();
     }
 
     /**

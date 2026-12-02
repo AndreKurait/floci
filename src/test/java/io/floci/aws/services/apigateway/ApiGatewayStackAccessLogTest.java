@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
@@ -147,7 +148,7 @@ class ApiGatewayStackAccessLogTest {
 
     @Test
     void directPatchWaitsForTheStackWriteAndBothChangesSurvive() throws Exception {
-        ParkingStore<Stage> parking = new ParkingStore<>();
+        ParkingStore<JsonNode> parking = new ParkingStore<>();
         ApiGatewayService local = service(parking);
         String id = local.createRestApi(REGION, Map.of("name", "overlap")).getId();
         local.createStage(REGION, id, Map.of("stageName", "prod", "deploymentId", "dep"));
@@ -164,7 +165,7 @@ class ApiGatewayStackAccessLogTest {
         assertEquals("$context.requestId", result.getAccessLogSettings().format());
     }
 
-    private static ApiGatewayService service(StorageBackend<String, Stage> stages) {
+    private static ApiGatewayService service(StorageBackend<String, JsonNode> stages) {
         return new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT).withStore("apigateway-stages.json", stages),
                 mock(EmulatorConfig.class), mock(TlsCertificateManager.class));
     }
@@ -193,15 +194,15 @@ class ApiGatewayStackAccessLogTest {
         return api.getStage(REGION, apiId, "prod");
     }
 
-    private static final class StageStore extends InMemoryStorage<String, Stage> {
+    private static final class StageStore extends InMemoryStorage<String, JsonNode> {
         private boolean reject;
 
         @Override
-        public void put(String key, Stage stage) {
+        public void putAllAtomically(Map<String, JsonNode> stages) {
             if (reject) {
                 throw new IllegalStateException("stage store unavailable");
             }
-            super.put(key, stage);
+            super.putAllAtomically(stages);
         }
     }
 }

@@ -7,7 +7,9 @@ public enum SsoResourceType implements ArnResourcePrefix {
     INSTANCE("instance/"),
     APPLICATION("application/"),
     APPLICATION_PROVIDER("applicationProvider/"),
-    ACCOUNT("account/");
+    ACCOUNT("account/"),
+    PERMISSION_SET("permissionSet/"),
+    TRUSTED_TOKEN_ISSUER("trustedTokenIssuer/");
 
     private final String prefix;
 

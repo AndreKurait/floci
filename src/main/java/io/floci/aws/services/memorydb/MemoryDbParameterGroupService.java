@@ -12,6 +12,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 
 import javax.crypto.Mac;
@@ -35,6 +36,7 @@ import java.util.regex.Pattern;
 
 /** Standalone parameter groups; the contextual monitor protects every snapshot and publication. */
 @ApplicationScoped
+@Typed({MemoryDbParameterGroupService.class, Resettable.class})
 public class MemoryDbParameterGroupService implements Resettable, StoredResourceArns {
     private static final Pattern NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9-]{0,254}");
     private static final String GROUP_PREFIX = MemoryDbResourceType.PARAMETER_GROUP.prefix();
