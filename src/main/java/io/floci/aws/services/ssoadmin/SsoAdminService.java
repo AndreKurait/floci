@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -91,7 +92,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
      * partition, and its {@code .+} tail accepted a policy name containing characters AWS rejects.
      */
     private static final Pattern MANAGED_POLICY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:policy((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:" + IamResourceType.POLICY.prefix().replace("/", "") + "((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
                     + "/(?:[A-Za-z0-9\\.,\\+=@_-]+)");
     private static final Pattern CUSTOMER_MANAGED_POLICY_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern CUSTOMER_MANAGED_POLICY_PATH = Pattern.compile("((/[A-Za-z0-9\\.,\\+@=_-]+)*)/");

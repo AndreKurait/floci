@@ -114,7 +114,7 @@ public class WafV2Service {
         acl.setCreationTime(Instant.now());
         acl.setCapacity(computeCapacity(acl.getRules()));
         acl.setLabelNamespace("awswaf:" + regionResolver.getAccountId() + ":webacl:" + name + ":");
-        acl.setArn(buildArn(scope, "webacl", name, acl.getId(), region));
+        acl.setArn(buildArn(scope, WafV2ResourceType.WEB_ACL, name, acl.getId(), region));
         webAclStore.put(key(scope, acl.getId(), region), acl);
         return acl;
     }
@@ -173,7 +173,7 @@ public class WafV2Service {
         ipSet.setScope(scope);
         ipSet.setRegion(region);
         ipSet.setLockToken(UUID.randomUUID().toString());
-        ipSet.setArn(buildArn(scope, "ipset", name, ipSet.getId(), region));
+        ipSet.setArn(buildArn(scope, WafV2ResourceType.IP_SET, name, ipSet.getId(), region));
         ipSetStore.put(key(scope, ipSet.getId(), region), ipSet);
         return ipSet;
     }
@@ -217,7 +217,7 @@ public class WafV2Service {
         set.setScope(scope);
         set.setRegion(region);
         set.setLockToken(UUID.randomUUID().toString());
-        set.setArn(buildArn(scope, "regexpatternset", name, set.getId(), region));
+        set.setArn(buildArn(scope, WafV2ResourceType.REGEX_PATTERN_SET, name, set.getId(), region));
         regexStore.put(key(scope, set.getId(), region), set);
         return set;
     }
@@ -261,7 +261,7 @@ public class WafV2Service {
         group.setRegion(region);
         group.setLockToken(UUID.randomUUID().toString());
         group.setLabelNamespace("awswaf:" + regionResolver.getAccountId() + ":rulegroup:" + name + ":");
-        group.setArn(buildArn(scope, "rulegroup", name, group.getId(), region));
+        group.setArn(buildArn(scope, WafV2ResourceType.RULE_GROUP, name, group.getId(), region));
         ruleGroupStore.put(key(scope, group.getId(), region), group);
         return group;
     }
@@ -356,7 +356,7 @@ public class WafV2Service {
     /** The logging configurations of the web ACLs of {@code scope} in the request's Region. */
     public List<String> listLoggingConfigurations(String scope) {
         validateScope(scope);
-        String prefix = "CLOUDFRONT".equals(scope) ? "global/" : "regional/";
+        String prefix = "CLOUDFRONT".equals(scope) ? WafV2Scope.CLOUDFRONT.prefix() : WafV2Scope.REGIONAL.prefix();
         return new ArrayList<>(loggingStore.scan(arn -> reachableArn(arn)
                 .filter(parsed -> parsed.resource().startsWith(prefix)).isPresent()));
     }
@@ -467,7 +467,7 @@ public class WafV2Service {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String scope = parsed.resource().startsWith("global/") ? "CLOUDFRONT" : "REGIONAL";
+        String scope = parsed.resource().startsWith(WafV2Scope.CLOUDFRONT.prefix()) ? "CLOUDFRONT" : "REGIONAL";
         try {
             String home = homeRegion(scope, regionResolver.getRegion());
             return parsed.region().equals(home) && parsed.partition().equals(regionResolver.partitionForRegion(home))
@@ -680,10 +680,10 @@ public class WafV2Service {
         }
     }
 
-    private String buildArn(String scope, String type, String name, String id, String region) {
-        String prefix = "CLOUDFRONT".equals(scope) ? "global" : "regional";
+    private String buildArn(String scope, WafV2ResourceType type, String name, String id, String region) {
+        String prefix = "CLOUDFRONT".equals(scope) ? WafV2Scope.CLOUDFRONT.prefix() : WafV2Scope.REGIONAL.prefix();
         String arnRegion = "CLOUDFRONT".equals(scope) ? cloudFrontScopeRegion(region) : region;
-        return regionResolver.buildArn("wafv2", arnRegion, prefix + "/" + type + "/" + name + "/" + id);
+        return regionResolver.buildArn("wafv2", arnRegion, prefix + type.resource(name + "/" + id));
     }
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */

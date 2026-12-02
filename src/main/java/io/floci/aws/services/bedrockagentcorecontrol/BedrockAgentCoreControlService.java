@@ -327,7 +327,7 @@ public class BedrockAgentCoreControlService {
 
     public String endpointArn(String runtimeId, AgentRuntimeEndpoint endpoint, String region) {
         return regionResolver.buildArn(ARN_SERVICE, region,
-                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + "/runtime-endpoint/" + endpoint.getName());
+                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix() + endpoint.getName());
     }
 
     // ──────────────────────────── Tagging (Phase 4) ────────────────────────────

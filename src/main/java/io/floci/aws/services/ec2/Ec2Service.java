@@ -23360,21 +23360,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     @Override
     public List<ExplorerResource> getResources() {
         List<ExplorerResource> resources = new ArrayList<>();
-        collectExplorerResources(resources, instances.scan(k -> true), "instance",
+        collectExplorerResources(resources, instances.scan(k -> true), Ec2ResourceType.INSTANCE,
                 Instance::getInstanceId, Instance::getRegion, Instance::getLaunchTime, Instance::getTags);
-        collectExplorerResources(resources, vpcs.scan(k -> true), "vpc",
+        collectExplorerResources(resources, vpcs.scan(k -> true), Ec2ResourceType.VPC,
                 Vpc::getVpcId, Vpc::getRegion, v -> null, Vpc::getTags);
-        collectExplorerResources(resources, subnets.scan(k -> true), "subnet",
+        collectExplorerResources(resources, subnets.scan(k -> true), Ec2ResourceType.SUBNET,
                 Subnet::getSubnetId, Subnet::getRegion, s -> null, Subnet::getTags);
-        collectExplorerResources(resources, securityGroups.scan(k -> true), "security-group",
+        collectExplorerResources(resources, securityGroups.scan(k -> true), Ec2ResourceType.SECURITY_GROUP,
                 SecurityGroup::getGroupId, SecurityGroup::getRegion, g -> null, SecurityGroup::getTags);
-        collectExplorerResources(resources, volumes.scan(k -> true), "volume",
+        collectExplorerResources(resources, volumes.scan(k -> true), Ec2ResourceType.VOLUME,
                 Volume::getVolumeId, Volume::getRegion, Volume::getCreateTime, Volume::getTags);
-        collectExplorerResources(resources, internetGateways.scan(k -> true), "internet-gateway",
+        collectExplorerResources(resources, internetGateways.scan(k -> true), Ec2ResourceType.INTERNET_GATEWAY,
                 InternetGateway::getInternetGatewayId, InternetGateway::getRegion, g -> null, InternetGateway::getTags);
-        collectExplorerResources(resources, natGateways.scan(k -> true), "natgateway",
+        collectExplorerResources(resources, natGateways.scan(k -> true), Ec2ResourceType.NAT_GATEWAY,
                 NatGateway::getNatGatewayId, NatGateway::getRegion, NatGateway::getCreateTime, NatGateway::getTags);
-        collectExplorerResources(resources, routeTables.scan(k -> true), "route-table",
+        collectExplorerResources(resources, routeTables.scan(k -> true), Ec2ResourceType.ROUTE_TABLE,
                 RouteTable::getRouteTableId, RouteTable::getRegion, t -> null, RouteTable::getTags);
         return resources;
     }
@@ -23382,17 +23382,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(
-                new SupportedResourceType("ec2:instance", "ec2", true),
-                new SupportedResourceType("ec2:vpc", "ec2", true),
-                new SupportedResourceType("ec2:subnet", "ec2", true),
-                new SupportedResourceType("ec2:security-group", "ec2", true),
-                new SupportedResourceType("ec2:volume", "ec2", true),
-                new SupportedResourceType("ec2:internet-gateway", "ec2", true),
-                new SupportedResourceType("ec2:natgateway", "ec2", true),
-                new SupportedResourceType("ec2:route-table", "ec2", true));
+                new SupportedResourceType("ec2:" + Ec2ResourceType.INSTANCE.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.VPC.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.SUBNET.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.SECURITY_GROUP.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.VOLUME.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.INTERNET_GATEWAY.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.NAT_GATEWAY.typeName(), "ec2", true),
+                new SupportedResourceType("ec2:" + Ec2ResourceType.ROUTE_TABLE.typeName(), "ec2", true));
     }
 
-    private <T> void collectExplorerResources(List<ExplorerResource> out, List<T> stored, String resourceType,
+    private <T> void collectExplorerResources(List<ExplorerResource> out, List<T> stored, Ec2ResourceType resourceType,
                                               Function<T, String> id, Function<T, String> region,
                                               Function<T, Instant> createdAt, Function<T, List<Tag>> tags) {
         String ownerAccountId = callerAccountId();
@@ -23404,8 +23404,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             Instant created = createdAt.apply(resource);
             out.add(new ExplorerResource(
-                    AwsArnUtils.Arn.of("ec2", resourceRegion, ownerAccountId, resourceType + "/" + resourceId).toString(),
-                    "ec2:" + resourceType, "ec2", resourceRegion, ownerAccountId,
+                    AwsArnUtils.Arn.of("ec2", resourceRegion, ownerAccountId, resourceType.resource(resourceId)).toString(),
+                    "ec2:" + resourceType.typeName(), "ec2", resourceRegion, ownerAccountId,
                     created != null ? created : clock.instant(),
                     explorerTags(tags.apply(resource))));
         }

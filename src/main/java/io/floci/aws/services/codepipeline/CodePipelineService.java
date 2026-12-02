@@ -82,9 +82,9 @@ public class CodePipelineService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(CodePipelineService.class);
     private static final String DEFAULT_EXECUTION_MODE = "SUPERSEDED";
     /** What a custom action type's ARN resource starts with, its Owner/Category/Provider/Version following. */
-    private static final String ACTION_TYPE_RESOURCE = "actiontype:";
+    private static final String ACTION_TYPE_RESOURCE = CodePipelineResourceType.ACTION_TYPE.prefix();
     /** What a webhook's ARN resource starts with, its name following. */
-    private static final String WEBHOOK_RESOURCE = "webhook:";
+    private static final String WEBHOOK_RESOURCE = CodePipelineResourceType.WEBHOOK.prefix();
     private static final String DEFAULT_PIPELINE_TYPE = "V1";
     private static final int MAX_ACTIVE_EXECUTIONS = 50;
     private static final long DEFAULT_WORKER_POLL_INTERVAL_MS = 100L;

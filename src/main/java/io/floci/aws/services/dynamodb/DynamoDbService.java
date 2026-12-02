@@ -6804,7 +6804,7 @@ public class DynamoDbService {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         String importArn = AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                DynamoDbResourceType.TABLE.prefix() + tableName + "/import/" + newJobId()).toString();
+                DynamoDbResourceType.TABLE.prefix() + tableName + DynamoDbResourceType.IMPORT.nestedPrefix() + newJobId()).toString();
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);

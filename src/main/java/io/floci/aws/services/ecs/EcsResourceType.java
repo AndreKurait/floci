@@ -11,7 +11,9 @@ public enum EcsResourceType implements ArnResourcePrefix {
     TASK_SET("task-set/"),
     CONTAINER_INSTANCE("container-instance/"),
     CONTAINER("container/"),
-    TASK("task/");
+    TASK("task/"),
+    SERVICE_DEPLOYMENT("service-deployment/"),
+    SERVICE_REVISION("service-revision/");
 
     private final String prefix;
 

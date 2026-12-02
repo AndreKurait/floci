@@ -80,7 +80,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
             throw new AwsException("LimitExceededException", "The account's monitor limit has been reached.", 400);
         }
         ObjectNode definition = fields(input, "MonitorName", "MonitorType", "MonitorDimension", "MonitorSpecification");
-        String arn = arn(account, "anomalymonitor");
+        String arn = arn(account, CostAnomalyResourceType.MONITOR);
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         definition.put("MonitorArn", arn).put("CreationDate", now).put("LastUpdatedDate", now);
         monitors.putForAccount(account, arn, resource(definition, tags));
@@ -124,7 +124,7 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         if (subscriptions.scanForAccount(account, key -> true).size() >= 100) {
             throw new AwsException("LimitExceededException", "The account's subscription limit has been reached.", 400);
         }
-        String arn = arn(account, "anomalysubscription");
+        String arn = arn(account, CostAnomalyResourceType.SUBSCRIPTION);
         definition.put("SubscriptionArn", arn).put("AccountId", account);
         subscriptions.putForAccount(account, arn, resource(definition, tags));
         return mapper.createObjectNode().put("SubscriptionArn", arn);
@@ -504,8 +504,8 @@ public class CostAnomalyService implements Resettable, StoredResourceArns {
         return result;
     }
 
-    private String arn(String account, String type) {
-        return regionResolver.buildGlobalArn("ce", account, type + "/" + UUID.randomUUID());
+    private String arn(String account, CostAnomalyResourceType type) {
+        return regionResolver.buildGlobalArn("ce", account, type.resource(UUID.randomUUID().toString()));
     }
 
     private boolean contains(JsonNode values, String value) {

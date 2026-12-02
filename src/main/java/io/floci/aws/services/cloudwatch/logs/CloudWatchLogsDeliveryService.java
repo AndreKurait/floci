@@ -34,9 +34,9 @@ import java.util.function.UnaryOperator;
 public class CloudWatchLogsDeliveryService {
 
     /** What a delivery, source or destination ARN's resource starts with, in AWS's form. */
-    static final String SOURCE_RESOURCE = "delivery-source:";
-    static final String DESTINATION_RESOURCE = "delivery-destination:";
-    static final String DELIVERY_RESOURCE = "delivery:";
+    static final String SOURCE_RESOURCE = CloudWatchLogsResourceType.DELIVERY_SOURCE.prefix();
+    static final String DESTINATION_RESOURCE = CloudWatchLogsResourceType.DELIVERY_DESTINATION.prefix();
+    static final String DELIVERY_RESOURCE = CloudWatchLogsResourceType.DELIVERY.prefix();
 
     private static final String ID_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 16;

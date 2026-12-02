@@ -36,7 +36,7 @@ public class SesReputationEntityService {
     static final String NO_IMPACT = "NONE";
     private static final String DEFAULT_POLICY = "standard";
     private static final Set<String> POLICIES = Set.of("standard", "strict", "none");
-    private static final String POLICY_PREFIX = "reputation-policy/";
+    private static final String POLICY_PREFIX = SesResourceType.REPUTATION_POLICY.prefix();
     private static final String POLICY_ACCOUNT = "aws"; // partition-literal: the account SES-managed policies belong to
     private static final List<String> SENDING_STATUSES = List.of("ENABLED", "REINSTATED", "DISABLED");
     // SES refuses any other impact, but MEDIUM is accepted as a filter although no entity carries it.

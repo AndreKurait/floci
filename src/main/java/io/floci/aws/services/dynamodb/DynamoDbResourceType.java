@@ -8,7 +8,8 @@ public enum DynamoDbResourceType implements ArnResourcePrefix {
     STREAM("stream"),
     INDEX("index"),
     BACKUP("backup"),
-    EXPORT("export");
+    EXPORT("export"),
+    IMPORT("import");
 
     private final String segment;
     private final String prefix;

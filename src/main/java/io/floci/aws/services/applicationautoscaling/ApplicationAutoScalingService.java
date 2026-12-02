@@ -415,8 +415,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 action.setScheduledActionName(name);
                 action.setCreationTime(now.getEpochSecond() + now.getNano() / 1_000_000_000.0);
                 action.setScheduledActionArn(regionResolver.buildArn("autoscaling", region,
-                        AutoScalingResourceType.SCHEDULED_ACTION.prefix() + UUID.randomUUID() + ":resource/" + namespace + "/" + resourceId
-                                + ":scheduledActionName/" + name));
+                        AutoScalingResourceType.SCHEDULED_ACTION.prefix() + UUID.randomUUID() + ApplicationAutoScalingArnSegment.RESOURCE.prefix() + namespace + "/" + resourceId
+                                + ApplicationAutoScalingArnSegment.SCHEDULED_ACTION_NAME.prefix() + name));
             }
             if (schedule != null) {
                 action.setSchedule(schedule);
@@ -1121,8 +1121,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      */
     private String buildPolicyArn(String region, String serviceNamespace, String resourceId, String policyName) {
         String resource = AutoScalingResourceType.SCALING_POLICY.prefix() + UUID.randomUUID()
-                + ":resource/" + serviceNamespace + "/" + resourceId
-                + ":policyName/" + policyName;
+                + ApplicationAutoScalingArnSegment.RESOURCE.prefix() + serviceNamespace + "/" + resourceId
+                + ApplicationAutoScalingArnSegment.POLICY_NAME.prefix() + policyName;
         return regionResolver.buildArn("autoscaling", region, resource);
     }
 

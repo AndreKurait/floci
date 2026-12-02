@@ -18,7 +18,8 @@ public enum BedrockAgentCoreResourceType implements ArnResourcePrefix {
     MEMORY("memory/"),
     RUNTIME("runtime/"),
     WORKLOAD_IDENTITY("workload-identity-directory/default/workload-identity/"),
-    CONFIGURATION_BUNDLE("configuration-bundle/");
+    CONFIGURATION_BUNDLE("configuration-bundle/"),
+    RUNTIME_ENDPOINT("/runtime-endpoint/");
 
     private final String prefix;
 

@@ -55,6 +55,7 @@ import java.util.UUID;
 public class ScheduleInvoker {
 
     private static final Logger LOG = Logger.getLogger(ScheduleInvoker.class);
+    private static final String UNIVERSAL_TARGET_MARKER = ":" + SchedulerResourceType.AWS_SDK_TARGET.prefix();
 
     static final String CONTEXT_SCHEDULE_ARN = "<aws.scheduler.schedule-arn>";
     static final String CONTEXT_SCHEDULED_TIME = "<aws.scheduler.scheduled-time>";
@@ -121,7 +122,7 @@ public class ScheduleInvoker {
         String region = regionResolver.regionOf(schedule.getArn());
         String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
         if (isUniversalTarget(arn)) {
-            invokeUniversalTarget(arn.substring(arn.indexOf(":aws-sdk:") + ":aws-sdk:".length()),
+            invokeUniversalTarget(arn.substring(arn.indexOf(UNIVERSAL_TARGET_MARKER) + UNIVERSAL_TARGET_MARKER.length()),
                     input, region, schedule.getAccountId(), target.getRoleArn());
             return universalTargetRequest(input);
         }
@@ -255,7 +256,7 @@ public class ScheduleInvoker {
      * "aws-sdk:sns:publish" contains ":sns:").
      */
     private static boolean isUniversalTarget(String arn) {
-        return arn.contains(":aws-sdk:");
+        return arn.contains(UNIVERSAL_TARGET_MARKER);
     }
 
     private String universalTargetRequest(String input) {

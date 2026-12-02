@@ -9,7 +9,8 @@ public enum SesResourceType implements ArnResourcePrefix {
     TENANT("tenant/"),
     CONFIGURATION_SET("configuration-set/"),
     IDENTITY("identity/"),
-    TEMPLATE("template/");
+    TEMPLATE("template/"),
+    REPUTATION_POLICY("reputation-policy/");
 
     private final String prefix;
 

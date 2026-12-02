@@ -66,7 +66,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
     private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
     private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
-    private static final String ASSOCIATION_PREFIX = "association/";
+    private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
     private static final String ECS_AL2023_ARM64_RECOMMENDED =
