@@ -7,6 +7,10 @@ import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
+import io.floci.aws.services.iam.IamPolicyEvaluator.PolicyLayer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -102,6 +106,13 @@ class IamEnforcementFilterTest {
         accountResolver = mock(AccountResolver.class);
         iamService = mock(IamService.class);
         evaluator = mock(IamPolicyEvaluator.class);
+        // The filter reads the decision record, which explains whatever the decision stubs of each test decide.
+        lenient().when(evaluator.explain(any(), any(), any(), any(), any(), any())).thenAnswer(call -> recordOf(
+                evaluator.evaluateResolvedResourcePolicy(call.getArgument(0), call.getArgument(1), call.getArgument(2),
+                        call.getArgument(3), call.getArgument(4), call.getArgument(5))));
+        lenient().when(evaluator.explain(any(), anyString(), any(), any())).thenAnswer(call -> recordOf(
+                evaluator.evaluate(call.<CallerContext>getArgument(0), (List<String>) null, call.getArgument(1),
+                        call.getArgument(2), call.getArgument(3))));
         actionRegistry = mock(IamActionRegistry.class);
         when(actionRegistry.operationForRoute(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
         when(actionRegistry.routedScope(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -404,7 +415,11 @@ class IamEnforcementFilterTest {
         assertEquals(expectedStatus, denied.getValue().getStatus());
         assertEquals(MediaType.APPLICATION_JSON_TYPE, denied.getValue().getMediaType());
         assertTrue(entityString(denied.getValue()).contains("\"__type\":\"AccessDeniedException\""));
-        assertTrue(entityString(denied.getValue()).contains("User is not authorized to perform: dynamodb:PutItem"));
+        // A caller IAM resolves no ARN for is named by its key in a user's place; the reason is the record's.
+        assertTrue(entityString(denied.getValue()).contains("User: arn:aws:iam::000000000000:user/AKIAUSER is not "
+                + "authorized to perform: dynamodb:PutItem on resource: "), entityString(denied.getValue()));
+        assertTrue(entityString(denied.getValue())
+                .contains("because no identity-based policy allows the dynamodb:PutItem action"));
     }
 
     @ParameterizedTest
@@ -3089,5 +3104,13 @@ class IamEnforcementFilterTest {
     private static String denyEveryAction() {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
                 + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    }
+
+    /** The record of a stubbed decision: a refusal is the identity policies' missing allow, as most are. */
+    private static DecisionRecord recordOf(IamPolicyEvaluator.Decision decision) {
+        return decision == IamPolicyEvaluator.Decision.DENY
+                ? new DecisionRecord(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null,
+                        new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null))
+                : new DecisionRecord(Outcome.ALLOW, PolicyLayer.IDENTITY, null);
     }
 }

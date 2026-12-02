@@ -560,9 +560,12 @@ class Ec2ContainerManagerTest {
         }
     }
 
-    private static final List<String> TEST_SYSTEMD_INIT_COMMAND = List.of("/sbin/init", "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
-                "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
-                "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service");
+    private static final List<String> TEST_SYSTEMD_INIT_COMMAND = List.of(
+            "sh", "-c", "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
+                    + "mount propagation from the guest may not work' >&2; exec /sbin/init \"$@\"", "init",
+            "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
+            "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
+            "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service");
     private static final String TEST_USER_DATA_OUTPUT = "test-output";
     private static final String TEST_CONTAINER_ID = "container-1";
     private static final String TEST_HELPER_ID = "metadata-helper-1";
@@ -7070,7 +7073,7 @@ class Ec2ContainerManagerTest {
                 "us-west-2");
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
-        verify(harness.builder).withCmd(argThat((List<String> command) -> "/sbin/init".equals(command.getFirst())));
+        verify(harness.builder).withCmd(TEST_SYSTEMD_INIT_COMMAND);
         verify(harness.builder).withCgroupnsMode("private");
         verify(harness.builder, never()).withBind("/sys/fs/cgroup", "/sys/fs/cgroup");
         verify(harness.builder).withReadOnlyBind("/lib/modules/6.8.0-test", "/lib/modules/6.8.0-test");
@@ -7104,9 +7107,7 @@ class Ec2ContainerManagerTest {
         }
         assertEquals(consolePaths, maskedPaths);
         assertTrue(spec.env().contains("container=docker"));
-        assertEquals(List.of("/sbin/init", "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
-                "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
-                "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service"), spec.cmd());
+        assertEquals(TEST_SYSTEMD_INIT_COMMAND, spec.cmd());
     }
 
     @Test

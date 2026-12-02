@@ -2447,4 +2447,10 @@ class VpcNetworkManagerTest {
         verify(docker.connectToNetworkCmd(), never()).exec();
     }
 
+    @Test
+    void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
+        String json = new ObjectMapper()
+                .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
+        assertTrue(json.contains("\"GwPriority\":-1"), json);
+    }
 }
