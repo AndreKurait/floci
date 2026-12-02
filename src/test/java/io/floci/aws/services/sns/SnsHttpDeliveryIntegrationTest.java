@@ -11,15 +11,15 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,6 +34,7 @@ class SnsHttpDeliveryIntegrationTest {
     private static HttpServer httpServer;
     private static int httpPort;
     private static final List<ReceivedRequest> receivedRequests = new CopyOnWriteArrayList<>();
+    private static final AtomicInteger flakyFailuresLeft = new AtomicInteger();
     private static final ObjectMapper objectMapper = new ObjectMapper();
     private static final Logger LOG =
             Logger.getLogger(SnsHttpDeliveryIntegrationTest.class.getName());
@@ -77,6 +78,26 @@ class SnsHttpDeliveryIntegrationTest {
                 exchange.close();
             }
         });
+        httpServer.createContext("/flaky-webhook", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            Map<String, List<String>> headers = exchange.getRequestHeaders();
+            ReceivedRequest received = new ReceivedRequest(body, headers);
+            int status = 200;
+            try {
+                if ("SubscriptionConfirmation".equals(firstHeader(headers, "X-amz-sns-message-type"))) {
+                    confirmSubscription(received);
+                } else if (flakyFailuresLeft.getAndDecrement() > 0) {
+                    status = 500;
+                }
+            } catch (Exception e) {
+                LOG.log(Level.SEVERE, "flaky-webhook: subscription confirmation failed", e);
+                status = 500;
+            } finally {
+                receivedRequests.add(received);
+                exchange.sendResponseHeaders(status, -1);
+                exchange.close();
+            }
+        });
         httpServer.start();
     }
 
@@ -90,9 +111,11 @@ class SnsHttpDeliveryIntegrationTest {
     /**
      * Waits until the expected number of requests have been received, with a timeout.
      */
-    private static void awaitRequests(int expectedCount) {
-        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> receivedRequests.size() >= expectedCount);
+    private static void awaitRequests(int expectedCount) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (receivedRequests.size() < expectedCount && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
     }
 
     private static String firstHeader(Map<String, List<String>> headers, String name) {
@@ -268,6 +291,58 @@ class SnsHttpDeliveryIntegrationTest {
         JsonNode envelope = objectMapper.readTree(req.body());
         assertEquals("Notification", envelope.get("Type").asText());
         assertEquals("delivered after inline confirm", envelope.get("Message").asText());
+    }
+
+    @Test
+    void publish_toHttpSubscriberAnsweringServerErrors_retriesByTheSubscriptionDeliveryPolicy() throws Exception {
+        receivedRequests.clear();
+        String endpoint = "http://localhost:" + httpPort + "/flaky-webhook";
+
+        String topicArn = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateTopic")
+            .formParam("Name", "http-retry-test")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Subscribe")
+            .formParam("TopicArn", topicArn)
+            .formParam("Protocol", "http")
+            .formParam("Endpoint", endpoint)
+            .formParam("Attributes.entry.1.key", "DeliveryPolicy")
+            .formParam("Attributes.entry.1.value",
+                    "{\"healthyRetryPolicy\":{\"numRetries\":3,\"numNoDelayRetries\":3}}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        awaitRequests(1);
+        assertEquals(1, receivedRequests.size());
+        receivedRequests.clear();
+        flakyFailuresLeft.set(2);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Publish")
+            .formParam("TopicArn", topicArn)
+            .formParam("Message", "delivered on the third attempt")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        awaitRequests(3);
+        assertEquals(3, receivedRequests.size(), "two answers of 500 and then a 200");
+        for (ReceivedRequest attempt : receivedRequests) {
+            assertEquals("delivered on the third attempt",
+                    objectMapper.readTree(attempt.body()).get("Message").asText());
+        }
     }
 
     @Test
