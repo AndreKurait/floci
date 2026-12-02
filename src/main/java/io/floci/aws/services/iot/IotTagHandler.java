@@ -67,10 +67,10 @@ public class IotTagHandler implements TagHandler {
 
     /** Domain configurations and authorizers have their own services; every other IoT resource is tagged through IotService. */
     private static boolean isDomainConfiguration(String arn) {
-        return arn != null && arn.contains(":domainconfiguration/");
+        return arn != null && arn.contains((":" + IotResourceType.DOMAIN_CONFIGURATION.prefix()));
     }
 
     private static boolean isAuthorizer(String arn) {
-        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith("authorizer/");
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.AUTHORIZER.prefix());
     }
 }

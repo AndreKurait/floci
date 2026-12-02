@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 public class ControlCatalogService implements Resettable {
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final Pattern CONTROL_ARN = Pattern.compile(
-            "^arn:(aws(?:[-a-z]*)?):(controlcatalog|controltower):([a-zA-Z0-9-]*)::control/([0-9a-zA-Z_\\-]+)$");
+            "^arn:(aws(?:[-a-z]*)?):(controlcatalog|controltower):([a-zA-Z0-9-]*)::" + ControlCatalogResourceType.CONTROL.prefix() + "([0-9a-zA-Z_\\-]+)$");
     private static final String SCP = "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY";
     private static final String RCP = "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY";
     private static final String CONFIG_RULE = "AWS::Config::ConfigRule";
@@ -64,7 +64,7 @@ public class ControlCatalogService implements Resettable {
         ObjectNode response = objectMapper.createObjectNode();
         String responseArn = definition.globalIdentifier() == null
                 ? controlArn
-                : AwsArnUtils.Arn.global(partition, "controlcatalog", "", "control/" + definition.globalIdentifier())
+                : AwsArnUtils.Arn.global(partition, "controlcatalog", "", ControlCatalogResourceType.CONTROL.prefix() + definition.globalIdentifier())
                         .toString();
         response.put("Arn", responseArn);
         response.set("Aliases", stringArray(definition.aliases()));
@@ -141,7 +141,7 @@ public class ControlCatalogService implements Resettable {
         ArrayNode controls = response.putArray("Controls");
         for (ControlDefinition definition : definitions.subList(offset, end)) {
             ObjectNode item = controls.addObject();
-            item.put("Arn", AwsArnUtils.Arn.global(partition, "controlcatalog", "", "control/" + definition.globalIdentifier()).toString());
+            item.put("Arn", AwsArnUtils.Arn.global(partition, "controlcatalog", "", ControlCatalogResourceType.CONTROL.prefix() + definition.globalIdentifier()).toString());
             item.set("Aliases", stringArray(definition.aliases()));
             item.put("Name", definition.name());
             item.put("Description", definition.description());

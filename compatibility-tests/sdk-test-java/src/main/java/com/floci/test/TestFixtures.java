@@ -9,12 +9,14 @@ import software.amazon.awssdk.core.retry.backoff.FixedDelayBackoffStrategy;
 import software.amazon.awssdk.core.waiters.WaiterOverrideConfiguration;
 import software.amazon.awssdk.endpoints.Endpoint;
 import software.amazon.awssdk.http.Protocol;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.accessanalyzer.AccessAnalyzerClient;
 import software.amazon.awssdk.services.account.AccountClient;
 import software.amazon.awssdk.services.acm.AcmClient;
+import software.amazon.awssdk.services.acmpca.AcmPcaClient;
 import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
@@ -85,6 +87,7 @@ import software.amazon.awssdk.services.kafka.KafkaClient;
 import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesisanalyticsv2.KinesisAnalyticsV2Client;
+import software.amazon.awssdk.services.kinesisvideo.KinesisVideoClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.lambda.LambdaAsyncClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -107,6 +110,7 @@ import software.amazon.awssdk.services.marketplacemetering.MarketplaceMeteringCl
 import software.amazon.awssdk.services.marketplacereporting.MarketplaceReportingClient;
 import software.amazon.awssdk.services.mq.MqClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
+import software.amazon.awssdk.services.networkfirewall.NetworkFirewallClient;
 import software.amazon.awssdk.services.oam.OamClient;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
@@ -116,6 +120,7 @@ import software.amazon.awssdk.services.pipes.PipesClient;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.ram.RamClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.RdsClientBuilder;
 import software.amazon.awssdk.services.rds.model.DescribeDbInstancesRequest;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
@@ -667,6 +672,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static NetworkFirewallClient networkFirewallClient() {
+        return NetworkFirewallClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static ServiceQuotasClient serviceQuotasClient() {
         return ServiceQuotasClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1203,6 +1216,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static KinesisVideoClient kinesisVideoClient() {
+        return KinesisVideoClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static KinesisAsyncClient kinesisAsyncClient() {
         return KinesisAsyncClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1461,11 +1482,17 @@ public final class TestFixtures {
     }
 
     public static RdsClient rdsClient() {
-        return RdsClient.builder()
+        RdsClientBuilder builder = RdsClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
-                .build();
+                .credentialsProvider(CREDENTIALS);
+        if (!isRealAws()) {
+            // Local RDS creates wait for their Docker backend. A short read timeout can retry
+            // an accepted create and surface AlreadyExists instead of its first acknowledgement.
+            builder.httpClientBuilder(ApacheHttpClient.builder().socketTimeout(Duration.ofMinutes(2)))
+                    .overrideConfiguration(configuration -> configuration.apiCallTimeout(Duration.ofMinutes(3)));
+        }
+        return builder.build();
     }
 
     public static void waitForAvailableDbInstance(RdsClient client, String id) {
@@ -1589,6 +1616,22 @@ public final class TestFixtures {
                 .region(REGION)
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create(accessKeyId, "test")))
+                .build();
+    }
+
+    public static AcmPcaClient acmPcaClient() {
+        return AcmPcaClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AcmPcaClient acmPcaClient(String accountId) {
+        return AcmPcaClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 
@@ -1993,4 +2036,5 @@ public final class TestFixtures {
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
+
 }

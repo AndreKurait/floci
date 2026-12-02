@@ -9,8 +9,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -106,7 +108,7 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(tp.get("InputTemplate").asText(), payload);
         }
 
-        if (targetArn.contains(":lambda:") || targetArn.contains(":function:")) {
+        if (targetArn.contains(":lambda:") || targetArn.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
             invokeLambda(targetArn, payload, region);
         } else if (targetArn.contains(":sqs:")) {
             invokeSqs(targetArn, payload, region, tp, event);
@@ -139,7 +141,7 @@ public class PipesTargetInvoker {
         if (ep != null && ep.path("InputTemplate").isTextual()) {
             payload = applyInputTemplate(ep.get("InputTemplate").asText(), payload);
         }
-        if (enrichment.contains(":lambda:") || enrichment.contains(":function:")) {
+        if (enrichment.contains(":lambda:") || enrichment.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
             String fnName = lambdaFunctionName(enrichment);
             String fnRegion = extractRegionFromArn(enrichment, region);
             InvokeResult result = lambdaService.invoke(
@@ -201,8 +203,8 @@ public class PipesTargetInvoker {
         if (ref == null) {
             return null;
         }
-        int fi = ref.indexOf(":function:");
-        return fi >= 0 ? ref.substring(fi + ":function:".length()) : ref;
+        int fi = ref.indexOf(":" + LambdaResourceType.FUNCTION.prefix());
+        return fi >= 0 ? ref.substring(fi + (1 + LambdaResourceType.FUNCTION.prefix().length())) : ref;
     }
 
     private void invokeSqs(String arn, String payload, String region, JsonNode tp, String event) {
@@ -250,8 +252,8 @@ public class PipesTargetInvoker {
 
     private void invokeEventBridge(String arn, String payload, String region, JsonNode tp, String event) {
         String busName = AwsArnUtils.resourceIfArnFor(arn, "events")
-                .filter(resource -> resource.startsWith("event-bus/"))
-                .map(resource -> resource.substring("event-bus/".length()))
+                .filter(resource -> resource.startsWith(EventBridgeResourceType.EVENT_BUS.prefix()))
+                .map(resource -> resource.substring(EventBridgeResourceType.EVENT_BUS.prefix().length()))
                 .orElse(arn);
         String ebRegion = extractRegionFromArn(arn, region);
         String source = "aws.pipes";

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
@@ -19,6 +20,7 @@ import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskScramAssociations;
 import io.floci.aws.services.msk.model.ScramSecretAssociation;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -38,6 +40,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -58,9 +61,8 @@ public class MskScramSecretsService {
     private final KmsService kmsService;
     private final ObjectMapper objectMapper;
 
-    private final ScheduledExecutorService reconciler = Executors.newSingleThreadScheduledExecutor();
-    private final ThreadPoolExecutor reconciliationWorkers = new ThreadPoolExecutor(
-        4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(128));
+    private final ScheduledExecutorService reconciler;
+    private final ExecutorService reconciliationWorkers;
     private final Set<String> pendingReconciliations = ConcurrentHashMap.newKeySet();
     private final Map<String, Object> clusterLocks = new ConcurrentHashMap<>();
 
@@ -74,6 +76,14 @@ public class MskScramSecretsService {
     public MskScramSecretsService(StorageFactory storageFactory, EmulatorConfig config, MskService mskService,
                                   RedpandaManager redpandaManager, SecretsManagerService secretsManagerService,
                                   KmsService kmsService, ObjectMapper objectMapper) {
+        this(storageFactory, config, mskService, redpandaManager, secretsManagerService, kmsService, objectMapper,
+            Executors.newSingleThreadScheduledExecutor(), newReconciliationWorkers());
+    }
+
+    MskScramSecretsService(StorageFactory storageFactory, EmulatorConfig config, MskService mskService,
+                           RedpandaManager redpandaManager, SecretsManagerService secretsManagerService,
+                           KmsService kmsService, ObjectMapper objectMapper,
+                           ScheduledExecutorService reconciler, ExecutorService reconciliationWorkers) {
         this.storage = storageFactory.create("msk", "msk-scram-associations.json",
                 new TypeReference<Map<String, MskScramAssociations>>() {});
         this.config = config;
@@ -82,6 +92,13 @@ public class MskScramSecretsService {
         this.secretsManagerService = secretsManagerService;
         this.kmsService = kmsService;
         this.objectMapper = objectMapper;
+        this.reconciler = reconciler;
+        this.reconciliationWorkers = reconciliationWorkers;
+    }
+
+    // Four at a time, and a queue that refuses a cluster past 128 waiting, which the next scheduled run retries.
+    static ThreadPoolExecutor newReconciliationWorkers() {
+        return new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(128));
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -313,14 +330,14 @@ public class MskScramSecretsService {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(secretArn);
         AwsArnUtils.Arn owner = AwsArnUtils.parse(clusterArn);
-        if (!"secretsmanager".equals(arn.service()) || !arn.resource().startsWith("secret:")
+        if (!"secretsmanager".equals(arn.service()) || !arn.resource().startsWith(SecretsManagerResourceType.SECRET.prefix())
                 || !owner.partition().equals(arn.partition()) || !owner.region().equals(arn.region())
                 || !owner.accountId().equals(arn.accountId())) {
             throw new AwsException("BadRequestException",
                     "Secret must belong to the cluster's account, region and partition.", 400,
                     Map.of("invalidParameter", "secretArnList"));
         }
-        String secretName = arn.resource().substring("secret:".length());
+        String secretName = arn.resource().substring(SecretsManagerResourceType.SECRET.prefix().length());
         if (!secretName.startsWith("AmazonMSK_")) {
             throw new AwsException("BadRequestException",
                     "The name of secrets associated with an Amazon MSK cluster must have the prefix AmazonMSK_.", 400,
@@ -336,8 +353,8 @@ public class MskScramSecretsService {
     private void validateSecretEncryption(Secret secret) {
         String region = AwsArnUtils.parse(secret.getArn()).region();
         String keyId = secret.getKmsKeyId();
-        boolean hasAliasPrefix = keyId != null && keyId.startsWith("alias/");
-        boolean hasAliasArn = AwsArnUtils.isArnFor(keyId, "kms") && AwsArnUtils.parse(keyId).resource().startsWith("alias/");
+        boolean hasAliasPrefix = keyId != null && keyId.startsWith(KmsResourceType.ALIAS.prefix());
+        boolean hasAliasArn = AwsArnUtils.isArnFor(keyId, "kms") && AwsArnUtils.parse(keyId).resource().startsWith(KmsResourceType.ALIAS.prefix());
         if (hasAliasPrefix || hasAliasArn) {
             throw new AwsException("BadRequestException",
                     "SCRAM secrets must reference a KMS key ID or key ARN instead of an alias.", 400,

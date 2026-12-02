@@ -2,9 +2,15 @@ package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.UserDataPipeline.BoundedOutput;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -29,20 +35,24 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Docker-gated integration test proving containerd registry host configuration via node group launch
@@ -92,6 +102,9 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
     @Inject
     DockerHostResolver dockerHostResolver;
 
+    String diagnosticClusterName;
+    DeadlineWaits diagnosticWaits = DeadlineWaits.SYSTEM;
+
     @BeforeEach
     void requireDocker() {
         boolean dockerAvailable = DockerAvailability.answers(dockerClient);
@@ -103,12 +116,36 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
 
     @Test
     void podPullsThroughRegistryHostConfiguredViaLaunchTemplateUserData() throws Exception {
+        try {
+            verifyRegistryHosts();
+        } catch (Exception | AssertionError failure) {
+            if (diagnosticClusterName != null) {
+                captureDiagnostics(failure);
+            }
+            throw failure;
+        }
+    }
+
+    private void captureDiagnostics(Throwable failure) {
+        try {
+            Cluster current = eksService.describeCluster(diagnosticClusterName);
+            if (current.getContainerId() != null) {
+                logPodDiagnostics(current.getContainerId());
+            }
+        } catch (RuntimeException diagnosticFailure) {
+            failure.addSuppressed(diagnosticFailure);
+            LOG.warnv(diagnosticFailure, "Could not capture cluster {0} before cleanup", diagnosticClusterName);
+        }
+    }
+
+    void verifyRegistryHosts() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String clusterName = "reg-hosts-dock-" + suffix;
         String nodegroupName = "ng-" + suffix;
         String repo = "reg-hosts-it-" + suffix;
         String host = IMAGE_ACCOUNT + ".dkr.ecr.us-east-1.localhost:" + httpPort;
         String imageRef = host + "/" + repo + ":v1";
+        Set<String> clusterVolumes = new HashSet<>();
 
         // ECR answers a push to a repository nobody created with NAME_UNKNOWN, so the account creates it first.
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -117,17 +154,29 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                 "{\"repositoryName\":\"" + repo + "\",\"force\":true}"));
         EcrTestImages.pushSleepImage(dockerClient, host, repo, "v1");
 
+        diagnosticClusterName = clusterName;
         given().contentType(JSON)
                 .body("{\"name\":\"" + clusterName + "\",\"roleArn\":"
                         + "\"arn:aws:iam::000000000000:role/eks-service-role\"}")
                 .when().post("/clusters")
                 .then().statusCode(200);
-        cleanup.register(() -> eksService.deleteCluster(clusterName));
+        cleanup.register(() -> {
+            if (eksService.listClusters().contains(clusterName)) {
+                eksService.deleteCluster(clusterName);
+            }
+        });
 
+        diagnosticClusterName = clusterName;
         Cluster cluster = eksService.describeCluster(clusterName);
         assertNotNull(cluster.getContainerId(), "Container ID must not be null");
+        clusterVolumes.addAll(containerVolumes(cluster.getContainerId()));
+        assertFalse(clusterVolumes.isEmpty(), "the real k3s container must have storage to retire");
         waitUntilReady(cluster);
         eksClusterManager.finalizeCluster(cluster);
+        EksTestNode originalNode = EksTestNode.of(dockerClient, eksClusterManager, cluster);
+        awaitNodeInitialized(originalNode, Instant.EPOCH);
+        assertEquals(0, originalNode.kubectl("--request-timeout=2s", "create", "configmap",
+                "storage-continuity", "--from-literal=value=" + suffix).exitCode());
 
         // Verify symlink was created before container started
         assertEquals(EksClusterManager.CONTAINERD_CERTS_TARGET, EksTestNode.of(dockerClient, eksClusterManager, cluster)
@@ -178,7 +227,12 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                         """.formatted(nodegroupName, lt.getLaunchTemplateId()))
                 .when().post("/clusters/" + clusterName + "/node-groups")
                 .then().statusCode(200);
-        cleanup.register(() -> eksService.deleteNodeGroup(clusterName, nodegroupName));
+        cleanup.register(() -> {
+            if (eksService.listClusters().contains(clusterName)
+                    && eksService.listNodeGroups(clusterName).contains(nodegroupName)) {
+                eksService.deleteNodeGroup(clusterName, nodegroupName);
+            }
+        });
 
         // Re-read cluster and container ID: applying the first node group replaces the k3s container
         // to apply node capacity limits, invalidating the previous container ID.
@@ -186,27 +240,22 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         assertNotNull(cluster.getContainerId(), "Container ID must not be null after node group creation");
         waitUntilReady(cluster);
         EksTestNode node = EksTestNode.of(dockerClient, eksClusterManager, cluster);
+        clusterVolumes.addAll(containerVolumes(node.containerId()));
 
         // Verify user data script wrote hosts.toml into k3s certs.d through the symlink
         String hostsTomlPath = EksClusterManager.CONTAINERD_CERTS_TARGET + "/" + host + "/hosts.toml";
         assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath),
                 "the user data's hosts.toml must be in the container's certs.d via the symlink");
 
-        // Verify hosts.toml survives container restart
+        awaitNodeInitialized(node, Instant.EPOCH);
         dockerClient.restartContainerCmd(node.containerId()).exec();
         Instant restartCompletedAt = Instant.now();
-        waitUntilReady(cluster);
-        await("hosts.toml after the restart").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(1))
-                .ignoreExceptions()
-                .untilAsserted(() -> assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath),
-                        "hosts.toml must survive container restart"));
-
-        await("serviceaccount and Ready nodes with renewed Leases").atMost(Duration.ofSeconds(30))
-                .pollInterval(Duration.ofSeconds(1))
-                .until(() -> node.kubectl("--request-timeout=2s", "get", "serviceaccount", "default").exitCode() == 0
-                        && node.kubectl("--request-timeout=2s", "wait", "--for=condition=Ready", "nodes", "--all",
-                                "--timeout=1s").exitCode() == 0
-                        && leasesRenewedAfter(node, restartCompletedAt));
+        node.awaitApiServer(Duration.ofSeconds(30));
+        awaitNodeInitialized(node, restartCompletedAt);
+        assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath), "hosts.toml must survive container restart");
+        assertEquals(suffix, node.kubectl("--request-timeout=2s", "get", "configmap",
+                "storage-continuity", "-o", "jsonpath={.data.value}").stdout().trim(),
+                "the named data volume must survive capacity replacement and container restart");
 
         node.apply("""
                 apiVersion: v1
@@ -219,13 +268,37 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                     image: %s
                     command: ["/bin/sleep", "3600"]
                 """.formatted(POD, imageRef));
-        try {
-            node.awaitPodRunning(POD, Duration.ofSeconds(45));
-        } catch (RuntimeException e) {
-            logPodDiagnostics(node.containerId());
-            throw e;
-        }
+        node.awaitPodRunning(POD, Duration.ofSeconds(45));
         node.kubectl("delete", "pod", POD, "--now");
+        eksService.deleteNodeGroup(clusterName, nodegroupName);
+        eksService.deleteCluster(clusterName);
+        for (String volume : clusterVolumes) {
+            assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(volume).exec(),
+                    "Deleted cluster retained mounted volume " + volume);
+        }
+    }
+
+    private List<String> containerVolumes(String containerId) {
+        return dockerClient.inspectContainerCmd(containerId).exec().getMounts().stream()
+                .map(mount -> mount.getName())
+                .filter(name -> name != null && !name.isBlank())
+                .toList();
+    }
+
+    private static void awaitNodeInitialized(EksTestNode node, Instant renewedAfter) {
+        await("serviceaccount and initialized Ready nodes with renewed Leases").atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofSeconds(1))
+                .until(() -> node.kubectl("--request-timeout=2s", "get", "serviceaccount", "default").exitCode() == 0
+                        && node.kubectl("--request-timeout=2s", "wait", "--for=condition=Ready", "nodes", "--all",
+                                "--timeout=1s").exitCode() == 0
+                        && leasesRenewedAfter(node, renewedAfter)
+                        && cloudProviderInitialized(node));
+    }
+
+    private static boolean cloudProviderInitialized(EksTestNode node) {
+        ContainerExec.Result result = node.kubectl("--request-timeout=2s", "get", "nodes", "-o",
+                "jsonpath={.items[*].spec.taints[?(@.key==\"node.cloudprovider.kubernetes.io/uninitialized\")].key}");
+        return result.exitCode() == 0 && result.stdout().isBlank();
     }
 
     /** Whether every node's Lease was renewed after {@code restart}. */
@@ -238,41 +311,70 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
     }
 
     /** Cleanup removes the k3s container, and kubelet's output reaches nothing else. */
-    private void logPodDiagnostics(String containerId) {
+    void logPodDiagnostics(String containerId) {
+        boolean running = false;
+        try {
+            InspectContainerResponse.ContainerState state = SocketDeadline.call(2, () -> {
+                try (InspectContainerCmd inspect = dockerClient.inspectContainerCmd(containerId)) {
+                    return inspect.exec().getState();
+                }
+            }, () -> {}, diagnosticWaits);
+            LOG.warnv("Container {0}: status={1}, running={2}, exitCode={3}, oomKilled={4}, error={5}, "
+                            + "startedAt={6}, finishedAt={7}", containerId, state.getStatus(), state.getRunning(),
+                    state.getExitCodeLong(), state.getOOMKilled(), state.getError(), state.getStartedAt(), state.getFinishedAt());
+            running = Boolean.TRUE.equals(state.getRunning());
+        } catch (IOException | RuntimeException e) {
+            LOG.warnv(e, "Could not inspect container {0} before cleanup", containerId);
+        }
+        LOG.warnv("k3s log tail\n{0}", k3sLogTail(containerId));
+        if (!running) {
+            return;
+        }
         String[][] commands = {
+                {"tail", "-100", "/var/lib/rancher/k3s/agent/containerd/containerd.log"},
                 {"kubectl", "describe", "pod", POD},
                 {"kubectl", "describe", "nodes"},
                 {"kubectl", "get", "pods", "-A", "-o", "wide"},
                 {"crictl", "images"},
                 {"cat", "/run/flannel/subnet.env"},
-                // An unassigned pod on a Ready node points at the cloud controller, whose role k3s installs as an addon.
-                {"kubectl", "get", "crd", "addons.k3s.cattle.io", "-o", "json"},
+                // Capture the addon and RBAC prerequisites when a Ready node cannot schedule a pod.
+                {"kubectl", "get", "crd", "addons.k3s.cattle.io", "helmcharts.helm.cattle.io",
+                        "helmchartconfigs.helm.cattle.io", "-o", "json"},
+                {"kubectl", "get", "addons.k3s.cattle.io", "-n", "kube-system", "-o", "json"},
+                {"kubectl", "get", "events", "-n", "kube-system", "--sort-by=.metadata.creationTimestamp"},
+                {"sh", "-c", "ls -l /var/lib/rancher/k3s/server/manifests/ccm.yaml; "
+                        + "sha256sum /var/lib/rancher/k3s/server/manifests/ccm.yaml; "
+                        + "cat /var/lib/rancher/k3s/server/manifests/ccm.yaml"},
                 {"kubectl", "get", "clusterrole/k3s-cloud-controller-manager",
                         "clusterrolebinding/k3s-cloud-controller-manager", "-o", "json"}
         };
         for (String[] command : commands) {
             try {
-                ContainerExec.Result result = ContainerExec.run(dockerClient, containerId, command, 10);
+                ContainerExec.Result result = ContainerExec.run(dockerClient, containerId, command, 2);
                 LOG.warnv("{0}\n{1}", String.join(" ", command), result.summary());
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Could not run {0}", String.join(" ", command));
             }
         }
-        LOG.warnv("k3s log tail\n{0}", k3sLogTail(containerId));
     }
 
-    private String k3sLogTail(String containerId) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    String k3sLogTail(String containerId) {
+        BoundedOutput tail = new BoundedOutput(256 * 1024);
         String problem = "";
-        try {
+        try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
+            @Override
+            public void onNext(Frame frame) {
+                if (frame == null || frame.getPayload() == null) {
+                    return;
+                }
+                byte[] payload = frame.getPayload();
+                synchronized (tail) {
+                    tail.write(payload, 0, payload.length);
+                }
+            }
+        }) {
             boolean completed = dockerClient.logContainerCmd(containerId).withStdOut(true).withStdErr(true)
-                    .withTail(2000)
-                    .exec(new ResultCallback.Adapter<Frame>() {
-                        @Override
-                        public void onNext(Frame frame) {
-                            out.writeBytes(frame.getPayload());
-                        }
-                    }).awaitCompletion(10, TimeUnit.SECONDS);
+                    .withTail(2000).exec(callback).awaitCompletion(10, TimeUnit.SECONDS);
             if (!completed) {
                 problem = "(timed out reading logs)";
             }
@@ -282,7 +384,10 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         } catch (Exception e) {
             problem = "(could not read logs: " + e.getMessage() + ")";
         }
-        return out.toString(StandardCharsets.UTF_8) + problem;
+        synchronized (tail) {
+            String note = tail.truncated() ? "(older log output truncated; showing newest 256 KiB)\n" : "";
+            return note + tail.utf8Tail() + problem;
+        }
     }
 
     private void waitUntilReady(Cluster cluster) {

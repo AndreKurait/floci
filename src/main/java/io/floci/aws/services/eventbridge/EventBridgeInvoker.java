@@ -14,8 +14,11 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.batch.BatchResourceType;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
@@ -26,10 +29,14 @@ import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -37,12 +44,14 @@ import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
@@ -274,7 +283,7 @@ public class EventBridgeInvoker {
         }
 
         try {
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (arn.contains(":lambda:") || arn.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
                 lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
             } else if (arn.contains(":sqs:")) {
@@ -287,7 +296,7 @@ public class EventBridgeInvoker {
                 String topicRegion = extractRegionFromArn(arn, region);
                 snsService.publish(arn, null, payload, "EventBridge", topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
-            } else if (arn.contains(":batch:") && arn.contains(":job-queue/")) {
+            } else if (arn.contains(":batch:") && arn.contains((":" + BatchResourceType.JOB_QUEUE.prefix()))) {
                 if (batchService == null || target.getBatchParameters() == null) {
                     LOG.warnv("EventBridge Batch target missing Batch service or parameters: {0}", arn);
                     return;
@@ -302,7 +311,7 @@ public class EventBridgeInvoker {
                         targetRegion
                 );
                 LOG.debugv("EventBridge delivered to Batch: {0}", arn);
-            } else if (arn.contains(":ecs:") && arn.contains(":cluster/")) {
+            } else if (arn.contains(":ecs:") && arn.contains((":" + EcsResourceType.CLUSTER.prefix()))) {
                 if (ecsService == null || target.getEcsParameters() == null) {
                     LOG.warnv("EventBridge ECS target missing ECS service or EcsParameters: {0}", arn);
                     return;
@@ -313,13 +322,13 @@ public class EventBridgeInvoker {
                         || target.getInputTransformer() != null;
                 deliverToEcsRunTask(target, payload, inputOverridden, targetRegion);
                 LOG.debugv("EventBridge delivered to ECS RunTask: {0}", arn);
-            } else if (arn.contains(":firehose:") && arn.contains(":deliverystream/")) {
+            } else if (arn.contains(":firehose:") && arn.contains((":" + FirehoseResourceType.DELIVERY_STREAM.prefix()))) {
                 if (firehoseService == null) {
                     LOG.warnv("EventBridge Firehose target missing Firehose service: {0}", arn);
                     return;
                 }
                 AwsArnUtils.Arn streamArn = AwsArnUtils.parse(arn);
-                String streamName = streamArn.resource().substring("deliverystream/".length());
+                String streamName = streamArn.resource().substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length());
                 // AWS puts the (input-transformed) event JSON as the record Data verbatim,
                 // without appending a newline; the delivery-side NDJSON flush handles separation.
                 Record record = new Record(payload.getBytes(StandardCharsets.UTF_8));
@@ -331,7 +340,7 @@ public class EventBridgeInvoker {
                 }
                 LOG.debugv("EventBridge delivered to Firehose: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "kinesis")
-                    && AwsArnUtils.parse(arn).resource().startsWith("stream/")) {
+                    && AwsArnUtils.parse(arn).resource().startsWith(KinesisResourceType.STREAM.prefix())) {
                 if (kinesisService == null) {
                     throw new AwsException("ServiceNotAvailableException", "Kinesis delivery is not available.", 400);
                 }
@@ -348,7 +357,7 @@ public class EventBridgeInvoker {
                     throw new AwsException("InvalidParameterException",
                             "EventBridge Kinesis partition key is missing or outside 1..256 characters.", 400);
                 }
-                String streamName = streamArn.resource().substring("stream/".length());
+                String streamName = streamArn.resource().substring(KinesisResourceType.STREAM.prefix().length());
                 kinesisService.putRecordForAccount(streamArn.accountId(), streamName,
                         payload.getBytes(StandardCharsets.UTF_8), partitionKey, streamArn.region());
                 LOG.debugv("EventBridge delivered to Kinesis: {0}", arn);
@@ -361,9 +370,9 @@ public class EventBridgeInvoker {
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
-            } else if (arn.contains(":events:") && arn.contains(":event-busv2/")) {
+            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeV2ResourceType.EVENT_BUS.prefix()))) {
                 forwardToEventBusV2(arn, ruleArn, eventJson);
-            } else if (arn.contains(":events:") && arn.contains(":event-bus/")) {
+            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.EVENT_BUS.prefix()))) {
                 if (eventBridgeService == null) {
                     LOG.warnv("EventBridge event-bus target missing EventBridge service: {0}", arn);
                     return;
@@ -440,7 +449,7 @@ public class EventBridgeInvoker {
                         BUS_TO_BUS_DEPTH.set(depth);
                     }
                 }
-            } else if (arn.contains(":events:") && arn.contains(":api-destination/")) {
+            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.API_DESTINATION.prefix()))) {
                 deliverToApiDestination(target, payload, region);
             } else if (arn.contains(":appsync:")) {
                 if (appSyncTargetInvoker == null) {
@@ -688,7 +697,7 @@ public class EventBridgeInvoker {
             return false;
         }
         String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
+        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
         return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
@@ -938,6 +947,11 @@ public class EventBridgeInvoker {
         ConnectionHttpParameters parameters = invocationHttpParameters(authNode);
         applyConnectionAuth(connection, authNode, parameters.headers());
         return parameters;
+    }
+
+    /** What finds the connections a request names and the secret each one stores its credentials in, reading only. */
+    public StoredResourceArns storedResourceArns() {
+        return eventBridgeService;
     }
 
     private static ConnectionHttpParameters invocationHttpParameters(JsonNode authNode) {

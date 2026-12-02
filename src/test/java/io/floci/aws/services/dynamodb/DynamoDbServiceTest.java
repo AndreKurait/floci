@@ -24,6 +24,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
@@ -1015,8 +1017,8 @@ class DynamoDbServiceTest {
         createTableWithCompositePartitionKeyGsi(region);
 
         ObjectNode keyConditions = mapper.createObjectNode();
-        keyConditions.set("tenantId", legacyEqCondition("acme"));
-        keyConditions.set("region", legacyEqCondition("us"));
+        keyConditions.set("tenantId", legacyCondition("EQ", "S", "acme"));
+        keyConditions.set("region", legacyCondition("EQ", "S", "us"));
 
         DynamoDbService.QueryResult results = service.query("Accounts", keyConditions, null, null,
                 null, null, null, "tenantRegionIndex", null, null, region);
@@ -1026,11 +1028,11 @@ class DynamoDbServiceTest {
                 .toList());
     }
 
-    private ObjectNode legacyEqCondition(String value) {
+    private ObjectNode legacyCondition(String operator, String type, String value) {
         ObjectNode condition = mapper.createObjectNode();
-        condition.put("ComparisonOperator", "EQ");
+        condition.put("ComparisonOperator", operator);
         ArrayNode attrList = mapper.createArrayNode();
-        attrList.add(attributeValue("S", value));
+        attrList.add(attributeValue(type, value));
         condition.set("AttributeValueList", attrList);
         return condition;
     }
@@ -1378,6 +1380,51 @@ class DynamoDbServiceTest {
         assertTrue(stored.has("target"), "target attribute must be present");
         assertEquals("copied-value", stored.get("target").get("S").asText(),
                 "target should receive source's value when source exists");
+    }
+
+    private String copyAfterUpdate(boolean withTopLevelDotted, String expression, String... namePairs) {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode seeded = item("userId", "u-dot");
+        seeded.set("a", mapAttributeValue("b", "nested"));
+        if (withTopLevelDotted) {
+            seeded.set("a.b", attributeValue("S", "top"));
+        }
+        service.putItem("Users", seeded, region);
+
+        ObjectNode names = mapper.createObjectNode();
+        names.put("#t", "copy");
+        for (int i = 0; i < namePairs.length; i += 2) {
+            names.put(namePairs[i], namePairs[i + 1]);
+        }
+        ObjectNode values = null;
+        if (expression.contains(":d")) {
+            values = mapper.createObjectNode();
+            values.set(":d", attributeValue("S", "default"));
+        }
+        service.updateItem("Users", userIdKey("u-dot"), null, expression, names, values, null, region);
+
+        return service.getItem("Users", userIdKey("u-dot"), region).get("copy").get("S").asText();
+    }
+
+    @Test
+    void updateItemSetCopiesAttributeWhoseAliasedNameHoldsADot() {
+        assertEquals("top", copyAfterUpdate(true, "SET #t = #s", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemIfNotExistsChecksAttributeWhoseAliasedNameHoldsADot() {
+        assertEquals("top", copyAfterUpdate(true, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemIfNotExistsUsesFallbackWhenDottedAliasedAttributeIsAbsent() {
+        assertEquals("default", copyAfterUpdate(false, "SET #t = if_not_exists(#s, :d)", "#s", "a.b"));
+    }
+
+    @Test
+    void updateItemSetCopiesNestedPathBuiltFromAliasedSegments() {
+        assertEquals("nested", copyAfterUpdate(true, "SET #t = #m.#k", "#m", "a", "#k", "b"));
     }
 
     @Test
@@ -1736,6 +1783,134 @@ class DynamoDbServiceTest {
 
         DynamoDbService.ScanResult result = service.scan("Users", "contains(scores, :v)", null, exprValues, null, null, null, region);
         assertEquals(1, result.items().size(), "contains() on NS should match 1.0 == 1 numerically");
+    }
+
+    private Set<String> numberSetMembers(JsonNode stored, String attribute) {
+        Set<String> members = new HashSet<>();
+        for (JsonNode member : stored.path(attribute).path("NS")) {
+            members.add(member.asText());
+        }
+        return members;
+    }
+
+    private ObjectNode legacySetUpdate(String attribute, String action, ObjectNode value) {
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Action", action);
+        update.set("Value", value);
+        ObjectNode updates = mapper.createObjectNode();
+        updates.set(attribute, update);
+        return updates;
+    }
+
+
+    @Test
+    void updateItemAddNumberSetTreatsEquivalentSpellingsAsOneMember() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-add");
+        initialItem.set("s", numberSetAttributeValue("1", "2"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.0", "3"));
+        service.updateItem("Users", userIdKey("ns-add"), null,
+                "ADD s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-add"), region);
+        assertEquals(3, stored.path("s").path("NS").size());
+        assertEquals(Set.of("1", "2", "3"), numberSetMembers(stored, "s"));
+    }
+
+    @Test
+    void updateItemDeleteNumberSetRemovesEquivalentSpelling() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-delete");
+        initialItem.set("s", numberSetAttributeValue("1", "2"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.0"));
+        service.updateItem("Users", userIdKey("ns-delete"), null,
+                "DELETE s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-delete"), region);
+        assertEquals(Set.of("2"), numberSetMembers(stored, "s"));
+    }
+
+    @Test
+    void updateItemDeleteNumberSetRemovesAttributeWhenEquivalentSpellingEmptiesIt() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-delete-empty");
+        initialItem.set("s", numberSetAttributeValue("1"));
+        service.putItem("Users", initialItem, region);
+
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":v", numberSetAttributeValue("1.00"));
+        service.updateItem("Users", userIdKey("ns-delete-empty"), null,
+                "DELETE s :v", null, values, "ALL_NEW", region);
+
+        JsonNode stored = service.getItem("Users", userIdKey("ns-delete-empty"), region);
+        assertFalse(stored.has("s"), "DELETE must remove the attribute when the set becomes empty");
+    }
+
+    @Test
+    void legacyAttributeUpdatesNumberSetAddAndDeleteCompareByNumericValue() {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode initialItem = item("userId", "ns-legacy");
+        initialItem.set("s", numberSetAttributeValue("1"));
+        service.putItem("Users", initialItem, region);
+
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "ADD", numberSetAttributeValue("1.0")),
+                null, null, null, "NONE", region);
+        JsonNode stored = service.getItem("Users", userIdKey("ns-legacy"), region);
+        assertEquals(1, stored.path("s").path("NS").size());
+        assertEquals(Set.of("1"), numberSetMembers(stored, "s"));
+
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "ADD", numberSetAttributeValue("2")),
+                null, null, null, "NONE", region);
+        service.updateItem("Users", userIdKey("ns-legacy"),
+                legacySetUpdate("s", "DELETE", numberSetAttributeValue("1.0")),
+                null, null, null, "NONE", region);
+        stored = service.getItem("Users", userIdKey("ns-legacy"), region);
+        assertEquals(Set.of("2"), numberSetMembers(stored, "s"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            NS | N | 1.0  | true
+            NS | N | 2    | false
+            SS | S | x    | true
+            BS | B | AQID | true
+            BS | B | BwgJ | false
+            L  | S | a    | true
+            L  | S | c    | false
+            """)
+    void legacyScanFilterContainsMatchesAnySetMemberOrListElement(String storedType, String searchType,
+                                                                  String search, boolean contained) {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode u1 = item("userId", "u1");
+        u1.set("members", switch (storedType) {
+            case "NS" -> numberSetAttributeValue("1");
+            case "SS" -> stringSetAttributeValue("x", "y");
+            case "BS" -> binarySetAttributeValue("AQID", "BAUG");
+            default -> listAttributeValue("a", "b");
+        });
+        service.putItem("Users", u1, region);
+
+        for (String operator : List.of("CONTAINS", "NOT_CONTAINS")) {
+            ObjectNode scanFilter = mapper.createObjectNode();
+            scanFilter.set("members", legacyCondition(operator, searchType, search));
+            DynamoDbService.ScanResult result = service.scan("Users", null, null, null,
+                    scanFilter, null, null, region);
+            boolean expected = contained == "CONTAINS".equals(operator);
+            assertEquals(expected ? 1 : 0, result.items().size(), operator + " " + search + " on " + storedType);
+        }
     }
 
     @Test
@@ -5156,9 +5331,8 @@ class DynamoDbServiceTest {
         return svc;
     }
 
-    /** Tables take their creation time from the system clock, so this clock starts after it. */
+    /** A table is created at the service clock's instant, so an export period can start there. */
     private DynamoDbService incrementalExportService(S3Service s3) {
-        clock.advance(Duration.between(clock.instant(), Instant.now()).plusSeconds(1));
         return inlineExportService(s3);
     }
 
@@ -5259,13 +5433,41 @@ class DynamoDbServiceTest {
         exportDesc.setExportStatus("IN_PROGRESS");
         exports.put(exportDesc.getExportArn(), exportDesc);
 
+        ManualClock restartedAt = new ManualClock(Instant.parse("2026-03-04T05:06:07.890Z"));
         DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), exports, imports,
-                resolver, null, null, mock(S3Service.class), mapper);
+                new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, null, null, mock(S3Service.class), mapper,
+                0, 0, 0, restartedAt);
 
+        long restartSecond = restartedAt.instant().getEpochSecond();
         assertEquals("ACTIVE", restarted.describeTable("Users", "us-east-1").getTableStatus());
         assertEquals("FAILED", restarted.describeImport(importDesc.getImportArn()).getImportStatus());
         assertEquals("InterruptedByRestart", restarted.describeImport(importDesc.getImportArn()).getFailureCode());
+        assertEquals(restartSecond, restarted.describeImport(importDesc.getImportArn()).getEndTime());
         assertEquals("FAILED", restarted.describeExport(exportDesc.getExportArn()).getExportStatus());
+        assertEquals(BigDecimal.valueOf(restartSecond), restarted.describeExport(exportDesc.getExportArn()).getEndTime());
+    }
+
+    @Test
+    void aTableAndItsImportAreDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-03-04T05:06:07.890Z");
+        ManualClock at = new ManualClock(start);
+        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("us-east-1", "000000000000"), null, null, mock(S3Service.class), mapper, 0, 0, 0, at);
+
+        TableDefinition table = svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
+        assertEquals(start, table.getCreationDateTime());
+
+        at.advance(Duration.ofSeconds(90));
+        ImportTableDescription finished = importDescription("bucket", "imp/", "NONE");
+        svc.runImport(finished, "Users", "us-east-1");
+        assertEquals(start.plusSeconds(90).getEpochSecond(), finished.getEndTime());
+
+        ImportTableDescription started = svc.startImport(importRequest("Users", "DYNAMODB_JSON"), table, "us-east-1");
+        assertEquals(start.plusSeconds(90).getEpochSecond(), started.getStartTime());
+        assertTrue(started.getImportArn().startsWith("arn:aws:dynamodb:us-east-1:000000000000:table/Users/import/"
+                + start.plusSeconds(90).toEpochMilli() + "-"), started.getImportArn());
     }
 
     @Test
@@ -5308,7 +5510,7 @@ class DynamoDbServiceTest {
         pitr.updateTimeToLive("Users", "expiresAt", true, region);
         pitr.updateContinuousBackups("Users", true, null, region);
         ObjectNode expired = item("userId", "u1");
-        expired.set("expiresAt", attributeValue("N", "1"));
+        expired.set("expiresAt", attributeValue("N", String.valueOf(clock.instant().getEpochSecond() - 3600)));
         pitr.putItem("Users", expired, null, null, null, region, null);
         Instant beforeSweep = clock.instant();
         pitr.deleteExpiredItems();
@@ -5439,7 +5641,185 @@ class DynamoDbServiceTest {
                 latestRestorableLagSeconds, clock);
     }
 
+    private static final String KEY_MISMATCH = "The provided key element does not match the schema";
+
+    private static String keyMismatchTable(boolean hashRange) {
+        return hashRange ? "Orders" : "Users";
+    }
+
+    private ObjectNode keyOnly(boolean hashRange) {
+        return hashRange ? item("customerId", "c1", "orderId", "o1") : item("userId", "u1");
+    }
+
+    // Seeds one item with a non-key "note" attribute and returns that whole item.
+    private ObjectNode seedKeyMismatchItem(boolean hashRange, String region) {
+        ObjectNode whole = keyOnly(hashRange);
+        whole.set("note", attributeValue("S", "kept"));
+        if (hashRange) {
+            createOrdersTable(region);
+        } else {
+            createUsersTable(region);
+        }
+        service.putItem(keyMismatchTable(hashRange), whole, region);
+        return whole;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void getItem_keyWithNonKeyAttribute_rejected(boolean hashRange) {
+        String region = "eu-west-1";
+        ObjectNode whole = seedKeyMismatchItem(hashRange, region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.getItem(keyMismatchTable(hashRange), whole, region));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(KEY_MISMATCH, error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deleteItem_keyWithNonKeyAttribute_rejectedAndItemKept(boolean hashRange) {
+        String region = "eu-west-1";
+        ObjectNode whole = seedKeyMismatchItem(hashRange, region);
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.deleteItem(keyMismatchTable(hashRange), whole, region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertNotNull(service.getItem(keyMismatchTable(hashRange), keyOnly(hashRange), region));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void updateItem_keyWithNonKeyAttribute_rejectedAndItemUnchanged(boolean hashRange) {
+        String region = "eu-west-1";
+        ObjectNode whole = seedKeyMismatchItem(hashRange, region);
+        ObjectNode values = mapper.createObjectNode();
+        values.set(":n", attributeValue("S", "changed"));
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.updateItem(keyMismatchTable(hashRange), whole, null, "SET #n = :n",
+                        mapper.createObjectNode().put("#n", "note"), values, null, region));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertEquals("kept", service.getItem(keyMismatchTable(hashRange), keyOnly(hashRange), region)
+                .path("note").path("S").asText());
+    }
+
+    @Test
+    void batchGetItem_keyWithNonKeyAttribute_rejected() {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), "us-east-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.set("Keys", mapper.createArrayNode().add(item("userId", "u1", "name", "Alice")));
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.batchGetItem(Map.of("Users", request), "us-east-1"));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+    }
+
+    @Test
+    void batchWriteItem_deleteRequestKeyWithNonKeyAttribute_rejected() {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), "us-east-1");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.batchWriteItem(
+                Map.of("Users", List.of(deleteRequest(item("userId", "u1", "name", "Alice")))), "us-east-1"));
+        assertEquals(KEY_MISMATCH, error.getMessage());
+        assertNotNull(service.getItem("Users", item("userId", "u1"), "us-east-1"));
+    }
+
+    @Test
+    void batchWriteItem_putRequestFullItem_stillAccepted() {
+        createUsersTable("us-east-1");
+
+        service.batchWriteItem(
+                Map.of("Users", List.of(putRequest(item("userId", "u1", "name", "Alice")))), "us-east-1");
+
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), "us-east-1")
+                .path("name").path("S").asText());
+    }
+
+    @Test
+    void transactGetItems_keyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode get = mapper.readTree("""
+                {"Get":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactGetItems(List.of(get), region));
+    }
+
+    @Test
+    void transactWriteItems_updateKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode update = mapper.readTree("""
+                {"Update":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}},
+                  "UpdateExpression":"SET #n = :n",
+                  "ExpressionAttributeNames":{"#n":"name"},
+                  "ExpressionAttributeValues":{":n":{"S":"Bob"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactWriteItems(List.of(update), region));
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+    }
+
+    @Test
+    void transactWriteItems_deleteKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode delete = mapper.readTree("""
+                {"Delete":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}}}}
+                """);
+
+        assertThrows(TransactionCanceledException.class, () -> service.transactWriteItems(List.of(delete), region));
+        assertNotNull(service.getItem("Users", item("userId", "u1"), region));
+    }
+
+    @Test
+    void validateTransactMemberKeys_conditionCheckKeyWithNonKeyAttribute_rejected() throws Exception {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        service.putItem("Users", item("userId", "u1", "name", "Alice"), region);
+        JsonNode check = mapper.readTree("""
+                {"ConditionCheck":{"TableName":"Users","Key":{"userId":{"S":"u1"},"name":{"S":"Alice"}},
+                  "ConditionExpression":"attribute_exists(userId)"}}
+                """);
+
+        assertThrows(TransactionCanceledException.class,
+                () -> service.validateTransactMemberKeysAndSizes(List.of(check), region));
+    }
+
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {
         return state.items().stream().map(i -> i.path("userId").path("S").asText()).sorted().toList();
+    }
+
+
+    @Test
+    void queryResumesAfterAnExclusiveStartKeyWhoseItemHasBeenDeleted() {
+        createOrdersTable("us-east-1");
+        for (String order : List.of("o1", "o2", "o3", "o4")) {
+            service.putItem("Orders", item("customerId", "c1", "orderId", order), "us-east-1");
+        }
+        ObjectNode exprValues = mapper.createObjectNode();
+        exprValues.set(":pk", attributeValue("S", "c1"));
+
+        DynamoDbService.QueryResult firstPage = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, null, null, null, null, "us-east-1");
+        assertEquals("o2", firstPage.lastEvaluatedKey().get("orderId").get("S").asText());
+        service.deleteItem("Orders", item("customerId", "c1", "orderId", "o2"), "us-east-1");
+
+        DynamoDbService.QueryResult secondPage = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, null, null, firstPage.lastEvaluatedKey(), null, "us-east-1");
+        assertEquals(List.of("o3", "o4"), secondPage.items().stream()
+                .map(found -> found.get("orderId").get("S").asText()).toList());
+
+        DynamoDbService.QueryResult backwards = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, false, null, firstPage.lastEvaluatedKey(), null, "us-east-1");
+        assertEquals(List.of("o1"), backwards.items().stream()
+                .map(found -> found.get("orderId").get("S").asText()).toList());
     }
 }

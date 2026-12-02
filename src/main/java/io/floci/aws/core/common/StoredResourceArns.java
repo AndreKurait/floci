@@ -50,8 +50,10 @@ import java.util.Optional;
  * and the tags of a cluster, a snapshot, a parameter group, a subnet group, a snapshot copy grant, a snapshot
  * schedule, an event subscription or an integration; SSM, for the parameter a legacy ARN names, the document of
  * another account an association runs and the tags of a parameter, a document or an association; CloudFront, for the
- * key value store a name names and the tags of any resource it tags; ECS, for the revision a task definition
- * reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
+ * key value store a name names and the tags of any resource it tags; Batch, for the job definition revision a reference
+ * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
+ * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
+ * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
  * provider, a task or a container instance; ACM, for the tags of a certificate; Firehose, for the tags of a delivery
  * stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of a domain; Signer, for
  * the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service for Apache Flink, for
@@ -66,13 +68,15 @@ import java.util.Optional;
  * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
  * Map, for the tags of a namespace or a service; Elastic Load Balancing, for the tags of a load balancer, a target
  * group, a listener, a rule or a Classic Load Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
- * Kinesis Data Streams, for the tags of a stream or a consumer; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
+ * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,
+ * whose creation time it minted, and the tags of a stream; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
  * for the tags of a cluster; EKS, for the tags of a cluster, a node group, a Fargate profile, an add-on, a Pod Identity
  * association or an access entry; Resource Groups, for the tags of a group; CloudWatch Logs, for a delivery, the
  * delivery destinations of a delivery source and the tags of a log group, a destination, a delivery source, a
  * delivery destination or a delivery; Pricing Calculator, for the tags of a workload estimate; Amazon Managed Service
  * for Prometheus, for the tags of a workspace or a rule groups namespace; AWS Config, for the config rule,
- * configuration recorder or conformance pack a name names, whose id it minted); looked up lazily by
+ * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
+ * transcription job or a vocabulary); looked up lazily by
  * {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>} for
  * the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -94,6 +98,15 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * A named resource whose owner depends on the operation's own resolution rules, such as a built-in
+     * command document. Empty when ordinary name lookup applies. This does not select the resource types
+     * an operation authorizes, which remain the generated table's responsibility.
+     */
+    default Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * The resource resolved by an ARN in its own account and Region, without substituting the caller's
      * coordinates (a layer version), or as the service's handler reads the ARN where it reads it first as the
      * caller's (a secret a full or partial ARN names, in the ARN's Region, before one another account holds under
@@ -102,6 +115,15 @@ public interface StoredResourceArns {
      */
     default Optional<String> resolveStoredArn(String arn) {
         return Optional.empty();
+    }
+
+    /**
+     * Resolves names filling an ARN's variables, including compound identities such as an AppConfig profile
+     * under its application. Single-variable resources retain the existing name lookup.
+     */
+    default Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return variables.size() == 1
+                ? find(type, List.of(variables.values().iterator().next()), region) : Optional.empty();
     }
 
     /**

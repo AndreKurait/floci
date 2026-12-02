@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -356,7 +357,7 @@ class RedshiftDataSessions implements AutoCloseable {
             boolean busy = !closed && active != null;
             AwsArnUtils.Arn arn = AwsArnUtils.parse(target.arn());
             boolean serverless = "redshift-serverless".equals(arn.service());
-            String cluster = serverless ? null : arn.resource().substring("cluster:".length());
+            String cluster = serverless ? null : arn.resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
             String workgroup = serverless ? target.workgroupName() != null ? target.workgroupName()
                     : parameters.path("WorkgroupName").asText(target.arn()) : null;
             String user = parameters.path("DbUser").asText(target.auditUser());

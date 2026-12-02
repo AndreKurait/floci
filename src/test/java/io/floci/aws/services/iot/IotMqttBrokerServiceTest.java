@@ -24,6 +24,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.IotWebSocketSigV4;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.FreePorts;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -47,6 +48,7 @@ import io.vertx.mqtt.messages.MqttPublishMessage;
 import io.vertx.mqtt.messages.MqttSubscribeMessage;
 import io.vertx.mqtt.messages.MqttUnsubscribeMessage;
 import io.vertx.mqtt.messages.codes.MqttDisconnectReasonCode;
+import io.vertx.mqtt.messages.codes.MqttSubAckReasonCode;
 import jakarta.enterprise.inject.Instance;
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
@@ -62,6 +64,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.AdditionalAnswers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -79,6 +83,8 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
+import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -110,11 +116,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -149,6 +155,8 @@ import static org.mockito.Mockito.when;
  */
 @ResourceLock(ParallelLocks.PORTS)
 class IotMqttBrokerServiceTest {
+    private static final int BIND_ATTEMPTS = 3;
+
 
     private static final CertificateGenerator GENERATOR = new CertificateGenerator();
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -181,7 +189,7 @@ class IotMqttBrokerServiceTest {
     private final IotCustomAuthorizer customAuthorizer = mock(IotCustomAuthorizer.class);
     private final IotPublishEventRecorder recorder = new IotPublishEventRecorder();
     /** The broker's clock, which a keep-alive test moves forward instead of sleeping. */
-    private final AtomicLong nanoTime = new AtomicLong();
+    private final TestTime time = TestTime.create();
     private int plainPort;
     private int tlsPort;
     private IotMqttBrokerService broker;
@@ -213,7 +221,7 @@ class IotMqttBrokerServiceTest {
         when(config.tls().enabled()).thenReturn(true);
         when(registry.getDefault()).thenReturn(Optional.of(tls));
         when(tls.getKeyStoreOptions()).thenReturn(pem(bootLeaf));
-        broker = new IotMqttBrokerService(config, vertx, iotService, customAuthorizer, registry, nanoTime::get);
+        broker = new IotMqttBrokerService(config, vertx, iotService, customAuthorizer, registry, time::nanoTime);
     }
 
     @AfterEach
@@ -223,7 +231,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void tlsListenerServesTheRegistryLeafAndAsksForAClientCertificateWithoutRequiringOne() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
 
         RecordingKeyManager clientKeys = new RecordingKeyManager();
         X509Certificate served = handshake(new KeyManager[] {clientKeys});
@@ -235,7 +243,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void aDeviceOnAwsDefaultSecurityPolicyNegotiatesTls13() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
 
         SSLSession session = negotiate("TLSv1.3", AWS_TLS13_SUITES);
 
@@ -245,7 +253,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void aDeviceOnAwsDefaultSecurityPolicyNegotiatesTls12() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
 
         SSLSession session = negotiate("TLSv1.2", AWS_TLS12_RSA_SUITES);
 
@@ -255,7 +263,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void aClientCertificateFromAnyIssuerCompletesTheHandshake() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         CertificateGenerator.GeneratedCertificate device = GENERATOR.generateSelfSignedCertificate("device", List.of(), KeyAlgorithm.RSA_2048);
 
         X509Certificate served = handshake(keyManagers(device));
@@ -267,7 +275,7 @@ class IotMqttBrokerServiceTest {
     void tlsPortZeroOpensOnlyThePlaintextListener() {
         when(config.services().iot().mqtt().tlsPort()).thenReturn(0);
 
-        broker.startIfEnabled();
+        startBroker();
 
         assertTrue(accepts(plainPort));
         verifyNoInteractions(registry);
@@ -277,7 +285,7 @@ class IotMqttBrokerServiceTest {
     void tlsDisabledOpensOnlyThePlaintextListener() {
         when(config.tls().enabled()).thenReturn(false);
 
-        broker.startIfEnabled();
+        startBroker();
 
         assertTrue(accepts(plainPort));
         assertFalse(accepts(tlsPort), "no TLS listener while floci.tls.enabled is false");
@@ -288,11 +296,28 @@ class IotMqttBrokerServiceTest {
     void noDefaultTlsConfigurationLeavesTheTlsPortClosed() {
         when(registry.getDefault()).thenReturn(Optional.empty());
 
-        broker.startIfEnabled();
+        startBroker();
 
         assertTrue(broker.isRunning());
         assertTrue(accepts(plainPort));
         assertFalse(accepts(tlsPort));
+    }
+
+    /** The start the other tests use moves to a fresh pair when another process took a released port first. */
+    @Test
+    void aStartWhosePortWasTakenMovesToAFreshPair() throws Exception {
+        try (ServerSocket blocker = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            int taken = blocker.getLocalPort();
+            plainPort = taken;
+            when(config.services().iot().mqtt().port()).thenReturn(taken);
+
+            startBroker();
+
+            assertTrue(broker.isRunning());
+            assertNotEquals(taken, plainPort);
+            assertTrue(accepts(plainPort));
+            assertTrue(accepts(tlsPort));
+        }
     }
 
     @Test
@@ -307,7 +332,7 @@ class IotMqttBrokerServiceTest {
             awaitClosed(plainPort);
         }
 
-        broker.startIfEnabled();
+        startBroker();
 
         assertTrue(broker.isRunning());
         assertTrue(accepts(plainPort));
@@ -316,7 +341,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void certificateUpdatedEventSwapsTheLeafForTheNextHandshake() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         assertEquals(serial(bootLeaf), handshake(null).getSerialNumber());
         when(tls.getKeyStoreOptions()).thenReturn(pem(reissuedLeaf));
 
@@ -327,7 +352,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void anEventForAnotherTlsConfigurationIsIgnored() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         when(tls.getKeyStoreOptions()).thenReturn(pem(reissuedLeaf));
 
         broker.onCertificateUpdated(new CertificateUpdatedEvent("rds-proxy", tls));
@@ -337,7 +362,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void aFailedSwapKeepsThePreviousLeaf() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         when(tls.getKeyStoreOptions()).thenReturn(new PemKeyCertOptions()
                 .addCertValue(Buffer.buffer("not a certificate"))
                 .addKeyValue(Buffer.buffer("not a key")));
@@ -351,7 +376,7 @@ class IotMqttBrokerServiceTest {
     void eventsBeforeStartAndAfterStopAreIgnored() {
         broker.onCertificateUpdated(new CertificateUpdatedEvent(TlsConfig.DEFAULT_NAME, tls));
 
-        broker.startIfEnabled();
+        startBroker();
         broker.stop();
         broker.onCertificateUpdated(new CertificateUpdatedEvent(TlsConfig.DEFAULT_NAME, tls));
 
@@ -362,13 +387,13 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void stopClosesBothListenersAndStartReopensThem() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         broker.stop();
         awaitClosed(tlsPort);
         awaitClosed(plainPort);
         when(tls.getKeyStoreOptions()).thenReturn(pem(reissuedLeaf));
 
-        broker.startIfEnabled();
+        startBroker();
 
         assertTrue(accepts(plainPort));
         assertEquals(serial(reissuedLeaf), handshake(null).getSerialNumber(), "a restart reads the registry again");
@@ -381,7 +406,7 @@ class IotMqttBrokerServiceTest {
      */
     @Test
     void concurrentCertificateEventsAndHandshakesAllSucceed() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         when(tls.getKeyStoreOptions()).thenAnswer(ignored -> pem(reissuedLeaf));
         int threads = 8;
         int rounds = 10;
@@ -530,6 +555,48 @@ class IotMqttBrokerServiceTest {
         } finally {
             disconnect(subscriber);
         }
+    }
+
+    /** As documented for AWS IoT: a share name is required and holds no /, + or #, and at most 128 characters. */
+    @Test
+    void subscribeRefusesASharedSubscriptionWithoutAValidShareName() throws Exception {
+        startBrokerWithRuleWriting(mock(DynamoDbItemAccess.class));
+        AtomicReference<Handler<MqttSubscribeMessage>> subscribeHandler = new AtomicReference<>();
+        MqttEndpoint endpoint = mock(MqttEndpoint.class);
+        when(endpoint.clientIdentifier()).thenReturn("shared");
+        when(endpoint.isConnected()).thenReturn(true);
+        when(endpoint.subscribeHandler(any())).thenAnswer(invocation -> {
+            subscribeHandler.set(invocation.getArgument(0));
+            return endpoint;
+        });
+        List<String> filters = List.of(
+                "$share/devices",
+                "$share//devices/#",
+                "$share/a+b/devices/#",
+                "$share/a#b/devices/#",
+                "$share/" + "s".repeat(129) + "/devices/#",
+                "$share/workers/devices/#/events",
+                "$share/" + "s".repeat(128) + "/devices/#");
+        List<MqttTopicSubscription> requested = new ArrayList<>();
+        for (String filter : filters) {
+            MqttTopicSubscription subscription = mock(MqttTopicSubscription.class);
+            when(subscription.topicName()).thenReturn(filter);
+            when(subscription.qualityOfService()).thenReturn(MqttQoS.AT_MOST_ONCE);
+            requested.add(subscription);
+        }
+        MqttSubscribeMessage subscribe = mock(MqttSubscribeMessage.class);
+        when(subscribe.messageId()).thenReturn(7);
+        when(subscribe.topicSubscriptions()).thenReturn(requested);
+        broker.handleEndpoint(endpoint, false);
+
+        subscribeHandler.get().handle(subscribe);
+
+        List<MqttSubAckReasonCode> expected = new ArrayList<>();
+        for (int i = 0; i < filters.size() - 1; i++) {
+            expected.add(MqttSubAckReasonCode.qosGranted(MqttQoS.FAILURE));
+        }
+        expected.add(MqttSubAckReasonCode.qosGranted(MqttQoS.AT_MOST_ONCE));
+        verify(endpoint).subscribeAcknowledge(eq(7), eq(expected), any());
     }
 
     /**
@@ -1332,7 +1399,7 @@ class IotMqttBrokerServiceTest {
             awaitDisconnected(client);
             awaitClosed(plainPort);
             awaitClosed(tlsPort);
-            broker.startIfEnabled();
+            startBroker();
             barrier();
 
             assertEquals(List.of(), presence("disconnected", "stopped"));
@@ -1407,7 +1474,7 @@ class IotMqttBrokerServiceTest {
         MqttEndpoint subscribing = keepAliveEndpoint("subscribing");
         MqttEndpoint unsubscribing = keepAliveEndpoint("unsubscribing");
         MqttEndpoint acknowledging = keepAliveEndpoint("acknowledging");
-        nanoTime.addAndGet(Duration.ofSeconds(2).toNanos());
+        time.advance(Duration.ofSeconds(2));
 
         ArgumentCaptor<Handler<MqttPublishMessage>> publish = handlerCaptor();
         verify(publishing).publishHandler(publish.capture());
@@ -1450,13 +1517,39 @@ class IotMqttBrokerServiceTest {
     void anAbruptCloseBeforeTheKeepAliveTimeoutIsDueIsAConnectionLoss() throws Exception {
         startBrokerRecordingPublishes();
         MqttEndpoint dropped = keepAliveEndpoint("dropped");
-        nanoTime.addAndGet(Duration.ofMillis(1_500).toNanos());
+        time.advance(Duration.ofMillis(1_500));
 
         ArgumentCaptor<Handler<Void>> close = handlerCaptor();
         verify(dropped).closeHandler(close.capture());
         close.getValue().handle(null);
 
         assertEquals("CONNECTION_LOST", awaitPresence("disconnected", "dropped", 1).get(0).get("disconnectReason").asText());
+    }
+
+    /**
+     * The limit is 1.5 times the keep-alive, rounded up to a second, less the 250 ms of slack: a close
+     * one nanosecond short of it is a connection loss, a close at it is a keep-alive timeout.
+     */
+    @ParameterizedTest
+    @CsvSource({"1, 1750", "30, 44750", "1200, 1799750"})
+    void aCloseIsAKeepAliveTimeoutFromTheInstantTheSilenceReachesTheLimit(int keepAliveSeconds, long limitMillis)
+            throws Exception {
+        startBrokerRecordingPublishes();
+        Duration limit = Duration.ofMillis(limitMillis);
+        MqttEndpoint early = keepAliveEndpoint("early", keepAliveSeconds);
+        time.advance(limit.minusNanos(1));
+        ArgumentCaptor<Handler<Void>> earlyClose = handlerCaptor();
+        verify(early).closeHandler(earlyClose.capture());
+        earlyClose.getValue().handle(null);
+        MqttEndpoint due = keepAliveEndpoint("due", keepAliveSeconds);
+        time.advance(limit);
+        ArgumentCaptor<Handler<Void>> dueClose = handlerCaptor();
+        verify(due).closeHandler(dueClose.capture());
+        dueClose.getValue().handle(null);
+
+        assertEquals("CONNECTION_LOST", awaitPresence("disconnected", "early", 1).get(0).get("disconnectReason").asText());
+        assertEquals("MQTT_KEEP_ALIVE_TIMEOUT",
+                awaitPresence("disconnected", "due", 1).get(0).get("disconnectReason").asText());
     }
 
     /**
@@ -1467,7 +1560,7 @@ class IotMqttBrokerServiceTest {
     void aSilentClientTimesOutFromItsConnectNotFromItsCustomAuthorizersDecision() throws Exception {
         startBrokerRecordingPublishes();
         when(customAuthorizer.connectPolicies(eq("slow-auth"), eq("slow"), any(), any(), any())).thenAnswer(invocation -> {
-            nanoTime.addAndGet(Duration.ofMillis(1_500).toNanos());
+            time.advance(Duration.ofMillis(1_500));
             return List.of("""
                     {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"}]}""");
         });
@@ -1476,7 +1569,7 @@ class IotMqttBrokerServiceTest {
 
         broker.handleEndpoint(endpoint, false);
         awaitPresence("connected", "slow", 1);
-        nanoTime.addAndGet(Duration.ofMillis(600).toNanos());
+        time.advance(Duration.ofMillis(600));
         ArgumentCaptor<Handler<Void>> close = handlerCaptor();
         verify(endpoint, times(2)).closeHandler(close.capture());
         close.getValue().handle(null);
@@ -1772,7 +1865,7 @@ class IotMqttBrokerServiceTest {
         int queued = IotMqttBrokerService.MAX_PENDING_RULE_EVALUATIONS - 1;
         CountDownLatch firstStarted = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        AtomicInteger queuedRan = new AtomicInteger();
+        CountDownLatch queuedRan = new CountDownLatch(queued);
         AtomicBoolean beyondBoundRan = new AtomicBoolean();
         CountDownLatch afterDrainRan = new CountDownLatch(1);
 
@@ -1788,20 +1881,15 @@ class IotMqttBrokerServiceTest {
         try {
             assertTrue(firstStarted.await(10, TimeUnit.SECONDS), "the first evaluation started");
             for (int i = 0; i < queued; i++) {
-                broker.evaluateRulesOnWorker(topic, queuedRan::incrementAndGet);
+                broker.evaluateRulesOnWorker(topic, queuedRan::countDown);
             }
             broker.evaluateRulesOnWorker(topic, () -> beyondBoundRan.set(true));
         } finally {
             releaseFirst.countDown();
         }
 
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (queuedRan.get() < queued) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("only " + queuedRan.get() + " of " + queued + " queued evaluations ran");
-            }
-            Thread.sleep(10);
-        }
+        assertTrue(queuedRan.await(10, TimeUnit.SECONDS),
+                () -> "only " + (queued - queuedRan.getCount()) + " of " + queued + " queued evaluations ran");
         assertFalse(beyondBoundRan.get(), "the evaluation beyond the bound was skipped");
 
         broker.evaluateRulesOnWorker(topic, afterDrainRan::countDown);
@@ -1876,7 +1964,7 @@ class IotMqttBrokerServiceTest {
         when(rejectedWorker.executeBlocking(ArgumentMatchers.<Callable<Void>>any(), eq(false)))
                 .thenThrow(new IllegalStateException("dispatch unavailable"));
         IotMqttBrokerService rejectedBroker = new IotMqttBrokerService(
-                config, rejectedVertx, iotService, customAuthorizer, registry, nanoTime::get);
+                config, rejectedVertx, iotService, customAuthorizer, registry, time::nanoTime);
         for (int i = 0; i <= IotMqttBrokerService.MAX_PENDING_RULE_EVALUATIONS; i++) {
             assertThrows(IllegalStateException.class,
                     () -> rejectedBroker.evaluateRulesOnWorker("devices/d1/metrics", () -> {}));
@@ -1891,25 +1979,31 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void rulesAreSkippedFromAStopUntilARestart() throws Exception {
-        broker.startIfEnabled();
+        startForRuleLifecycle();
         assertSkipsWaitingAndLaterRules(broker::stop, broker::startIfEnabled);
         assertTrue(rulesRun(), "a publish after the restart runs its rules");
     }
 
     @Test
     void rulesAreSkippedFromTheShutdownObserverUntilARestart() throws Exception {
-        broker.startIfEnabled();
+        startForRuleLifecycle();
         assertSkipsWaitingAndLaterRules(() -> broker.onShutdownStarted(null), () -> {
             broker.stop();
-            broker.startIfEnabled();
+            startBroker();
         });
         assertTrue(rulesRun(), "a publish after the restart runs its rules");
+    }
+
+    private void startForRuleLifecycle() {
+        when(config.services().iot().mqtt().port()).thenReturn(0);
+        when(config.services().iot().mqtt().tlsPort()).thenReturn(0);
+        broker.startIfEnabled();
     }
 
     @Test
     void aStartDuringAResetDoesNotResumeRules() throws Exception {
         broker.beforeReset();
-        broker.startIfEnabled();
+        startBroker();
         assertFalse(rulesRun(), "a start during the reset leaves rules suspended");
 
         broker.afterReset();
@@ -1918,7 +2012,7 @@ class IotMqttBrokerServiceTest {
 
     @Test
     void aResetEndingAfterShutdownDoesNotResumeRules() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         broker.beforeReset();
         broker.stop();
         broker.afterReset();
@@ -2000,7 +2094,7 @@ class IotMqttBrokerServiceTest {
      */
     @Test
     void aFailedRestartKeepsRulesOff() throws Exception {
-        broker.startIfEnabled();
+        startBroker();
         broker.stop();
         awaitClosed(plainPort);
         awaitClosed(tlsPort);
@@ -2012,7 +2106,7 @@ class IotMqttBrokerServiceTest {
             awaitClosed(plainPort);
         }
 
-        broker.startIfEnabled();
+        startBroker();
         assertTrue(rulesRun(), "a later successful start turns rules on again");
     }
 
@@ -2068,7 +2162,7 @@ class IotMqttBrokerServiceTest {
     /** Starts the broker over a real {@link IotService} whose one rule writes every metrics publish to DynamoDB. */
     private void startBrokerWithRuleWriting(DynamoDbItemAccess items) throws Exception {
         serveIotWithRuleWriting(items);
-        broker.startIfEnabled();
+        startBroker();
     }
 
     private void serveIotWithRuleWriting(DynamoDbItemAccess items) throws Exception {
@@ -2109,7 +2203,7 @@ class IotMqttBrokerServiceTest {
             timers.add(new ExpiryTimer(delay, id, handler));
             return id;
         }).when(timerVertx).setTimer(anyLong(), any());
-        broker = new IotMqttBrokerService(config, timerVertx, iotService, customAuthorizer, registry, nanoTime::get);
+        broker = new IotMqttBrokerService(config, timerVertx, iotService, customAuthorizer, registry, time::nanoTime);
         serveIotWithRuleWriting(mock(DynamoDbItemAccess.class));
         return timers;
     }
@@ -2142,16 +2236,9 @@ class IotMqttBrokerServiceTest {
     }
 
     private List<JsonNode> awaitPresence(String eventType, String clientId, int count) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
-        List<JsonNode> events = presence(eventType, clientId);
-        while (events.size() < count) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("expected " + count + " " + eventType + " events for " + clientId + ", got " + events);
-            }
-            Thread.sleep(10);
-            events = presence(eventType, clientId);
-        }
-        return events;
+        return await(count + " " + eventType + " events for " + clientId).atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> presence(eventType, clientId), events -> events.size() >= count);
     }
 
     /**
@@ -2166,13 +2253,9 @@ class IotMqttBrokerServiceTest {
     }
 
     private static void awaitDisconnected(MqttClient client) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (client.isConnected()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("client " + client.getClientId() + " is still connected");
-            }
-            Thread.sleep(10);
-        }
+        await("client " + client.getClientId() + " to be disconnected").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> !client.isConnected());
     }
 
     private static MqttSubscribeMessage subscribeMessage(String topicFilter) {
@@ -2200,9 +2283,13 @@ class IotMqttBrokerServiceTest {
 
     /** A connected client with a one-second keep-alive. */
     private MqttEndpoint keepAliveEndpoint(String clientId) {
+        return keepAliveEndpoint(clientId, 1);
+    }
+
+    private MqttEndpoint keepAliveEndpoint(String clientId, int keepAliveSeconds) {
         MqttEndpoint endpoint = mock(MqttEndpoint.class);
         when(endpoint.clientIdentifier()).thenReturn(clientId);
-        when(endpoint.keepAliveTimeSeconds()).thenReturn(1);
+        when(endpoint.keepAliveTimeSeconds()).thenReturn(keepAliveSeconds);
         broker.handleEndpoint(endpoint, false);
         return endpoint;
     }
@@ -2457,18 +2544,9 @@ class IotMqttBrokerServiceTest {
 
     /** Vert.x resolves close() a moment before the OS releases the port; poll like the lazy-start test. */
     private static void awaitClosed(int port) {
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (accepts(port)) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("port " + port + " still accepts connections");
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while waiting for port " + port + " to close", e);
-            }
-        }
+        await("port " + port + " to stop accepting connections").atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .until(() -> !accepts(port));
     }
 
     /** A client key manager with no certificate that records whether the server asked for one. */
@@ -2511,5 +2589,50 @@ class IotMqttBrokerServiceTest {
         public PrivateKey getPrivateKey(String alias) {
             return null;
         }
+    }
+
+    /**
+     * Starts the broker on the ports {@link FreePorts} picked. FreePorts releases them before the broker binds, so
+     * another process on the machine can take one in between; that start is retried on a fresh pair, which the
+     * tests read from {@code plainPort} and {@code tlsPort}. A test that blocks a port on purpose calls
+     * {@code broker.startIfEnabled()} itself.
+     */
+    private void startBroker() {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                broker.startIfEnabled();
+                return;
+            } catch (IllegalStateException e) {
+                if (attempt == BIND_ATTEMPTS || !lostItsPort(e)) {
+                    throw e;
+                }
+                movePorts();
+            }
+        }
+    }
+
+    private void movePorts() {
+        int[] ports;
+        try {
+            ports = FreePorts.anyInterfacePorts(2);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        plainPort = ports[0];
+        when(config.services().iot().mqtt().port()).thenReturn(plainPort);
+        if (config.services().iot().mqtt().tlsPort() > 0) {
+            tlsPort = ports[1];
+            when(config.services().iot().mqtt().tlsPort()).thenReturn(tlsPort);
+        }
+    }
+
+    private static boolean lostItsPort(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BindException
+                    || (cause.getMessage() != null && cause.getMessage().contains("Address already in use"))) {
+                return true;
+            }
+        }
+        return false;
     }
 }

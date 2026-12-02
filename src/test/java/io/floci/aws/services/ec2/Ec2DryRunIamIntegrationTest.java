@@ -10,9 +10,11 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AttributeValue;
+import software.amazon.awssdk.services.ec2.model.DomainType;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.Volume;
+import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
 
 import java.net.URI;
 import java.time.Duration;
@@ -31,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * A dry run checks the caller's permission and changes nothing else: under IAM enforcement a caller the
  * policy does not allow gets UnauthorizedOperation for a dry run, as for the real call, and one it allows
- * gets DryRunOperation, with nothing created, deleted, terminated or authorized either way.
+ * gets DryRunOperation, with nothing created, deleted, terminated, authorized or released either way.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -143,6 +145,40 @@ class Ec2DryRunIamIntegrationTest {
         }
     }
 
+    @Test
+    void aReleaseAddressDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String allocationId = admin.allocateAddress(r -> r.domain(DomainType.VPC)).allocationId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("ReleaseAddress",
+                        () -> admin.describeAddresses(r -> r.allocationIds(allocationId)).addresses(),
+                        caller -> caller.releaseAddress(r -> r.allocationId(allocationId).dryRun(true)));
+            } finally {
+                admin.releaseAddress(r -> r.allocationId(allocationId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteNetworkInterfaceDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+            String subnetId = admin.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.96.1.0/24")).subnet().subnetId();
+            String interfaceId = admin.createNetworkInterface(r -> r.subnetId(subnetId)).networkInterface()
+                    .networkInterfaceId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteNetworkInterface",
+                        () -> admin.describeNetworkInterfaces(r -> r.networkInterfaceIds(interfaceId))
+                                .networkInterfaces(),
+                        caller -> caller.deleteNetworkInterface(r -> r.networkInterfaceId(interfaceId).dryRun(true)));
+            } finally {
+                admin.deleteNetworkInterface(r -> r.networkInterfaceId(interfaceId));
+                admin.deleteSubnet(r -> r.subnetId(subnetId));
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
     /**
      * A caller the policy allows {@code action} gets DryRunOperation for {@code dryRun} on a running instance,
      * and UnauthorizedOperation once the policy is removed; the instance is unchanged either way.
@@ -202,6 +238,50 @@ class Ec2DryRunIamIntegrationTest {
             assertAwsError("UnauthorizedOperation", 403, () -> dryRun.accept(caller));
 
             assertEquals(before, state.get());
+        }
+    }
+
+    @Test
+    void vpcEndpointDryRunsRequireCurrentPermissionAndPreserveState() throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Action":"ec2:*VpcEndpoint*","Resource":"*"
+                }]}
+                """;
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
+                SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "endpoint-dryrun-", "endpoints", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+            try {
+                String endpointId = admin.createVpcEndpoint(r -> r.vpcId(vpcId)
+                        .serviceName("com.amazonaws.us-east-1.s3").vpcEndpointType("Gateway"))
+                        .vpcEndpoint().vpcEndpointId();
+                try {
+                    List<VpcEndpoint> before = admin.describeVpcEndpoints().vpcEndpoints();
+                    List<Runnable> requests = List.of(
+                            () -> caller.describeVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)),
+                            () -> caller.createVpcEndpoint(r -> r.vpcId(vpcId)
+                                    .serviceName("com.amazonaws.us-east-1.s3").vpcEndpointType("Gateway").dryRun(true)),
+                            () -> caller.modifyVpcEndpoint(r -> r.vpcEndpointId(endpointId)
+                                    .policyDocument("{\"Statement\":[]}").dryRun(true)),
+                            () -> caller.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)));
+                    for (Runnable request : requests) {
+                        assertAwsError("DryRunOperation", 412, request::run);
+                    }
+                    assertEquals(before, admin.describeVpcEndpoints().vpcEndpoints());
+                    SignedIamUsers.iam(endpoint, "DeleteUserPolicy",
+                            Map.of("UserName", user.name(), "PolicyName", "endpoints")).then().statusCode(200);
+                    for (Runnable request : requests) {
+                        assertAwsError("UnauthorizedOperation", 403, request::run);
+                    }
+                    assertEquals(before, admin.describeVpcEndpoints().vpcEndpoints());
+                } finally {
+                    admin.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
         }
     }
 

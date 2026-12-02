@@ -498,7 +498,7 @@ public class VerifiedPermissionsJsonHandler {
                 ObjectNode error = errors.addObject();
                 error.put("policyStoreId", store);
                 error.put("policyId", policy);
-                boolean alias = store.startsWith("policy-store-alias/");
+                boolean alias = store.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix());
                 if (alias) {
                     error.put("code", "POLICY_STORE_ALIAS_NOT_FOUND");
                 } else if ("ResourceNotFoundException".equals(e.getErrorCode()) && !storeExists(store, region)) {

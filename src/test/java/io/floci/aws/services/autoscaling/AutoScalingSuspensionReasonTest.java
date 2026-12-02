@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.testing.ThreadStates;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -87,7 +88,7 @@ class AutoScalingSuspensionReasonTest {
     }
 
     @Test
-    void describeKeepsOneIntervalSnapshotWhileSameGroupAndUnrelatedGroupProgress() throws Exception {
+    void describeKeepsOneIntervalSnapshotWithoutBlockingAnUnrelatedGroup() throws Exception {
         CountDownLatch captured = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicReference<Thread> reader = new AtomicReference<>();
@@ -117,14 +118,20 @@ class AutoScalingSuspensionReasonTest {
                 return describe(service, "snapshot");
             });
             assertTrue(captured.await(5, TimeUnit.SECONDS));
+            Future<?> unrelated = workers.submit(() ->
+                    service.suspendProcesses("us-east-1", "unrelated", List.of("Launch")));
+            unrelated.get(2, TimeUnit.SECONDS);
+            AtomicReference<Thread> writer = new AtomicReference<>();
             Future<?> mutations = workers.submit(() -> {
+                writer.set(Thread.currentThread());
                 service.resumeProcesses("us-east-1", "snapshot", List.of());
                 service.suspendProcesses("us-east-1", "snapshot", List.of("Terminate"));
-                service.suspendProcesses("us-east-1", "unrelated", List.of("Launch"));
             });
-            mutations.get(2, TimeUnit.SECONDS);
+            ThreadStates.awaitBlockedOrDone(writer, mutations);
+            assertFalse(mutations.isDone(), "a write to the same group waits for its description snapshot");
             release.countDown();
             XmlPath old = description.get(5, TimeUnit.SECONDS);
+            mutations.get(2, TimeUnit.SECONDS);
             assertEquals(List.of("Launch"), old.getList(PATH + ".ProcessName", String.class));
             assertEquals(List.of("User suspended at " + OLD), old.getList(PATH + ".SuspensionReason", String.class));
             reader.set(null);

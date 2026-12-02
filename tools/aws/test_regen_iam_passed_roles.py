@@ -61,6 +61,18 @@ def test_a_pass_role_with_no_service_passes_to_none():
     assert r.passed_role_operations([document])["svc:CreateGroup"]["passedTo"] == []
 
 
+@pytest.mark.parametrize(("namespace", "operation", "member", "principal"), [
+    ("elasticmapreduce", "StartSession", "ExecutionRoleArn", "managed-compute.elasticmapreduce"),
+    ("sagemaker", "CreateTrainingSession", "RoleArn", "training-session.sagemaker"),
+])
+def test_session_roles_follow_the_unambiguous_reference_principal(namespace, operation, member, principal):
+    upstream = r.passed_role_operations([reference(namespace, {operation: [principal]})])
+    sdk = model({operation: "Input"}, {"Input": structure(**{member: "String"})})
+    entry = r.entry_for(namespace + ":" + operation, upstream[namespace + ":" + operation]["passedTo"],
+                        {namespace: sdk})
+    assert entry == {"passedTo": [principal], "roles": [{"member": member, "passedTo": principal}]}
+
+
 def test_a_passed_to_service_that_is_no_principal_is_a_malformed_response():
     document = reference("svc", {"CreateThing": ["svc"]})
     document["Operations"][0]["AuthorizedActions"][1]["Context"]["iam:PassedToService"] = ["svc"]
@@ -235,6 +247,22 @@ def test_a_vendored_role_for_a_service_the_reference_does_not_name_fails(correct
         {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
     with pytest.raises(ValueError, match="ROLE_SOURCES"):
         r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER)
+
+
+def test_a_vendored_role_another_operation_takes_goes_where_the_reference_passes_that_ones(corrections, tmp_path):
+    # Backup's StartScanJob: the guide says its backup role is "the same role found in ... the BackupSelection API",
+    # whose role the reference passes to one service, and its scanner role trusts the other.
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateCluster", "member": "roleArn", "rolePage": "scan", "sameRoleAs": {"operation": "Select"}},
+        {"type": "Compute", "member": "nodeRoleArn", "rolePage": "scan", "trustedBy": ["other.amazonaws.com"]}])
+    passed = {"svc:CreateCluster": ["other", "svc"], "svc:Select": ["svc"]}
+    assert r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER, passed)["roles"] == [
+        {"member": "computeConfig.nodeRoleArn", "passedTo": "other"}, {"member": "roleArn", "passedTo": "svc"}]
+    # Not where the reference passes that operation's roles to several services, or to none.
+    with pytest.raises(ValueError, match="not one service"):
+        r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER, {**passed, "svc:Select": ["other", "svc"]})
+    with pytest.raises(ValueError, match="not one service"):
+        r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER, {"svc:CreateCluster": ["other", "svc"]})
 
 
 JOB_FLOW = {"svc": model({"RunJobFlow": "In"}, {"In": structure(ServiceRole="String", JobFlowRole="String",

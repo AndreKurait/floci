@@ -157,7 +157,7 @@ public class BedrockAgentCoreControlService {
                     identityService.createForRuntime(workloadName, region).getWorkloadIdentityArn());
         } else {
             runtime.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                    "workload-identity-directory/default/workload-identity/" + workloadName));
+                    BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(workloadName)));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
         runtime.getEndpoints().add(newEndpoint("DEFAULT", "1", null, now));
@@ -300,7 +300,7 @@ public class BedrockAgentCoreControlService {
     }
 
     public String arn(AgentRuntime runtime, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtime.getAgentRuntimeId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.RUNTIME.prefix() + runtime.getAgentRuntimeId());
     }
 
     /**
@@ -310,7 +310,7 @@ public class BedrockAgentCoreControlService {
      */
     public boolean runtimeArnExists(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || (!resource.startsWith("runtime/") && !resource.startsWith("agent/"))) {
+        if (resource == null || (!resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix()) && !resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix()))) {
             return true;
         }
         return findRuntimeByResource(region, resource).isPresent()
@@ -318,8 +318,8 @@ public class BedrockAgentCoreControlService {
     }
 
     private Optional<AgentRuntime> findRuntimeByResource(String region, String resource) {
-        boolean legacy = resource.startsWith("agent/");
-        String id = resource.substring(legacy ? "agent/".length() : "runtime/".length());
+        boolean legacy = resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix());
+        String id = resource.substring(legacy ? BedrockAgentCoreResourceType.AGENT.prefix().length() : BedrockAgentCoreResourceType.RUNTIME.prefix().length());
         return storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                 .filter(runtime -> id.equals(legacy ? runtime.getUuid() : runtime.getAgentRuntimeId()))
                 .findFirst();
@@ -327,7 +327,7 @@ public class BedrockAgentCoreControlService {
 
     public String endpointArn(String runtimeId, AgentRuntimeEndpoint endpoint, String region) {
         return regionResolver.buildArn(ARN_SERVICE, region,
-                "runtime/" + runtimeId + "/runtime-endpoint/" + endpoint.getName());
+                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix() + endpoint.getName());
     }
 
     // ──────────────────────────── Tagging (Phase 4) ────────────────────────────
@@ -405,7 +405,7 @@ public class BedrockAgentCoreControlService {
 
     private static String runtimeResourceFromArn(String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || (!resource.startsWith("runtime/") && !resource.startsWith("agent/"))) {
+        if (resource == null || (!resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix()) && !resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix()))) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
         return resource;
@@ -551,8 +551,8 @@ public class BedrockAgentCoreControlService {
         if (resource == null) {
             return Optional.empty();
         }
-        if (resource.startsWith("agentEndpoint/")) {
-            String uuid = resource.substring("agentEndpoint/".length());
+        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix())) {
+            String uuid = resource.substring(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix().length());
             for (AgentRuntime candidate : storage.scan(k -> k.startsWith(keyPrefix(region)))) {
                 Optional<EndpointLocation> found = findEndpoint(region, candidate.getAgentRuntimeId(),
                         endpoint -> uuid.equals(endpoint.getUuid()));

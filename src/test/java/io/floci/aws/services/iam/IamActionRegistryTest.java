@@ -4,8 +4,12 @@ import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.SignedServiceRoute;
 import io.floci.aws.core.common.WireProtocol;
+import io.floci.aws.services.appconfig.AppConfigDataController;
+import io.floci.aws.services.iot.IotController;
+import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -23,6 +27,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,13 +51,28 @@ class IamActionRegistryTest {
 
     private final IamActionRegistry registry = new IamActionRegistry();
 
+    @Test
+    void iotJobDeletionFollowsItsMatchedRouteAndIgnoresActionSpoofing() {
+        ResourceInfo info = Mockito.mock(ResourceInfo.class);
+        Mockito.doReturn(IotController.class).when(info).getResourceClass();
+        when(info.getResourceMethod()).thenReturn(Arrays.stream(IotController.class.getMethods())
+                .filter(method -> method.getName().equals("deleteJob")).findFirst().orElseThrow());
+        assertEquals("iot:DeleteJob", registry.resolveMatchedRoute("iot", info));
+        assertNull(registry.resolveMatchedRoute("other", info));
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.putSingle("Action", "ListJobs");
+        ContainerRequestContext context = mockCtx("DELETE", "/jobs/owned%5Fjob", query, null, "");
+        when(context.getHeaderString("X-Amz-Target")).thenReturn("IoT.ListJobs");
+        assertEquals("iot:DeleteJob", registry.resolveRoute("iot", context));
+    }
+
     /**
      * A REST request is checked as the operation whose vendored route it matches, as that operation's
      * action, when Floci checks it on the resources AWS does: built by hand for its namespace ({@code Invoke} as
      * {@code lambda:InvokeFunction}), read by the vendored request resources ({@code DescribeRepositories}, and
      * {@code DescribeDomain} and {@code GetAnalyzer} from their paths), or none, AWS authorizing its action on no
      * resource type ({@code ListDomainNames}). One AWS checks on a resource Floci does not read stays unmapped
-     * ({@code GetBackupPlan}), as does a request matching no route.
+     * ({@code GetEnvironment}), as does a request matching no route.
      */
     @Test
     void aRouteIsCheckedAsItsOperationWhenFlociChecksItAsAwsDoes() throws IOException {
@@ -64,8 +85,8 @@ class IamActionRegistryTest {
                    "accessanalyzer": {"credentialScope": "access-analyzer", "operations": {
                      "GetAnalyzer": {"method": "GET", "requestUri": "/unmapped/analyzer/{analyzerName}"}
                    }},
-                   "backup": {"credentialScope": "backup", "operations": {
-                     "GetBackupPlan": {"method": "GET", "requestUri": "/unmapped/backup/plans/{backupPlanId}"}
+                   "mwaa": {"credentialScope": "airflow", "operations": {
+                     "GetEnvironment": {"method": "GET", "requestUri": "/unmapped/environments/{Name}"}
                    }},
                    "ecr": {"credentialScope": "ecr", "operations": {
                      "DescribeRepositories": {"method": "GET", "requestUri": "/unmapped/repositories"}
@@ -80,7 +101,7 @@ class IamActionRegistryTest {
         assertEquals("es:DescribeDomain", routed.resolveRoute("es", mockCtx("GET", "/unmapped/domain/logs", none, null, "")));
         assertEquals("access-analyzer:GetAnalyzer", routed.resolveRoute("access-analyzer",
                 mockCtx("GET", "/unmapped/analyzer/a", none, null, "")));
-        assertNull(routed.resolveRoute("backup", mockCtx("GET", "/unmapped/backup/plans/p", none, null, "")));
+        assertNull(routed.resolveRoute("airflow", mockCtx("GET", "/unmapped/environments/e", none, null, "")));
         assertNull(routed.resolveRoute("es", mockCtx("GET", "/other/domain", none, null, "")));
         assertNull(routed.resolveRoute("other", mockCtx("GET", "/unmapped/domain", none, null, "")));
         assertEquals("lambda:InvokeFunction", routed.resolveRoute("lambda",
@@ -127,7 +148,7 @@ class IamActionRegistryTest {
             "PUT,/tags/arn:aws:apigateway:us-east-1::/restapis/abc,apigateway:PUT",
             "DELETE,/tags/arn:aws:apigateway:us-east-1::/restapis/abc,apigateway:DELETE",
             "POST,/tags,apigateway:POST",
-            "POST,/v2/tags/arn:aws:apigateway:us-east-1::/apis/abc,apigateway:POST",
+            "POST,/v2/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fabc,apigateway:POST",
             "GET,/v2/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fabc,apigateway:GET",
             "POST,/rejectdomainnameaccessassociations,apigateway:RejectAccessAssociation",
             "PUT,/v2/domainnames/example.com/routingrules/r1,apigateway:UpdateRoutingRule",
@@ -147,6 +168,28 @@ class IamActionRegistryTest {
     private String apiGatewayAction(String method, String path) {
         return registry.resolveRoute("apigateway",
                 mockCtx(method, path, new MultivaluedHashMap<>(), MediaType.APPLICATION_JSON_TYPE, "{}"));
+    }
+
+    @Test
+    void anApiGatewayV2TagRouteTakesAnArnSentUnencodedOnTheValueTheRouterGaveIt() {
+        // API Gateway v2's controller serves /v2/tags/{resourceArn: .+}, so an ARN may come with its slashes
+        // unencoded: the model's route gives it one segment, and the request is that route on the value the router
+        // gave the path parameter.
+        String arn = "arn:aws:apigateway:us-east-1::/apis/abc";
+        assertNull(apiGatewayAction("POST", "/v2/tags/" + arn));
+        assertEquals("apigateway:POST", registry.resolveRoute("apigateway",
+                routed(mockCtx("POST", "/v2/tags/" + arn, new MultivaluedHashMap<>(), MediaType.APPLICATION_JSON_TYPE,
+                        "{}"), "resourceArn", arn)));
+    }
+
+    /** The context as the router dispatched it, giving the path parameters of the method serving it these values. */
+    private static ContainerRequestContext routed(ContainerRequestContext ctx, String... namesAndValues) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            parameters.add(namesAndValues[i], namesAndValues[i + 1]);
+        }
+        when(ctx.getUriInfo().getPathParameters()).thenReturn(parameters);
+        return ctx;
     }
 
     /**
@@ -249,6 +292,17 @@ class IamActionRegistryTest {
     void delegationSetRoutesResolveTheirOwnActions(String method, String path, String operation) {
         assertEquals("route53:" + operation, registry.resolveRoute("route53",
                 mockCtx(method, path, new MultivaluedHashMap<>(), MediaType.APPLICATION_XML_TYPE, "")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"startConfigurationSession,StartConfigurationSession", "getLatestConfiguration,GetLatestConfiguration"})
+    void matchedAppConfigDataMethodsKeepTheAppConfigPermissionNamespace(String method, String operation) {
+        ResourceInfo info = Mockito.mock(ResourceInfo.class);
+        Mockito.doReturn(AppConfigDataController.class).when(info).getResourceClass();
+        when(info.getResourceMethod()).thenReturn(Arrays.stream(AppConfigDataController.class.getMethods())
+                .filter(candidate -> candidate.getName().equals(method)).findFirst().orElseThrow());
+        assertEquals("appconfig:" + operation, registry.resolveMatchedRoute("appconfig", info));
+        assertNull(registry.resolveMatchedRoute("s3", info));
     }
 
     @ParameterizedTest
@@ -482,8 +536,9 @@ class IamActionRegistryTest {
     /**
      * SES v2 is routed by its vendored model, every route checked as its operation's action by the route coverage
      * test: a route names its whole path, not one below it. {@code ListConfigurationSets} is
-     * {@code POST /v2/email/list-configuration-sets} there; the {@code GET /v2/email/configuration-sets} an SDK built
-     * before the model moved it still sends matches no route, so it is not checked.
+     * {@code POST /v2/email/list-configuration-sets} there, and the {@code GET /v2/email/configuration-sets} an SDK
+     * built before the model moved it sends is its alternative, checked as the same action, as
+     * {@code GET /v2/email/identities} is of {@code ListEmailIdentities}.
      */
     @Test
     void sesV2IsRoutedByItsModelsWholePaths() {
@@ -496,8 +551,11 @@ class IamActionRegistryTest {
         assertNull(registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets/my-set/unknown", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
-        assertNull(registry.resolve("ses",
+        assertEquals("ses:ListConfigurationSets", registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets", new MultivaluedHashMap<>(),
+                        MediaType.APPLICATION_JSON_TYPE, "{}")));
+        assertEquals("ses:ListEmailIdentities", registry.resolve("ses",
+                mockCtx("GET", "/v2/email/identities", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
     }
 
@@ -699,26 +757,42 @@ class IamActionRegistryTest {
 
     @Test
     void anEksAccessEntryRouteTakesThePrincipalAsTheRestOfThePath() {
-        // EKS reads the principal greedily, but an entry's access policy routes win over the entry's own, as
-        // they do in the router.
-        String entry = "/clusters/c/access-entries/arn:aws:iam::000000000000:role/team/worker";
+        // EKS's router reads the principal greedily ({principalArn: .+}), and each request is the route whose labels
+        // span to the values it gave them, an entry's access policy routes winning over the entry's own as they do in
+        // the router.
+        String principal = "arn:aws:iam::000000000000:role/team/worker";
+        String runner = "arn:aws:iam::000000000000:role/ci/access-policies/runner";
+        // A principal whose IAM path holds the route's own access-entries segment is the router's whole value too.
+        String nested = "arn:aws:iam::000000000000:role/team/access-entries/worker";
+        String policy = "arn:aws:eks::aws:cluster-access-policy/Admin";
+        String entry = "/clusters/c/access-entries/" + principal;
         String[][] routes = {
-            {"GET", entry, "eks:DescribeAccessEntry"},
-            {"DELETE", entry, "eks:DeleteAccessEntry"},
-            {"GET", entry + "/access-policies", "eks:ListAssociatedAccessPolicies"},
-            {"DELETE", entry + "/access-policies/arn:aws:eks::aws:cluster-access-policy/Admin",
-                "eks:DisassociateAccessPolicy"},
-            {"POST", entry + "/access-policies", "eks:AssociateAccessPolicy"},
+            {"GET", entry, "eks:DescribeAccessEntry", principal},
+            {"DELETE", entry, "eks:DeleteAccessEntry", principal},
+            {"GET", entry + "/access-policies", "eks:ListAssociatedAccessPolicies", principal},
+            {"DELETE", entry + "/access-policies/" + policy, "eks:DisassociateAccessPolicy", principal, policy},
+            {"POST", entry + "/access-policies", "eks:AssociateAccessPolicy", principal},
             {"DELETE", entry + "/access-policies/arn%3Aaws%3Aeks%3A%3Aaws%3Acluster-access-policy%2FAdmin",
-                "eks:DisassociateAccessPolicy"},
-            {"GET", "/clusters/c/access-entries/arn:aws:iam::000000000000:role/ci/access-policies/runner",
-                "eks:DescribeAccessEntry"},
-            {"POST", entry, "eks:UpdateAccessEntry"},
+                "eks:DisassociateAccessPolicy", principal, policy},
+            {"GET", "/clusters/c/access-entries/" + runner, "eks:DescribeAccessEntry", runner},
+            {"DELETE", "/clusters/c/access-entries/" + nested, "eks:DeleteAccessEntry", nested},
+            {"GET", "/clusters/c/access-entries/" + nested + "/access-policies", "eks:ListAssociatedAccessPolicies",
+                nested},
+            {"POST", entry, "eks:UpdateAccessEntry", principal},
             {"GET", "/clusters/c/access-entries", "eks:ListAccessEntries"},
         };
         for (String[] route : routes) {
-            assertEquals(route[2], registry.resolveRoute("eks", mockCtx(route[0], route[1],
-                    new MultivaluedHashMap<>(), MediaType.APPLICATION_JSON_TYPE, "{}")), route[1]);
+            List<String> values = new ArrayList<>(List.of("name", "c"));
+            if (route.length > 3) {
+                values.addAll(List.of("principalArn", route[3]));
+            }
+            if (route.length > 4) {
+                values.addAll(List.of("policyArn", route[4]));
+            }
+            ContainerRequestContext ctx = routed(mockCtx(route[0], route[1], new MultivaluedHashMap<>(),
+                    MediaType.APPLICATION_JSON_TYPE, "{}"), values.toArray(String[]::new));
+            assertEquals(route[2], registry.resolveRoute("eks", ctx), route[1]);
+            assertEquals("c", IamActionRegistry.pathLabels("eks", ctx).get("name"), route[1]);
         }
     }
 
@@ -731,16 +805,17 @@ class IamActionRegistryTest {
         String principal = "arn:aws:iam::000000000000:role/ci/access-policies/runner";
         ContainerRequestContext ctx = mockCtx("DELETE", "/clusters/c/access-entries/" + principal,
                 new MultivaluedHashMap<>(), MediaType.APPLICATION_JSON_TYPE, "{}");
-        assertEquals("eks:DisassociateAccessPolicy", registry.resolveRoute("eks", ctx));
+        // Undispatched, the principal's slashes leave it matching no route, each label taking one segment.
+        assertNull(registry.resolveRoute("eks", ctx));
         MultivaluedMap<String, String> routed = new MultivaluedHashMap<>();
         routed.add("name", "c");
         routed.add("principalArn", principal);
         when(ctx.getUriInfo().getPathParameters()).thenReturn(routed);
         assertEquals("eks:DeleteAccessEntry", registry.resolveRoute("eks", ctx));
         assertEquals(Map.of("name", "c", "principalArn", principal), IamActionRegistry.pathLabels("eks", ctx));
-        // Values no route's labels take leave the outranking route the match.
+        // Values no route's labels take leave the request matching none.
         routed.putSingle("principalArn", "arn:aws:iam::000000000000:role/other");
-        assertEquals("eks:DisassociateAccessPolicy", registry.resolveRoute("eks", ctx));
+        assertNull(registry.resolveRoute("eks", ctx));
     }
 
     @Test
@@ -812,6 +887,7 @@ class IamActionRegistryTest {
         assertEquals("s3:PutObject", s3Action("POST", "/bucket/key", "uploadId=u1"));
         assertEquals("s3:RestoreObject", s3Action("POST", "/bucket/key", "restore"));
         assertEquals("s3:GetObject", s3Action("POST", "/bucket/key", "select", "select-type=2"));
+        assertEquals("s3:GetObject", s3Action("POST", "/bucket/key", "select", "select-type=2", "versionId=old"));
         // No bucket-level multipart POST is checked: S3VirtualHostFilter moves a virtual-hosted
         // upload's bucket into the path before IAM sees it, so the upload reaches the object routes.
         assertNull(s3Action("POST", "/key", "uploads"));
@@ -886,6 +962,8 @@ class IamActionRegistryTest {
         }
         // s3:DeleteBucketTagging is not an IAM action; AWS checks DeleteBucketTagging as PutBucketTagging.
         assertEquals("s3:PutBucketTagging", s3Action("DELETE", "/bucket", "tagging"));
+        assertEquals("s3:PutBucketAbac", s3Action("PUT", "/bucket", "abac"));
+        assertEquals("s3:GetBucketAbac", s3Action("GET", "/bucket", "abac"));
     }
 
     @Test
@@ -1132,5 +1210,147 @@ class IamActionRegistryTest {
             return null;
         }).when(ctx).setEntityStream(any(InputStream.class));
         return ctx;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"createReusableDelegationSet,CreateReusableDelegationSet",
+            "getReusableDelegationSet,GetReusableDelegationSet",
+            "listReusableDelegationSets,ListReusableDelegationSets",
+            "deleteReusableDelegationSet,DeleteReusableDelegationSet"})
+    void matchedDelegationSetMethodsResolveTheirOwnActions(String method, String operation) {
+        ResourceInfo info = Mockito.mock(ResourceInfo.class);
+        Mockito.doReturn(Route53Controller.class).when(info).getResourceClass();
+        when(info.getResourceMethod()).thenReturn(Arrays.stream(Route53Controller.class.getMethods())
+                .filter(candidate -> candidate.getName().equals(method)).findFirst().orElseThrow());
+        assertEquals("route53:" + operation, registry.resolveMatchedRoute("route53", info));
+        assertNull(registry.resolveMatchedRoute("s3", info));
+    }
+
+    @Test
+    void dispatchSelectionKeepsAmbiguousS3RoutesFlaggedForAdmission() {
+        MultivaluedMap<String, String> objectQuery = new MultivaluedHashMap<>();
+        objectQuery.add("acl", "");
+        objectQuery.add("tagging", "");
+        ContainerRequestContext object = mockCtx("GET", "/bucket/key", objectQuery, null, "");
+        assertEquals("s3:GetObjectTagging", registry.resolveRoute("s3", object));
+        assertTrue(IamActionRegistry.ambiguousRoute("s3", object));
+
+        MultivaluedMap<String, String> bucketQuery = new MultivaluedHashMap<>();
+        bucketQuery.add("cors", "");
+        bucketQuery.add("policy", "");
+        ContainerRequestContext bucket = mockCtx("PUT", "/bucket", bucketQuery, null, "");
+        assertEquals("s3:PutBucketPolicy", registry.resolveRoute("s3", bucket));
+        assertTrue(IamActionRegistry.ambiguousRoute("s3", bucket));
+    }
+
+    @Test
+    void controlPlaneTaggingNoiseDoesNotCreateAmbiguousDataPlaneRoute() {
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("tagging", "");
+        query.add("acl", "");
+        ContainerRequestContext control = mockCtx("GET",
+                "/v20180820/tags/arn:aws:s3:us-east-1:000000000000:accesspoint/owned", query, null, "");
+        assertEquals("s3:ListTagsForResource", registry.resolveRoute("s3", control));
+        assertTrue(IamActionRegistry.isS3ControlRequest("s3", control));
+        assertFalse(IamActionRegistry.ambiguousRoute("s3", control));
+    }
+
+    @Test
+    void s3ObjectSubresourcesFollowTheOrderTheControllerDispatchesThem() {
+        assertEquals("s3:GetObjectTagging", s3Action("GET", "/bucket/key", "acl", "tagging"));
+        assertEquals("s3:PutObjectTagging", s3Action("PUT", "/bucket/key", "acl", "tagging"));
+        assertEquals("s3:ListMultipartUploadParts", s3Action("GET", "/bucket/key", "acl", "uploadId=u1"));
+        assertEquals("s3:GetObjectRetention", s3Action("GET", "/bucket/key", "acl", "retention"));
+        assertEquals("s3:DeleteObjectTagging", s3Action("DELETE", "/bucket/key", "acl", "tagging"));
+        assertEquals("s3:DeleteObjectAnnotation", s3Action("DELETE", "/bucket/key", "annotation", "uploadId=u1"));
+        assertEquals("s3:PutObject", s3Action("POST", "/bucket/key", "uploads", "restore"));
+        assertEquals("s3:RestoreObject", s3Action("POST", "/bucket/key", "restore", "uploadId=u1"));
+        assertEquals("s3:GetObject", s3Action("POST", "/bucket/key", "select", "uploadId=u1"));
+    }
+
+    @Test
+    void s3AccelerateYieldsToSubresourcesDispatchedFirst() {
+        MultivaluedMap<String, String> withRequestPayment = new MultivaluedHashMap<>();
+        withRequestPayment.add("requestPayment", "");
+        withRequestPayment.add("accelerate", "");
+        assertEquals("s3:PutBucketRequestPayment",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", withRequestPayment, null, "")));
+        MultivaluedMap<String, String> withLocation = new MultivaluedHashMap<>();
+        withLocation.add("location", "");
+        withLocation.add("accelerate", "");
+        assertEquals("s3:GetBucketLocation",
+                registry.resolve("s3", mockCtx("GET", "/bucket", withLocation, null, "")));
+        // uploads is a GET-only dispatch branch; on PUT it is inert and accelerate executes,
+        // so the mapping must still claim the request there.
+        MultivaluedMap<String, String> withUploads = new MultivaluedHashMap<>();
+        withUploads.add("uploads", "");
+        withUploads.add("accelerate", "");
+        assertEquals("s3:PutAccelerateConfiguration",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", withUploads, null, "")));
+    }
+
+    @Test
+    void s3ReplicationYieldsToSubresourcesDispatchedFirst() {
+        // The first dispatched subresource determines the required permission.
+        MultivaluedMap<String, String> withRequestPayment = new MultivaluedHashMap<>();
+        withRequestPayment.add("requestPayment", "");
+        withRequestPayment.add("replication", "");
+        assertEquals("s3:PutBucketRequestPayment",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", withRequestPayment, null, "")));
+        MultivaluedMap<String, String> withLocation = new MultivaluedHashMap<>();
+        withLocation.add("location", "");
+        withLocation.add("replication", "");
+        assertEquals("s3:GetBucketLocation",
+                registry.resolve("s3", mockCtx("GET", "/bucket", withLocation, null, "")));
+        // The DELETE chain dispatches website ahead of replication.
+        MultivaluedMap<String, String> withWebsite = new MultivaluedHashMap<>();
+        withWebsite.add("website", "");
+        withWebsite.add("replication", "");
+        assertEquals("s3:DeleteBucketWebsite",
+                registry.resolve("s3", mockCtx("DELETE", "/bucket", withWebsite, null, "")));
+        // requestPayment has no DELETE dispatch branch; it is inert there and
+        // replication executes, so the mapping must still claim the request.
+        MultivaluedMap<String, String> deleteWithRequestPayment = new MultivaluedHashMap<>();
+        deleteWithRequestPayment.add("requestPayment", "");
+        deleteWithRequestPayment.add("replication", "");
+        assertEquals("s3:PutReplicationConfiguration",
+                registry.resolve("s3", mockCtx("DELETE", "/bucket", deleteWithRequestPayment, null, "")));
+        // uploads is a GET-only dispatch branch; on PUT it is inert and replication
+        // executes, so the mapping must still claim the request there.
+        MultivaluedMap<String, String> putWithUploads = new MultivaluedHashMap<>();
+        putWithUploads.add("uploads", "");
+        putWithUploads.add("replication", "");
+        assertEquals("s3:PutReplicationConfiguration",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", putWithUploads, null, "")));
+    }
+
+    @Test
+    void s3ReplicationDoesNotPreemptAclOrTagging() {
+        // Appending an inert ?replication must not downgrade a stricter resolution.
+        MultivaluedMap<String, String> withAcl = new MultivaluedHashMap<>();
+        withAcl.add("replication", "");
+        withAcl.add("acl", "");
+        assertEquals("s3:PutBucketAcl",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", withAcl, null, "")));
+        MultivaluedMap<String, String> withTagging = new MultivaluedHashMap<>();
+        withTagging.add("replication", "");
+        withTagging.add("tagging", "");
+        assertEquals("s3:PutBucketTagging",
+                registry.resolve("s3", mockCtx("DELETE", "/bucket", withTagging, null, "")));
+    }
+
+    @Test
+    void s3AccelerateDoesNotPreemptAclOrTagging() {
+        // Appending an inert ?accelerate must not downgrade a stricter resolution.
+        MultivaluedMap<String, String> withAcl = new MultivaluedHashMap<>();
+        withAcl.add("accelerate", "");
+        withAcl.add("acl", "");
+        assertEquals("s3:PutBucketAcl",
+                registry.resolve("s3", mockCtx("PUT", "/bucket", withAcl, null, "")));
+        MultivaluedMap<String, String> withTagging = new MultivaluedHashMap<>();
+        withTagging.add("accelerate", "");
+        withTagging.add("tagging", "");
+        assertEquals("s3:DeleteObjectTagging",
+                registry.resolve("s3", mockCtx("DELETE", "/bucket/key.txt", withTagging, null, "")));
     }
 }

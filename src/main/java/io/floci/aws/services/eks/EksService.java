@@ -35,6 +35,8 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.eks.model.AccessConfig;
+import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -58,6 +60,7 @@ import io.floci.aws.services.eks.model.Provider;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -84,16 +87,20 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
@@ -134,6 +141,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private final jakarta.enterprise.inject.Instance<EksAutoModeCleanup> autoModeCleanups;
     private final AutoScalingService autoScaling;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    /**
+     * Renews the nodes Floci registered, apart from the readiness poller, so a slow readiness check or finalize
+     * doesn't delay a heartbeat; each cluster's renewal runs on a thread of its own ({@link #nodeRenewals}).
+     */
+    private final ScheduledExecutorService nodeRenewer = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService nodeRenewals = Executors.newVirtualThreadPerTaskExecutor();
+    /** The clusters, by ARN, whose renewal still runs: the next one is skipped, not queued behind it. */
+    private final Set<String> renewingClusters = ConcurrentHashMap.newKeySet();
+    /** How often the nodes Floci registered are renewed: a kubelet renews its node Lease every 10 seconds. */
+    static final long NODE_LEASE_RENEW_SECONDS = 10;
     private final Map<String, UserDataClaim> appliedClusterUserData = new ConcurrentHashMap<>();
     private final Map<String, Object> nodeGroupCapacityLocks = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<Boolean>> pendingFirstNodeGroups = new ConcurrentHashMap<>();
@@ -176,6 +193,36 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         this.autoModeCleanups = autoModeCleanups;
         if (this.clusterManager != null) {
             this.clusterManager.setEc2Service(this.ec2Service);
+            this.clusterManager.setNodeExitHandler(this::onNodeExit);
+        }
+    }
+
+    /**
+     * A cluster's node container exited without Floci stopping it, k3s crashing say: its node is started again, as
+     * EKS brings its control plane back. Under the cluster's capacity lock, which DeleteCluster and the first node
+     * group's node replacement hold, so a cluster being deleted, or gone, is left alone instead of being brought back.
+     */
+    void onNodeExit(EksClusterManager.NodeExit exit) {
+        Cluster cluster = exit.cluster();
+        String accountId = allClusterEntries().stream()
+                .filter(entry -> entry.value() != null && entry.value().getArn() != null
+                        && entry.value().getArn().equals(cluster.getArn()))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).findFirst().orElse(null);
+        if (accountId == null) {
+            LOG.infov("The k3s node of EKS cluster {0} exited after its cluster was deleted; it isn''t started again",
+                    cluster.getName());
+            return;
+        }
+        String key = clusterKey(cluster);
+        synchronized (capacityLock(accountId, key)) {
+            synchronized (clustersBeingDeleted) {
+                if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
+                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
+                            + "started again", cluster.getName());
+                    return;
+                }
+            }
+            clusterManager.restartExitedNode(exit);
         }
     }
 
@@ -505,7 +552,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        "cluster/" + clusterName).toString();
+                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -760,6 +807,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     @PreDestroy
     public void shutdown() {
         poller.shutdownNow();
+        nodeRenewer.shutdownNow();
+        nodeRenewals.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
             for (Cluster cluster : allClusters()) {
@@ -942,7 +991,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -950,8 +999,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setCreateRequest(requestSnapshot);
         cluster.setAccessConfig(accessConfig);
         cluster.setComputeConfig(request.getComputeConfig());
+        cluster.setCreatedWithAutoModeCompute(EksClusterManager.computeOn(cluster));
         cluster.setStorageConfig(request.getStorageConfig());
         cluster.setUpgradePolicy(upgradePolicy);
+        cluster.setDeletionProtection(Boolean.TRUE.equals(request.getDeletionProtection()));
         cluster.setArn(arn);
         cluster.setAccountId(accountId);
         cluster.setCreatedAt(Instant.now());
@@ -1144,8 +1195,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return (region == null || region.isBlank()
                 ? findAuthenticationCluster(accountId, name)
                 : findAuthenticationCluster(accountId, region, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No cluster found for name: " + name, 404));
+                .orElseThrow(() -> clusterNotFound(name));
     }
 
     /** The Region of {@code cluster}, from its ARN. */
@@ -1208,9 +1258,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster cluster = requireClusterInRequestRegion(name);
         EksAddonService.requireActiveCluster(cluster);
         if (request == null || (request.resourcesVpcConfig() == null && request.logging() == null
-                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode())) {
+                && request.accessConfig() == null && request.upgradePolicy() == null && !request.changesAutoMode()
+                && request.deletionProtection() == null)) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig, upgradePolicy and the EKS Auto Mode configuration only", 400);
+                    + "logging, accessConfig, upgradePolicy, deletionProtection and the EKS Auto Mode configuration only", 400);
         }
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank()) {
@@ -1238,10 +1289,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Boolean publicAccess = storedPublic;
         Boolean privateAccess = storedPrivate;
         List<String> cidrs = storedCidrs;
+        String egressMode = requestedVpc == null ? null : requireEgressMode(requestedVpc.getControlPlaneEgressMode());
+        boolean vpcChanged = requestedVpc != null && requireVpcResourcesChange(requestedVpc, vpc);
+        // A resourcesVpcConfig naming none of the VPC resources or the egress mode is about endpoints.
+        boolean endpointRequested = requestedVpc != null && (requestedVpc.getEndpointPublicAccess() != null
+                || requestedVpc.getEndpointPrivateAccess() != null || requestedVpc.getPublicAccessCidrs() != null
+                || (requestedVpc.getSubnetIds() == null && requestedVpc.getSecurityGroupIds() == null
+                        && egressMode == null));
         if (requestedVpc != null) {
-            requireSameMembers("subnetIds", requestedVpc.getSubnetIds(), vpc == null ? null : vpc.getSubnetIds());
-            requireSameMembers("securityGroupIds", requestedVpc.getSecurityGroupIds(),
-                    vpc == null ? null : vpc.getSecurityGroupIds());
+            if (egressMode != null && "AWS_MANAGED".equals(egressMode)
+                    && vpc != null && "CUSTOMER_ROUTED".equals(vpc.getControlPlaneEgressMode())) {
+                throw new AwsException("InvalidParameterException", "controlPlaneEgressMode cannot be changed back to "
+                        + "AWS_MANAGED once the cluster is set to CUSTOMER_ROUTED", 400);
+            }
+            if (Stream.of(endpointRequested, vpcChanged, egressMode != null).filter(b -> b).count() > 1) {
+                throw new AwsException("InvalidParameterException", "Only one type of update can be allowed.", 400);
+            }
             publicAccess = requestedVpc.getEndpointPublicAccess() != null
                     ? requestedVpc.getEndpointPublicAccess() : publicAccess;
             privateAccess = requestedVpc.getEndpointPrivateAccess() != null
@@ -1251,7 +1314,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             requireValidPublicAccessCidrs(requestedVpc.getPublicAccessCidrs(),
                     stored == null || stored.getIpFamily() == null ? "ipv4" : stored.getIpFamily());
             cidrs = requestedVpc.getPublicAccessCidrs() != null ? requestedVpc.getPublicAccessCidrs() : cidrs;
-            requireEndpointChange(vpc != null, storedPublic, storedPrivate, storedCidrs, publicAccess, privateAccess, cidrs);
+            if (endpointRequested) {
+                requireEndpointChange(vpc != null, storedPublic, storedPrivate, storedCidrs, publicAccess, privateAccess, cidrs);
+            }
+        }
+        Boolean requestedProtection = request.deletionProtection();
+        if (requestedProtection != null && requestedProtection == cluster.isDeletionProtection()) {
+            throw new AwsException("InvalidParameterException",
+                    "No changes needed for the deletionProtection provided", 400);
         }
         Logging logging = request.logging() == null || request.logging().getClusterLogging() == null
                 ? null : buildLogging(mergedLogging(cluster.getLogging(), request.logging()));
@@ -1287,7 +1357,32 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
-            if (requestedVpc != null && currentVpc != null) {
+            if (vpcChanged && currentVpc != null) {
+                List<UpdateParam> params = new ArrayList<>();
+                if (requestedVpc.getSubnetIds() != null) {
+                    currentVpc.setSubnetIds(requestedVpc.getSubnetIds());
+                    params.add(new UpdateParam("Subnets", json(requestedVpc.getSubnetIds())));
+                }
+                if (requestedVpc.getSecurityGroupIds() != null) {
+                    currentVpc.setSecurityGroupIds(requestedVpc.getSecurityGroupIds());
+                    params.add(new UpdateParam("SecurityGroups", json(requestedVpc.getSecurityGroupIds())));
+                }
+                updates.add(addons.recordUpdate(current, "VpcConfigUpdate", params, null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (egressMode != null && currentVpc != null) {
+                currentVpc.setControlPlaneEgressMode(egressMode);
+                updates.add(addons.recordUpdate(current, "ControlPlaneEgressUpdate",
+                        List.of(new UpdateParam("ControlPlaneEgressMode", egressMode)), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (requestedProtection != null) {
+                current.setDeletionProtection(requestedProtection);
+                updates.add(addons.recordUpdate(current, "DeletionProtectionUpdate",
+                        List.of(new UpdateParam("DeletionProtection", String.valueOf(requestedProtection))), null,
+                        updates.isEmpty() ? request : null));
+            }
+            if (endpointRequested && currentVpc != null) {
                 currentVpc.setEndpointPublicAccess(finalPublicAccess);
                 currentVpc.setEndpointPrivateAccess(finalPrivateAccess);
                 currentVpc.setPublicAccessCidrs(finalCidrs);
@@ -1325,11 +1420,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         });
         if (!saved[0]) {
-            throw new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404);
+            throw clusterNotFound(name);
         }
         if (updates.isEmpty()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
-                    + "logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
+                    + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
@@ -1369,8 +1464,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && Objects.equals(a.getSecurityGroupIds(), b.getSecurityGroupIds())
                         && Objects.equals(a.getEndpointPublicAccess(), b.getEndpointPublicAccess())
                         && Objects.equals(a.getEndpointPrivateAccess(), b.getEndpointPrivateAccess())
-                        && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs());
-        return sameVpc && Objects.equals(existing.logging(), request.logging())
+                        && Objects.equals(a.getPublicAccessCidrs(), b.getPublicAccessCidrs())
+                        && Objects.equals(a.getControlPlaneEgressMode(), b.getControlPlaneEgressMode());
+        return sameVpc && Objects.equals(existing.deletionProtection(), request.deletionProtection())
+                && Objects.equals(existing.logging(), request.logging())
                 && Objects.equals(existing.accessConfig(), request.accessConfig())
                 && Objects.equals(existing.upgradePolicy(), request.upgradePolicy())
                 && Objects.equals(existing.computeConfig(), request.computeConfig())
@@ -1507,6 +1604,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** Stores {@code next}, and returns the Auto Mode members the request names as the update's parameters. */
     private static List<UpdateParam> applyAutoMode(Cluster cluster, AutoMode next, UpdateClusterConfigRequest request) {
+        if (next.computeOn() && !EksClusterManager.computeOn(cluster)
+                && cluster.getCreatedWithAutoModeCompute() == null) {
+            // Compute turns on for a cluster stored before Floci recorded how it was created: it had none.
+            cluster.setCreatedWithAutoModeCompute(false);
+        }
         storeAutoMode(cluster, next);
         List<UpdateParam> params = new ArrayList<>();
         if (request.computeConfig() != null) {
@@ -1552,6 +1654,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
                 current.getResourcesVpcConfig().setPublicAccessCidrs(endpoint.getPublicAccessCidrs());
+                if (endpoint.getSubnetIds() != null) {
+                    current.getResourcesVpcConfig().setSubnetIds(endpoint.getSubnetIds());
+                }
+                if (endpoint.getSecurityGroupIds() != null) {
+                    current.getResourcesVpcConfig().setSecurityGroupIds(endpoint.getSecurityGroupIds());
+                }
             }
             if (logging != null) {
                 current.setLogging(logging);
@@ -1608,11 +1716,30 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    private static void requireSameMembers(String member, List<String> requested, List<String> current) {
-        if (requested != null && !new HashSet<>(requested).equals(new HashSet<>(current == null ? List.of() : current))) {
-            throw new AwsException("InvalidParameterException",
-                    "Floci does not support changing " + member + " through UpdateClusterConfig", 400);
+    /**
+     * Checks the subnets and security groups of an UpdateClusterConfig as EKS does (at least two subnets, all
+     * in the cluster's VPC, at most five security groups) and returns whether either list is named, which records an update even when it matches the stored one.
+     */
+    private boolean requireVpcResourcesChange(ResourcesVpcConfig requested, ResourcesVpcConfig stored) {
+        List<String> subnets = requested.getSubnetIds();
+        List<String> groups = requested.getSecurityGroupIds();
+        if (subnets != null) {
+            if (new HashSet<>(subnets).size() < 2) {
+                throw new AwsException("InvalidParameterException",
+                        "resourcesVpcConfig.subnetIds must specify at least 2 subnets", 400);
+            }
+            String vpcId = validateSubnetsAndResolveVpcId(regionResolver.getRegion(), requested);
+            if (stored != null && stored.getVpcId() != null && !stored.getVpcId().isBlank()
+                    && !stored.getVpcId().equals(vpcId)) {
+                throw new AwsException("InvalidParameterException",
+                        "Subnets must be in the cluster's VPC " + stored.getVpcId(), 400);
+            }
         }
+        if (groups != null && groups.size() > 5) {
+            throw new AwsException("InvalidParameterException",
+                    "resourcesVpcConfig.securityGroupIds must specify at most 5 security groups", 400);
+        }
+        return subnets != null || groups != null;
     }
 
     /**
@@ -1621,6 +1748,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      */
     private static boolean inStandardSupport(Cluster cluster) {
         return !cluster.isExplicitVersion() || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
+    }
+
+    private static final List<String> EGRESS_MODES = List.of("AWS_MANAGED", "CUSTOMER_ROUTED", "CUSTOMER_ISOLATED");
+
+    private static String requireEgressMode(String mode) {
+        if (mode != null && !EGRESS_MODES.contains(mode)) {
+            throw new AwsException("InvalidParameterException", "Invalid controlPlaneEgressMode '" + mode
+                    + "'. Valid values: AWS_MANAGED | CUSTOMER_ROUTED | CUSTOMER_ISOLATED", 400);
+        }
+        return mode;
     }
 
     private static String requireSupportType(String supportType) {
@@ -1644,14 +1781,40 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
+    /** The error every operation answers a cluster it does not hold with. */
+    private static AwsException clusterNotFound(String name) {
+        return new AwsException("ResourceNotFoundException", "No cluster found for name: " + name + ".", 404);
+    }
+
+    /**
+     * The cluster as a response reports it. Defaults go on a copy: the store hands back the live
+     * object, and a write on read would race updateClusterConfig, which holds a monitor reads do not.
+     * Returns the stored instance itself when no default applies, so callers must treat the result
+     * as read-only.
+     */
+    public static Cluster withReportedDefaults(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        boolean noMode = vpc != null && vpc.getControlPlaneEgressMode() == null;
+        if (cluster.getLogging() != null && !noMode) {
+            return cluster;
+        }
+        Cluster shown = cluster.copy();
+        if (shown.getLogging() == null) {
+            shown.setLogging(defaultLogging());
+        }
+        // A record stored before the mode existed reports what AWS reports for a cluster that named none.
+        if (noMode) {
+            ResourcesVpcConfig v = vpc.copy();
+            v.setControlPlaneEgressMode("AWS_MANAGED");
+            shown.setResourcesVpcConfig(v);
+        }
+        return shown;
+    }
+
     /** The cluster {@code name} in the request's Region. */
     public Cluster describeCluster(String name) {
         Cluster cluster = storage.get(requestClusterKey(name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No cluster found for name: " + name, 404));
-        if (cluster.getLogging() == null) {
-            cluster.setLogging(defaultLogging());
-        }
+                .orElseThrow(() -> clusterNotFound(name));
         return cluster;
     }
 
@@ -1715,6 +1878,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
     }
 
+    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
+        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
+    }
+
     public List<String> listClusters() {
         // Clusters are stored per account; like AWS, a request only sees its own Region's clusters.
         String region = regionResolver.getRegion();
@@ -1743,9 +1910,61 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private Cluster requireInRequestRegion(Cluster cluster, String name) {
         if (!regionResolver.getRegion().equals(resolveClusterRegion(cluster))) {
-            throw new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404);
+            throw clusterNotFound(name);
         }
         return cluster;
+    }
+
+    /** Shares cluster deletion's lock and re-reads the current incarnation before updating its entry. */
+    public AccessEntry updateAccessEntryInRequestRegion(String name, String principal,
+                                                        UpdateAccessEntryRequest request) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            Cluster cluster = accessEntryUpdateCluster(name, true)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
+            return accessEntries.update(regionResolver.getAccountId(), cluster, principal, request);
+        }
+    }
+
+    /** IAM reads the actual target without migrating legacy rows before authorization. */
+    public Optional<AccessEntry> findAccessEntryUpdateTarget(String name, String principal) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            try {
+                return accessEntryUpdateCluster(name, false)
+                        .flatMap(cluster -> accessEntries.findUpdateTarget(regionResolver.getAccountId(), cluster, principal));
+            } catch (AwsException unavailable) {
+                if (!"InvalidRequestException".equals(unavailable.getErrorCode())) {
+                    throw unavailable;
+                }
+                // The handler answers unavailable clusters after IAM authorization.
+                return Optional.empty();
+            }
+        }
+    }
+
+    private Optional<Cluster> accessEntryUpdateCluster(String name, boolean migrateLegacy) {
+        if (name == null || !name.matches(CLUSTER_NAME_REGEX)) {
+            return Optional.empty();
+        }
+        String account = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        String key = requestClusterKey(name);
+        Predicate<Cluster> owner = cluster -> {
+            if (!name.equals(cluster.getName()) || !AwsArnUtils.isArnFor(cluster.getArn(), "eks")
+                    || (cluster.getAccountId() != null && !account.equals(cluster.getAccountId()))) {
+                return false;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            return account.equals(arn.accountId()) && region.equals(arn.region())
+                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
+        };
+        Optional<Cluster> found;
+        if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
+            found = migrateLegacy ? aware.getForAccountMigratingLegacy(account, key, owner)
+                    : aware.getForAccountIncludingLegacyReadOnly(account, key, owner);
+        } else {
+            found = storage.get(key);
+        }
+        return found.filter(owner);
     }
 
     public Cluster deleteCluster(String name) {
@@ -1767,8 +1986,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         // cluster only once the lock is held: a delete that waited may find it gone.
         synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
             Cluster cluster = storage.get(requestClusterKey(name))
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "No cluster found for name: " + name, 404));
+                    .orElseThrow(() -> clusterNotFound(name));
             if (inRequestRegion) {
                 requireInRequestRegion(cluster, name);
             }
@@ -1783,9 +2001,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         // One delete at a time per cluster, so a delete that fails cannot restore the status or
         // state of a cluster another delete is tearing down. Deletes from other threads already
         // wait on the capacity lock; this refuses one nested on the same thread.
-        if (!clustersBeingDeleted.add(cluster)) {
-            throw new AwsException("ResourceInUseException",
-                    "Cluster is already being deleted: " + name, 409);
+        // Protection is read in the monitor updateClusterConfig writes under, so a protection update cannot land
+        // between the check and the claim.
+        synchronized (clustersBeingDeleted) {
+            boolean protectedNow = findClusterForAccount(cluster.getAccountId(), clusterKey(cluster))
+                    .orElse(cluster).isDeletionProtection();
+            if (protectedNow) {
+                throw new AwsException("InvalidRequestException",
+                        "Cluster " + name + " cannot be deleted while DeletionProtection is enabled.", 400);
+            }
+            if (!clustersBeingDeleted.add(cluster)) {
+                throw new AwsException("ResourceInUseException",
+                        "Cluster is already being deleted: " + name, 409);
+            }
         }
         try {
             ClusterStatus previousStatus = cluster.getStatus();
@@ -1813,6 +2041,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             String deletedPrefix = deletedFargatePrefix(cluster);
             deletedFargateArns.keys().stream().filter(key -> key.startsWith(deletedPrefix))
                     .toList().forEach(deletedFargateArns::delete);
+            // Remove only this regional cluster's children before its name can be reused.
+            String childPrefix = clusterKey(cluster) + "/";
+            nodeGroupStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(nodeGroupStorage::delete);
+            fargateProfileStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(fargateProfileStorage::delete);
             synchronized (clustersBeingDeleted) {
                 // Under the lock ensureAutoModeNodeEntry takes, so an entry it makes meanwhile goes too, and before
                 // the record, so a delete whose entry cleanup fails can be retried.
@@ -1908,7 +2142,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "nodegroup/" + clusterName + "/" + nodegroupName + "/" + id).toString();
+                EksResourceType.NODEGROUP.prefix() + clusterName + "/" + nodegroupName + "/" + id).toString();
 
         Instant now = Instant.now();
         Nodegroup nodeGroup = new Nodegroup();
@@ -2213,7 +2447,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "fargateprofile/" + clusterName + "/" + fargateProfileName + "/" + id).toString();
+                EksResourceType.FARGATE_PROFILE.prefix() + clusterName + "/" + fargateProfileName + "/" + id)
+                .toString();
 
         FargateProfile profile = new FargateProfile();
         profile.setFargateProfileName(fargateProfileName);
@@ -2534,6 +2769,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             requireValidPublicAccessCidrs(request.getPublicAccessCidrs(), ipFamily);
             response.setPublicAccessCidrs(
                     request.getPublicAccessCidrs() != null ? request.getPublicAccessCidrs() : DEFAULT_PUBLIC_ACCESS_CIDRS);
+            response.setControlPlaneEgressMode(requireEgressMode(request.getControlPlaneEgressMode()));
         } else {
             response.setSubnetIds(List.of());
             response.setSecurityGroupIds(List.of());
@@ -2541,6 +2777,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             response.setEndpointPublicAccess(Boolean.TRUE);
             response.setEndpointPrivateAccess(Boolean.FALSE);
             response.setPublicAccessCidrs(DEFAULT_PUBLIC_ACCESS_CIDRS);
+        }
+        // AWS reports AWS_MANAGED for a cluster that named no mode.
+        if (response.getControlPlaneEgressMode() == null) {
+            response.setControlPlaneEgressMode("AWS_MANAGED");
         }
         return response;
     }
@@ -2995,13 +3235,55 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     private void startReadinessPoller() {
         poller.scheduleAtFixedRate(this::pollClusterReadiness, 2, 3, TimeUnit.SECONDS);
+        nodeRenewer.scheduleAtFixedRate(this::renewRegisteredNodes, NODE_LEASE_RENEW_SECONDS,
+                NODE_LEASE_RENEW_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each active cluster, each cluster on
+     * a thread of its own, so a cluster whose API server is slow delays no other's heartbeat. A cluster whose last
+     * renewal still runs is skipped this time.
+     */
+    void renewRegisteredNodes() {
+        // Caught, as the readiness poller catches: a task that throws is never run again by its scheduler, and every
+        // node Floci registered would then go Unknown.
+        try {
+            for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
+                Cluster cluster = entry.value();
+                if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
+                        || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
+                    continue;
+                }
+                try {
+                    nodeRenewals.execute(() -> {
+                        try {
+                            clusterManager.renewRegisteredNodes(cluster);
+                        } catch (RuntimeException e) {
+                            LOG.warnv("Could not renew the registered nodes of EKS cluster {0}: {1}",
+                                    cluster.getName(), e.getMessage());
+                        } finally {
+                            renewingClusters.remove(cluster.getArn());
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    // Shutting down.
+                    renewingClusters.remove(cluster.getArn());
+                }
+            }
+        } catch (Exception e) {
+            LOG.error("Error in EKS registered node renewal", e);
+        }
     }
 
     void pollClusterReadiness() {
         try {
             for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
                 Cluster cluster = entry.value();
-                boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE && cluster.isFinalizePending();
+                // A node replaced, or started again after it exited by itself, is set up and finalized again. Only
+                // the restart read here is marked done: one during the finalize is verified by the next poll.
+                long restart = clusterManager.nodeRestart(cluster);
+                boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE
+                        && (cluster.isFinalizePending() || restart != 0);
                 if (cluster.getStatus() == ClusterStatus.CREATING || replacedNode) {
                     if (clusterManager.isReady(cluster)) {
                         clusterManager.finalizeCluster(cluster);
@@ -3014,6 +3296,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                             cluster.setFinalizePending(false);
                             cluster.setStatus(ClusterStatus.ACTIVE);
                             putCluster(cluster);
+                        }
+                        if (restart != 0) {
+                            clusterManager.restartedNodeFinalized(cluster, restart);
                         }
                         if (replacedNode) {
                             LOG.infov("Replaced k3s node of EKS cluster {0} is ready", cluster.getName());

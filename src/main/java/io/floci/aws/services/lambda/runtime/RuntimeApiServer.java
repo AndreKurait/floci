@@ -124,6 +124,7 @@ public class RuntimeApiServer {
     // RegisteredExtension's pendingEvents/waitingContext. See class doc for the discipline.
     private final Object lock = new Object();
     private final CompletableFuture<Void> initialization = new CompletableFuture<>();
+    private final CompletableFuture<Void> runtimeFailure = new CompletableFuture<>();
     private boolean runtimeNextReceived;
     // When the launcher started this runtime's container, in epoch millis; 0 until then.
     private volatile long containerStartedAtMs;
@@ -310,6 +311,11 @@ public class RuntimeApiServer {
      */
     public boolean isFaulted() {
         return faulted;
+    }
+
+    /** Registers a one-shot failure signal, including a failure that preceded registration. */
+    public void onRuntimeFailure(Runnable listener) {
+        runtimeFailure.thenRun(listener);
     }
 
     /** Waits for runtime and extension initialization, without enqueuing an invocation. */
@@ -648,8 +654,9 @@ public class RuntimeApiServer {
         httpServer.connectionHandler(RequestTrailers::install);
         httpServer.requestHandler(router).listen(port, "0.0.0.0", result -> {
             if (result.succeeded()) {
-                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
+                // The listener is ready; startup must not wait for a log sink.
                 started.complete(null);
+                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
             } else {
                 if (System.currentTimeMillis() < deadline) {
                     LOG.debugv("RuntimeApiServer failed to bind on port {0}, retrying in 100ms...", String.valueOf(port));
@@ -1007,6 +1014,7 @@ public class RuntimeApiServer {
             stranded.addAll(inFlight.values());
             inFlight.clear();
         }
+        runtimeFailure.complete(null);
         for (PendingInvocation invocation : stranded) {
             invocation.getResultFuture().complete(
                     new InvokeResult(200, "Unhandled", payload, null, invocation.getRequestId()));
@@ -1189,6 +1197,7 @@ public class RuntimeApiServer {
             stranded.addAll(inFlight.values());
             inFlight.clear();
         }
+        runtimeFailure.complete(null);
         if (!stranded.isEmpty()) {
             LOG.warnv("Lambda runtime process on port {0} exited unexpectedly (status {1}) "
                             + "with {2} invocation(s) pending",
@@ -1282,6 +1291,7 @@ public class RuntimeApiServer {
             return;
         }
 
+        runtimeFailure.complete(null);
         LOG.warnv("Extension {0} ({1}) reported {2} error ({3}) on port {4}; "
                         + "retiring execution environment",
                 removed.getName(), identifier, phase, errorType, String.valueOf(port));

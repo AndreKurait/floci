@@ -10,6 +10,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
@@ -38,16 +39,35 @@ import static org.mockito.Mockito.when;
  * {@code iam-authorized-actions.json} names for the operation, or its route's method names for an operation it
  * authorizes by method, or else the operation's own name.
  */
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IamRestRouteCoverageTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern LABEL = Pattern.compile("\\{([^}+]+)(\\+?)}");
 
     /** The REST namespaces whose entries in {@code iam-authorized-actions.json} only the route table can apply. */
-    private static final Set<String> ROUTED_NAMESPACES = Set.of("s3", "apigateway", "lambda");
+    private static final Set<String> ROUTED_NAMESPACES = Set.of("s3", "apigateway", "lambda", "appconfig");
 
     private final IamActionRegistry registry = new IamActionRegistry();
+
+    @TestFactory
+    Stream<DynamicTest> appConfigControlAndDataRoutesUseTheSamePermissionNamespace() throws IOException {
+        JsonNode models = load("/aws/rest-routes.json").path("models");
+        List<DynamicTest> tests = new ArrayList<>();
+        for (String client : List.of("appconfig", "appconfigdata")) {
+            JsonNode model = models.path(client);
+            assertFalse(model.isMissingNode(), client + " routes must be vendored from the AWS model");
+            assertEquals("appconfig", model.path("credentialScope").asText());
+            model.path("operations").fields().forEachRemaining(entry -> {
+                JsonNode http = entry.getValue();
+                Route route = new Route("appconfig", client, entry.getKey(),
+                        http.path("method").asText(), http.path("requestUri").asText());
+                tests.add(DynamicTest.dynamicTest(client + " " + entry.getKey(),
+                        () -> assertEquals("appconfig:" + entry.getKey(), resolve(route), route.toString())));
+            });
+        }
+        return tests.stream();
+    }
 
     @TestFactory
     Stream<DynamicTest> servedAccessAnalyzerOperationsUseTheirModeledRoutes() throws IOException {

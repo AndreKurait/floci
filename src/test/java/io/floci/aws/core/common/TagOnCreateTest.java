@@ -25,6 +25,18 @@ import static org.mockito.Mockito.when;
 class TagOnCreateTest {
 
     @Test
+    void capacityReservationDateChangeQuoteChecksTagsOnItsOwnAction() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
+                form("Action=CreateCapacityReservationDateChangeQuote"
+                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
+                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+        assertEquals("ec2:CreateTags", tagging.action());
+    }
+
+    @Test
     void controlTowerUsesModeledTagMapsAndChecksTheCreateActionWithTheirTags() {
         for (String operation : List.of("CreateLandingZone", "EnableControl", "EnableBaseline")) {
             Tagging tagging = TagOnCreate.of("controltower:" + operation, json(
@@ -37,6 +49,19 @@ class TagOnCreateTest {
                     TagOnCreate.requestTagContexts(tagging));
             assertFalse(TagOnCreate.of("controltower:" + operation, json("{\"tags\":{}}")).isPresent());
         }
+    }
+
+    @Test
+    void assumeRoleUsesOnlyConsumedSessionTagsAndRetainsGeneratedAuthorization() {
+        Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
+                + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
+        assertEquals("sts:TagSession", tags.action());
+        assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
+        assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
+                "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
+        assertEquals(Optional.empty(), TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&tags.member.1.Key=Project&tags.member.1.Value=unused")));
     }
 
     @Test
@@ -260,6 +285,14 @@ class TagOnCreateTest {
                 .orElseThrow();
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(queue));
+        Tagging quote = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
+                form("Action=CreateCapacityReservationDateChangeQuote"
+                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
+                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(quote.requestTags());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(quote));
+        assertEquals("ec2:CreateTags", quote.action());
         // RDS lists aws:RequestTag for neither ModifyDBInstance nor its resources, only for the tagging action.
         assertFalse(TagOnCreate.of("rds:ModifyDBInstance", form("Action=ModifyDBInstance&DBInstanceIdentifier=d"
                 + "&TagSpecifications.item.1.ResourceType=auto-backup&TagSpecifications.item.1.Tags.Tag.1.Key=team"

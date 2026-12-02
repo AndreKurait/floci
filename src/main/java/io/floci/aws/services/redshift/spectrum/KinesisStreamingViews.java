@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -175,7 +176,7 @@ public class KinesisStreamingViews {
 
     private void requireAuthorized(KinesisViewBinding view, KinesisSchemaBinding schema, String region) {
         String streamArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "kinesis", region,
-                view.accountId(), "stream/" + view.streamName()).toString();
+                view.accountId(), KinesisResourceType.STREAM.prefix() + view.streamName()).toString();
         List<Permission> permissions = new ArrayList<>();
         for (String action : READ_ACTIONS) {
             permissions.add(new Permission(action, streamArn));

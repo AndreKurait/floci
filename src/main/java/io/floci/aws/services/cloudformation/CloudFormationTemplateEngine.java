@@ -63,6 +63,10 @@ public class CloudFormationTemplateEngine {
     @FunctionalInterface
     public interface AttributeValueResolver {
         JsonNode resolve(String logicalId, String attributeName, String value);
+
+        default String referenceValue(String logicalId, String physicalId) {
+            return physicalId;
+        }
     }
 
     private final String accountId;
@@ -362,6 +366,23 @@ public class CloudFormationTemplateEngine {
         return node;
     }
 
+    /** Resolves selectors that supply an object, leaving the selected members unevaluated. */
+    public JsonNode resolvePropertyShape(JsonNode node) {
+        JsonNode shape = omitNoValue(node);
+        if (shape != null && shape.isObject()) {
+            if (shape.has("Fn::FindInMap")) {
+                return resolvePropertyShape(findMappedValue(shape.get("Fn::FindInMap")));
+            }
+            if (shape.has("Fn::Select")) {
+                return resolvePropertyShape(selectedElement(shape.get("Fn::Select")));
+            }
+            if (shape.has("Fn::GetAtt")) {
+                return omitNoValue(resolveGetAttNode(shape.get("Fn::GetAtt")));
+            }
+        }
+        return shape;
+    }
+
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
@@ -468,6 +489,17 @@ public class CloudFormationTemplateEngine {
         return resolved.isTextual() ? resolved.asText() : resolved.toString();
     }
 
+    /** Resolves stored lifecycle metadata without accepting unresolved intrinsic placeholders. */
+    public JsonNode resolveNodeStrict(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        JsonNode resolved = resolveNode(node);
+        if (unresolvedIntrinsics.size() > before) {
+            throw new AwsException("ValidationError", "Unresolved CloudFormation intrinsics: "
+                    + String.join(", ", unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size())), 400);
+        }
+        return resolved;
+    }
+
     public String resolveJsonAttributeStrict(JsonNode node) {
         int before = unresolvedIntrinsics.size();
         String resolved = resolveJsonAttribute(node);
@@ -499,7 +531,9 @@ public class CloudFormationTemplateEngine {
             case "AWS::NoValue" -> "";
             default -> {
                 if (physicalIds.containsKey(name)) {
-                    yield physicalIds.get(name);
+                    String physicalId = physicalIds.get(name);
+                    yield attributeValueResolver == null ? physicalId
+                            : attributeValueResolver.referenceValue(name, physicalId);
                 }
                 if (parameters.containsKey(name)) {
                     yield parameters.get(name);

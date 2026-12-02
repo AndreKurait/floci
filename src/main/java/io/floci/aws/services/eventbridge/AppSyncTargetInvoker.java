@@ -10,6 +10,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.StsResourceType;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
@@ -78,10 +80,10 @@ public class AppSyncTargetInvoker {
         }
         Map<String, Object> variables = variables(payload);
         RequestScopes.runAs(accountId, endpoint.region(), () -> {
-            String apiId = endpoint.resource().substring("endpoints/graphql-api/".length());
+            String apiId = endpoint.resource().substring(AppSyncResourceType.GRAPHQL_ENDPOINT.segment().length());
             GraphqlApi api = appSync.getGraphqlApi(apiId);
             String expected = new AwsArnUtils.Arn(endpoint.partition(), "appsync", endpoint.region(), accountId,
-                    "apis/" + apiId).toString();
+                    AppSyncResourceType.API.resource(apiId)).toString();
             if (!expected.equals(api.getArn())) {
                 throw new AwsException("NotFoundException", "GraphQL API not found in the target region.", 404);
             }
@@ -95,7 +97,7 @@ public class AppSyncTargetInvoker {
             String roleName = target.getRoleArn() == null ? null
                     : target.getRoleArn().substring(target.getRoleArn().lastIndexOf('/') + 1);
             String callerArn = roleName == null ? null : AwsArnUtils.Arn.global(endpoint.partition(), "sts", accountId,
-                    "assumed-role/" + roleName + "/EventBridge").toString();
+                    StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/EventBridge").toString();
             AppSyncAuthContext auth = new AppSyncAuthContext(
                     IdentityBuilder.iam(accountId, null, roleName, callerArn, List.of()),
                     AppSyncAuth.AUTH_TYPE_IAM, AuthenticationType.AWS_IAM, Set.of(), api, null, endpoint.region(), accountId);
@@ -126,7 +128,7 @@ public class AppSyncTargetInvoker {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
         if (!"appsync".equals(arn.service()) || !arn.accountId().matches("[0-9]{12}")
                 || !RegionResolver.isKnownRegion(arn.region()) || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
-                || !arn.resource().matches("endpoints/graphql-api/[A-Za-z0-9_-]+")) {
+                || !arn.resource().matches(AppSyncResourceType.GRAPHQL_ENDPOINT.resource("[A-Za-z0-9_-]+"))) {
             throw new AwsException("ValidationException", "Invalid AppSync GraphQL endpoint ARN.", 400);
         }
         return arn;

@@ -11,12 +11,14 @@ import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsExportService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
@@ -48,6 +50,7 @@ import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.integration.RdsIntegrationLoader;
+import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.sagemaker.SageMakerService;
@@ -73,6 +76,9 @@ import java.util.concurrent.CompletableFuture;
 
 @ApplicationScoped
 public class EmulatorLifecycle {
+
+    @Inject
+    CloudWatchLogsExportService logsExportService;
 
     private static final Logger LOG = Logger.getLogger(EmulatorLifecycle.class);
 
@@ -128,6 +134,7 @@ public class EmulatorLifecycle {
     private final DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     private final PipesService pipesService;
     private final Ec2MetadataServer ec2MetadataServer;
+    private final Ec2Service ec2Service;
     private final EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     private final EcrRegistryManager ecrRegistryManager;
     private final FlociUiManager flociUiManager;
@@ -143,6 +150,7 @@ public class EmulatorLifecycle {
     private final DynamoDbRuntime dynamoDbRuntime;
     private final RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer;
     private final RdsIntegrationLoader rdsIntegrationLoader;
+    private final RdsIntegrationReplicator rdsIntegrationReplicator;
     // Set on the boot thread, read by the async HttpServerStart observer.
     private volatile CompletableFuture<Void> metadataServerStarted = CompletableFuture.completedFuture(null);
 
@@ -183,6 +191,7 @@ public class EmulatorLifecycle {
                              DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
                              PipesService pipesService,
                              Ec2MetadataServer ec2MetadataServer,
+                             Ec2Service ec2Service,
                              EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer,
                              EcrRegistryManager ecrRegistryManager,
                              FlociUiManager flociUiManager,
@@ -197,7 +206,8 @@ public class EmulatorLifecycle {
                              EksService eksService,
                              CodeArtifactService codeArtifactService,
                              CloudWatchMetricsService cloudWatchMetricsService,
-                             RdsIntegrationLoader rdsIntegrationLoader) {
+                             RdsIntegrationLoader rdsIntegrationLoader,
+                             RdsIntegrationReplicator rdsIntegrationReplicator) {
         this.storageFactory = storageFactory;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
@@ -235,6 +245,7 @@ public class EmulatorLifecycle {
         this.dynamodbStreamsPoller = dynamodbStreamsPoller;
         this.pipesService = pipesService;
         this.ec2MetadataServer = ec2MetadataServer;
+        this.ec2Service = ec2Service;
         this.ecsTaskRoleCredentialsServer = ecsTaskRoleCredentialsServer;
         this.ecrRegistryManager = ecrRegistryManager;
         this.flociUiManager = flociUiManager;
@@ -250,6 +261,7 @@ public class EmulatorLifecycle {
         this.dynamoDbRuntime = dynamoDbRuntime;
         this.redshiftZeroEtlConsumer = redshiftZeroEtlConsumer;
         this.rdsIntegrationLoader = rdsIntegrationLoader;
+        this.rdsIntegrationReplicator = rdsIntegrationReplicator;
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -280,6 +292,13 @@ public class EmulatorLifecycle {
         serviceRegistry.logEnabledServices();
         storageFactory.loadAll();
         cloudWatchMetricsService.buildMetricKeyIndex();
+        if (logsExportService != null) {
+            logsExportService.recoverAfterRestart();
+        }
+        if (config.services().ec2().enabled() && !config.services().ec2().mock()) {
+            // ALB and ECS runtime restoration needs the persisted VPC and subnet address plans.
+            ec2Service.restoreVpcNetworks();
+        }
         int sweptSessions = iamService.sweepOrphanedLambdaExecutionRoleSessions();
         if (sweptSessions > 0) {
             LOG.infov("Removed {0} orphaned Lambda execution-role session(s)", sweptSessions);
@@ -308,6 +327,7 @@ public class EmulatorLifecycle {
         redshiftZeroEtlConsumer.startPersistedIntegrations();
         rdsService.restorePersistedRuntime();
         rdsIntegrationLoader.resumeInterruptedLoads();
+        rdsIntegrationReplicator.resumeReplication();
         if (config.services().memorydb().enabled()) {
             memoryDbService.restorePersistedRuntime().exceptionally(ex -> {
                 LOG.warnv(ex, "MemoryDB runtime restoration failed");
@@ -508,7 +528,11 @@ public class EmulatorLifecycle {
         runCleanup("DynamoDB Streams poller", dynamodbStreamsPoller::shutdown);
         runCleanup("Kinesis poller", kinesisPoller::shutdown);
         runCleanup("Redshift zero-ETL consumer", redshiftZeroEtlConsumer::shutdown);
+        if (logsExportService != null) {
+            runCleanup("Logs export worker", logsExportService::shutdown);
+        }
         runCleanup("storage flush", storageFactory::flushAll);
+        ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
         List<ContainerTeardown> prepared = ContainerTeardowns.prepareAll(containerTeardowns, LOG);
         runCleanup("RDS instance starts", rdsService::shutdownInstanceStarts);
         runCleanup("EC2 metadata server", () -> {

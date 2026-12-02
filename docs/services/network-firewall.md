@@ -1,6 +1,8 @@
 # AWS Network Firewall
 
 **Protocol:** AWS JSON 1.0  
+**Smithy RPC v2 CBOR:** `POST /service/NetworkFirewall_20201112/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
+
 **Signing name:** `network-firewall`
 
 Floci persists Network Firewall rule groups, firewall policies, firewalls, and
@@ -40,6 +42,9 @@ subnets. Floci does not run a packet-inspection data plane.
 | `UpdateLoggingConfiguration` | Creates or updates the firewall's logging configuration. |
 | `DescribeLoggingConfiguration` | Returns the firewall's logging configuration. |
 | `AssociateFirewallPolicy` | Sets Firewall.FirewallPolicyArn on the stored firewall. |
+| `TagResource` | Adds or replaces tags on a rule group, firewall policy or firewall. |
+| `UntagResource` | Removes tags by key from a rule group, firewall policy or firewall. |
+| `ListTagsForResource` | Lists a resource's tags; MaxResults and NextToken are ignored (the full list is returned). |
 <!-- floci:actions:end -->
 
 ## Limitations

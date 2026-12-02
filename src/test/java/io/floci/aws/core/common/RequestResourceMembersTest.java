@@ -44,6 +44,181 @@ class RequestResourceMembersTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
+     * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
+     */
+    @Test
+    void theNarrowerFormatsOfATypeAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "accelerator": "arn:${Partition}:example::${Account}:accelerator/${Id}",
+                    "listener": "arn:${Partition}:example::${Account}:accelerator/${Id}/listener/${ListenerId}"
+                  }},
+                  "narrowerFormats": {"example": {"accelerator": ["listener"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        Map<String, ArnFormat> formats = parse(document.toString()).formats().get("example");
+        assertEquals(Set.of("listener"), formats.get("accelerator").narrower());
+        assertEquals(Set.of(), formats.get("listener").narrower());
+        for (String invalid : List.of("{\"example\":{\"accelerator\":[\"unknown\"]}}",
+                "{\"example\":{\"unknown\":[\"listener\"]}}", "{\"example\":{\"accelerator\":[\"accelerator\"]}}",
+                "{\"example\":{\"accelerator\":[]}}", "{\"example\":{\"accelerator\":\"listener\"}}",
+                "{\"unknown\":{\"accelerator\":[\"listener\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("narrowerFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("narrower formats"), failure.getMessage());
+        }
+    }
+
+    /**
+     * An ARN fits a type when it fits the type's format or one of the alternate formats the table gives it; a list of
+     * a type its namespace has no format for, of anything but ARN formats, or empty, is refused.
+     */
+    @Test
+    void theAlternateFormatsOfATypeAreMatchedAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "point": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${PointId}"
+                  }},
+                  "alternateFormats": {"example": {"point": ["arn:${Partition}:ec2:${Region}::snapshot/${PointId}"]}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        ArnFormat format = parse(document.toString()).formats().get("example").get("point");
+        for (String arn : List.of("arn:aws:backup:us-east-1:000000000000:recovery-point:1",
+                "arn:aws:ec2:us-east-1::snapshot/snap-1")) {
+            assertTrue(format.pattern().matcher(arn).matches(), arn);
+        }
+        assertFalse(format.pattern().matcher("arn:aws:ec2:us-east-1::image/ami-1").matches());
+        for (String invalid : List.of(
+                "{\"example\":{\"unknown\":[\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"]}}",
+                "{\"example\":{\"point\":[\"snapshot/${Id}\"]}}", "{\"example\":{\"point\":[]}}",
+                "{\"example\":{\"point\":\"arn:${Partition}:ec2:${Region}::snapshot/${Id}\"}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("alternateFormats", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("alternate formats"), failure.getMessage());
+        }
+    }
+
+    /**
+     * A type the table gives a tag parent has the parent's ARN filled from its own, each id as short as the ARN
+     * allows; an ARN of another type, or of none, has none; a parent of no type of the namespace, the type itself, or
+     * with a variable the type's format does not give, is refused.
+     */
+    @Test
+    void theTagParentOfATypeIsFilledFromItsArnAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "api": "arn:${Partition}:example:${Region}::/restapis/${RestApiId}",
+                    "stage": "arn:${Partition}:example:${Region}::/restapis/${ApiId}/stages/${StageName}",
+                    "rule": "arn:${Partition}:example:${Region}:${Account}:/domains/${Name}/rules/${RuleId}",
+                    "domain": "arn:${Partition}:example:${Region}::/domains/${Name}"
+                  }},
+                  "tagParents": {"example": {
+                    "stage": {"type": "api", "arn": "arn:${Partition}:example:${Region}::/restapis/${ApiId}"},
+                    "rule": {"type": "domain", "arn": "arn:${Partition}:example:${Region}::/domains/${Name}"}
+                  }},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        assertEquals(Optional.of("arn:aws:example:eu-west-1::/restapis/a1"),
+                table.tagParent("arn:aws:example:eu-west-1::/restapis/a1/stages/prod/stages/x"));
+        assertEquals(Optional.of("arn:aws-cn:example:cn-north-1::/domains/d.example.com"),
+                table.tagParent("arn:aws-cn:example:cn-north-1:000000000000:/domains/d.example.com/rules/r1"));
+        assertEquals(Optional.empty(), table.tagParent("arn:aws:example:eu-west-1::/restapis/a1"));
+        assertEquals(Optional.empty(), table.tagParent("not-an-arn"));
+        for (String invalid : List.of("{\"example\":{\"stage\":{\"type\":\"unknown\",\"arn\":\"arn:${Partition}:x\"}}}",
+                "{\"example\":{\"api\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example:${Region}::/x\"}}}",
+                "{\"example\":{\"stage\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r/${RestApiId}\"}}}",
+                "{\"example\":{\"unknown\":{\"type\":\"api\",\"arn\":\"arn:${Partition}:example::/r\"}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("tagParents", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("tag parent"), failure.getMessage());
+        }
+    }
+
+    /**
+     * A resource-tag key named after a type a type's resources lie in ({@code containerTagKeys}) reads the resource of
+     * that type: its ARN is the container's format filled from the ARN's own variables. A key not naming its
+     * container, a container of no type or the type itself, or a format the type's does not fill is refused.
+     */
+    @Test
+    void aContainerTagKeyIsFilledFromTheArnAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "TableBucket": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}",
+                    "Table": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}/table/${TableId}"
+                  }},
+                  "containerTagKeys": {"example": {"Table": {"example:TableBucketTag/": {"type": "TableBucket",
+                    "arn": "arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}"}}}},
+                  "operations": {"example:Read": {"resources": []}}
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        assertEquals(Map.of("example:TableBucketTag/", "arn:aws:example:us-east-1:111122223333:bucket/analytics"),
+                table.containerTagKeys("arn:aws:example:us-east-1:111122223333:bucket/analytics/table/t-1"));
+        assertEquals(Map.of(), table.containerTagKeys("arn:aws:example:us-east-1:111122223333:bucket/analytics"));
+        assertEquals(Map.of(), table.containerTagKeys("not-an-arn"));
+        String container = "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:bucket/${TableBucketName}\"";
+        for (String invalid : List.of(
+                "{\"example\":{\"Table\":{\"example:BucketTag/\":{\"type\":\"TableBucket\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:UnknownTag/\":{\"type\":\"Unknown\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:TableTag/\":{\"type\":\"Table\"," + container + "}}}}",
+                "{\"example\":{\"Table\":{\"example:TableBucketTag/\":{\"type\":\"TableBucket\","
+                        + "\"arn\":\"arn:${Partition}:example:${Region}:${Account}:bucket/${Name}\"}}}}",
+                "{\"example\":{\"Missing\":{\"example:TableBucketTag/\":{\"type\":\"TableBucket\","
+                        + container + "}}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("containerTagKeys", MAPPER.readTree(invalid));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("container tag key"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void generatedContainerTagKeysReadTheBucketsOfS3S3TablesAndS3Vectors() {
+        assertEquals(Map.of("s3:BucketTag/", "arn:aws:s3:::reports"),
+                RequestResourceMembers.table().containerTagKeys("arn:aws:s3:::reports/2026/q4.csv"));
+        assertEquals(Map.of("s3tables:TableBucketTag/", "arn:aws:s3tables:us-east-1:111122223333:bucket/analytics"),
+                RequestResourceMembers.table().containerTagKeys(
+                        "arn:aws:s3tables:us-east-1:111122223333:bucket/analytics/table/t-1"));
+        assertEquals(Map.of("s3vectors:VectorBucketTag/", "arn:aws:s3vectors:us-east-1:111122223333:bucket/embeddings"),
+                RequestResourceMembers.table().containerTagKeys(
+                        "arn:aws:s3vectors:us-east-1:111122223333:bucket/embeddings/index/docs"));
+        assertEquals(Map.of(), RequestResourceMembers.table().containerTagKeys("arn:aws:s3:::reports"));
+    }
+
+    @Test
+    void lowercaseNamesLeaveExplicitArnsAndOtherVariablesUnchanged() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                  "item":"arn:${Partition}:example:${Region}:${Account}:item/${Name}/${Id}"}},
+                  "lowercaseVariables":{"example":{"item":["Name"]}},
+                  "operations":{"example:Read":{"resources":[]}}}
+                """);
+        ArnFormat format = parse(document.toString()).formats().get("example").get("item");
+        String arn = "arn:aws-cn:example:future-1:000000000001:item/NAME/ID";
+        assertEquals(arn, format.checked(arn));
+        assertEquals(arn.replace("/NAME/", "/name/"), format.named(arn));
+        document.set("lowercaseVariables", MAPPER.readTree("{\"example\":{\"item\":[\"Account\"]}}"));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(document.toString()));
+        assertTrue(failure.getMessage().contains("lowercaseVariables"));
+    }
+
     @Test
     void modeledIntegerArnVariablesNormalizeOnlyTheirOwnValues() throws Exception {
         ObjectNode document = (ObjectNode) MAPPER.readTree("""
@@ -107,6 +282,9 @@ class RequestResourceMembersTest {
                 RequestResourceMembers.table().resourceTagKeys().get("ssm").get("parameter"));
         assertEquals(List.of("aws:ResourceTag/", "rds:pg-tag/"),
                 RequestResourceMembers.table().resourceTagKeys().get("rds").get("pg"));
+        // S3 writes the type before `Tag`: the bucket's own `s3:BucketTag/`.
+        assertEquals(List.of("aws:ResourceTag/", "s3:BucketTag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("s3").get("bucket"));
         ObjectNode document = (ObjectNode) MAPPER.readTree("""
                 {"namespaces":{"example":["example"]},"arnFormats":{"example":{
                 "thing":"arn:${Partition}:example:${Region}:${Account}:thing/${ThingId}"}},
@@ -602,7 +780,8 @@ class RequestResourceMembersTest {
                     });
                     List<String> named = operation.getValue().stream()
                             .filter(other -> (other == resource || named(other) && !other.signer()
-                                    || signedFor(other, given) || sharesAMember(other, given)
+                                    || signedFor(other, given)
+                                    || sharesAMember(other, given, table.formats().get(namespace))
                                     || fillsFromTheArn(other, resource, type)
                                     || !other.find().isEmpty() && other.find().equals(resource.find())
                                     && other.when().equals(resource.when()) && other.unless().equals(resource.unless()))
@@ -704,12 +883,13 @@ class RequestResourceMembersTest {
     }
 
     /**
-     * The ARNs a resource in another account by its account member names, each followed by the caller's
-     * resource of that name, which the reader names too, as it names an ARN of another account, the test's services
-     * acting on none of them in that account.
+     * The ARNs a resource in another account names, by its account member or by an ARN of a format giving its account
+     * as written (Backup's recovery point, {@code *}), each followed by the caller's resource of that name, which the
+     * reader names too, as it names an ARN of another account, the test's services acting on none of them in that
+     * account; one AWS owns, in the account {@code aws}, is checked in that account alone.
      */
     private static List<String> withTheCallersToo(List<String> arns, Resource resource) {
-        if (resource.account() == null || !resource.find().isEmpty()) {
+        if (resource.account() == null && resource.arn() == null || !resource.find().isEmpty()) {
             return arns;
         }
         List<String> named = new ArrayList<>();
@@ -717,7 +897,8 @@ class RequestResourceMembersTest {
             named.add(arn);
             if (AwsArnUtils.isArn(arn)) {
                 AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-                if (!parsed.accountId().isEmpty() && !"000000000000".equals(parsed.accountId())) {
+                if (!parsed.accountId().isEmpty() && !"000000000000".equals(parsed.accountId())
+                        && !"aws".equals(parsed.accountId())) {
                     named.add(new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(),
                             "000000000000", parsed.resource()).toString());
                 }
@@ -827,7 +1008,17 @@ class RequestResourceMembersTest {
      * values fail leaves it out (each member given is {@code x}, any other absent, which a value list holds as
      * {@code ""}).
      */
-    private static boolean sharesAMember(Resource resource, Map<Member, String> given) {
+    private static boolean sharesAMember(Resource resource, Map<Member, String> given, Map<String, ArnFormat> formats) {
+        // A complete ARN supplied as a name-or-ARN selector names that exact resource, not another with its
+        // remaining variables open. The ARN selector already contributes it to the expected set.
+        if (resource.fill().size() == 1) {
+            Member member = resource.fill().values().iterator().next();
+            String value = given.get(member);
+            if (value != null && !resource.arnOf().containsKey(member.path())
+                    && formats.get(resource.types().getFirst()).pattern().matcher(value).matches()) {
+                return false;
+            }
+        }
         // A resource its service finds by several members is found only from a request giving every one of them.
         if (!resource.find().isEmpty() && !given.keySet().containsAll(resource.find())) {
             return false;

@@ -19,9 +19,12 @@ import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.iot.IotResourceType;
+import io.floci.aws.services.msk.MskResourceType;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -384,9 +387,9 @@ public class MskStreamingViews {
             // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
             String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
             String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "topic/" + clusterPath + "/" + view.topicName()).toString();
+                    IotResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
             String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "group/" + clusterPath + "/" + group).toString();
+                    ResourceGroupsResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
             permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
             permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
             permissions.add(new Permission("kafka-cluster:ReadData", topicArn));
@@ -412,7 +415,7 @@ public class MskStreamingViews {
             throw clusterNotFound(schema, e);
         }
         String resource = arn.resource();
-        boolean namedCluster = resource.startsWith("cluster/") && resource.indexOf('/') != resource.lastIndexOf('/');
+        boolean namedCluster = resource.startsWith(MskResourceType.CLUSTER.prefix()) && resource.indexOf('/') != resource.lastIndexOf('/');
         if (!"kafka".equals(arn.service()) || arn.region().isBlank() || !namedCluster) {
             throw clusterNotFound(schema, null);
         }

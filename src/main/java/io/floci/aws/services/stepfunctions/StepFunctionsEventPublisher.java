@@ -77,7 +77,7 @@ public class StepFunctionsEventPublisher {
         if (arn == null || !AwsArnUtils.isArn(arn)) {
             return false;
         }
-        return AwsArnUtils.parse(arn).resource().startsWith("execution:");
+        return AwsArnUtils.parse(arn).resource().startsWith(StepFunctionsResourceType.EXECUTION.prefix());
     }
 
     // The fields are read under the Execution's monitor, the one the worker and StopExecution take

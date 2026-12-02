@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -61,7 +62,7 @@ public class SesIdentityCertificateService {
     private static final List<String> EC_SIGNING_CURVES = List.of("secp256r1", "secp384r1", "secp521r1");
 
     private static final Pattern CERTIFICATE_ARN =
-            Pattern.compile("arn:[\\w+=/,.@-]+:[\\w+=/,.@-]+:[\\w+=/,.@-]*:[0-9]+:certificate/[\\w+=,.@-]+");
+            Pattern.compile("arn:[\\w+=/,.@-]+:[\\w+=/,.@-]+:[\\w+=/,.@-]*:[0-9]+:" + AcmResourceType.CERTIFICATE.prefix() + "[\\w+=,.@-]+");
 
     private final StorageBackend<String, IdentityCertificate> store;
     private final SesIdentityService identityService;
@@ -158,7 +159,7 @@ public class SesIdentityCertificateService {
     public void deleteIdentityGuarded(String emailIdentity, String accountId, String region, Runnable deleteAction) {
         synchronized (mutationLock) {
             if (store.keys().stream().anyMatch(k -> k.startsWith(identityPrefix(region, emailIdentity)))) {
-                String identityArn = AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + emailIdentity)
+                String identityArn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + emailIdentity)
                         .toString();
                 throw new AwsException("BadRequestException",
                         "Cannot delete <" + identityArn + "> because it has certificates associated with it. "

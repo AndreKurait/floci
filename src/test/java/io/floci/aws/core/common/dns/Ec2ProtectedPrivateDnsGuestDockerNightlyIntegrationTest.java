@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -23,7 +24,7 @@ class Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest extends Ec2Private
             return Map.of("floci.services.ec2.mock", "false",
                     "floci.network.security-group-enforcement.enabled", "true",
                     "floci.services.ec2.vpc-networks.enabled", "false",
-                    "floci.docker.resource-namespace", "ec2-protected-private-dns-guest-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 

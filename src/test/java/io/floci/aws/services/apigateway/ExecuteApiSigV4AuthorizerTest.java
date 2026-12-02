@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -25,11 +26,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -82,6 +86,21 @@ class ExecuteApiSigV4AuthorizerTest {
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("test", result.identity().accessKey());
+    }
+
+    @Test
+    void presignedBodyMustMatchTheSignedPayload() throws Exception {
+        byte[] body = "{\"operation\":\"original\"}".getBytes(StandardCharsets.UTF_8);
+        URI signed = AwsRequestSigner.signedAs("test", "test", "execute-api")
+                .presignedUri("POST", URI.create("http://" + HOST + PATH), Map.of(), body);
+        ExecuteApiSigV4Authorizer.Result original = authorizer.authorize(
+                "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), body, null);
+        assertTrue(original.authorized(), String.valueOf(original.detail()));
+
+        byte[] changed = "{\"operation\":\"changed\"}".getBytes(StandardCharsets.UTF_8);
+        ExecuteApiSigV4Authorizer.Result tampered = authorizer.authorize(
+                "POST", headers(Map.of()), uriInfo(PATH, signed.getRawQuery()), changed, null);
+        assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH, tampered.failure());
     }
 
     @Test
@@ -260,6 +279,53 @@ class ExecuteApiSigV4AuthorizerTest {
                 "GET", PATH, HOST, "AKIALONGTERM", "s3cr3t", REGION, Instant.now(), 900);
         assertTrue(authorizer.authorize("GET", headers(Map.of("X-Amz-Security-Token", "bogus")),
                 uriInfo(PATH, presigned), null, null).authorized());
+    }
+
+    @Test
+    void headerSignedRequestWithoutQuerySkipsQueryMap() throws Exception {
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of(), HOST, null, "test", "test", REGION, Instant.now());
+        UriInfo uri = uriInfo(PATH, null);
+        withRequest(null, uri, () -> {
+            assertTrue(authorizer.authorize("GET", headers(signed), uri, null, null).authorized());
+            verify(uri, never()).getQueryParameters();
+        });
+    }
+
+    @Test
+    void unsignedRequestWithoutQueryStillRejectsWithoutQueryMap() {
+        UriInfo uri = uriInfo(PATH, null);
+        withRequest(null, uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.MISSING,
+                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+            verify(uri, never()).getQueryParameters();
+        });
+    }
+
+    @Test
+    void headerSignedRequestWithQueryStillChecksRawQuery() throws Exception {
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of("limit", "10"), HOST, null, "test", "test", REGION, Instant.now());
+        UriInfo uri = uriInfo(PATH, "limit=10&admin=true");
+        withRequest("limit=10&admin=true", uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH,
+                    authorizer.authorize("GET", headers(signed), uri, null, null).failure());
+            verify(uri).getQueryParameters();
+        });
+    }
+
+    @Test
+    void presignedRequestWithQueryStillChecksSessionToken() throws Exception {
+        liveSession("ASIAPRESIGNED", ISSUED_TOKEN);
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION,
+                Instant.now(), 900, "forged-session-token");
+        UriInfo uri = uriInfo(PATH, query);
+        withRequest(query, uri, () -> {
+            assertEquals(ExecuteApiSigV4Authorizer.Failure.INVALID_TOKEN,
+                    authorizer.authorize("GET", headers(Map.of()), uri, null, null).failure());
+            verify(uri).getQueryParameters();
+        });
     }
 
     private void liveSession(String accessKeyId, String issuedToken) {

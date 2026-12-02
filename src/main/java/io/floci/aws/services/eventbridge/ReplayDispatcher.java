@@ -119,8 +119,8 @@ public class ReplayDispatcher {
             return "default";
         }
         return AwsArnUtils.resourceIfArnFor(arn, "events")
-                .filter(resource -> resource.startsWith("event-bus/"))
-                .map(resource -> resource.substring("event-bus/".length()))
+                .filter(resource -> resource.startsWith(EventBridgeResourceType.EVENT_BUS.prefix()))
+                .map(resource -> resource.substring(EventBridgeResourceType.EVENT_BUS.prefix().length()))
                 .orElse(arn);
     }
 }

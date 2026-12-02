@@ -623,7 +623,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String version = resolveAirflowVersion(request.getAirflowVersion());
         validateAirflowConfigurationOptions(request.getAirflowConfigurationOptions());
 
-        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, MwaaResourceType.ENVIRONMENT.prefix() + name).toString();
 
         Environment environment = new Environment();
         environment.setName(name);
@@ -1022,8 +1022,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-            String name = arn.resource().startsWith("environment/")
-                    ? arn.resource().substring("environment/".length())
+            String name = arn.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())
+                    ? arn.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length())
                     : "";
             if (name.isBlank() || arn.region().isBlank() || arn.accountId().isBlank()
                     || !"airflow".equals(arn.service())) {

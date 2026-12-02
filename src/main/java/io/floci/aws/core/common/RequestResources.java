@@ -89,6 +89,31 @@ public final class RequestResources {
         return readable(table, operation) && table.checkedAs().containsKey(operation);
     }
 
+    /**
+     * The actions an operation checked by parts is checked as on the same resources as {@code action}, the one it is
+     * checked as otherwise, that one first: what a request naming none of what any of its actions is checked on is
+     * checked as on {@code *}, as an operation checked as its own action alone is. Secrets Manager's
+     * ValidateResourcePolicy needs secretsmanager:PutResourcePolicy where it needs its own action, as its required
+     * permissions say, so on {@code *} too where it names no secret. {@code action} alone for an operation the table
+     * does not check by parts, or does not check as {@code action} on anything.
+     */
+    public static List<String> checkedWith(String operation, String action) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, List<RequestResourceMembers.Resource>> actions = !readable(table, operation) ? null
+                : table.checkedAs().get(operation);
+        List<RequestResourceMembers.Resource> own = actions == null ? null : actions.get(action);
+        if (own == null || own.isEmpty()) {
+            return List.of(action);
+        }
+        List<String> found = new ArrayList<>(List.of(action));
+        actions.forEach((other, resources) -> {
+            if (!other.equals(action) && resources.equals(own)) {
+                found.add(other);
+            }
+        });
+        return List.copyOf(found);
+    }
+
     /** Whether {@code table} reads the operation's requests: it has an entry for it, and not an unread one. */
     static boolean readable(RequestResourceMembers.Table table, String operation) {
         return operation != null && table.operations().containsKey(operation) && !table.unread().contains(operation);
@@ -185,7 +210,7 @@ public final class RequestResources {
                                   String accountId, StoredResourceArns stored, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
+        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
             Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
             return targetArns(targets, formats(table, operation), form,
                     form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId);
@@ -199,9 +224,13 @@ public final class RequestResources {
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
         Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
-        return resources.isEmpty() ? List.of()
+        List<String> arns = new ArrayList<>(resources.isEmpty() ? List.of()
                 : named(operation, resources, formats(table, operation), form, body, partition, region, accountId,
-                        stored, signer(resources, ctx, stored));
+                        stored, signer(resources, ctx, stored)));
+        if (targets != null) {
+            arns.addAll(targetArns(targets, formats(table, operation), sent, body, partition, region, accountId));
+        }
+        return List.copyOf(arns);
     }
 
     /**
@@ -336,7 +365,7 @@ public final class RequestResources {
                                       String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
+        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
             return targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId);
         }
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
@@ -344,7 +373,12 @@ public final class RequestResources {
         if (resources == null || resources.isEmpty()) {
             return List.of();
         }
-        return named(operation, resources, formats(table, operation), Map.of(), body, partition, region, accountId, stored);
+        List<String> arns = new ArrayList<>(named(operation, resources, formats(table, operation), Map.of(), body,
+                partition, region, accountId, stored));
+        if (targets != null) {
+            arns.addAll(targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId));
+        }
+        return List.copyOf(arns);
     }
 
     /**
@@ -503,8 +537,9 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String named : values(form, body, resource.arn())) {
-                    if (longerFormat(named, resource.types(), formats)) {
+                for (String value : values(form, body, resource.arn())) {
+                    String named = resourceSelector(operation, resource.arn(), value);
+                    if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
                     // An ARN fitting a customer's format and one AWS owns is AWS's: the account `aws` tells them apart.
@@ -532,7 +567,7 @@ public final class RequestResources {
                     stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
                 }
             } else {
-                fill(arns, resource, formats, form, body, partition, region, accountId, stored);
+                fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
             }
         }
         return List.copyOf(arns);
@@ -617,7 +652,8 @@ public final class RequestResources {
         Set<String> arns = new LinkedHashSet<>();
         for (RequestResourceMembers.Created created : creates) {
             RequestResourceMembers.ArnFormat parentFormat = formats.get(created.parent());
-            for (String named : values(form, body, created.arn())) {
+            for (String value : values(form, body, created.arn())) {
+                String named = resourceSelector(operation, created.arn(), value);
                 if (!parentFormat.pattern().matcher(named).matches()) {
                     continue;
                 }
@@ -629,6 +665,19 @@ public final class RequestResources {
             }
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * Execution starts accept Step Functions Local's test-case suffix. The handler runs the state machine before
+     * that suffix, so authorization and the execution ARN use that same identity. Other operations retain it.
+     */
+    private static String resourceSelector(String operation, RequestResourceMembers.Member member, String value) {
+        if (("states:StartExecution".equals(operation) || "states:StartSyncExecution".equals(operation))
+                && "stateMachineArn".equals(member.name())) {
+            int separator = value.indexOf('#');
+            return separator < 0 ? value : value.substring(0, separator);
+        }
+        return value;
     }
 
     /**
@@ -803,21 +852,21 @@ public final class RequestResources {
     }
 
     /**
-     * Whether an ARN fits the format of a type of the namespace the resource does not read, longer than every one of
-     * its own that it fits: an endpoint group's ARN under its accelerator's, {@code accelerator/<id>/listener/...},
-     * is the endpoint group's, not the accelerator's.
+     * Whether an ARN fits the format of a type of the namespace the resource does not read, which the table gives as
+     * lying within every one of its own that it fits ({@code narrowerFormats}): an endpoint group's ARN under its
+     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's.
      */
-    private static boolean longerFormat(String arn, List<String> types,
-                                        Map<String, RequestResourceMembers.ArnFormat> formats) {
+    private static boolean narrowerFormat(String arn, List<String> types,
+                                          Map<String, RequestResourceMembers.ArnFormat> formats) {
         List<RequestResourceMembers.ArnFormat> fits = types.stream().map(formats::get)
                 .filter(format -> format != null && format.pattern().matcher(arn).matches()).toList();
         // A type checked without its qualifier takes the longer ARNs of its versions and aliases on purpose.
-        if (fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
+        if (fits.isEmpty() || fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
             return false;
         }
-        int own = fits.stream().mapToInt(format -> format.format().length()).max().orElse(Integer.MAX_VALUE);
         return formats.entrySet().stream().anyMatch(other -> !types.contains(other.getKey())
-                && other.getValue().format().length() > own && other.getValue().pattern().matcher(arn).matches());
+                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey()))
+                && other.getValue().pattern().matcher(arn).matches());
     }
 
     /**
@@ -960,7 +1009,7 @@ public final class RequestResources {
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
      * account: an ECS service a request names with no cluster is on the default cluster.
      */
-    private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
+    private static void fill(String operation, Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
@@ -1047,16 +1096,16 @@ public final class RequestResources {
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
             if (from == null && account.equals(accountId)) {
-                arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
+                arns.add(withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
                         account)), format, resource.types().getFirst(), filling.variables(), stored, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.
-                addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), partition, region,
+                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
                         account)), format, resource.types().getFirst(), filling.variables(), null, region),
                         format.awsOwned(), partition, region, accountId, stored);
             } else {
-                addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), from.partition(),
+                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), from.partition(),
                         from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId())), format,
                         resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(), partition,
@@ -1323,10 +1372,17 @@ public final class RequestResources {
      * characters open (a secret's {@code -??????}, as a create names the secret it makes), and any other type's is
      * as rendered.
      */
-    private static String withId(String arn, RequestResourceMembers.ArnFormat format, String type,
+    private static String withId(String operation, String arn, RequestResourceMembers.ArnFormat format, String type,
                                  Map<String, String> filling, StoredResourceArns stored, String region) {
-        if (stored != null && filling.size() == 1) {
-            Optional<String> found = stored.find(type, List.of(filling.values().iterator().next()), region);
+        if (stored != null) {
+            if (filling.size() == 1) {
+                String name = filling.values().iterator().next();
+                Optional<String> resolved = stored.resolveNamedForOperation(operation, type, name, region);
+                if (resolved.isPresent()) {
+                    return resolved.get();
+                }
+            }
+            Optional<String> found = stored.findByVariables(type, filling, region);
             if (found.isPresent()) {
                 return found.get();
             }

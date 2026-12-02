@@ -51,6 +51,14 @@ deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks rand
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
 is refused with `Cannot find version X for docdb`, on create and on modify.
 
+MongoDB archives restore collection data and indexes before users and roles, preserving both
+custom indexes and the snapshot's authentication data.
+
+If Docker is unreachable and target provisioning produces no MongoDB backend, restoring a data
+archive returns `InvalidRestoreFault` and attempts to remove the newly created target, even when
+deletion protection was requested. The source cluster and stored snapshot remain unchanged.
+Mock mode snapshots and restores contain metadata only.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -74,6 +82,12 @@ its volume, for you to remove with `docker volume rm`, unless
 create or restore that fails leaves no volume behind. A cluster created again under a deleted one's
 identifier starts on a new, empty volume. In `memory`
 mode a cluster's data lasts only as long as its container.
+
+Snapshots taken with a MongoDB backend preserve documents, collection indexes, users and roles.
+Floci restores collection data and indexes before replacing the target's users and roles. If the
+new cluster has no backend to receive the archive, the restore returns `InvalidRestoreFault`.
+Floci discards the failed target even if the request enabled deletion protection. You can retry
+from the same snapshot. Snapshots taken in mock mode contain only metadata.
 
 ### Restarts
 

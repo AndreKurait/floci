@@ -256,6 +256,14 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         // The usage says what the key is for, so a key without one is not a key: the service
         // refuses it rather than guessing a purpose for it.
         String usage = usage(attributes);
+        // A key created by the service must carry a usage the reference lists; an imported
+        // key keeps the usage its block carries, which is not gated here.
+        if (ORIGIN_SERVICE.equals(origin)
+                && !PaymentCryptographyKeyAlgorithm.ALLOWED_KEY_USAGES.contains(usage)) {
+            throw new AwsException("ValidationException",
+                    "KeyUsage '" + usage + "' is not supported, this service makes keys of usage "
+                            + PaymentCryptographyKeyAlgorithm.ALLOWED_KEY_USAGES, 400);
+        }
         // The usage binds the key to its purpose, and a key whose algorithm does not serve
         // that purpose is not one the service makes.
         String badAlgorithm = PaymentCryptographyKeyAlgorithm.refusal(usage, algorithm);
@@ -265,7 +273,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         PaymentCryptographyKey key = new PaymentCryptographyKey();
         key.setKeyId(UUID.randomUUID().toString().replace("-", ""));
         key.setRegion(region);
-        key.setArn(regionResolver.buildArn(SERVICE, region, "key/" + key.getKeyId()));
+        key.setArn(regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.KEY.prefix() + key.getKeyId()));
         key.setKeyAlgorithm(algorithm.name());
         key.setKeyClass(keyClass);
         key.setKeyUsage(usage);
@@ -315,15 +323,15 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public PaymentCryptographyKey findKey(String region, String identifier) {        if (identifier == null || identifier.isEmpty()) {
             return null;
         }
-        if (identifier.startsWith("alias/")) {
+        if (identifier.startsWith(PaymentCryptographyResourceType.ALIAS.prefix())) {
             return keyOfAlias(region, identifier);
         }
         if (AwsArnUtils.looksLikeArn(identifier)) {
             Optional<String> resource = AwsArnUtils.resourceIfArnFor(identifier, SERVICE);
-            if (resource.isPresent() && resource.get().startsWith("alias/")) {
+            if (resource.isPresent() && resource.get().startsWith(PaymentCryptographyResourceType.ALIAS.prefix())) {
                 // The ARN names the alias in the Region, the account and the partition it was
                 // minted in, so an alias of another one is not this Region's alias.
-                String name = "alias/" + resource.get().substring("alias/".length());
+                String name = PaymentCryptographyResourceType.ALIAS.prefix() + resource.get().substring(PaymentCryptographyResourceType.ALIAS.prefix().length());
                 if (!identifier.equals(aliasArn(region, name))) {
                     return null;
                 }
@@ -1443,8 +1451,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      * alias exists yet, as a create names the alias it makes.
      */
     private String aliasArn(String region, String name) {
-        String alias = name.startsWith("alias/") ? name.substring("alias/".length()) : name;
-        return regionResolver.buildArn(SERVICE, region, "alias/" + alias);
+        String alias = name.startsWith(PaymentCryptographyResourceType.ALIAS.prefix()) ? name.substring(PaymentCryptographyResourceType.ALIAS.prefix().length()) : name;
+        return regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.ALIAS.prefix() + alias);
     }
 
     /**
@@ -1460,10 +1468,10 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
-        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
+        if (account.isEmpty() || !parsed.resource().startsWith(PaymentCryptographyResourceType.KEY.prefix())) {
             return Map.of();
         }
-        String keyId = parsed.resource().substring("key/".length());
+        String keyId = parsed.resource().substring(PaymentCryptographyResourceType.KEY.prefix().length());
         Map<String, String> held = new LinkedHashMap<>();
         AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
                 .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
@@ -1871,7 +1879,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private PaymentCryptographyKey replicaOf(PaymentCryptographyKey primary, String region) {
         PaymentCryptographyKey replica = new PaymentCryptographyKey();
         replica.setKeyId(primary.getKeyId());
-        replica.setArn(regionResolver.buildArn(SERVICE, region, "key/" + primary.getKeyId()));
+        replica.setArn(regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.KEY.prefix() + primary.getKeyId()));
         replica.setRegion(region);
         replica.setKeyAlgorithm(primary.getKeyAlgorithm());
         replica.setKeyClass(primary.getKeyClass());

@@ -14,7 +14,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks Lambda of the resources a request names: the stored layer version a layer version ARN selects, the
+ * What IAM asks Lambda of the resources a request names: the stored layer version a layer version ARN selects, that
+ * another account's layer version is read in that account alone, the
  * image the caller's MicroVM runs, which the Service Reference checks an action on a running MicroVM on, the
  * durable execution a callback belongs to, which Lambda authorizes a callback request against, and the tags of a
  * function, an event source mapping, a web function, a MicroVM image or a network connector.
@@ -53,6 +54,12 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
         return layers.storedLayerVersionArn(arn);
     }
 
+    /** A layer version of another account, which Lambda reads in that account through its owner's policy. */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        return layers != null && layers.actsInItsAccount(arn, accountId);
+    }
+
     /**
      * The image of the caller's MicroVM a {@code microvmIdentifier} names, and the durable execution of the callback a
      * {@code CallbackId} names; empty when the caller has no such MicroVM, or the id names no callback.
@@ -77,7 +84,7 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
     @Override
     public Map<String, String> storedTags(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "lambda").orElse("");
-        if (resource.startsWith("web-function/")) {
+        if (resource.startsWith(LambdaResourceType.WEB_FUNCTION.prefix())) {
             return webFunctions.isResolvable() ? webFunctions.get().storedTags(arn) : Map.of();
         }
         if (LambdaMicrovmsService.taggedResource(arn).isPresent()) {

@@ -12,8 +12,8 @@ public final class AwsArnShapes {
 
     public static boolean isIamRole(AwsArnUtils.Arn arn) {
         return "iam".equals(arn.service()) && arn.region().isEmpty()
-                && !arn.accountId().isBlank() && arn.resource().startsWith("role/")
-                && !arn.resource().substring(5).isBlank();
+                && !arn.accountId().isBlank() && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                && !arn.resource().substring(IamResourceType.ROLE.prefix().length()).isBlank();
     }
 
     public static boolean isSqsQueueName(String name) {

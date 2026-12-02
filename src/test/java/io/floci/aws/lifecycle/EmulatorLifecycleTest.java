@@ -16,6 +16,7 @@ import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
@@ -47,6 +48,7 @@ import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.integration.RdsIntegrationLoader;
+import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.sagemaker.SageMakerService;
@@ -152,6 +154,7 @@ class EmulatorLifecycleTest {
     @Mock private DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     @Mock private PipesService pipesService;
     @Mock private Ec2MetadataServer ec2MetadataServer;
+    @Mock private Ec2Service ec2Service;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     @Mock private EcrRegistryManager ecrRegistryManager;
     @Mock private FlociUiManager flociUiManager;
@@ -166,6 +169,7 @@ class EmulatorLifecycleTest {
     @Mock private DynamoDbRuntime dynamoDbRuntime;
     @Mock private RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer;
     @Mock private RdsIntegrationLoader rdsIntegrationLoader;
+    @Mock private RdsIntegrationReplicator rdsIntegrationReplicator;
 
     private EmulatorLifecycle emulatorLifecycle;
 
@@ -225,11 +229,12 @@ class EmulatorLifecycleTest {
                 sageMakerService, rdsService, timestreamInfluxDbService,
                 elbV2Service, elbClassicService, ecsService,
                 initializationHooksRunner, sqsPoller, kinesisPoller, dynamodbStreamsPoller,
-                pipesService, ec2MetadataServer, ecsTaskRoleCredentialsServer, ecrRegistryManager, flociUiManager, initLifecycleState,
+                pipesService, ec2MetadataServer, ec2Service, ecsTaskRoleCredentialsServer,
+                ecrRegistryManager, flociUiManager, initLifecycleState,
                 schemaCreationWorker, stepFunctionsService, durableExecutionService, containerTeardowns,
                 persistentPathValidator,
                 dynamoDbRuntime, redshiftZeroEtlConsumer, eksService, codeArtifactService,
-                cloudWatchMetricsService, rdsIntegrationLoader);
+                cloudWatchMetricsService, rdsIntegrationLoader, rdsIntegrationReplicator);
         Mockito.lenient().when(containerTeardowns.iterator())
                 .thenReturn(Collections.emptyIterator());
     }
@@ -238,7 +243,7 @@ class EmulatorLifecycleTest {
     void preparesContainerOwnersBeforeRetiringSharedCredentials() {
         ContainerTeardown first = Mockito.mock(ContainerTeardown.class);
         ContainerTeardown second = Mockito.mock(ContainerTeardown.class);
-        when(containerTeardowns.iterator()).thenReturn(List.of(first, second).iterator());
+        when(containerTeardowns.iterator()).thenAnswer(ignored -> List.of(first, second).iterator());
         when(ecsTaskRoleCredentialsConfig.enabled()).thenReturn(true);
 
         emulatorLifecycle.onStop(new ShutdownEvent());
@@ -253,6 +258,23 @@ class EmulatorLifecycleTest {
         order.verify(storageFactory).shutdownAll();
         verify(first).beginTeardown();
         verify(second).beginTeardown();
+    }
+
+    /** A lease owner learns the teardown is a shutdown before any teardown is prepared or drained. */
+    @Test
+    void marksTheShutdownOnEveryContainerOwnerBeforePreparingAny() {
+        ContainerTeardown first = Mockito.mock(ContainerTeardown.class);
+        ContainerTeardown second = Mockito.mock(ContainerTeardown.class);
+        when(containerTeardowns.iterator()).thenAnswer(ignored -> List.of(first, second).iterator());
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        InOrder order = Mockito.inOrder(first, second);
+        order.verify(first).beginShutdown();
+        order.verify(second).beginShutdown();
+        order.verify(first).beginTeardown();
+        order.verify(second).beginTeardown();
+        order.verify(first).stopManagedContainers();
     }
 
     private void stubStorageConfig() {
@@ -278,6 +300,24 @@ class EmulatorLifecycleTest {
         inOrder.verify(iamService).sweepOrphanedLambdaExecutionRoleSessions();
         inOrder.verify(iamService).sweepOrphanedEc2InstanceSessions();
         inOrder.verify(rdsService).restorePersistedRuntime();
+        verify(ec2Service, never()).restoreVpcNetworks();
+    }
+
+    @Test
+    void restoresNativeVpcPlansAfterStorageAndBeforeLoadBalancersAndTasks() {
+        stubStorageConfig();
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(elbv2ServiceConfig.enabled()).thenReturn(true);
+        when(ecsServiceConfig.enabled()).thenReturn(true);
+        when(ec2MetadataServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+
+        emulatorLifecycle.onStart(new StartupEvent());
+
+        InOrder order = Mockito.inOrder(storageFactory, ec2Service, elbV2Service, ecsService);
+        order.verify(storageFactory).loadAll();
+        order.verify(ec2Service).restoreVpcNetworks();
+        order.verify(elbV2Service).restorePersistedRuntime();
+        order.verify(ecsService).restorePersistedRuntime();
     }
 
     @Test

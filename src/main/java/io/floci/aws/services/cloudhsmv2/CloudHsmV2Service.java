@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudhsmv2;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -312,7 +313,7 @@ public class CloudHsmV2Service {
 
         // Verify SignedCert matches the cluster CSR
         String clusterCsr = cluster.getCertificates().getClusterCsr();
-        PKCS10CertificationRequest csrHolder = parsePemCsr(clusterCsr);
+        PKCS10CertificationRequest csrHolder = Pem.parseCertificateRequest(clusterCsr);
         if (!signedCertHolder.getSubjectPublicKeyInfo().equals(csrHolder.getSubjectPublicKeyInfo())) {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "SignedCert public key does not match the cluster CSR public key.", 400);
@@ -610,18 +611,6 @@ public class CloudHsmV2Service {
         }
     }
 
-    private PKCS10CertificationRequest parsePemCsr(String pem) {
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            Object obj = parser.readObject();
-            if (obj instanceof PKCS10CertificationRequest) {
-                return (PKCS10CertificationRequest) obj;
-            }
-            throw new RuntimeException("Not a valid CSR");
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to parse CSR", e);
-        }
-    }
-
     // ──────────────────────────── Backups ────────────────────────────
 
     private void createBackupInternal(String clusterId, String region) {
@@ -765,9 +754,9 @@ public class CloudHsmV2Service {
         if (arn == null) {
             throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
         }
-        if (arn.contains("backup/")) {
+        if (arn.contains(CloudHsmResourceType.BACKUP.prefix())) {
             return arn.substring(arn.lastIndexOf('/') + 1);
-        } else if (arn.contains("cluster/")) {
+        } else if (arn.contains(CloudHsmResourceType.CLUSTER.prefix())) {
             return arn.substring(arn.lastIndexOf('/') + 1);
         }
         if (arn.startsWith("cluster-") || arn.startsWith("backup-")) {

@@ -11,6 +11,7 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Answer;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Request;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -80,16 +81,18 @@ class EventBridgeV2WebhooksTest {
         EventBridgeV2Delivery delivery = mock(EventBridgeV2Delivery.class);
         doAnswer(call -> {
             SubscriberV2 subscriber = call.getArgument(0);
-            PublishedEvent event = call.getArgument(1);
-            delivered.add(event);
-            deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            List<PublishedEvent> events = call.getArgument(1);
+            for (PublishedEvent event : events) {
+                delivered.add(event);
+                deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            }
             return null;
         }).when(delivery).deliver(any(), any());
         clock = new ManualClock(Instant.parse("2026-11-25T06:00:00.123Z"));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         sources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
-                mock(TlsCertificateManager.class), mock(EventBridgeService.class));
+                mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, sources, clock, true);
         webhooks = new EventBridgeV2Webhooks(service, sources, secrets, clock);

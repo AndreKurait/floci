@@ -9,11 +9,13 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.Integration;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -24,6 +26,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,16 +46,18 @@ import java.util.regex.Pattern;
  * {@code creating} and is {@code active} on the next read, and a modified one reports
  * {@code modifying} and is {@code active} again on the next read. Each database created on the
  * target with {@code CREATE DATABASE ... FROM INTEGRATION} is a destination of the integration,
- * which is {@code syncing} while {@link RdsIntegrationLoader} copies its source database in.
+ * which is {@code syncing} while {@link RdsIntegrationLoader} copies its source database in, and then
+ * {@code Synced} while {@link RdsIntegrationReplicator} applies the source database's changes to it.
  * Deviations are documented in {@code docs/services/rds.md}.
  */
 @ApplicationScoped
-public class RdsIntegrationService implements Resettable {
+public class RdsIntegrationService implements Resettable, RdsService.TagResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RdsIntegrationService.class);
 
     private static final String KEY_PREFIX = "integration::";
     static final String INITIAL_LOAD_FAILED = "InitialLoadFailed";
+    static final String REPLICATION_FAILED = "ReplicationFailed";
     // The IntegrationName shape's modelled pattern and length.
     private static final Pattern NAME = Pattern.compile("[a-zA-Z](?:-?[a-zA-Z0-9]+)*");
     private static final int NAME_MAX_LENGTH = 63;
@@ -111,7 +116,7 @@ public class RdsIntegrationService implements Resettable {
 
         Integration integration = new Integration();
         integration.setIntegrationArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "integration:" + UUID.randomUUID()));
+                RdsResourceType.INTEGRATION.prefix() + UUID.randomUUID()));
         integration.setIntegrationName(request.integrationName());
         integration.setSourceArn(request.sourceArn());
         integration.setTargetArn(request.targetArn());
@@ -141,6 +146,49 @@ public class RdsIntegrationService implements Resettable {
         LOG.infov("Created RDS integration {0} from {1} to {2}", integration.getIntegrationArn(),
                 integration.getSourceArn(), integration.getTargetArn());
         return withStatus(integration, Integration.STATUS_CREATING);
+    }
+
+    @Override
+    public String resourceType() {
+        return "integration";
+    }
+
+    @Override
+    public Map<String, String> readTags(String resourceArn, boolean storedOnly) {
+        synchronized (lock) {
+            Optional<Integration> integration = findTagIntegration(resourceArn);
+            if (integration.isEmpty()) {
+                if (storedOnly) {
+                    return null;
+                }
+                throw integrationNotFound(resourceArn);
+            }
+            return new LinkedHashMap<>(integration.get().getTags());
+        }
+    }
+
+    @Override
+    public void saveTags(String resourceArn, Map<String, String> tags) {
+        synchronized (lock) {
+            Integration integration = findTagIntegration(resourceArn)
+                    .orElseThrow(() -> integrationNotFound(resourceArn));
+            integration.setTags(tags);
+            integrations.put(key(integration.getRegion(), integration.integrationId()), integration);
+        }
+    }
+
+    /** A tagging target only by its exact stored ARN; integration names are not ARN identifiers. */
+    private Optional<Integration> findTagIntegration(String resourceArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        String resource = arn.resource();
+        String resourceId = resource.substring(resource.indexOf(':') + 1);
+        return AccountAwareStorageBackend.readInAccount(
+                integrations, arn.accountId(), key(arn.region(), resourceId))
+                .filter(integration -> resourceArn.equals(integration.getIntegrationArn()));
+    }
+
+    private static AwsException integrationNotFound(String identifier) {
+        return new AwsException("IntegrationNotFoundFault", "Integration " + identifier + " not found.", 404);
     }
 
     /** The Region's integrations, oldest first, narrowed by an identifier and the filters. */
@@ -252,8 +300,8 @@ public class RdsIntegrationService implements Resettable {
      */
     public Integration startDestinationSync(Integration integration, String sourceDatabase, String loadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             Integration.Destination destination = current.destinationFor(sourceDatabase)
                     .filter(candidate -> Objects.equals(loadId, candidate.getLoadId()))
                     .orElseThrow(() -> new AwsException("InvalidIntegrationStateFault",
@@ -270,8 +318,8 @@ public class RdsIntegrationService implements Resettable {
                                             String initialState, boolean previousDatabaseGone,
                                             String droppedDatabaseName, String droppedLoadId) {
         synchronized (lock) {
-            Integration current = findCurrent(integration).orElseThrow(() -> new AwsException(
-                    "IntegrationNotFoundFault", "Integration " + integration.integrationId() + " not found.", 404));
+            Integration current = findCurrent(integration)
+                    .orElseThrow(() -> integrationNotFound(integration.integrationId()));
             if (!Set.of(Integration.STATUS_ACTIVE, Integration.STATUS_SYNCING, Integration.STATUS_FAILED)
                     .contains(current.getStatus())) {
                 throw new AwsException("InvalidIntegrationStateFault", "Integration " + current.integrationId()
@@ -350,7 +398,58 @@ public class RdsIntegrationService implements Resettable {
 
     static boolean isErrorForSourceDatabase(Integration.IntegrationError error, String sourceDatabase) {
         return error != null && error.getErrorMessage() != null
-                && error.getErrorMessage().startsWith("The initial load of source database " + sourceDatabase + " ");
+                && (error.getErrorMessage().startsWith("The initial load of source database " + sourceDatabase + " ")
+                        || error.getErrorMessage().startsWith(replicationErrorPrefix(sourceDatabase)));
+    }
+
+    private static String replicationErrorPrefix(String sourceDatabase) {
+        return "Replication of source database " + sourceDatabase + " ";
+    }
+
+    /** Whether the integration still exists under the same ARN. */
+    public boolean exists(Integration integration) {
+        return findCurrent(integration).isPresent();
+    }
+
+    /**
+     * Whether the integration still exists and its destination for {@code sourceDatabase} is {@code databaseName}
+     * from load {@code loadId}, loaded, so that the changes of its source database are replicated into it.
+     */
+    public boolean isReplicating(Integration integration, String sourceDatabase, String databaseName, String loadId) {
+        return findCurrent(integration)
+                .flatMap(current -> current.destinationFor(sourceDatabase))
+                .filter(destination -> databaseName.equals(destination.getDatabaseName()))
+                .filter(destination -> Objects.equals(loadId, destination.getLoadId()))
+                .filter(destination -> Integration.Destination.STATE_SYNCED.equals(destination.getState()))
+                .isPresent();
+    }
+
+    /**
+     * Fails a loaded destination of load {@code loadId} whose replication stopped, with {@code failure} as the
+     * integration's error, which puts the integration in {@code failed}. A destination no longer replicating under
+     * that load is left alone.
+     */
+    public void failReplication(Integration integration, String sourceDatabase, String databaseName, String loadId,
+                                String failure) {
+        synchronized (lock) {
+            Optional<Integration> found = findCurrent(integration);
+            Optional<Integration.Destination> destination = found
+                    .flatMap(current -> current.destinationFor(sourceDatabase))
+                    .filter(candidate -> databaseName.equals(candidate.getDatabaseName()))
+                    .filter(candidate -> Objects.equals(loadId, candidate.getLoadId()))
+                    .filter(candidate -> Integration.Destination.STATE_SYNCED.equals(candidate.getState()));
+            if (destination.isEmpty()) {
+                return;
+            }
+            Integration current = found.get();
+            destination.get().setState(Integration.Destination.STATE_FAILED);
+            current.getErrors().add(new Integration.IntegrationError(REPLICATION_FAILED,
+                    replicationErrorPrefix(sourceDatabase) + "into " + databaseName + " failed: " + failure));
+            refreshStatus(current);
+            integrations.put(key(current.getRegion(), current.integrationId()), current);
+            LOG.warnv("Integration {0} stopped replicating {1} into {2}: {3}", current.getIntegrationArn(),
+                    sourceDatabase, databaseName, failure);
+        }
     }
 
     /**
@@ -437,6 +536,14 @@ public class RdsIntegrationService implements Resettable {
      */
     public List<Integration> integrationsWithLoadsInProgress() {
         return integrationsWithState(Integration.Destination.STATE_SYNCING);
+    }
+
+    /**
+     * The integrations of every account with a loaded destination, whose changes a restart stopped replicating.
+     * Each carries its account id, since no request scope is active at startup.
+     */
+    public List<Integration> integrationsWithLoadedDestinations() {
+        return integrationsWithState(Integration.Destination.STATE_SYNCED);
     }
 
     private List<Integration> integrationsWithState(String state) {
@@ -550,7 +657,7 @@ public class RdsIntegrationService implements Resettable {
     private void requireTarget(String targetArn, String region, String accountId) {
         AwsArnUtils.Arn arn = parseArn(targetArn, "TargetArn");
         boolean namespace = RedshiftZeroEtlEndpoints.isNamespaceArn(targetArn);
-        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith("cluster:");
+        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith(RedshiftResourceType.CLUSTER.prefix());
         if (!namespace && !cluster) {
             throw new AwsException("InvalidParameterValue",
                     "TargetArn must identify a Redshift Serverless namespace or a provisioned Redshift cluster.", 400);
@@ -612,8 +719,7 @@ public class RdsIntegrationService implements Resettable {
                 .or(() -> all.stream().filter(integration -> identifier.equals(integration.integrationId())).findFirst())
                 .or(() -> all.stream()
                         .filter(integration -> identifier.equals(integration.getIntegrationName())).findFirst())
-                .orElseThrow(() -> new AwsException("IntegrationNotFoundFault",
-                        "Integration " + identifier + " not found.", 404));
+                .orElseThrow(() -> integrationNotFound(identifier));
     }
 
     private Optional<Integration> findByName(String region, String integrationName) {

@@ -22,6 +22,7 @@ import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -64,7 +65,7 @@ class EcsPrivateDnsGuestDockerNightlyIntegrationTest {
             return Map.of("floci.services.ecs.mock", "false",
                     "floci.network.security-group-enforcement.enabled", "false",
                     "floci.services.ec2.vpc-networks.enabled", "false",
-                    "floci.docker.resource-namespace", "ecs-private-dns-guest-it");
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace());
         }
     }
 
@@ -203,6 +204,7 @@ class EcsPrivateDnsGuestDockerNightlyIntegrationTest {
                     }
                 }
                 ecs.stopTask(cluster, task.getTaskArn(), "DNS guest cleanup", REGION);
+                awaitStopped(cluster, task);
             }
             if (definition != null) {
                 ecs.deregisterTaskDefinition(definition, REGION);
@@ -264,9 +266,19 @@ class EcsPrivateDnsGuestDockerNightlyIntegrationTest {
                 assertEquals(0, released.exitCode(), released.summary());
             }
             stopped.get(10, TimeUnit.SECONDS);
+            awaitStopped(cluster, task);
         } finally {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(40, TimeUnit.SECONDS), "Owned stop worker must finish");
+        }
+    }
+
+    private void awaitStopped(String cluster, EcsTask task) {
+        EcsTask stopped = awaitLastStatus(
+                () -> ecs.describeTasks(cluster, List.of(task.getTaskArn()), REGION).getFirst(),
+                EcsTask::getLastStatus, Duration.ofSeconds(40), "STOPPED");
+        synchronized (stopped) {
+            assertEquals("STOPPED", stopped.getLastStatus(), "Owned task teardown must complete");
         }
     }
 

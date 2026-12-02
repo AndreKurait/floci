@@ -18,6 +18,7 @@ ${prefix}AWSLogs/${accountId}/CloudTrail/${region}/yyyy/MM/dd/${accountId}_Cloud
 | --- | --- |
 | `CreateTrail` | Creates a trail, optionally tagged via `TagsList`, and returns its ARN |
 | `DescribeTrails` | Returns the settings for one or more trails |
+| `GetTrail` | Returns one trail's settings by name or ARN |
 | `DeleteTrail` | Deletes a trail |
 | `UpdateTrail` | Updates the settings of an existing trail |
 | `PutEventSelectors` | Configures the event selectors for a trail |
@@ -32,6 +33,12 @@ ${prefix}AWSLogs/${accountId}/CloudTrail/${region}/yyyy/MM/dd/${accountId}_Cloud
 | `ListTags` | Returns the tags for one or more trails, identified by ARN |
 <!-- floci:actions:end -->
 
+`GetTrail` returns the configuration inside `Trail`, including the home Region,
+destination bucket and logging flags. Names resolve in the caller's Region;
+an ARN can identify another Region's trail within the caller's account.
+Missing and deleted trails return `TrailNotFoundException`. This read does not
+establish that log delivery or digest validation has completed.
+
 Selector matching honors `ReadWriteType` (`All`, `ReadOnly`, `WriteOnly`)
 and `AWS::S3::Object` data resource ARNs in any of these forms:
 
@@ -39,6 +46,15 @@ and `AWS::S3::Object` data resource ARNs in any of these forms:
 - `arn:aws:s3:::bucket/` — every key in the bucket
 - `arn:aws:s3:::bucket/prefix` — keys with the given prefix
 - `arn:aws:s3:::bucket/prefix/key` — exact key match
+
+## Caller identity
+
+A request signed with an STS role session is recorded with `userIdentity.type: "AssumedRole"`, the session ARN,
+its `RoleId:SessionName` principal ID and access key ID. `sessionContext` names the issuing role and includes the
+session's creation time and MFA state, as described in the
+[CloudTrail identity reference](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html).
+Management and S3 data events use the same identity resolution. IAM users, the local root stand-in and unknown
+keys keep their existing identity records.
 
 ## Source address
 

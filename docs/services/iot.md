@@ -30,8 +30,9 @@ Supported MVP 2 behavior:
 
 - Thing types: `CreateThingType`, `DescribeThingType`, `ListThingTypes`, `UpdateThingType`, `DeprecateThingType`, and `DeleteThingType` with typed `CreateThing` association and in-use delete protection.
 - Static thing groups: `CreateThingGroup`, `DescribeThingGroup`, `ListThingGroups`, `UpdateThingGroup`, `DeleteThingGroup`, `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `ListThingsInThingGroup`, and `ListThingGroupsForThing`.
-- Jobs control plane: `CreateJob`, `DescribeJob`, and `ListJobs`, including thing ARN targets and static thing group targets.
+- Jobs control plane: `CreateJob`, `DescribeJob`, `ListJobs`, and `DeleteJob`, including thing ARN targets and static thing group targets.
 - Jobs data plane: pending-job listing, `StartNextPendingJobExecution`, `DescribeJobExecution`, and `UpdateJobExecution` with version conflicts and terminal-state checks.
+- A snapshot job becomes `COMPLETED` after every stored execution reaches a terminal state. Continuous jobs remain open. Deletion removes the job and all its executions within its account and region; deleting an in-progress job requires `force=true`. Deletion finishes synchronously. `DeleteJob` enforces IAM grants against the job ARN. Customer-managed namespace jobs and their Greengrass notifications remain unsupported; passing `namespaceId` is refused without deleting anything.
 - Endpoint discovery accepts `iot:Jobs` and `iot:CredentialProvider` in addition to IoT Data endpoint types.
 - MQTT clients can use QoS 1 subscribe/publish paths with broker PUBACK and delivery behavior.
 - MQTT persistent sessions: a connection with MQTT 3.1.1 `cleanSession=0`, or MQTT 5 with a Session Expiry Interval above 0, keeps its subscriptions when it disconnects, and each QoS 1 message matching one of its QoS 1 subscriptions is stored for it. A reconnect with `cleanSession=0` (MQTT 5 `Clean Start=0`) gets `sessionPresent=1` and the stored messages after the `CONNACK`, without subscribing again; a clean connect discards the session. An MQTT 3.1.1 session expires after AWS's default persistent session expiry period of one hour, an MQTT 5 session after its Session Expiry Interval, at most that hour; a longer interval is lowered to it and the `CONNACK` reports the lowered value. An MQTT 5 `DISCONNECT` with a Session Expiry Interval replaces the one from `CONNECT`, and 0 ends the session, but cannot make a session that connected with 0 persistent. As on AWS, a session is resumed only from the account and Region that created it and over the MQTT version that created it, and QoS 0 messages are not stored.
@@ -359,6 +360,30 @@ Differences from AWS and limits:
 - A client id containing `#` or `+` gets no lifecycle events, as on AWS.
 - A broker shutdown publishes no disconnected events.
 - `connect_failed`, `subscribed` and `unsubscribed` events are not emitted.
+
+### Shared subscriptions
+
+A subscription to `$share/<share name>/<topic filter>`, over MQTT 3.1.1 or MQTT 5, joins the group
+that every subscription with the same share name and topic filter belongs to. As on AWS:
+
+- Each message whose topic the filter matches goes to one connected member of each group, chosen at
+  random, at the lower of the publish's and that member's subscription QoS.
+- The share name is required, holds no `/`, `+` or `#`, and is at most 128 characters. The topic
+  filter follows the ordinary filter rules and is at most 256 characters. Any other `$share/` filter
+  is refused in the `SUBACK`.
+- A shared subscription gets no retained message on subscribe.
+
+A client unsubscribes with the same `$share/...` filter, and `ListSubscriptions` reports it in that
+form. The AWS documentation describes neither.
+
+Differences from AWS and limits:
+
+- A group with no connected member gets nothing. AWS queues a QoS 1 message for the group when one of
+  its members has a persistent session.
+- AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
+  Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
+  to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.
+- The shared subscription quotas (subscribers per group, queued messages per group) are not enforced.
 
 ## Reserved Topics
 

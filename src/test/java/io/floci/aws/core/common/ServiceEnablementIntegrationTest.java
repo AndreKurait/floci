@@ -9,6 +9,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 
@@ -26,6 +28,15 @@ class ServiceEnablementIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/2016-08-19/account-settings", "/2018-10-31/layers",
+            "/2020-04-22/code-signing-configs", "/2021-10-31/functions/absent/url"})
+    void separateLambdaManagementControllersHonorServiceDisablement(String path) {
+        given().get(path).then().statusCode(400)
+                .body("__type", equalTo("ServiceNotAvailableException"))
+                .body("message", equalTo("Service lambda is not enabled."));
     }
 
     @Test
@@ -144,6 +155,27 @@ class ServiceEnablementIntegrationTest {
                 .then()
                     .statusCode(400)
                     .contentType("application/cbor")
+                    .extract().asByteArray()
+        );
+
+        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+    }
+
+    @Test
+    void anAmzCborRequestGetsItsErrorInTheMediaTypeItSent() throws Exception {
+        JsonNode body = cborBody(
+                given()
+                    .contentType("application/x-amz-cbor-1.1")
+                    .accept("application/x-amz-cbor-1.1")
+                    .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
+                    .body(CBOR_MAPPER.writeValueAsBytes(Map.of()))
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(400)
+                    .contentType("application/x-amz-cbor-1.1")
+                    .header("x-amzn-query-error", "ServiceNotAvailableException;Sender")
                     .extract().asByteArray()
         );
 

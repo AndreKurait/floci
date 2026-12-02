@@ -4,8 +4,10 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -16,6 +18,7 @@ import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
@@ -32,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /** Access-entry and access-policy management metadata; Kubernetes authorization is handled separately. */
@@ -174,19 +178,19 @@ public class EksAccessEntryService {
         String principal = request.principalArn();
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(principal) ? AwsArnUtils.parse(principal) : null;
         AwsArnUtils.Arn clusterArn = AwsArnUtils.parse(cluster.getArn());
-        if (autoModeNode && arn != null && arn.resource().startsWith("user/")) {
+        if (autoModeNode && arn != null && arn.resource().startsWith(IamResourceType.USER.prefix())) {
             throw invalid("AccessEntry principalArn must be IAM role when using types "
                     + "[EC2_LINUX, EC2_WINDOWS, FARGATE_LINUX, HYBRID_LINUX, EC2]");
         }
         if (arn == null || !arn.partition().equals(clusterArn.partition())
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !(arn.resource().startsWith("role/") || (!node && arn.resource().startsWith("user/")))
-                || arn.resource().startsWith("role/aws-service-role/")
+                || !(arn.resource().startsWith(IamResourceType.ROLE.prefix()) || (!node && arn.resource().startsWith(IamResourceType.USER.prefix())))
+                || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
                 || principal.endsWith("/") || (node && !arn.accountId().equals(clusterArn.accountId()))) {
             throw invalid("principalArn must identify an IAM principal; EC2_LINUX requires a role in the cluster account");
         }
         String name = principal.substring(principal.lastIndexOf('/') + 1);
-        boolean role = arn.resource().startsWith("role/");
+        boolean role = arn.resource().startsWith(IamResourceType.ROLE.prefix());
         String principalId = role
                 ? iam.findRole(arn.accountId(), name).filter(value -> principal.equals(value.getArn()))
                         .map(IamRole::getRoleId).orElseThrow(() -> invalid("IAM role does not exist"))
@@ -208,7 +212,7 @@ public class EksAccessEntryService {
         }
         if (username == null) {
             username = role ? AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
-                    "assumed-role/" + name + "/{{SessionName}}").toString() : principal;
+                    StsResourceType.ASSUMED_ROLE.prefix() + name + "/{{SessionName}}").toString() : principal;
         }
         List<String> groups = node || autoModeNode ? List.of("system:nodes")
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
@@ -251,7 +255,7 @@ public class EksAccessEntryService {
         AwsArnUtils.Arn clusterArn = AwsArnUtils.parse(cluster.getArn());
         String name = principal.resource().substring(principal.resource().lastIndexOf('/') + 1);
         return new AwsArnUtils.Arn(clusterArn.partition(), "eks", clusterArn.region(), clusterArn.accountId(),
-                "access-entry/" + cluster.getName() + "/" + (role ? "role" : "user") + "/" + principal.accountId() + "/"
+                EksResourceType.ACCESS_ENTRY.prefix() + cluster.getName() + "/" + (role ? "role" : "user") + "/" + principal.accountId() + "/"
                         + name + "/" + UUID.randomUUID()).toString();
     }
 
@@ -273,7 +277,7 @@ public class EksAccessEntryService {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(nodeRoleArn);
         String name = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
-        Optional<String> roleId = arn.resource().startsWith("role/")
+        Optional<String> roleId = arn.resource().startsWith(IamResourceType.ROLE.prefix())
                 ? iam.findRole(arn.accountId(), name).filter(found -> nodeRoleArn.equals(found.getArn()))
                         .map(IamRole::getRoleId)
                 : Optional.empty();
@@ -285,7 +289,7 @@ public class EksAccessEntryService {
                 AUTO_MODE_NODE_TYPE, AUTO_MODE_NODE_USERNAME, List.of("system:nodes"), Map.of(), now, now);
         String policy = new AwsArnUtils.Arn(AwsArnUtils.parse(cluster.getArn()).partition(), "eks", "",
                 "aws", // partition-literal: the AWS-managed account, "aws" in every partition
-                "cluster-access-policy/" + AUTO_MODE_NODE_POLICY).toString();
+                EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + AUTO_MODE_NODE_POLICY).toString();
         entries.put(key, new StoredEntry(entry, roleId.get(), null,
                 List.of(new AssociatedAccessPolicy(policy, new AccessScope("cluster", List.of()), now, now))));
     }
@@ -302,6 +306,89 @@ public class EksAccessEntryService {
 
     public synchronized AccessEntry describe(Cluster cluster, String principal) {
         return storedEntry(cluster, principal).entry();
+    }
+
+    public synchronized AccessEntry update(String accountId, Cluster cluster, String principal,
+                                            UpdateAccessEntryRequest request) {
+        StoredEntry stored = storedUpdateTarget(accountId, cluster, principal, true)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Access entry not found", 404));
+        if (request == null) {
+            throw invalid("Request is required");
+        }
+        AccessEntry current = stored.entry();
+        if (!"STANDARD".equals(current.type())
+                && (request.username() != null || request.kubernetesGroups() != null)) {
+            throw invalid("Node access entries cannot specify username or kubernetesGroups");
+        }
+        if (request.username() != null) {
+            validateUsername(request.username());
+        }
+        List<String> groups = request.kubernetesGroups();
+        if (groups != null && groups.stream().anyMatch(group -> group == null || group.isBlank())) {
+            throw invalid("kubernetesGroups must contain nonempty strings");
+        }
+        List<String> nextGroups = groups == null ? current.kubernetesGroups() : groups;
+        if (nextGroups != null) {
+            nextGroups = List.copyOf(nextGroups);
+        }
+        Map<String, String> nextTags = current.tags() == null ? null : Map.copyOf(current.tags());
+        AccessEntry updated = new AccessEntry(current.accessEntryArn(), current.clusterName(), current.principalArn(),
+                current.type(), request.username() == null ? current.username() : request.username(),
+                nextGroups, nextTags, current.createdAt(), EpochSeconds.fromMillis(clock.millis()));
+        Map<String, StoredEntry> replacement = Map.of(prefix(cluster) + principal,
+                new StoredEntry(updated, stored.principalId(), stored.clientRequestToken(), stored.accessPolicies()));
+        if (entries instanceof AccountAwareStorageBackend<StoredEntry> aware) {
+            aware.putAllAtomicallyForAccount(accountId, replacement);
+        } else {
+            entries.putAllAtomically(replacement);
+        }
+        return updated;
+    }
+
+    synchronized Optional<AccessEntry> findUpdateTarget(String accountId, Cluster cluster, String principal) {
+        return storedUpdateTarget(accountId, cluster, principal, false).map(StoredEntry::entry);
+    }
+
+    private Optional<StoredEntry> storedUpdateTarget(String accountId, Cluster cluster, String principal,
+                                                     boolean migrateLegacy) {
+        requireApiAccess(cluster);
+        AwsArnUtils.Arn clusterArn = AwsArnUtils.parse(cluster.getArn());
+        if (!accountId.equals(clusterArn.accountId())) {
+            return Optional.empty();
+        }
+        String key = prefix(cluster) + principal;
+        Predicate<StoredEntry> owner = value -> {
+            AccessEntry entry = value.entry();
+            if (entry == null || !principal.equals(entry.principalArn()) || !cluster.getName().equals(entry.clusterName())
+                    || !AwsArnUtils.isArnFor(entry.accessEntryArn(), "eks")) {
+                return false;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(entry.accessEntryArn());
+            return arn.accountId().equals(accountId) && arn.region().equals(clusterArn.region())
+                    && arn.partition().equals(clusterArn.partition())
+                    && arn.resource().startsWith(EksResourceType.ACCESS_ENTRY.prefix() + cluster.getName() + "/");
+        };
+        Optional<StoredEntry> found;
+        if (entries instanceof AccountAwareStorageBackend<StoredEntry> aware) {
+            found = migrateLegacy ? aware.getForAccountMigratingLegacy(accountId, key, owner)
+                    : aware.getForAccount(accountId, key).or(() -> aware.getLegacyForAccount(accountId, key));
+        } else {
+            found = entries.get(key);
+        }
+        return found.filter(owner);
+    }
+
+    private static void validateUsername(String username) {
+        if (username.isBlank() || List.of("system:", "eks:", "aws:", "amazon:", "iam:").stream()
+                .anyMatch(username::startsWith)) {
+            throw invalid("Invalid username");
+        }
+        for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
+            int position = username.indexOf(placeholder);
+            if (position >= 0 && !username.substring(0, position).contains(":")) {
+                throw invalid("A session-name placeholder must be preceded by a colon");
+            }
+        }
     }
 
     public synchronized void delete(Cluster cluster, String principal) {
@@ -417,7 +504,7 @@ public class EksAccessEntryService {
                 && arn.service().equals("eks")
                 && arn.region().isEmpty()
                 && arn.accountId().equals("aws") // partition-literal: the AWS-managed account, "aws" in every partition
-                && arn.resource().matches("cluster-access-policy/[A-Za-z0-9]+");
+                && arn.resource().matches(EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + "[A-Za-z0-9]+");
         if (!accessPolicy) {
             throw invalid("policyArn must identify an EKS cluster access policy");
         }

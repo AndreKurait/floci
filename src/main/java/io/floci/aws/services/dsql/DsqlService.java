@@ -522,7 +522,7 @@ public class DsqlService implements Resettable {
         if (parsed == null || !regionResolver.getAccountId().equals(parsed.accountId())) {
             return Optional.empty();
         }
-        return clusters.get(key(parsed.region(), parsed.resource().substring("cluster/".length())));
+        return clusters.get(key(parsed.region(), parsed.resource().substring(DsqlResourceType.CLUSTER.prefix().length())));
     }
 
     /**
@@ -548,7 +548,7 @@ public class DsqlService implements Resettable {
         if (!region.equals(parsed.region())) {
             throw new AwsException("BadRequestException", "Invalid input resource arn: expected region " + region, 400);
         }
-        return clusters.get(key(region, parsed.resource().substring("cluster/".length())))
+        return clusters.get(key(region, parsed.resource().substring(DsqlResourceType.CLUSTER.prefix().length())))
                 .orElseThrow(() -> new AwsException("NotFoundException", "Resource was not found", 404));
     }
 
@@ -561,10 +561,10 @@ public class DsqlService implements Resettable {
             return null;
         }
         String resource = parsed.resource();
-        if (!"dsql".equals(parsed.service()) || !resource.startsWith("cluster/")) {
+        if (!"dsql".equals(parsed.service()) || !resource.startsWith(DsqlResourceType.CLUSTER.prefix())) {
             return null;
         }
-        String identifier = resource.substring("cluster/".length());
+        String identifier = resource.substring(DsqlResourceType.CLUSTER.prefix().length());
         return DsqlIdentifiers.CLUSTER_ID.matcher(identifier).matches()
                 && DsqlIdentifiers.decode(identifier).isPresent() ? parsed : null;
     }
@@ -574,7 +574,7 @@ public class DsqlService implements Resettable {
     }
 
     private String clusterArn(String region, String identifier) {
-        return regionResolver.buildArn("dsql", region, "cluster/" + identifier);
+        return regionResolver.buildArn("dsql", region, DsqlResourceType.CLUSTER.prefix() + identifier);
     }
 
     /**

@@ -116,7 +116,7 @@ public class DocDbService {
         // so a delete landing between the two would otherwise be undone by writing the record
         // back under its new key. Monitors are reentrant, so callers already holding this one —
         // delete among them — pass straight through.
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             Optional<DocDbCluster> legacy = clusters.get(id);
             legacy.ifPresent(cluster -> {
                 clusters.put(key(region, id), cluster);
@@ -224,7 +224,7 @@ public class DocDbService {
         String effectiveEngineVersion = requireKnownEngineVersion(engineVersion);
         // every reference checked and every default chosen before a container is started
         DocDbClusterSettings resolved = resolveClusterSettings(settings, null, effectiveEngineVersion, region);
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             if (findCluster(region, id).isPresent()) {
                 throw new AwsException("DBClusterAlreadyExistsFault",
                         "DocDB cluster " + id + " already exists.", 400);
@@ -236,7 +236,7 @@ public class DocDbService {
             cluster.setEngineVersion(effectiveEngineVersion);
             cluster.setMasterUsername(masterUsername);
             cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            cluster.setDbClusterArn(regionResolver.buildArn("rds", region, "cluster:" + id));
+            cluster.setDbClusterArn(regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.prefix() + id));
             cluster.setDbClusterResourceId("cluster-" + UUID.randomUUID().toString()
                     .replace("-", "").substring(0, 24).toUpperCase());
             cluster.setCreatedAt(Instant.now());
@@ -473,7 +473,7 @@ public class DocDbService {
         String id = cluster.getDbClusterIdentifier();
         boolean changed = false;
         if (cluster.getDbClusterArn() == null || cluster.getDbClusterArn().isBlank()) {
-            cluster.setDbClusterArn(legacyArn(region, "cluster:" + id));
+            cluster.setDbClusterArn(legacyArn(region, DocDbResourceType.CLUSTER.prefix() + id));
             changed = true;
         }
         if (cluster.getDbSubnetGroupName() == null) {
@@ -498,7 +498,7 @@ public class DocDbService {
             changed = true;
         }
         if (changed) {
-            persistIfStillPresent(clusters, "cluster:" + key(region, id), key(region, id), cluster);
+            persistIfStillPresent(clusters, DocDbResourceType.CLUSTER.prefix() + key(region, id), key(region, id), cluster);
         }
         return cluster;
     }
@@ -598,7 +598,7 @@ public class DocDbService {
                                         DocDbClusterSettings settings) {
         String region = regionResolver.getRegion();
         settings.validate();
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = getDbCluster(id);
             // every check before any change: the store hands out its own object
             String effectiveEngineVersion = engineVersion != null && !engineVersion.isBlank()
@@ -617,7 +617,7 @@ public class DocDbService {
 
     public void deleteDbCluster(String id) {
         String region = regionResolver.getRegion();
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = findCluster(region, id).orElseThrow(() ->
                     new AwsException("DBClusterNotFoundFault",
                             "DocDB cluster " + id + " not found.", 404));
@@ -664,7 +664,7 @@ public class DocDbService {
         }
 
         clusters.delete(key(region, id));
-        writeLocks.remove("cluster:" + key(region, id));
+        writeLocks.remove(DocDbResourceType.CLUSTER.prefix() + key(region, id));
         LOG.infov("DocDB cluster {0} deleted", id);
     }
 
@@ -758,7 +758,7 @@ public class DocDbService {
         String key = key(region, candidate.id());
         RestoringCluster restoring;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             // Read as DescribeDBClusters reads it, which moves a record stored under a legacy key onto its key.
             DocDbCluster cluster = findCluster(region, candidate.id()).orElse(null);
             if (cluster == null) {
@@ -786,7 +786,7 @@ public class DocDbService {
 
     /** Removes a cluster a delete Floci did not live to finish left behind, its container and volume with it. */
     private void finishDelete(RestoringCluster restoring) {
-        synchronized (lockFor("cluster:" + key(restoring.region(), restoring.id()))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(restoring.region(), restoring.id()))) {
             DocDbCluster cluster = restoreTarget(restoring);
             if (cluster != null) {
                 removeCluster(restoring.region(), cluster, false);
@@ -848,7 +848,7 @@ public class DocDbService {
         String key = key(region, restoring.id());
         DocDbCluster cluster;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             // The restore ends here: from now on a delete removes the cluster itself.
             restoringClusters.remove(restoring.restoringKey());
             cluster = restoreTarget(restoring);
@@ -882,7 +882,7 @@ public class DocDbService {
     /** Puts the master password read from a container left behind into the cluster's record. */
     private void keepPassword(RestoringCluster restoring, String password) {
         String key = key(restoring.region(), restoring.id());
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             DocDbCluster cluster = restoreTarget(restoring);
             if (cluster != null) {
                 cluster.setMasterPassword(password);
@@ -897,7 +897,7 @@ public class DocDbService {
         String key = key(region, restoring.id());
         DocDbCluster cluster;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             restoringClusters.remove(restoring.restoringKey());
             cluster = restoreTarget(restoring);
             if (cluster == null) {
@@ -991,7 +991,7 @@ public class DocDbService {
             DocDbClusterSnapshot snapshot = new DocDbClusterSnapshot();
             snapshot.setDbClusterSnapshotIdentifier(snapshotId);
             snapshot.setDbClusterIdentifier(clusterId);
-            snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, "cluster-snapshot:" + snapshotId));
+            snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER_SNAPSHOT.prefix() + snapshotId));
             snapshot.setStatus("available");
             snapshot.setSnapshotType("manual");
             snapshot.setEngineVersion(cluster.getEngineVersion());
@@ -1064,7 +1064,7 @@ public class DocDbService {
     private static String snapshotIdInArn(String arn) {
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-            String prefix = "cluster-snapshot:";
+            String prefix = DocDbResourceType.CLUSTER_SNAPSHOT.prefix();
             return "rds".equals(parsed.service()) && parsed.resource().startsWith(prefix)
                     ? parsed.resource().substring(prefix.length()) : null;
         } catch (IllegalArgumentException malformed) {
@@ -1190,14 +1190,18 @@ public class DocDbService {
     }
 
     private void loadInto(DocDbCluster cluster, String data) {
-        if (config.services().docdb().mock() || data.isEmpty() || cluster.getContainerId() == null) {
+        if (config.services().docdb().mock() || data.isEmpty()) {
             return;
         }
         try {
-            containerManager.restoreCluster(cluster.getContainerId(), data);
+            String containerId = cluster.getContainerId();
+            if (containerId == null) {
+                throw new IllegalStateException("No running MongoDB backend is available for the restored cluster");
+            }
+            containerManager.restoreCluster(containerId, data);
         } catch (RuntimeException e) {
             try {
-                discardRestoredCluster(cluster.getDbClusterIdentifier());
+                discardRestoredCluster(cluster);
             } catch (RuntimeException cleanup) {
                 LOG.warnv(cleanup, "Could not remove DocDB cluster {0} after its failed restore",
                         cluster.getDbClusterIdentifier());
@@ -1212,10 +1216,13 @@ public class DocDbService {
      * Removes a cluster this restore just created and could not load. It bypasses deletion
      * protection, which the request may have asked for: the caller never received the cluster.
      */
-    private void discardRestoredCluster(String id) {
+    private void discardRestoredCluster(DocDbCluster restored) {
+        String id = restored.getDbClusterIdentifier();
         String region = regionResolver.getRegion();
-        synchronized (lockFor("cluster:" + key(region, id))) {
-            findCluster(region, id).ifPresent(cluster -> removeCluster(region, cluster, true));
+        synchronized (lockFor(DocDbResourceType.CLUSTER.resource(key(region, id)))) {
+            findCluster(region, id)
+                    .filter(cluster -> Objects.equals(cluster.getDbClusterResourceId(), restored.getDbClusterResourceId()))
+                    .ifPresent(cluster -> removeCluster(region, cluster, true));
         }
     }
 
@@ -1242,7 +1249,7 @@ public class DocDbService {
         settings.validate();
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
         synchronized (lockFor("instance:" + key(region, id))) {
-            synchronized (lockFor("cluster:" + key(region, dbClusterIdentifier))) {
+            synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, dbClusterIdentifier))) {
                 if (findInstance(region, id).isPresent()) {
                     throw new AwsException("DBInstanceAlreadyExists",
                             "DocDB instance " + id + " already exists.", 400);
@@ -1263,7 +1270,7 @@ public class DocDbService {
                 instance.setEndpoint(cluster.getEndpoint());
                 instance.setPort(cluster.getPort());
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
-                instance.setDbInstanceArn(regionResolver.buildArn("rds", region, "db:" + id));
+                instance.setDbInstanceArn(regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.prefix() + id));
                 instance.setDbiResourceId("db-" + UUID.randomUUID().toString()
                         .replace("-", "").substring(0, 24).toUpperCase());
                 instance.setCreatedAt(Instant.now());
@@ -1300,7 +1307,7 @@ public class DocDbService {
         String id = instance.getDbInstanceIdentifier();
         boolean changed = false;
         if (instance.getDbInstanceArn() == null || instance.getDbInstanceArn().isBlank()) {
-            instance.setDbInstanceArn(legacyArn(region, "db:" + id));
+            instance.setDbInstanceArn(legacyArn(region, DocDbResourceType.DB_INSTANCE.prefix() + id));
             changed = true;
         }
         if (instance.getPreferredMaintenanceWindow() == null) {
@@ -1364,7 +1371,7 @@ public class DocDbService {
                             "DocDB instance " + id + " not found.", 404));
 
             String clusterId = instance.getDbClusterIdentifier();
-            synchronized (lockFor("cluster:" + key(region, clusterId))) {
+            synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, clusterId))) {
                 DocDbCluster cluster = findCluster(region, clusterId).orElse(null);
                 if (cluster != null) {
                     cluster.getDbClusterMembers().remove(id);
@@ -1392,17 +1399,17 @@ public class DocDbService {
 
     public Optional<String> findStoredSnapshotArn(String name, String region) {
         String arn = AwsArnUtils.isArnFor(name, "rds") ? name
-                : regionResolver.buildArn("rds", region, "cluster-snapshot:" + name);
+                : regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER_SNAPSHOT.prefix() + name);
         if (!AwsArnUtils.isArnFor(arn, "rds")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.region().equals(region)
                 || !parsed.partition().equals(regionResolver.partitionForRegion(region))
-                || !parsed.resource().startsWith("cluster-snapshot:")) {
+                || !parsed.resource().startsWith(DocDbResourceType.CLUSTER_SNAPSHOT.prefix())) {
             return Optional.empty();
         }
-        return readTagResource(snapshots, arn, parsed.resource().substring("cluster-snapshot:".length()),
+        return readTagResource(snapshots, arn, parsed.resource().substring(DocDbResourceType.CLUSTER_SNAPSHOT.prefix().length()),
                 DocDbClusterSnapshot::getDbClusterSnapshotArn).map(DocDbClusterSnapshot::getDbClusterSnapshotArn);
     }
 
@@ -1521,7 +1528,7 @@ public class DocDbService {
                 }
                 requireArnNamesRecord(resourceName, cluster.getDbClusterArn(),
                         "DBClusterNotFoundFault", "DocDB cluster " + id + " not found.");
-                yield new TagTarget("cluster:" + key(id), cluster.getTags(), updated -> {
+                yield new TagTarget(DocDbResourceType.CLUSTER.prefix() + key(id), cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     clusters.put(key(id), cluster);
                 });

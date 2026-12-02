@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.controltower.model.LandingZone;
+import io.floci.aws.services.kms.KmsResourceType;
 
 /**
  * Builds the single pre-seeded active landing zone {@link ControlTowerService} lazily creates on
@@ -19,7 +20,7 @@ final class SeededLandingZoneFactory {
 
     static LandingZone create(String accountId, String region) {
         String arn = AwsArnUtils.Arn.of("controltower", region, accountId,
-                "landingzone/" + ControlTowerService.LANDING_ZONE_ID).toString();
+                ControlTowerResourceType.LANDING_ZONE.prefix() + ControlTowerService.LANDING_ZONE_ID).toString();
         return new LandingZone(
                 arn,
                 ControlTowerService.LANDING_ZONE_VERSION,
@@ -65,7 +66,7 @@ final class SeededLandingZoneFactory {
         configurations.set("loggingBucket", loggingBucket);
         configurations.set("accessLoggingBucket", accessLoggingBucket);
         configurations.put("kmsKeyArn",
-                AwsArnUtils.Arn.of("kms", region, accountId, "key/floci-seeded-ct-key").toString());
+                AwsArnUtils.Arn.of("kms", region, accountId, KmsResourceType.KEY.resource("floci-seeded-ct-key")).toString());
 
         ObjectNode centralizedLogging = JsonNodeFactory.instance.objectNode();
         centralizedLogging.put("accountId", accountId);

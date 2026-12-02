@@ -14,6 +14,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cognito.CognitoResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdempotencyRecord;
@@ -474,7 +475,7 @@ public class VerifiedPermissionsService implements Resettable {
         String aliasName = requiredText(request, "aliasName");
         validateAliasName(aliasName);
         String storeId = requiredText(request, "policyStoreId");
-        if (storeId.startsWith("policy-store-alias/")) {
+        if (storeId.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
             throw validation("policyStoreId must be a policy store ID when creating an alias.");
         }
         PolicyStore store = getPolicyStore(storeId, region);
@@ -570,7 +571,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (identifier == null || identifier.isBlank() || identifier.length() > 200 || !STORE_ID.matcher(identifier).matches()) {
             throw validation("policyStoreId does not satisfy the required constraints.");
         }
-        if (!identifier.startsWith("policy-store-alias/")) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
             return identifier;
         }
         if (!aliasesAllowed) {
@@ -606,14 +607,14 @@ public class VerifiedPermissionsService implements Resettable {
             }
             ObjectNode cognito = source.deepCopy();
             String arn = requiredText(cognito, "userPoolArn");
-            if (!AwsArnUtils.isArnFor(arn, "cognito-idp") || !AwsArnUtils.parse(arn).resource().startsWith("userpool/")) {
+            if (!AwsArnUtils.isArnFor(arn, "cognito-idp") || !AwsArnUtils.parse(arn).resource().startsWith(CognitoResourceType.USER_POOL.prefix())) {
                 throw validation("userPoolArn must be a Cognito user pool ARN.");
             }
             AwsArnUtils.Arn poolArn = AwsArnUtils.parse(arn);
             if (!region.equals(poolArn.region())) {
                 throw validation("The Cognito user pool must be in the same Region as the policy store.");
             }
-            String poolId = poolArn.resource().substring("userpool/".length());
+            String poolId = poolArn.resource().substring(CognitoResourceType.USER_POOL.prefix().length());
             cognito.put("issuer", "https://" + AwsEndpoints.host("cognito-idp", poolArn.region()) + "/" + poolId);
             validateStringArray(cognito.get("clientIds"), "clientIds", 0, 1000);
             JsonNode group = cognito.get("groupConfiguration");
@@ -851,7 +852,7 @@ public class VerifiedPermissionsService implements Resettable {
                 || !STORE_ID.matcher(identifier).matches()) {
             throw validation("policyId does not satisfy the required constraints.");
         }
-        if (!identifier.startsWith("name/")) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix())) {
             return policies.get(policyKey(region, storeId, identifier)).isPresent() ? identifier : null;
         }
         return policies.scan(k -> k.startsWith(region + ":" + storeId + ":")).stream()
@@ -862,7 +863,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (identifier == null || identifier.isBlank()) {
             throw validation("policyTemplateId is required.");
         }
-        if (!identifier.startsWith("name/")) {
+        if (!identifier.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix())) {
             return identifier;
         }
         return policyTemplates.scan(k -> k.startsWith(region + ":" + storeId + ":")).stream()
@@ -878,7 +879,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (value == null || value.isEmpty()) {
             return null;
         }
-        if (value.length() > 150 || !value.startsWith("name/") || !value.matches("[A-Za-z0-9-/_]*")) {
+        if (value.length() > 150 || !value.startsWith(VerifiedPermissionsIdentifierType.NAME.prefix()) || !value.matches("[A-Za-z0-9-/_]*")) {
             throw validation("Policy names must be prefixed with name/ and satisfy the documented constraints.");
         }
         return value;
@@ -1083,7 +1084,7 @@ public class VerifiedPermissionsService implements Resettable {
      */
     private String storeArn(String region, String id) {
         return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "verifiedpermissions",
-                regionResolver.getAccountId(), "policy-store/" + id).toString();
+                regionResolver.getAccountId(), VerifiedPermissionsResourceType.POLICY_STORE.prefix() + id).toString();
     }
 
     private String aliasArn(String region, String aliasName) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.eks.model.Cluster;
@@ -59,6 +60,9 @@ class EksPodIdentityAgentDockerNightlyIntegrationTest {
     private static final String CREDENTIALS_URL = "http://169.254.170.23/v1/credentials";
     private static final Duration API_SERVER_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration POD_TIMEOUT = Duration.ofSeconds(120);
+
+    @Inject
+    EmulatorConfig emulatorConfig;
 
     @Inject
     DockerClient dockerClient;
@@ -190,14 +194,14 @@ class EksPodIdentityAgentDockerNightlyIntegrationTest {
     }
 
     private void createAgent(String clusterName) {
-        given().header("Authorization", auth()).contentType("application/json")
+        given().port(emulatorConfig.port()).header("Authorization", auth()).contentType("application/json")
                 .body(Map.of("addonName", EksPodIdentityWebhook.POD_IDENTITY_ADDON, "addonVersion", "v1.4.0-eksbuild.3"))
                 .post("/clusters/" + clusterName + "/addons")
                 .then().statusCode(200);
     }
 
     private void deleteAgent(String clusterName, boolean preserve) {
-        given().header("Authorization", auth()).queryParam("preserve", preserve)
+        given().port(emulatorConfig.port()).header("Authorization", auth()).queryParam("preserve", preserve)
                 .delete("/clusters/" + clusterName + "/addons/" + EksPodIdentityWebhook.POD_IDENTITY_ADDON)
                 .then().statusCode(200);
     }

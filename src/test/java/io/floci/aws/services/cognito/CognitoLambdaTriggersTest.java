@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -88,7 +89,7 @@ import static org.mockito.Mockito.when;
  * triggerSource, and that their responses are correctly applied to the auth flow.
  */
 @Execution(ExecutionMode.CONCURRENT)
-@ResourceLock(ParallelLocks.PORTS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoLambdaTriggersTest {
     private static final List<String> AUTH_FLOWS = List.of("ALLOW_USER_PASSWORD_AUTH",
             "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_CUSTOM_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH");
@@ -832,6 +833,29 @@ class CognitoLambdaTriggersTest {
         assertEquals("FORCE_CHANGE_PASSWORD", user.getUserStatus());
         assertNull(user.getAttributes().get("email_verified"));
         assertNull(user.getAttributes().get("phone_number_verified"));
+    }
+
+    @Test
+    void duplicateUsernameIsRefusedBeforePreSignUpAndPreservesItsHolder() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "duplicate-trigger-pool",
+                "UsernameAttributes", List.of("email"),
+                "LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup")), "us-east-1");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), any())).thenReturn(ok(Map.of()));
+        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
+                Map.of("email_verified", "true"), null, "SUPPRESS");
+        clearInvocations(lambdaService);
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.adminCreateUser(pool.getId(),
+                "alice@example.com", Map.of("email_verified", "true"), null, "SUPPRESS", true));
+
+        assertEquals("UsernameExistsException", failure.getErrorCode());
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any());
+        CognitoUser after = service.adminGetUser(pool.getId(), holder.getUsername());
+        assertEquals("alice@example.com", after.getAttributes().get("email"));
+        assertEquals("true", after.getAttributes().get("email_verified"));
+        assertEquals(holder.getUsername(), service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
     }
 
     @Test
@@ -1950,7 +1974,7 @@ class CognitoLambdaTriggersTest {
                         Map.of("USERNAME", "ghost", "PASSWORD", "x")));
         boolean hidden = "ENABLED".equals(prevention);
         assertEquals(hidden ? "NotAuthorizedException" : "UserNotFoundException", ex.getErrorCode());
-        assertEquals(hidden ? "Incorrect username or password" : "User not found", ex.getMessage());
+        assertEquals(hidden ? "Incorrect username or password." : "User does not exist.", ex.getMessage());
     }
 
     @Test
@@ -2098,6 +2122,89 @@ class CognitoLambdaTriggersTest {
         assertEquals("blue", request.path("challengeAnswer").asText());
         assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
         verify(lambdaService, times(configureCreate ? 1 : 0))
+                .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void customAuthNamedDefineChallengeAcceptsCustomChallengeResponse(boolean configureCreate) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        if (configureCreate) {
+            config.put("CreateAuthChallenge", "arn:aws:lambda:::create");
+            when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                    .thenReturn(ok(Map.of()));
+        }
+        UserPool pool = createPoolWithLambdaConfig(config);
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+
+        Map<String, Object> started = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
+                Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", started.get("ChallengeName"));
+        assertEquals(Map.of("USERNAME", "alice"), started.get("ChallengeParameters"));
+        assertFalse(((String) started.get("Session")).isBlank());
+        Map<String, Object> completed = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue"));
+        assertTrue(completed.containsKey("AuthenticationResult"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
+        JsonNode request = MAPPER.readTree(payload.getValue()).path("request");
+        assertEquals("blue", request.path("challengeAnswer").asText());
+        assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
+        verify(lambdaService, times(configureCreate ? 1 : 0))
+                .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void customAuthNamedDefineChallengeCanRetryWrongAnswer(boolean configureCreate) throws Exception {
+        Map<String, Object> config = new HashMap<>(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        if (configureCreate) {
+            config.put("CreateAuthChallenge", "arn:aws:lambda:::create");
+            when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                    .thenReturn(ok(Map.of()));
+        }
+        UserPool pool = createPoolWithLambdaConfig(config);
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", false)))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+
+        Map<String, Object> started = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
+                Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", started.get("ChallengeName"));
+        assertEquals(Map.of("USERNAME", "alice"), started.get("ChallengeParameters"));
+        assertFalse(((String) started.get("Session")).isBlank());
+        Map<String, Object> retry = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "wrong"));
+        assertEquals("MY_CHALLENGE", retry.get("ChallengeName"));
+        assertFalse(retry.containsKey("AuthenticationResult"));
+        assertNotEquals(started.get("Session"), retry.get("Session"));
+        assertThrows(AwsException.class, () -> service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) started.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue")));
+        Map<String, Object> completed = service.respondToAuthChallenge(client.getClientId(),
+                "CUSTOM_CHALLENGE", (String) retry.get("Session"), Map.of("USERNAME", "alice", "ANSWER", "blue"));
+        assertTrue(completed.containsKey("AuthenticationResult"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
+        JsonNode request = MAPPER.readTree(payload.getValue()).path("request");
+        assertEquals("blue", request.path("challengeAnswer").asText());
+        assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
+        verify(lambdaService, times(configureCreate ? 2 : 0))
                 .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
     }
 

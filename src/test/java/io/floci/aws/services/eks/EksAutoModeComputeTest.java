@@ -19,18 +19,25 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -80,7 +87,7 @@ class EksAutoModeComputeTest {
             iam, instanceTypes, mock(EmulatorConfig.class), clock);
     private final Map<String, String> lists = new HashMap<>(Map.of("pods", PENDING_POD,
             "nodepools", POOLS, "nodeclasses", NODE_CLASSES, "nodes", "{\"items\": []}", "daemonsets",
-            "{\"items\": []}", "nodeclaims", "{\"items\": []}"));
+            "{\"items\": []}", "nodeclaims", "{\"items\": []}", "csr", "{\"items\": []}", "pdb", "{\"items\": []}"));
 
     @BeforeEach
     void cluster() {
@@ -111,9 +118,120 @@ class EksAutoModeComputeTest {
         launched.setInstanceId("i-1");
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(launched));
-        when(ec2.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(), anyString(),
-                anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(), any(),
-                anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(reservation);
+        when(runInstancesWithAnyArguments(ec2, null)).thenReturn(reservation);
+    }
+
+    /**
+     * The instance joins the API server at its address in the cluster's VPC, where the endpoint published on the
+     * host isn't reachable, as an EKS private endpoint answers inside the VPC.
+     */
+    @Test
+    void anInstanceJoinsTheApiServerAtItsVpcAddress() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.vpcApiServerEndpoint(cluster)).thenReturn(Optional.of("https://10.0.1.10:6443"));
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    apiServerEndpoint: https://10.0.1.10:6443"), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("apiServerEndpoint")).toList());
+    }
+
+    /**
+     * The instance's kubelet trusts the API server's client certificate for logs, exec and port-forward: k3s signs it
+     * with a client CA of its own, where EKS's one CA signs everything, so the node gets both.
+     */
+    @Test
+    void anInstanceTrustsTheClusterCaAndTheApiServersClientCa() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.kubeletClientCertificateAuthority(cluster)).thenReturn(Optional.of("CLIENT CA\n"));
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    certificateAuthority: " + Base64.getEncoder().encodeToString(
+                "CA\nCLIENT CA\n".getBytes(StandardCharsets.UTF_8))), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("certificateAuthority")).toList());
+    }
+
+    /**
+     * An instance's kubelet reserves the Docker host's size beyond its instance type for the system, so the node
+     * offers the type's CPU and memory, as an Auto Mode node does; on a host whose size can't be read, nothing.
+     */
+    @Test
+    void anInstancesKubeletReservesTheHostsSizeBeyondItsType() {
+        Cluster cluster = cluster("prod");
+        when(clusterManager.hostReservation(any())).thenReturn(Optional.of(new EksNodeCapacity.Reserved(6000, 20480)));
+
+        compute.reconcile(cluster, REGION);
+
+        assertTrue(verifyInstanceLaunched().contains("""
+                  kubelet:
+                    config:
+                      systemReserved:
+                        cpu: 6000m
+                        memory: 20480Mi
+                    flags:
+                """));
+    }
+
+    @Test
+    void anInstanceOnAHostOfUnknownSizeReservesNothing() {
+        compute.reconcile(cluster("prod"), REGION);
+
+        String userData = verifyInstanceLaunched();
+        assertTrue(userData.contains("  kubelet:\n    flags:\n"), userData);
+        assertFalse(userData.contains("systemReserved"), userData);
+    }
+
+    /**
+     * A node's request for its kubelet serving certificate is approved when it names only its own instance, as EKS
+     * approves it; one naming another address stays pending.
+     */
+    @Test
+    void aNodesServingCertificateRequestForItsOwnInstanceIsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.21")),
+                EksAutoModeServingCertificatesTest.request("csr-foreign", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1"), EksAutoModeServingCertificatesTest.ip("10.0.1.99")))
+                .toString());
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"),
+                argThat(cmd -> List.of(cmd).contains("csr-foreign")), anyInt());
+    }
+
+    /** A request that fails to be approved is left for the next pass, and the others are still approved. */
+    @Test
+    void aFailedApprovalLeavesTheOtherRequestsApproved() {
+        Cluster cluster = cluster("prod");
+        joinedNode("i-1", "i-1").setPrivateIpAddress("10.0.1.21");
+        lists.put("pods", "{\"items\": []}");
+        String subject = "CN=system:node:i-1, O=system:nodes";
+        lists.put("csr", EksAutoModeServingCertificatesTest.list(
+                EksAutoModeServingCertificatesTest.request("csr-gone", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")),
+                EksAutoModeServingCertificatesTest.request("csr-own", "system:node:i-1",
+                        EksAutoModeServingCertificates.SIGNER, List.of("digital signature", "server auth"), subject,
+                        EksAutoModeServingCertificatesTest.dns("i-1")))
+                .toString());
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-gone"}), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "NotFound", "", false));
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"),
+                eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
     }
 
     @Test
@@ -132,7 +250,11 @@ class EksAutoModeComputeTest {
                 isNull(), isNull(), eq(0), isNull(), isNull(), isNull(), anyString(), eq(false), isNull(), isNull(),
                 isNull(), eq(false), isNull(), isNull());
         assertEquals(List.of("sg-cluster"), groups.getValue());
-        assertEquals(List.of("eks:eks-cluster-name=prod", "eks:kubernetes-node-pool-name=general-purpose",
+        // A managed instance, hidden from list and filter calls by default, as Auto Mode's are.
+        verify(ec2).setInstanceOperator(eq(REGION), eq("i-1"), argThat(operator -> operator.isManaged()
+                && "eks.amazonaws.com".equals(operator.getPrincipal()) && operator.isHiddenByDefault()));
+        assertEquals(List.of("eks:eks-cluster-name=prod", "aws:eks:cluster-name=prod",
+                        "eks:kubernetes-node-pool-name=general-purpose",
                         "eks:kubernetes-node-class-name=default", "kubernetes.io/cluster/prod=owned",
                         "aws:ec2:managed-launch=eks-auto"),
                 tags.getValue().stream().map(t -> t.getKey() + "=" + t.getValue()).toList());
@@ -144,6 +266,8 @@ class EksAutoModeComputeTest {
                     name: prod
                     apiServerEndpoint: https://prod.example
                     certificateAuthority: Q0E=
+                  featureGates:
+                    InstanceIdNodeName: true
                   kubelet:
                     flags:
                     - --node-labels=kubernetes.io/arch=amd64,kubernetes.io/os=linux,node.kubernetes.io/instance-type=c7a.large,karpenter.sh/capacity-type=on-demand,eks.amazonaws.com/instance-category=c,eks.amazonaws.com/instance-generation=7,eks.amazonaws.com/instance-family=c7a,eks.amazonaws.com/instance-size=large,eks.amazonaws.com/instance-cpu=2,eks.amazonaws.com/instance-memory=4096,karpenter.sh/nodepool=general-purpose,eks.amazonaws.com/compute-type=auto,topology.kubernetes.io/zone=us-east-1a
@@ -157,9 +281,9 @@ class EksAutoModeComputeTest {
         verify(iam).addRoleToInstanceProfile(profileName.getValue(), "auto-node");
         assertEquals("arn:aws:iam::000000000000:instance-profile/eks/us-east-1/prod/" + profileName.getValue(),
                 profile.getValue());
-        // Its NodeClaim, named in the instance's tag, then the claim's launched status.
+        // Its NodeClaim, then the claim's launched status; the instance isn't tagged with it, as on AWS.
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        verifyTaggedWithClaim("i-1", claim);
+        verifyNotTaggedWithClaim();
         verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length == 3
                 && "sh".equals(cmd[0]) && cmd[2].contains("\"kind\":\"NodeClaim\"")
                 && cmd[2].contains("\"name\":\"" + claim + "\"")), anyInt());
@@ -201,23 +325,107 @@ class EksAutoModeComputeTest {
     }
 
     /**
-     * A launched instance whose derived claim name another instance of its pool has already gets another, so two
-     * nodes never share one claim.
+     * A launched instance whose derived claim name another instance's claim (found by its provider ID) has already gets
+     * another, so two nodes never share one claim.
      */
     @Test
     void aLaunchedInstanceWhoseClaimNameIsTakenGetsAnother() {
         Instance other = new Instance();
         other.setInstanceId("i-other");
         String taken = EksAutoModeNodeClaims.name("general-purpose", "i-1");
-        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
-                new Tag(EksAutoModeCompute.NODECLAIM_TAG, taken)));
+        other.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
         instancesByState(List.of(), List.of(other), List.of());
+        lists.put("nodeclaims", "{\"items\": [" + claimOf(taken, "i-other") + "]}");
 
         compute.reconcile(cluster("prod"), REGION);
 
         String claim = EksAutoModeNodeClaims.name("general-purpose", "i-1", 1);
-        verifyTaggedWithClaim("i-1", claim);
         verifyClaimMarkedLaunched(claim);
+        verifyNotTaggedWithClaim();
+    }
+
+    /**
+     * A claim whose launched status was never written keeps the name its launch chose, another derivation as a claim
+     * Auto Mode doesn't manage had the first: the next pass finds it by that name, keeps it and makes no other.
+     */
+    @Test
+    void aClaimWhoseStatusWasNeverWrittenKeepsTheNameItsLaunchChose() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        String unmanaged = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        String chosen = EksAutoModeNodeClaims.name("general-purpose", "i-node", 1);
+        lists.put("nodeclaims", "{\"items\": [{\"metadata\": {\"name\": \"" + unmanaged + "\"}, \"status\": {}}, "
+                + managedClaim(chosen, "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && chosen.equals(cmd[3]) && ("delete".equals(cmd[1])
+                || "patch".equals(cmd[1]) && !"--subresource=status".equals(cmd[4]))), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 3
+                && "nodeclaim".equals(cmd[2]) && unmanaged.equals(cmd[3])), anyInt());
+    }
+
+    /** Claims that can't be read leave no name known to be free: the pass launches nothing, and the next one does. */
+    @Test
+    void noNodeIsLaunchedWhileTheClaimsCantBeRead() {
+        lists.put("nodeclaims", "not json");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyNoInstanceLaunched();
+
+        lists.put("nodeclaims", "{\"items\": []}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyClaimMarkedLaunched(EksAutoModeNodeClaims.name("general-purpose", "i-1"));
+    }
+
+    /**
+     * An instance's claim is the one whose provider ID names it, as Karpenter matches them, whatever its name: it is
+     * kept in step, not deleted, and no other claim is made for the instance.
+     */
+    @Test
+    void anInstancesClaimIsFoundByItsProviderId() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + claimOf("general-purpose-xyzzy", "i-node") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 4
+                && "patch".equals(cmd[1]) && "general-purpose-xyzzy".equals(cmd[3])
+                && "--subresource=status".equals(cmd[4]) && cmd[cmd.length - 1].contains("\"nodeName\":\"node-1\"")),
+                anyInt());
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-xyzzy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
+    }
+
+    /**
+     * An instance launched before Floci found claims by provider ID still has the karpenter.sh/nodeclaim tag, which
+     * still names its claim, one whose status was never written included.
+     */
+    @Test
+    void anInstanceLaunchedBeforeStillFindsItsClaimByItsOldTag() {
+        Instance node = joinedNode("i-node", "node-1");
+        node.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
+                new Tag(EksAutoModeCompute.LEGACY_NODECLAIM_TAG, "general-purpose-legcy")));
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        lists.put("nodeclaims", "{\"items\": [" + managedClaim("general-purpose-legcy", "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", "general-purpose-legcy", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 2
+                && "sh".equals(cmd[0]) && cmd[2].contains("kubectl apply -f -")), anyInt());
     }
 
     /** A running instance whose claim is missing, as when making it failed, gets it again without a new launch. */
@@ -236,9 +444,7 @@ class EksAutoModeComputeTest {
                 && cmd[2].contains("\"requests\":{\"cpu\":\"250m\",\"memory\":\"" + (64L << 20)
                 + "\",\"pods\":\"1\"}") && cmd[2].contains("kubectl apply -f -")), anyInt());
         verifyClaimMarkedLaunched(claim);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     /**
@@ -299,11 +505,16 @@ class EksAutoModeComputeTest {
                 + "\"status\": {\"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}]}");
     }
 
-    /** That instance {@code instanceId} was tagged with its NodeClaim's name, {@code claim}. */
-    private void verifyTaggedWithClaim(String instanceId, String claim) {
-        verify(ec2).createTags(eq(REGION), eq(List.of(instanceId)), argThat(tags -> tags.size() == 1
-                && EksAutoModeCompute.NODECLAIM_TAG.equals(tags.getFirst().getKey())
-                && claim.equals(tags.getFirst().getValue())));
+    /** That no instance was tagged with its NodeClaim's name, as AWS's Auto Mode instances aren't. */
+    private void verifyNotTaggedWithClaim() {
+        verify(ec2, never()).createTags(anyString(), anyList(), argThat(tags -> tags.stream()
+                .anyMatch(t -> EksAutoModeCompute.LEGACY_NODECLAIM_TAG.equals(t.getKey()))));
+    }
+
+    /** A claim Auto Mode manages whose status names {@code instanceId} as its provider. */
+    private static String claimOf(String name, String instanceId) {
+        return managedClaim(name, "").replace("\"status\": {}",
+                "\"status\": {\"providerID\": \"aws:///us-east-1a/" + instanceId + "\"}");
     }
 
     /** That {@code claim}'s status was patched to say it was launched. */
@@ -313,10 +524,22 @@ class EksAutoModeComputeTest {
                 && cmd[cmd.length - 1].contains("\"type\":\"Launched\",\"status\":\"True\"")), anyInt());
     }
 
+    /** The command that deletes node {@code name}, as Auto Mode runs it. */
+    private static String[] deleteNode(String name) {
+        return new String[]{"kubectl", "delete", "node", name, "--ignore-not-found=true", "--wait=false"};
+    }
+
     /** A claim Auto Mode manages that is being deleted, held by Karpenter's finalizer. */
     private static String deletedClaim(String name) {
         return managedClaim(name, "").replace("\"metadata\": {",
                 "\"metadata\": {\"deletionTimestamp\": \"2026-11-27T00:00:00Z\", ");
+    }
+
+    /** A claim Auto Mode manages, made {@code age} ago, with {@code expireAfter}. */
+    private String claimOfAge(String name, String expireAfter, Duration age) {
+        return managedClaim(name, "").replace("\"status\": {}",
+                "\"spec\": {\"expireAfter\": \"" + expireAfter + "\"}, \"status\": {}").replace("\"metadata\": {",
+                "\"metadata\": {\"creationTimestamp\": \"" + clock.instant().minus(age) + "\", ");
     }
 
     private static String managedClaim(String name, String moreFinalizers) {
@@ -342,13 +565,41 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch", "nodepool",
                 "general-purpose", "--subresource=status", "--type=merge", "-p",
                 "{\"status\":{\"resources\":{\"cpu\":\"2\",\"memory\":\"4194304Ki\",\"pods\":\"110\","
                         + "\"nodes\":\"1\"},\"nodes\":1}}"}, 15);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1, 181})
+    void registrationWindowUsesTheSameClockAsEc2(long ageSeconds) {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        EksAutoModeCompute controlled = new EksAutoModeCompute(eksService, clusterManager, ec2,
+                iam, instanceTypes, mock(EmulatorConfig.class), Clock.fixed(now, ZoneOffset.UTC));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-awaiting-registration");
+        instance.setInstanceType("c7a.large");
+        instance.setLaunchTime(now.minusSeconds(ageSeconds));
+        instance.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(instance));
+        when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of(reservation));
+        when(clusterManager.deriveInstanceNodeName(any(), eq(REGION))).thenReturn("node-1");
+        CatalogInstanceType type = instanceTypes.instanceTypes().getFirst();
+        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(type));
+
+        controlled.reconcile(cluster("prod"), REGION);
+
+        if (ageSeconds < EksAutoModeCompute.REGISTRATION_WAIT.toSeconds()) {
+            verify(ec2, never()).terminateInstances(anyString(), anyList());
+            verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                    anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
+                    any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        } else {
+            verify(ec2).terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
     }
 
     @Test
@@ -361,9 +612,7 @@ class EksAutoModeComputeTest {
         unsupported.setVersion("1.0");
         compute.reconcile(unsupported, REGION);
 
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
     }
 
     @Test
@@ -397,9 +646,7 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster("prod"), REGION);
 
         verify(ec2).terminateInstances(REGION, List.of("i-stuck"));
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -530,14 +777,40 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster, REGION);
 
-        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "node", "stray",
-                "--ignore-not-found=true", "--wait=false"}, 15);
-        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "node",
-                "node-1", "--ignore-not-found=true", "--wait=false"}, 15);
-        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "node",
-                "cluster-node", "--ignore-not-found=true", "--wait=false"}, 15);
-        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "node",
-                "taken", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager).execInContainerForResult("k3s-1", deleteNode("stray"), 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", deleteNode("node-1"), 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", deleteNode("cluster-node"), 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", deleteNode("taken"), 15);
+    }
+
+    /**
+     * A live instance's node left under its private DNS name from before Auto Mode nodes took their instance IDs,
+     * as a cluster kept from before this change has, goes on the next pass; its node under the instance ID stays, and
+     * so does a node of that DNS name another instance's provider ID names.
+     */
+    @Test
+    void aLiveInstancesNodeLeftUnderItsDnsNameIsDeleted() {
+        Instance live = joinedNode("i-node", "i-node");
+        when(clusterManager.deriveInstanceDnsName(live, REGION)).thenReturn("ip-10-0-1-10.ec2.internal");
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodes", "{\"items\": ["
+                + "{\"metadata\": {\"name\": \"i-node\", \"labels\": {}}, "
+                + "\"spec\": {\"providerID\": \"aws:///us-east-1a/i-node\"}},"
+                + "{\"metadata\": {\"name\": \"ip-10-0-1-10.ec2.internal\", \"labels\": {}}, "
+                + "\"spec\": {\"providerID\": \"aws:///us-east-1a/i-node\"}}]}");
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"Never\"}, \"template\""));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", deleteNode("ip-10-0-1-10.ec2.internal"), 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", deleteNode("i-node"), 15);
+
+        // Another instance's worker under that name now: its provider ID isn't this instance's.
+        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"ip-10-0-1-10.ec2.internal\", \"labels\": {}}, "
+                + "\"spec\": {\"providerID\": \"aws:///us-east-1a/i-worker\"}}]}");
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager, times(1)).execInContainerForResult("k3s-1", deleteNode("ip-10-0-1-10.ec2.internal"), 15);
     }
 
     /**
@@ -557,19 +830,35 @@ class EksAutoModeComputeTest {
 
         compute.removeNodes(cluster, REGION);
 
-        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "node",
-                "late-node", "--ignore-not-found=true", "--wait=false"}, 15);
+        verify(clusterManager).execInContainerForResult("k3s-1", deleteNode("late-node"), 15);
         verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A terminated instance's node left under its private DNS name, as when compute is turned off before a pass
+     * after the upgrade has swept it, goes too.
+     */
+    @Test
+    void aTerminatedInstancesNodeLeftUnderItsDnsNameIsDeleted() {
+        Instance ended = new Instance();
+        ended.setInstanceId("i-old");
+        when(clusterManager.deriveInstanceNodeName(ended, REGION)).thenReturn("i-old");
+        when(clusterManager.deriveInstanceDnsName(ended, REGION)).thenReturn("ip-10-0-1-11.ec2.internal");
+        instancesByState(List.of(), List.of(), List.of(ended));
+        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"ip-10-0-1-11.ec2.internal\", \"labels\": {}}, "
+                + "\"spec\": {\"providerID\": \"aws:///us-east-1a/i-old\"}}]}");
+        Cluster cluster = cluster("prod");
+        cluster.setComputeConfig(new ComputeConfig(false, List.of(), null));
+
+        compute.removeNodes(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", deleteNode("ip-10-0-1-11.ec2.internal"), 15);
     }
 
     /** A node whose kubelet runs keeps its pods' graceful shutdown: the drain gives them their grace period. */
     @Test
     void aKubeletsNodeIsDrainedWithItsPodsGracePeriod() {
-        Instance node = joinedNode("i-node", "node-1");
-        when(clusterManager.kubeletRegistersNode(node)).thenReturn(true);
-        lists.put("pods", "{\"items\": []}");
-        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}}]}");
-        lists.put("nodepools", "{\"items\": []}");
+        Instance node = kubeletNodeOfADeletedPool("True");
         Cluster cluster = cluster("prod");
 
         compute.reconcile(cluster, REGION);
@@ -577,6 +866,35 @@ class EksAutoModeComputeTest {
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-1",
                 "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s"}, 15);
         verify(clusterManager).removeJoinedNode(cluster, node);
+    }
+
+    /**
+     * A node whose kubelet doesn't answer, NotReady as one whose instance stopped is, can't finish its pods' graceful
+     * shutdown: the drain lets them go at once rather than leave them terminating and the drain timing out every
+     * pass, so the node and its instance go.
+     */
+    @Test
+    void aNodeWhoseKubeletDoesntAnswerIsDrainedWithoutAGracePeriod() {
+        Instance node = kubeletNodeOfADeletedPool("False");
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-1",
+                "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s", "--grace-period=0"}, 15);
+        verify(clusterManager).removeJoinedNode(cluster, node);
+        verify(ec2).terminateInstances(REGION, List.of("i-node"));
+    }
+
+    /** node-1, whose kubelet registered it, Ready as {@code ready} says, of a pool that's gone. */
+    private Instance kubeletNodeOfADeletedPool(String ready) {
+        Instance node = joinedNode("i-node", "node-1");
+        when(clusterManager.kubeletRegistersNode(node)).thenReturn(true);
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}, \"status\": "
+                + "{\"conditions\": [{\"type\": \"Ready\", \"status\": \"" + ready + "\"}]}}]}");
+        lists.put("nodepools", "{\"items\": []}");
+        return node;
     }
 
     /**
@@ -625,6 +943,63 @@ class EksAutoModeComputeTest {
         // The claim keeps its finalizer this pass; the next one, with the instance gone, takes it off.
         verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch",
                 "nodeclaim", claim, "--type=merge", "-p", "{\"metadata\":{\"finalizers\":null}}"}, 15);
+    }
+
+    /**
+     * A claim that has lived its expireAfter is deleted and its node goes in the same pass, as a deleted claim's
+     * does, whatever the pool's disruption budgets, as AWS expired a 5m pool's claims, its 0-node budget aside; a
+     * claim not yet that old stays.
+     */
+    @Test
+    void anExpiredClaimIsDeletedAndItsNodeGoes() {
+        Instance node = joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}}]}");
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"budgets\": [{\"nodes\": \"0\"}]}, \"template\""));
+        String claim = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "5m", Duration.ofMinutes(5)) + "]}");
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+
+        InOrder order = inOrder(clusterManager, ec2);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "nodeclaim",
+                claim, "--wait=false"}, 15);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-1", "karpenter.sh/disrupted:NoSchedule", "--overwrite"}, 15);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", DRAIN_NODE_1, 15);
+        order.verify(clusterManager).removeJoinedNode(cluster, node);
+        order.verify(ec2).terminateInstances(REGION, List.of("i-node"));
+    }
+
+    /**
+     * A claim younger than its expireAfter, or whose expireAfter is Never and younger than Auto Mode's 21 days, isn't
+     * deleted; a Never claim past them is.
+     */
+    @Test
+    void aClaimNotYetExpiredStays() {
+        joinedNode("i-node", "node-1");
+        aRunningPodOn("node-1", "");
+        aReadyNode("node-1");
+        String claim = EksAutoModeNodeClaims.name("general-purpose", "i-node");
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "5m", Duration.ofMinutes(4)) + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        // A claim whose expireAfter is Never stays until Auto Mode's 21 days are up.
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "Never", Duration.ofDays(20)) + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete",
+                "nodeclaim", claim, "--wait=false"}, 15);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+
+        lists.put("nodeclaims", "{\"items\": [" + claimOfAge(claim, "Never", Duration.ofDays(21)) + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "delete", "nodeclaim", claim,
+                "--wait=false"}, 15);
     }
 
     /** A deleted claim whose instance was stopped has its node deleted, without a drain, and its instance ended. */
@@ -742,22 +1117,12 @@ class EksAutoModeComputeTest {
         verify(ec2, never()).terminateInstances(anyString(), anyList());
     }
 
+    /** A c7a.large Auto Mode instance on {@code nodeName}, the one instance every describe finds, whatever its state. */
     private Instance joinedNode(String id, String nodeName) {
-        Instance node = new Instance();
-        node.setInstanceId(id);
-        node.setInstanceType("c7a.large");
-        node.setLaunchTime(clock.instant());
-        node.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        Instance node = autoModeInstance(id, nodeName, "c7a.large");
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of(reservation));
-        when(clusterManager.deriveInstanceNodeName(node, REGION)).thenReturn(nodeName);
-        CatalogInstanceType large = new CatalogInstanceType();
-        large.instanceType = "c7a.large";
-        large.vcpu = 2;
-        large.memoryMib = 4096;
-        large.supportedArchitectures = List.of("x86_64");
-        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(large));
         return node;
     }
 
@@ -809,15 +1174,11 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("1900m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         lists.put("nodes", node.formatted("50m"));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -849,16 +1210,12 @@ class EksAutoModeComputeTest {
 
         lists.put("nodes", node.formatted("node.kubernetes.io/not-ready"));
         compute.reconcile(cluster, REGION);
-        verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyNoInstanceLaunched();
 
         // Still not ready once the registration wait is over, it has no room.
         joined.setLaunchTime(clock.instant().minus(EksAutoModeCompute.REGISTRATION_WAIT).minusSeconds(1));
         compute.reconcile(cluster, REGION);
-        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
-                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
-                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verifyInstanceLaunched();
     }
 
     /**
@@ -910,11 +1267,465 @@ class EksAutoModeComputeTest {
         verify(ec2).terminateInstances(REGION, List.of("i-node"));
     }
 
+    /**
+     * A node whose pods have stayed the same for its pool's consolidateAfter goes when they fit on the pool's other
+     * node, as AWS removed one of two half-used nodes ("Disrupting Node: Underutilized"); not before.
+     */
+    @Test
+    void anUnderutilizedNodeWhosePodsFitOnAnotherGoesAfterConsolidateAfter() {
+        Instance[] nodes = twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\"", "");
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(29));
+        compute.reconcile(cluster, REGION);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+
+        clock.advance(Duration.ofSeconds(2));
+        compute.reconcile(cluster, REGION);
+
+        InOrder order = inOrder(clusterManager, ec2);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-a", "karpenter.sh/disrupted:NoSchedule", "--overwrite"}, 15);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-a",
+                "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s", "--grace-period=0"}, 15);
+        order.verify(clusterManager).removeJoinedNode(cluster, nodes[0]);
+        order.verify(ec2).terminateInstances(REGION, List.of("i-a"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-b"));
+    }
+
+    /** A WhenEmpty pool keeps its underutilized nodes, as AWS kept them; only an empty node goes. */
+    @Test
+    void aWhenEmptyPoolKeepsItsUnderutilizedNodes() {
+        twoNodesEachRunningAPod("\"consolidationPolicy\": \"WhenEmpty\", \"consolidateAfter\": \"30s\"", "");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /** A pod annotated karpenter.sh/do-not-disrupt keeps its node. */
+    @Test
+    void aDoNotDisruptPodKeepsItsNode() {
+        twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\"",
+                "\"annotations\": {\"karpenter.sh/do-not-disrupt\": \"true\"}, ");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A pod a PodDisruptionBudget allows no disruption of keeps its node, as AWS kept both ("Pdb prevents pod
+     * evictions").
+     */
+    @Test
+    void aPodTheDisruptionBudgetAllowsNoDisruptionOfKeepsItsNode() {
+        twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\"", "");
+        lists.put("pdb", "{\"items\": [{\"metadata\": {\"name\": \"web\", \"namespace\": \"default\"}, "
+                + "\"spec\": {\"minAvailable\": 2, \"selector\": {\"matchLabels\": {\"app\": \"web\"}}}, "
+                + "\"status\": {\"disruptionsAllowed\": 0}}]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A budget of no nodes for the Underutilized reason keeps the underutilized nodes, while an empty node, which it
+     * doesn't cover, still goes, as AWS removed an empty node of such a pool.
+     */
+    @Test
+    void anUnderutilizedBudgetOfNoNodesKeepsThemWhileAnEmptyNodeGoes() {
+        Instance[] nodes = twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\", \"budgets\": [{\"nodes\": \"0\", "
+                + "\"reasons\": [\"Underutilized\"]}, {\"nodes\": \"100%\"}]", "");
+        Instance empty = autoModeInstance("i-c", "node-c", "c7a.large");
+        instancesByState(List.of(nodes[0], nodes[1], empty), List.of(), List.of());
+        lists.put("nodes", lists.get("nodes").replace("]}", ", " + readyNode("node-c") + "]}"));
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-c"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-b"));
+    }
+
+    /**
+     * A node whose pods a smaller type holds is replaced, as AWS replaced a 4-vCPU node whose pod shrank with a
+     * 2-vCPU one: the replacement is launched first, and the old node goes only once the new one is joined and Ready.
+     * The replacement, empty meanwhile, isn't removed as an empty node.
+     */
+    @Test
+    void anOversizedNodeIsReplacedByASmallerOneThatIsReadyFirst() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        instancesByState(List.of(big), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\"}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + "]}");
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster, REGION);
+
+        // Tainted first, as Karpenter does, so no new pod lands on it while the replacement joins.
+        InOrder order = inOrder(clusterManager, ec2);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule", "--overwrite"}, 15);
+        order.verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), any(), anyList(),
+                anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
+                any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + "]}");
+
+        // The replacement has launched but not joined: the old node stays, and no second replacement is launched.
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement), List.of(), List.of());
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster, REGION);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        verify(ec2, times(1)).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(),
+                anyList(), anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(),
+                any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+
+        // Joined and Ready: the old node goes, the replacement stays.
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new") + "]}");
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster, REGION);
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "drain", "node-big",
+                "--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=10s", "--grace-period=0"}, 15);
+        verify(ec2).terminateInstances(REGION, List.of("i-big"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-1"));
+    }
+
+    /**
+     * A node an empty node's removal took earlier in the pass has no room for another's pods: of a Ready node running
+     * a pod and an empty one, the empty one goes and the other stays, with nowhere else for its pod.
+     */
+    @Test
+    void aNodeRemovedEarlierInThePassHasNoRoomForAnUnderutilizedNodesPods() {
+        Instance busy = autoModeInstance("i-a", "node-a", "c7a.large");
+        Instance empty = autoModeInstance("i-c", "node-c", "c7a.large");
+        instancesByState(List.of(busy, empty), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\", \"budgets\": [{\"nodes\": \"100%\"}]}, "
+                        + "\"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-a") + ", " + readyNode("node-c") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-a", "300m", "") + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-c"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+    }
+
+    /**
+     * A node is replaced only by a type with room for every one of its pods: a 4-vCPU node running a 1000m pod and
+     * a 900m pod that selects the 4-vCPU type stays, though a 2-vCPU node would hold the first pod.
+     */
+    @Test
+    void aNodeIsntReplacedByATypeOneOfItsPodsCantRunOn() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        instancesByState(List.of(big), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\"}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "1000m", "") + ", "
+                + runningPod("web-2", "node-big", "900m", "").replace("\"spec\": {",
+                        "\"spec\": {\"nodeSelector\": {\"node.kubernetes.io/instance-type\": \"c7a.xlarge\"}, ")
+                + "]}");
+
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyNoInstanceLaunched();
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A pod that can't be evicted holds the old node once its replacement is Ready, as it holds a node's termination
+     * on Karpenter, rather than calling the replacement off: a pod annotated {@code karpenter.sh/do-not-disrupt}
+     * since the replacement launched keeps the old node, still tainted, until the annotation is gone.
+     */
+    @Test
+    void aPodThatCantBeEvictedHoldsTheOldNodeUntilALaterPass() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m",
+                "\"annotations\": {\"karpenter.sh/do-not-disrupt\": \"true\"}, ") + "]}");
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new") + "]}");
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement), List.of(), List.of());
+        String[] drain = {"kubectl", "drain", "node-big", "--ignore-daemonsets", "--delete-emptydir-data", "--force",
+                "--timeout=10s", "--grace-period=0"};
+
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", drain, 15);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
+
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + "]}");
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager).execInContainerForResult("k3s-1", drain, 15);
+        verify(ec2).terminateInstances(REGION, List.of("i-big"));
+    }
+
+    /**
+     * A replacement that ends counts as its pool's one consolidation of the pass: another of the pool's nodes, due
+     * and whose pods fit elsewhere, waits for the next pass.
+     */
+    @Test
+    void aFinishedReplacementIsThePoolsOneConsolidationOfThePass() {
+        Instance big = startReplacingAnOversizedNode();
+        Instance a = autoModeInstance("i-a", "node-a", "c7a.large");
+        Instance b = autoModeInstance("i-b", "node-b", "c7a.large");
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement, a, b), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-a") + ", "
+                + readyNode("node-b") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + ", "
+                + runningPod("web-2", "node-a", "800m", "") + ", " + runningPod("web-3", "node-b", "800m", "") + "]}");
+        // While the replacement joins, node-a's and node-b's pods stay the same for consolidateAfter.
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        lists.put("nodes", lists.get("nodes").replace("]}", ", " + readyNode("node-new") + "]}"));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-big"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-b"));
+    }
+
+    /**
+     * Turning compute off forgets how long each node's pods have stayed the same: turned on again, a node waits its
+     * pool's consolidateAfter from the start.
+     */
+    @Test
+    void turningComputeOffForgetsTheUnderutilizedNodesWaits() {
+        twoNodesEachRunningAPod("\"consolidateAfter\": \"30s\"", "");
+        Cluster cluster = cluster("prod");
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(20));
+
+        compute.removeNodes(cluster, REGION);
+        compute.reconcile(cluster, REGION);
+        clock.advance(Duration.ofSeconds(11));
+        compute.reconcile(cluster, REGION);
+
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-a"));
+    }
+
+    /** A replacement that's gone, as one that never registered, is called off: the old node's taint is lifted. */
+    @Test
+    void aReplacementThatsGoneLiftsTheOldNodesTaint() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + "]}");
+        instancesByState(List.of(big), List.of(), List.of());
+
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    /**
+     * A replacement registered but not Ready within the replacement wait is called off, so the old node isn't kept
+     * tainted for good: not before 10 minutes, then its taint is lifted.
+     */
+    @Test
+    void aReplacementNeverReadyIsCalledOffAfterTheReplacementWait() {
+        Instance big = startReplacingAnOversizedNode();
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, replacement), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-new")
+                .replace("\"status\": \"True\"", "\"status\": \"False\"") + "]}");
+        String[] untaint = {"kubectl", "taint", "node", "node-big", "karpenter.sh/disrupted:NoSchedule-"};
+
+        clock.advance(EksAutoModeCompute.REPLACEMENT_WAIT.minusSeconds(1));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager, never()).execInContainerForResult("k3s-1", untaint, 15);
+
+        clock.advance(Duration.ofSeconds(2));
+        compute.reconcile(cluster("prod"), REGION);
+        verify(clusterManager).execInContainerForResult("k3s-1", untaint, 15);
+        verify(ec2, never()).terminateInstances(REGION, List.of("i-big"));
+    }
+
+    /** A replacement called off uncordons the old node a drain that failed left cordoned, before lifting its taint. */
+    @Test
+    void aReplacementCalledOffUncordonsTheOldNodeFirst() {
+        Instance big = startReplacingAnOversizedNode();
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big").replace("\"spec\": {",
+                "\"spec\": {\"unschedulable\": true, ") + "]}");
+        instancesByState(List.of(big), List.of(), List.of());
+
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        InOrder order = inOrder(clusterManager);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "uncordon",
+                "node-big"}, 15);
+        order.verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "taint", "node",
+                "node-big", "karpenter.sh/disrupted:NoSchedule-"}, 15);
+    }
+
+    /**
+     * A pool replaces one node at a time: while a replacement joins, another oversized node of the pool, due as well,
+     * gets none, though the node being replaced, tainted, is no candidate any more.
+     */
+    @Test
+    void aPoolLaunchesNoSecondReplacementWhileOneJoins() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        Instance big2 = autoModeInstance("i-big2", "node-big2", "c7a.xlarge");
+        instancesByState(List.of(big, big2), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\", \"budgets\": [{\"nodes\": \"100%\"}]}, "
+                        + "\"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + ", " + readyNode("node-big2") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "1500m", "") + ", "
+                + runningPod("web-2", "node-big2", "1600m", "") + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+        verifyInstanceLaunched();
+
+        Instance replacement = autoModeInstance("i-1", "node-new", "c7a.large");
+        instancesByState(List.of(big, big2, replacement), List.of(), List.of());
+        lists.put("nodes", "{\"items\": [" + disruptedNode("node-big") + ", " + readyNode("node-big2") + "]}");
+        clock.advance(Duration.ofSeconds(10));
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2, times(1)).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(),
+                anyList(), anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(),
+                any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+    }
+
+    /**
+     * A 4-vCPU node running a 300m pod whose replacement, a 2-vCPU node, has launched (as i-1, on node-new) and not
+     * joined yet; the instance replaced, i-big on node-big.
+     */
+    private Instance startReplacingAnOversizedNode() {
+        Instance big = autoModeInstance("i-big", "node-big", "c7a.xlarge");
+        instancesByState(List.of(big), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {\"consolidateAfter\": \"30s\"}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-big") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-big", "300m", "") + "]}");
+        compute.reconcile(cluster("prod"), REGION);
+        clock.advance(Duration.ofSeconds(31));
+        compute.reconcile(cluster("prod"), REGION);
+        verifyInstanceLaunched();
+        return big;
+    }
+
+    /**
+     * Two Ready nodes of the general-purpose pool, {@code disruption} its disruption settings, each running a pod of
+     * 800m labelled {@code app: web} with {@code metadata} (more of the pods' metadata, ending in a comma, or empty);
+     * the instances, i-a on node-a and i-b on node-b.
+     */
+    private Instance[] twoNodesEachRunningAPod(String disruption, String metadata) {
+        Instance a = autoModeInstance("i-a", "node-a", "c7a.large");
+        Instance b = autoModeInstance("i-b", "node-b", "c7a.large");
+        instancesByState(List.of(a, b), List.of(), List.of());
+        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+                "\"spec\": {\"disruption\": {" + disruption + "}, \"template\""));
+        lists.put("nodes", "{\"items\": [" + readyNode("node-a") + ", " + readyNode("node-b") + "]}");
+        lists.put("pods", "{\"items\": [" + runningPod("web-1", "node-a", "800m", metadata) + ", "
+                + runningPod("web-2", "node-b", "800m", metadata) + "]}");
+        return new Instance[]{a, b};
+    }
+
+    /** An Auto Mode instance of the general-purpose pool, of {@code type} (2 vCPUs, or 4 for an xlarge). */
+    private Instance autoModeInstance(String id, String nodeName, String type) {
+        Instance instance = new Instance();
+        instance.setInstanceId(id);
+        instance.setInstanceType(type);
+        instance.setLaunchTime(clock.instant());
+        instance.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        when(clusterManager.deriveInstanceNodeName(instance, REGION)).thenReturn(nodeName);
+        CatalogInstanceType large = catalogType("c7a.large", 2, 4096);
+        CatalogInstanceType xlarge = catalogType("c7a.xlarge", 4, 8192);
+        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(large));
+        when(instanceTypes.find("c7a.xlarge")).thenReturn(Optional.of(xlarge));
+        when(instanceTypes.instanceTypes()).thenReturn(List.of(large, xlarge));
+        return instance;
+    }
+
+    private static CatalogInstanceType catalogType(String name, int vcpu, int memoryMib) {
+        CatalogInstanceType type = new CatalogInstanceType();
+        type.instanceType = name;
+        type.vcpu = vcpu;
+        type.memoryMib = memoryMib;
+        type.supportedArchitectures = List.of("x86_64");
+        return type;
+    }
+
+    /** A Ready node, {@code name}, with the room a 2-vCPU node's kubelet gives. */
+    private static String readyNode(String name) {
+        return "{\"metadata\": {\"name\": \"" + name + "\", \"labels\": {}}, \"status\": {\"allocatable\": "
+                + "{\"cpu\": \"1930m\", \"memory\": \"3500Mi\", \"pods\": \"110\"}, "
+                + "\"conditions\": [{\"type\": \"Ready\", \"status\": \"True\"}]}}";
+    }
+
+    /** {@link #readyNode}, tainted {@code karpenter.sh/disrupted:NoSchedule} as a node being removed or replaced is. */
+    private static String disruptedNode(String name) {
+        return readyNode(name).replace("\"labels\": {}}, ", "\"labels\": {}}, \"spec\": {\"taints\": [{\"key\": "
+                + "\"karpenter.sh/disrupted\", \"effect\": \"NoSchedule\"}]}, ");
+    }
+
+    /** A running pod labelled {@code app: web} on {@code node}, requesting {@code cpu}, with more {@code metadata}. */
+    private static String runningPod(String name, String node, String cpu, String metadata) {
+        return "{\"metadata\": {" + metadata + "\"name\": \"" + name + "\", \"namespace\": \"default\", "
+                + "\"labels\": {\"app\": \"web\"}}, \"spec\": {\"nodeName\": \"" + node + "\", \"containers\": "
+                + "[{\"resources\": {\"requests\": {\"cpu\": \"" + cpu + "\", \"memory\": \"64Mi\"}}}]}, "
+                + "\"status\": {\"phase\": \"Running\"}}";
+    }
+
     private static Subnet subnet(String id, String zone) {
         Subnet subnet = new Subnet();
         subnet.setSubnetId(id);
         subnet.setAvailabilityZone(zone);
         return subnet;
+    }
+
+    /**
+     * The 26-argument {@code runInstances} overload Auto Mode launches with, every argument matched as any; the user
+     * data captured into {@code userData} when one is given.
+     */
+    private static Reservation runInstancesWithAnyArguments(Ec2Service target, ArgumentCaptor<String> userData) {
+        return target.runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), anyString(), anyList(), userData != null ? userData.capture() : anyString(), anyString(),
+                any(), any(), anyInt(), any(), any(), any(), anyString(), anyBoolean(), any(), any(), any(),
+                anyBoolean(), any(), any());
+    }
+
+    /** Verifies that one instance was launched, and returns its user data. */
+    private String verifyInstanceLaunched() {
+        ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
+        runInstancesWithAnyArguments(verify(ec2), userData);
+        return userData.getValue();
+    }
+
+    /** Verifies that no instance was launched. */
+    private void verifyNoInstanceLaunched() {
+        runInstancesWithAnyArguments(verify(ec2, never()), null);
     }
 
     private static Cluster cluster(String name) {

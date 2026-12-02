@@ -67,7 +67,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         String idField = resourceKind.idField;
         String name = required(request, "Name");
         ObjectNode resource = mapper.createObjectNode();
-        resource.put(idField, id).put("Name", name).put("Arn", arn(account, kind, id));
+        resource.put(idField, id).put("Name", name).put("Arn", arn(account, resourceKind.resourceType, id));
         double now = clock.instant().toEpochMilli() / 1000.0;
         resource.put("CreatedTime", now).put("LastUpdatedTime", now);
         resource.set("Permissions", request.path("Permissions").isArray() ? request.path("Permissions").deepCopy() : mapper.createArrayNode());
@@ -81,7 +81,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
                 for (JsonNode declaration : definition.path("DataSetIdentifierDeclarations")) {
                     String dataSetArn = required(declaration, "DataSetArn");
                     String dataSetId = dataSetArn.substring(dataSetArn.lastIndexOf('/') + 1);
-                    if (!arn(account, "dataset", dataSetId).equals(dataSetArn)) {
+                    if (!arn(account, QuickSightResourceType.DATA_SET, dataSetId).equals(dataSetArn)) {
                         throw invalid("DataSetArn must reference a data set in this account and region.");
                     }
                     get(account, "dataset", dataSetId);
@@ -152,7 +152,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         if (resources.getForAccount(account, key(account, "user", id)).isPresent()) {
             throw new AwsException("ResourceExistsException", "User already registered.", 409);
         }
-        ObjectNode user = mapper.createObjectNode().put("Arn", arn(account, "user", id))
+        ObjectNode user = mapper.createObjectNode().put("Arn", arn(account, QuickSightResourceType.USER, id))
                 .put("UserName", name).put("Email", required(request, "Email"))
                 .put("Role", request.path("UserRole").asText()).put("IdentityType", "QUICKSIGHT")
                 .put("Active", true).put("PrincipalId", UUID.randomUUID().toString());
@@ -202,7 +202,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
             throw invalid("Unsupported IngestionType.");
         }
         ObjectNode ingestion = mapper.createObjectNode().put("IngestionId", id)
-                .put("Arn", arn(account, "dataset", dataSetId) + "/ingestion/" + id)
+                .put("Arn", arn(account, QuickSightResourceType.DATA_SET, dataSetId) + "/" + QuickSightResourceType.INGESTION.resource(id))
                 .put("CreatedTime", clock.instant().toEpochMilli() / 1000.0).put("IngestionStatus", "COMPLETED")
                 .put("IngestionTimeInSeconds", 0).put("IngestionSizeInBytes", 0)
                 .put("RequestType", type)
@@ -236,7 +236,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     public Optional<String> find(String type, List<String> names, String region) {
         if (("user".equals(type) || "group".equals(type)) && names.size() == 3) {
             return Optional.of(regions.buildArn("quicksight", region, names.getFirst(),
-                    type + "/" + names.get(1) + "/" + names.get(2)));
+                    ("user".equals(type) ? QuickSightResourceType.USER : QuickSightResourceType.GROUP)
+                            .resource(names.get(1) + "/" + names.get(2))));
         }
         return Optional.empty();
     }
@@ -332,7 +333,7 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     }
 
     private void requireRegisteredUser(String account, String principal) {
-        String userPrefix = arn(account, "user", "");
+        String userPrefix = arn(account, QuickSightResourceType.USER, "");
         if (!principal.startsWith(userPrefix)) {
             throw new AwsException("AccessDeniedException", "UserArn must belong to this account and region.", 401);
         }
@@ -398,22 +399,24 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return regions.getRegion() + "/" + account + "/" + kind + "/" + id;
     }
 
-    private String arn(String account, String kind, String id) {
-        return regions.buildArn("quicksight", regions.getRegion(), account, kind + "/" + id);
+    private String arn(String account, QuickSightResourceType kind, String id) {
+        return regions.buildArn("quicksight", regions.getRegion(), account, kind.resource(id));
     }
 
     private enum ResourceKind {
-        DASHBOARD("dashboard", "DashboardId", "Dashboard", 202),
-        DATA_SET("dataset", "DataSetId", "DataSet", 201),
-        DATA_SOURCE("datasource", "DataSourceId", "DataSource", 202);
+        DASHBOARD(QuickSightResourceType.DASHBOARD, "DashboardId", "Dashboard", 202),
+        DATA_SET(QuickSightResourceType.DATA_SET, "DataSetId", "DataSet", 201),
+        DATA_SOURCE(QuickSightResourceType.DATA_SOURCE, "DataSourceId", "DataSource", 202);
 
+        private final QuickSightResourceType resourceType;
         private final String path;
         private final String idField;
         private final String responseField;
         private final int createStatus;
 
-        ResourceKind(String path, String idField, String responseField, int createStatus) {
-            this.path = path;
+        ResourceKind(QuickSightResourceType resourceType, String idField, String responseField, int createStatus) {
+            this.resourceType = resourceType;
+            this.path = resourceType.typeName();
             this.idField = idField;
             this.responseField = responseField;
             this.createStatus = createStatus;

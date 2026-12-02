@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -20,11 +21,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Verifies RS256-signed web-identity JWTs against a Floci-known OIDC issuer.
+ * Verifies RSA-signed web-identity JWTs against a Floci-known issuer.
  *
  * <p>Deliberately hand-rolled rather than pulling in a JOSE library: Floci already signs Cognito
- * JWTs with plain {@code java.security} primitives, and this only needs the one algorithm EKS IRSA
- * uses.
+ * JWTs with plain {@code java.security} primitives, with a fixed algorithm selected by each trusted issuer integration.
  *
  * <p>Two-stage design lets the caller select a trusted key before verification. {@link #peekIssuer}
  * reads the {@code iss} claim <em>without</em> verifying anything. The caller must reject tokens
@@ -38,8 +38,14 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
-    /** The namespace AWS publishes a token's session tags under, whichever format they take. */
-    private static final String TAGS_CLAIM = "https://aws.amazon.com/tags";
+    /**
+     * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
+     * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
+     * "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT". None
+     * where the file gives no such companion, and then a token passes no session tags.
+     */
+    private static final String TAGS_CLAIM = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+            .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     private static final String FLATTENED_TAG_CLAIM = TAGS_CLAIM + "/principal_tags/";
     /** The nested member, and the flattened claim, naming the keys to set as transitive. */
     private static final String TRANSITIVE_KEYS = "transitive_tag_keys";
@@ -104,15 +110,23 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience));
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS256", "SHA256withRSA");
     }
 
-    /**
-     * As {@link #verify(String, RSAPublicKey, String, String)}, with {@code aud} holding at least one
-     * of {@code acceptedAudiences}, the client IDs an IAM OIDC provider lists.
-     */
+    /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */
+    public WebIdentityToken verifyRs512(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                        String requiredAudience) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS512", "SHA512withRSA");
+    }
+
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, "RS256", "SHA256withRSA");
+    }
+
+    private WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                    List<String> acceptedAudiences, String expectedAlgorithm, String signatureAlgorithm)
+            throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -123,12 +137,12 @@ public class WebIdentityTokenVerifier {
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
         String alg = header.path("alg").asText("");
-        if (!"RS256".equals(alg)) {
+        if (!expectedAlgorithm.equals(alg)) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
 
-        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey)) {
+        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
             throw new InvalidTokenException("The web identity token signature is invalid");
         }
 
@@ -155,7 +169,7 @@ public class WebIdentityTokenVerifier {
         }
 
         return new WebIdentityToken(issuer, subject, audiences, readPrincipalTags(claims),
-                readTransitiveTagKeys(claims));
+                readTransitiveTagKeys(claims), claims);
     }
 
     private void verifyValidityWindow(JsonNode claims) throws InvalidTokenException {
@@ -175,9 +189,10 @@ public class WebIdentityTokenVerifier {
         }
     }
 
-    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey) {
+    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey,
+                                   String signatureAlgorithm) {
         try {
-            Signature signature = Signature.getInstance("SHA256withRSA");
+            Signature signature = Signature.getInstance(signatureAlgorithm);
             signature.initVerify(publicKey);
             signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return signature.verify(Base64.getUrlDecoder().decode(encodedSignature));
@@ -205,6 +220,9 @@ public class WebIdentityTokenVerifier {
      */
     private Map<String, String> readPrincipalTags(JsonNode claims) throws InvalidTokenException {
         Map<String, String> tags = new LinkedHashMap<>();
+        if (TAGS_CLAIM == null) {
+            return tags;
+        }
         for (Map.Entry<String, JsonNode> tag : claims.path(TAGS_CLAIM).path("principal_tags").properties()) {
             tags.put(tag.getKey(), singleValue(tag.getKey(), tag.getValue()));
         }
@@ -236,6 +254,9 @@ public class WebIdentityTokenVerifier {
      */
     private static List<String> readTransitiveTagKeys(JsonNode claims) throws InvalidTokenException {
         List<String> keys = new ArrayList<>();
+        if (TAGS_CLAIM == null) {
+            return keys;
+        }
         readTransitiveKeysInto(claims.path(TAGS_CLAIM).path(TRANSITIVE_KEYS), keys);
         readTransitiveKeysInto(claims.path(FLATTENED_TRANSITIVE_CLAIM), keys);
         return keys;

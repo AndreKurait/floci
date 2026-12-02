@@ -144,10 +144,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
         // by hand. removeStaleContainerNamed is a no-op when nothing by that name exists, and does
         // not touch a same-named container another Floci instance owns.
         removeStaleContainerNamed(name);
-        // Floci itself may be containerized, in which case host.docker.internal names the Docker
-        // host, not Floci's own container: resolve() returns Floci's actual reachable address
-        // either way, the same helper EC2's own IMDS proxy uses for this.
-        String flociHost = dockerHostResolver.resolve();
+        // A containerized Floci must be reached through its address on the workload network.
+        String flociHost = dockerHostResolver.resolveOn(network);
         int port = config.services().ecs().taskRoleCredentials().port();
         ContainerSpec spec = containerBuilder.newContainer(config.services().ecs().taskRoleCredentials().proxyImage())
                 .withName(name)

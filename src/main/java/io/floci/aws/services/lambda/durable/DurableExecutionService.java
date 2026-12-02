@@ -9,11 +9,13 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.DurableInvocationResult;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.ResolvedDurableTarget;
 import io.floci.aws.services.lambda.durable.model.DurableCheckpointReplay;
@@ -88,7 +90,7 @@ public class DurableExecutionService implements Resettable {
     private final Executor launchExecutor;
     private final long invocationRetryDelayMillis;
     /** Striped, so a lookup of an unknown ARN never grows a map. Two executions may share a lock, never nest one. */
-    private final Object[] executionLocks = newLocks(LOCK_STRIPES);
+    private final StripedLocks executionLocks = new StripedLocks(LOCK_STRIPES);
     private final ConcurrentHashMap<String, Object> startLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<DurableExecution>> completions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, DurableInvocationLogs> logCaptures = new ConcurrentHashMap<>();
@@ -752,7 +754,7 @@ public class DurableExecutionService implements Resettable {
         execution.setFunctionName(target.functionName());
         execution.setFunctionArn(target.functionArn());
         execution.setVersion(target.version());
-        execution.setExecutionArn(target.functionArn() + "/durable-execution/" + name + "/" + executionId);
+        execution.setExecutionArn(target.functionArn() + LambdaResourceType.DURABLE_EXECUTION.prefix() + name + "/" + executionId);
         execution.setStartTimestamp(now);
         execution.setTraceHeader(traceHeader);
         execution.setInputPayload(request.inputPayload());
@@ -888,7 +890,7 @@ public class DurableExecutionService implements Resettable {
             }
             String qualifier = ref.qualifier() != null ? ref.qualifier() : "$LATEST";
             throw new AwsException("ResourceNotFoundException", "Function not found: "
-                    + AwsArnUtils.Arn.of("lambda", region, accountId, "function:" + ref.name() + ":" + qualifier), 404);
+                    + AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + qualifier), 404);
         }
         if (target.durable() && ref.qualifier() == null) {
             throw new AwsException("InvalidParameterValueException",
@@ -1147,15 +1149,7 @@ public class DurableExecutionService implements Resettable {
     }
 
     private Object lockFor(String accountId, String storeKey) {
-        return executionLocks[Math.floorMod(lockKey(accountId, storeKey).hashCode(), executionLocks.length)];
-    }
-
-    private static Object[] newLocks(int count) {
-        Object[] locks = new Object[count];
-        for (int i = 0; i < count; i++) {
-            locks[i] = new Object();
-        }
-        return locks;
+        return executionLocks.lockFor(lockKey(accountId, storeKey));
     }
 
     private Object startLock(String accountId, String region) {

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -74,7 +75,7 @@ public class SessionDocumentResolver {
         } catch (IllegalArgumentException e) {
             throw missingDocument(nameOrArn);
         }
-        String prefix = "document/";
+        String prefix = SsmResourceType.DOCUMENT.prefix();
         if (!arn.resource().startsWith(prefix)) {
             throw missingDocument(nameOrArn);
         }

@@ -42,6 +42,24 @@ public class PassedRoleLookups {
     PassedRoles.Lookups in(String partition, String accountId, String region) {
         return new PassedRoles.Lookups() {
             @Override
+            public List<String> importedHttpApiRoles(String document) {
+                List<String> roles = new ArrayList<>();
+                for (PassedRoleLookup lookup : services()) {
+                    roles.addAll(lookup.importedHttpApiRoles(document, region));
+                }
+                return roles;
+            }
+
+            @Override
+            public List<String> importedRestApiRoles(String document) {
+                List<String> roles = new ArrayList<>();
+                for (PassedRoleLookup lookup : services()) {
+                    roles.addAll(lookup.importedRestApiRoles(document, region));
+                }
+                return roles;
+            }
+
+            @Override
             public List<String> instanceProfileRoleArns(String profileName, String profileArn) {
                 return PassedRoleLookups.this.instanceProfileRoleArns(accountId, profileName, profileArn);
             }
@@ -81,18 +99,25 @@ public class PassedRoleLookups {
 
             @Override
             public String roleArn(String roleName) {
-                return AwsArnUtils.Arn.global(partition, "iam", accountId, "role/" + roleName).toString();
+                return AwsArnUtils.Arn.global(partition, "iam", accountId,
+                        IamResourceType.ROLE.prefix() + (roleName.startsWith("/") ? roleName.substring(1) : roleName)).toString();
             }
 
             @Override
             public Optional<String> heldRoleArn(String roleName) {
-                return iamService == null ? Optional.empty()
-                        : iamService.findRole(accountId, roleName).map(IamRole::getArn);
+                if (iamService == null) {
+                    return Optional.empty();
+                }
+                // A role's name holds no slash, so one prefixed with its path names the role of that name and path.
+                int name = roleName.lastIndexOf('/');
+                return iamService.findRole(accountId, roleName.substring(name + 1))
+                        .filter(role -> name < 0 || roleName.substring(0, name + 1).equals(role.getPath()))
+                        .map(IamRole::getArn);
             }
 
             @Override
             public List<String> openApiDefinitions(String operation, String body) {
-                for (PassedRoleLookup lookup : services) {
+                for (PassedRoleLookup lookup : services()) {
                     List<String> definitions = lookup.openApiDefinitions(operation, body, region);
                     if (!definitions.isEmpty()) {
                         return definitions;

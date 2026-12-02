@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -171,7 +172,7 @@ public class EcsTaskRoleCredentials {
             return Optional.empty();
         }
         if (!"iam".equals(parsed.service()) || !parsed.accountId().equals(accountId)
-                || !parsed.resource().startsWith("role/")) {
+                || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

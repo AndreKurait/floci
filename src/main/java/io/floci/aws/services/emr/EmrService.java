@@ -13,6 +13,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -139,9 +140,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
     // The resource of a cluster's ARN, before its id.
-    static final String CLUSTER_RESOURCE = "cluster/";
+    static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
-    static final String SESSION_SEGMENT = "/session/";
+    static final String SESSION_SEGMENT = EmrResourceType.SESSION.prefix();
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
     // (hashicorp/terraform-provider-aws#4378) and the Management Guide's VPC errors page quotes it.
     private static final String BOOTSTRAP_ACTION_FAILED =
@@ -202,11 +203,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final String dockerNetwork;
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
-    // Whether a cluster whose Applications name Trino runs it (floci.services.emr.trino.enabled), from which image, the
-    // release's Trino version for %s, and with how much memory.
-    private final boolean trinoEnabled;
-    private final String trinoImageTemplate;
-    private final int trinoMemoryMb;
+    // The query engines a cluster whose Applications name one runs, by engine, each with its settings: Trino where
+    // floci.services.emr.trino.enabled runs it, and PrestoDB where floci.services.emr.presto.enabled does, Trino first,
+    // as "Trino and Presto can't run simultaneously on the same cluster".
+    private final Map<EmrQueryEngine, EngineSettings> engineSettings;
     // What the NodeManager of a cluster that runs YARN offers its containers.
     private final ClusterStorage.Yarn nodeManager;
     private final int maxWorkerNodes;
@@ -389,9 +389,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
         this.pigEnabled = config.services().emr().pig().enabled();
-        this.trinoEnabled = config.services().emr().trino().enabled();
-        this.trinoImageTemplate = trinoEnabled ? config.services().emr().trino().image() : null;
-        this.trinoMemoryMb = trinoEnabled ? config.services().emr().trino().memoryMb() : 0;
+        Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
+        EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
+        if (trino.enabled()) {
+            engines.put(EmrTrino.ENGINE, new EngineSettings(trino.image(), trino.memoryMb(), trino.maxWorkers(),
+                    trino.workerMemoryMb()));
+        }
+        EmulatorConfig.EmrPrestoConfig presto = config.services().emr().presto();
+        if (presto.enabled()) {
+            engines.put(EmrPresto.ENGINE, new EngineSettings(presto.image(), presto.memoryMb(), presto.maxWorkers(),
+                    presto.workerMemoryMb()));
+        }
+        this.engineSettings = Collections.unmodifiableMap(engines);
         this.nodeManager = new ClusterStorage.Yarn(config.services().emr().yarnNodeMemoryMb(),
                 config.services().emr().yarnNodeVcores());
         this.maxWorkerNodes = config.services().emr().yarnMaxWorkerNodes();
@@ -547,7 +556,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
-            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, "cluster/" + id));
+            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, EmrResourceType.CLUSTER.prefix() + id));
             if (cluster.getReleaseLabel() == null) {
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
@@ -1066,18 +1075,26 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * A cluster's Trino as clients outside the cluster reach it: the cluster's account, Region, id and state, and the
-     * port Trino listens on.
+     * A cluster's query engine as clients outside the cluster reach it: the cluster's account, Region, id and state,
+     * the engine, the port it listens on, and why it does not run with the cluster's configuration, null where it does
+     * ({@link EmrQueryEngine#refusal}).
      */
-    public record TrinoCluster(String accountId, String region, String clusterId, String state, int port) {
+    public record QueryEngineCluster(String accountId, String region, String clusterId, String state,
+                                     EmrQueryEngine engine, int port, String refusal) {
+
+        /** One whose engine runs. */
+        public QueryEngineCluster(String accountId, String region, String clusterId, String state,
+                                  EmrQueryEngine engine, int port) {
+            this(accountId, region, clusterId, state, engine, port, null);
+        }
     }
 
     /**
-     * The cluster of that id, whichever account and Region holds it, as the host clients reach its Trino at names it
-     * ({@link EmrTrino#address}); empty where there is none, or it runs no Trino of Floci's. Looked up by its id in
-     * each account that holds clusters, not by a scan, as every request to its Trino asks.
+     * The cluster of that id, whichever account and Region holds it, as the host clients reach its query engine at
+     * names it ({@link EmrQueryEngine#address}); empty where there is none, or it runs no engine of Floci's. Looked up
+     * by its id in each account that holds clusters, not by a scan, as every request to its engine asks.
      */
-    public Optional<TrinoCluster> trinoCluster(String clusterId) {
+    public Optional<QueryEngineCluster> queryEngineCluster(String clusterId) {
         AccountAwareStorageBackend.AccountEntry<EmrCluster> entry = call(() -> clusterStore
                 .findAllAccountEntries(clusterId).stream().findFirst().orElse(null));
         if (entry == null || entry.value().getRegion() == null) {
@@ -1086,14 +1103,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String accountId = entry.accountId();
         String region = entry.value().getRegion();
         return RequestScopes.callAs(accountId, region, () -> findDescribedCluster(entry.key()))
-                .filter(this::runsTrino)
-                .map(cluster -> new TrinoCluster(accountId, region, cluster.getId(), cluster.getState(),
-                        EmrTrino.port(EmrSparkSteps.trinoConfig(cluster.getConfigurations(), SNAPSHOT_MAPPER))));
+                .filter(cluster -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && queryEngineOf(cluster) != null)
+                .map(cluster -> {
+                    EmrQueryEngine engine = queryEngineOf(cluster);
+                    Map<String, String> config = EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                            SNAPSHOT_MAPPER);
+                    return new QueryEngineCluster(accountId, region, cluster.getId(), cluster.getState(), engine,
+                            EmrQueryEngine.port(config), engine.refusal(config));
+                });
     }
 
-    /** Where Floci reaches the cluster's Trino on {@code port}, once it has answered queries. */
-    public Optional<ContainerLifecycleManager.EndpointInfo> trinoInterface(String clusterId, int port) {
-        return clusterStorage == null ? Optional.empty() : clusterStorage.trinoInterface(clusterId, port);
+    /** Where Floci reaches the cluster's query engine on {@code port}, once it has answered queries. */
+    public Optional<ContainerLifecycleManager.EndpointInfo> queryEngineInterface(String clusterId, int port) {
+        return clusterStorage == null ? Optional.empty() : clusterStorage.queryEngineInterface(clusterId, port);
     }
 
     /**
@@ -1445,9 +1468,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         /**
          * The session's ServerUrl, "The Spark Connect server URL for the session", which a client uses "with the
          * Credentials returned by GetSessionEndpoint to connect directly to the session": Floci's own address in Spark
-         * Connect's {@code sc://} form, where {@link SparkConnectProxy} takes a call carrying GetSessionEndpoint's token
-         * on to the session's server, so that no client reaches the server without one. The model gives no example of
-         * AWS's.
+         * Connect's {@code sc://} form, where {@link SparkConnectProxy} takes a call carrying GetSessionEndpoint's
+         * token on to the session's server, so that no client reaches the server without one. The model gives no
+         * example of AWS's.
          */
         @Override
         protected void ready(EmrSession stored) {
@@ -1978,7 +2001,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         SecurityConfiguration sc = new SecurityConfiguration();
         sc.setName(name);
         sc.setSecurityConfiguration(json);
-        sc.setCreationDateTime(Instant.now());
+        sc.setCreationDateTime(now());
         secConfigStore.put(key, sc);
         return sc;
     }
@@ -2082,8 +2105,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * Whether {@code key} is a Region's configuration's, {@code <Region>::<name>}. A name may hold "::" itself, so a key
-     * stored before is told apart by what precedes the first one: a Region {@link RegionResolver#isKnownRegion}
+     * Whether {@code key} is a Region's configuration's, {@code <Region>::<name>}. A name may hold "::" itself, so a
+     * key stored before is told apart by what precedes the first one: a Region {@link RegionResolver#isKnownRegion}
      * admits, as {@code RegionScopedStorage} tells its keys apart.
      */
     private static boolean isRegionalKey(String key) {
@@ -2387,7 +2410,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return blockPublicAccessStore.get(region).orElseGet(() -> {
             EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
             setting.setConfiguration(DEFAULT_BLOCK_PUBLIC_ACCESS);
-            setting.setCreationDateTime(Instant.now());
+            setting.setCreationDateTime(now());
             setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
             blockPublicAccessStore.put(region, setting);
             return setting;
@@ -2398,7 +2421,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         validateBlockPublicAccess(configuration);
         EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
         setting.setConfiguration(configuration.toString());
-        setting.setCreationDateTime(Instant.now());
+        setting.setCreationDateTime(now());
         setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
         blockPublicAccessStore.put(region, setting);
     }
@@ -3121,11 +3144,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * Where a container runs on the cluster, {@link OnCluster}, with the cluster's storage made where {@code storage}
-     * says one needs it and Floci keeps clusters' storage. Every EMR cluster runs HDFS on its primary node, which the
+     * says one needs it and Floci keeps clusters' storage. An EMR cluster runs HDFS on its primary node, which the
      * container's thread starts when it is not running: a NameNode and a DataNode, on a cluster with Hive or HCatalog
      * its metastore service, and on one that runs YARN a ResourceManager and a NodeManager, in a container of the
      * image its steps run in, as an EMR cluster's nodes hold every application it installs, or else of the release's
-     * Hive image, the one with HDFS's daemons.
+     * Hive image, the one with HDFS's daemons. A cluster with Trino alone from emr-7.14.0 runs none of HDFS and YARN
+     * ({@link EmrSparkSteps#trinoAlone}): its primary node runs the metastore that EMR installs with Trino, and Trino,
+     * where Floci runs its Trino, and nothing otherwise, its steps getting the cluster's volumes alone, and its
+     * network, where its instance metadata relay answers them.
      */
     private OnCluster onCluster(EmrCluster cluster, String accountId, String region, boolean storage) {
         SparkJobRunner.Storage volumes = null;
@@ -3141,19 +3167,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String hdfsHost = masterPrivateDnsName(cluster);
         String hdfsImage = hdfsImage(cluster.getReleaseLabel());
         Supplier<ClusterStorage.Yarn> nodeYarn = runsYarn(cluster) ? currentYarn(cluster, accountId, region) : null;
-        String trinoImage = trinoImage(cluster);
-        ClusterStorage.Trino trino = trinoImage == null ? null : new ClusterStorage.Trino(trinoImage, trinoMemoryMb,
-                EmrSparkSteps.trinoConnectors(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoConfig(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoNode(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoLog(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.trinoExchangeManager(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+        ClusterStorage.QueryEngine queryEngine = queryEngine(cluster, accountId, region);
+        boolean withHdfs = !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER);
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)
                 ? new ClusterStorage.HiveMetastore(instanceProfileRole(cluster, accountId),
-                        EmrSparkSteps.hiveMetastoreSettings(cluster.getConfigurations(), SNAPSHOT_MAPPER), trino)
+                        EmrSparkSteps.hiveMetastoreSettings(cluster.getConfigurations(), SNAPSHOT_MAPPER),
+                        queryEngine, withHdfs)
                 : null;
+        SparkJobRunner.Storage onlyVolumes = volumes;
         BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
+                : !withHdfs && hiveMetastore == null ? (stepImage, stopped) -> onlyVolumes
                 : (stepImage, stopped) -> clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
                         nodeYarn != null ? stepImage : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn, stopped);
         return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
@@ -3206,9 +3230,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         application != null ? application : List.of(), command, Duration.ZERO,
                         EmrSparkSteps.logFolder(cluster, step), null,
                         stepEnvironment(step, cluster, command != null && pig,
-                                runsTrino(cluster) ? EmrTrino.server(masterPrivateDnsName(cluster),
-                                        EmrTrino.port(EmrSparkSteps.trinoConfig(cluster.getConfigurations(),
-                                                SNAPSHOT_MAPPER))) : null),
+                                runsQueryEngine(cluster) ? runningEngineOf(cluster) : null),
                         List.of(),
                         storage, EmrSparkSteps.coreSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                         EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
@@ -3234,22 +3256,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
 
-        // A cluster with Trino starts its primary node, and Trino on it, as it becomes ready, steps or none.
+        // A cluster with a query engine starts its primary node, and the engine on it, as it becomes ready, steps or
+        // none.
         @Override
         public void ready(EmrCluster cluster, String region) {
-            if (tornDown || !runsTrino(cluster)) {
+            if (tornDown || !runsQueryEngine(cluster)) {
                 return;
             }
             String accountId = regionResolver.getAccountId();
             String clusterId = cluster.getId();
-            LOG.infov("EMR cluster {0} starts its Trino, which clients outside the cluster reach at {1}", clusterId,
-                    EmrTrino.address(baseUrl, clusterId));
+            EmrQueryEngine engine = runningEngineOf(cluster);
+            LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
+                    engine.application(), engine.address(baseUrl, clusterId));
             try {
                 // On a thread of its own, which reads the cluster under the service's lock, so once this is stored.
                 stepExecutor.execute(() -> RequestScopes.runAs(accountId, region, () -> startPrimaryNode(clusterId)));
             } catch (RuntimeException e) {
-                LOG.warnv(e, "Could not start the primary node of EMR cluster {0} for its Trino: {1}", clusterId,
-                        e.getMessage());
+                LOG.warnv(e, "Could not start the primary node of EMR cluster {0} for its {1}: {2}", clusterId,
+                        engine.application(), e.getMessage());
             }
         }
     }
@@ -3296,7 +3320,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // A node a resize added since the cluster's bootstrap runs its actions before it starts.
                 bootstrapAddedNodes(clusterId, accountId, region);
                 SparkJobRunner.Storage storage = hdfs.apply(running.imageTemplate(), cancelled);
-                running = running.onStorage(address != null ? storage.withMetadataAddress(address) : storage);
+                // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
+                running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
             return running;
         }
@@ -3350,8 +3375,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 clusterStorage.remove(launch.clusterId());
             }
             if (outcome.stopped()) {
-                // A cancelled step's cluster-mode driver wrote only to its application's logs, which go in S3 before its
-                // cluster's storage can; one that never ran has none, and Floci's own teardown leaves them on the node.
+                // A cancelled step's cluster-mode driver wrote only to its application's logs, which go in S3 before
+                // its cluster's storage can; one that never ran has none, and Floci's own teardown leaves them on the
+                // node.
                 if (containerLogs != null && progress.driverStarted && teardowns.get() == launch.teardownsBefore()) {
                     clusterStorage.archiveContainerLogs(launch.clusterId(), launch.accountId(), launch.region(),
                             containerLogs);
@@ -3440,31 +3466,79 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String release = cluster.getReleaseLabel();
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
-        String trino = trinoImage(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, trino);
+        EmrQueryEngine engine = runningEngineOf(cluster);
+        String engineImage = engineImage(cluster);
+        return () -> releaseImages.image(release, spark, hive, withHive, withPig, engine, engineImage);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
-    // or runs Floci's Trino, with which EMR installs hive-client and hcatalog-server.
+    // or runs Floci's query engine, with which EMR installs hive-client and hcatalog-server.
     private boolean withHiveImage(EmrCluster cluster) {
         return EmrSparkSteps.installsHive(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER)
-                || trinoImage(cluster) != null;
+                || queryEngineOf(cluster) != null;
     }
 
-    // Whether a cluster runs Floci's Trino: in the docker runner mode, on a network of the cluster's own, where its
-    // primary node runs the metastore, with an image for its Trino (trinoImage).
-    private boolean runsTrino(EmrCluster cluster) {
-        return runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork) && trinoImage(cluster) != null;
+    // Whether a cluster runs Floci's query engine: in the docker runner mode, on a network of the cluster's own, where
+    // its primary node runs the metastore, with an engine that runs with its configuration (runningEngineOf).
+    private boolean runsQueryEngine(EmrCluster cluster) {
+        return runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork) && runningEngineOf(cluster) != null;
     }
 
-    // The image a cluster's Trino runs from: it installs Trino, floci.services.emr.trino.enabled runs it, and its
-    // release's Trino version is known (EmrTrino.image); null otherwise.
-    private String trinoImage(EmrCluster cluster) {
-        if (!trinoEnabled || !EmrSparkSteps.installsTrino(cluster.getReleaseLabel(), cluster.getApplications(),
-                SNAPSHOT_MAPPER)) {
+    // The query engine a cluster runs (queryEngineOf), but none where it does not run with the cluster's
+    // <engine>-config (EmrQueryEngine.refusal), as nothing of it starts then, its image not even pulled.
+    private EmrQueryEngine runningEngineOf(EmrCluster cluster) {
+        EmrQueryEngine engine = queryEngineOf(cluster);
+        return engine == null || engine.refusal(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                SNAPSHOT_MAPPER)) != null ? null : engine;
+    }
+
+    // The query engine a cluster has: one its Applications name, whose setting runs it (engineSettings), where its
+    // release's version of it is known (EmrQueryEngine.image); null otherwise. It may not run (runningEngineOf).
+    private EmrQueryEngine queryEngineOf(EmrCluster cluster) {
+        for (Map.Entry<EmrQueryEngine, EngineSettings> settings : engineSettings.entrySet()) {
+            EmrQueryEngine engine = settings.getKey();
+            if (EmrSparkSteps.installsEngine(engine, cluster.getReleaseLabel(), cluster.getApplications(),
+                    SNAPSHOT_MAPPER)
+                    && engine.image(settings.getValue().imageTemplate(), cluster.getReleaseLabel()) != null) {
+                return engine;
+            }
+        }
+        return null;
+    }
+
+    // The image a cluster's query engine runs from (runningEngineOf); null where it runs none.
+    private String engineImage(EmrCluster cluster) {
+        EmrQueryEngine engine = runningEngineOf(cluster);
+        return engine == null ? null
+                : engine.image(engineSettings.get(engine).imageTemplate(), cluster.getReleaseLabel());
+    }
+
+    // A cluster's query engine as its storage starts it, from the engine's settings and the cluster's classifications
+    // for it, its workers on nodes of its own where it has them (engineOwnNodes); null where it runs none.
+    private ClusterStorage.QueryEngine queryEngine(EmrCluster cluster, String accountId, String region) {
+        EmrQueryEngine engine = runningEngineOf(cluster);
+        if (engine == null) {
             return null;
         }
-        return EmrTrino.image(trinoImageTemplate, cluster.getReleaseLabel());
+        EngineSettings settings = engineSettings.get(engine);
+        String configurations = cluster.getConfigurations();
+        return new ClusterStorage.QueryEngine(engine, engineImage(cluster), settings.memoryMb(),
+                EmrSparkSteps.engineConnectors(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.engineNode(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.engineLog(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.engineEnvironment(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.engineExchangeManager(engine, configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.enginePasswordAuthenticator(engine, configurations, SNAPSHOT_MAPPER),
+                cluster.getBootstrapImage(), settings.maxWorkers(), settings.workerMemoryMb(),
+                engineOwnNodes(cluster) ? currentNodes(cluster, accountId, region) : null);
+    }
+
+    /**
+     * What Floci runs a query engine with: the image of its project its version for {@code %s} makes, the memory its
+     * coordinator's container gets, and how many workers it runs with how much each.
+     */
+    private record EngineSettings(String imageTemplate, int memoryMb, int maxWorkers, int workerMemoryMb) {
     }
 
     // Whether a cluster's image has Floci's Pig: it installs Pig, and floci.services.emr.pig.enabled adds it.
@@ -3475,15 +3549,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // The variables a step that is not a Hive step runs with: its cluster's spark-env exports and its own Properties
     // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, and on one
-    // with Floci's Trino, where its trino-cli reaches the coordinator, unless trinoServer is null.
+    // with Floci's query engine, engine unless that is null, where the engine's CLI reaches the coordinator on the
+    // primary node, at the port its <engine>-config names.
     private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig,
-                                                       String trinoServer) {
+                                                       EmrQueryEngine engine) {
         Map<String, String> variables = EmrSparkSteps.environment(step, cluster.getConfigurations(), SNAPSHOT_MAPPER);
         if (pig) {
             variables.putAll(EmrSparkSteps.pigEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
         }
-        if (trinoServer != null) {
-            variables.put(EmrTrino.SERVER_VARIABLE, trinoServer);
+        if (engine != null) {
+            variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
+                    EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, cluster.getConfigurations(),
+                            SNAPSHOT_MAPPER))));
         }
         return variables;
     }
@@ -3512,7 +3589,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"));
     }
 
-    // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by then.
+    // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by
+    // then.
     private Supplier<ClusterStorage.Yarn> currentYarn(EmrCluster cluster, String accountId, String region) {
         String clusterId = cluster.getId();
         ClusterStorage.Yarn asked = yarnOf(cluster);
@@ -3520,13 +3598,43 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 () -> call(() -> clusterStore.get(clusterId).map(this::yarnOf).orElse(asked)));
     }
 
-    // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while;
-    // on any other cluster the first step starts those it asks for then.
+    // A cluster's core and task nodes when they are read, which may be later than now; those of now, if it has gone by
+    // then.
+    private Supplier<List<ClusterStorage.Node>> currentNodes(EmrCluster cluster, String accountId, String region) {
+        String clusterId = cluster.getId();
+        List<ClusterStorage.Node> asked = workerNodes(cluster);
+        return () -> RequestScopes.callAs(accountId, region,
+                () -> call(() -> clusterStore.get(clusterId).map(this::workerNodes).orElse(asked)));
+    }
+
+    // Whether a cluster's query engine has nodes of its own (ClusterStorage.QueryEngine.ownNodes): Floci runs its
+    // engine, and it has Trino alone from emr-7.14.0, whose core and task nodes run Trino's workers and no YARN or
+    // HDFS.
+    private boolean engineOwnNodes(EmrCluster cluster) {
+        return runsQueryEngine(cluster)
+                && EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
+    }
+
+    // The core and task nodes a cluster runs in containers of their own: YARN's (see runsYarn), else, where its Trino
+    // has nodes of its own, those that run its workers (trino.max-workers), each worker its node's container; none
+    // elsewhere.
+    private List<ClusterStorage.Node> containerNodes(EmrCluster cluster) {
+        if (runsYarn(cluster)) {
+            return workerNodes(cluster);
+        }
+        return engineOwnNodes(cluster) ? ClusterStorage.QueryEngine.workers(workerNodes(cluster),
+                engineSettings.get(runningEngineOf(cluster)).maxWorkers()) : List.of();
+    }
+
+    // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while, and
+    // the workers of a Trino with nodes of its own, which follow its nodes; on any other cluster the first step starts
+    // those it asks for then.
     private void resizeNodes(EmrCluster cluster) {
-        if (cluster.isStorageCreated() && runsYarn(cluster)) {
+        boolean yarnNodes = runsYarn(cluster);
+        if (cluster.isStorageCreated() && (yarnNodes || engineOwnNodes(cluster))) {
             String accountId = regionResolver.getAccountId();
             String region = regionOf(cluster);
-            Supplier<ClusterStorage.Yarn> yarn = currentYarn(cluster, accountId, region);
+            Supplier<ClusterStorage.Yarn> yarn = yarnNodes ? currentYarn(cluster, accountId, region) : null;
             String clusterId = cluster.getId();
             stepExecutor.execute(() -> {
                 // A node it adds runs the cluster's bootstrap actions before it starts; one that failed them ends it.
@@ -3537,9 +3645,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             e.getMessage());
                     return;
                 }
-                if (RequestScopes.callAs(accountId, region,
+                if (!RequestScopes.callAs(accountId, region,
                         () -> call(() -> clusterStore.get(clusterId).filter(EmrService::nodesMayStart).isPresent()))) {
+                    return;
+                }
+                if (yarn != null) {
                     clusterStorage.resize(clusterId, yarn);
+                } else {
+                    clusterStorage.resizeQueryEngine(clusterId);
                 }
             });
         }
@@ -3635,13 +3748,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * Whether a cluster's primary node runs YARN, which its steps' Spark runs on: "the primary node runs the YARN
-     * ResourceManager service", and a core node "YARN NodeManager daemons, Hadoop MapReduce tasks, and Spark executors".
-     * It does on a network of the cluster's own, as its metastore does. A cluster bootstrapped by an earlier Floci runs
-     * from an image that may hold no YARN, so it keeps to local mode, its HDFS in the release's Hive image, as it did.
+     * ResourceManager service", and a core node "YARN NodeManager daemons, Hadoop MapReduce tasks, and Spark
+     * executors". It does on a network of the cluster's own, as its metastore does, unless the cluster has Trino alone
+     * from emr-7.14.0, which runs no YARN ({@link EmrSparkSteps#trinoAlone}). A cluster bootstrapped by an earlier
+     * Floci runs from an image that may hold no YARN, so it keeps to local mode, its HDFS in the release's Hive image,
+     * as it did.
      */
     private boolean runsYarn(EmrCluster cluster) {
         return releaseImages != null && clusterStorage != null && clusterStorage.ownNetwork(dockerNetwork)
-                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageRunsYarn());
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageRunsYarn())
+                && !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
     }
 
     /**
@@ -3805,14 +3921,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/");
     }
 
-    // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: on a cluster
-    // whose nodes run in containers of their own (see runsYarn), none elsewhere.
+    // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: those it runs
+    // in containers of their own (see containerNodes).
     private List<BootstrapNode> nodesToBootstrap(EmrCluster cluster, String accountId) {
-        if (!runsYarn(cluster)) {
-            return List.of();
-        }
         List<BootstrapNode> nodes = new ArrayList<>();
-        for (ClusterStorage.Node node : workerNodes(cluster)) {
+        for (ClusterStorage.Node node : containerNodes(cluster)) {
             if (node.image() == null) {
                 int dash = node.id().indexOf('-');
                 Instance instance = nodeInstance(cluster, accountId, Integer.parseInt(node.id().substring(0, dash)),
@@ -3959,7 +4072,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // whose nodes run none of their own.
     private AddedNodes addedNodes(String clusterId, String accountId) {
         Optional<EmrCluster> found = clusterStore.get(clusterId).filter(EmrService::nodesMayStart);
-        if (found.isEmpty() || found.get().getBootstrapImage() == null || !runsYarn(found.get())) {
+        if (found.isEmpty() || found.get().getBootstrapImage() == null
+                || !runsYarn(found.get()) && !engineOwnNodes(found.get())) {
             return null;
         }
         EmrCluster cluster = found.get();
@@ -4290,15 +4404,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (profile != null && !profile.isBlank()) {
             instance.setIamInstanceProfileArn(AwsArnUtils.looksLikeArn(profile) ? profile
                     : AwsArnUtils.Arn.global(regionResolver.partitionForRegion(cluster.getRegion()), "iam", accountId,
-                            "instance-profile/" + profile).toString());
+                            IamResourceType.INSTANCE_PROFILE.prefix() + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
         }
         return instance;
     }
 
-    // The EC2 instance a cluster's node, named as ClusterStorage.identify has it, is as the cluster stands now; null for
-    // a cluster that is gone.
+    // The EC2 instance a cluster's node, named as ClusterStorage.identify has it, is as the cluster stands now; null
+    // for a cluster that is gone.
     private Instance nodeIdentity(String clusterId, String accountId, String region, String node) {
         int dash = node.indexOf('-');
         int group = Integer.parseInt(node.substring(0, dash));
@@ -4308,8 +4422,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * The availability zone a cluster's instances are in: the one DescribeCluster's {@code Ec2InstanceAttributes} gives,
-     * else its Region's first.
+     * The availability zone a cluster's instances are in: the one DescribeCluster's {@code Ec2InstanceAttributes}
+     * gives, else its Region's first.
      */
     static String availabilityZone(EmrCluster cluster) {
         String recorded = null;
@@ -4419,7 +4533,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return cluster.getRegion() != null ? cluster.getRegion() : regionResolver.getRegion();
     }
 
-    private Instant now() {
+    /** The instant on the service's clock, which the handler measures a terminated cluster's retention against. */
+    Instant now() {
         return clock.instant().truncatedTo(ChronoUnit.MILLIS);
     }
 

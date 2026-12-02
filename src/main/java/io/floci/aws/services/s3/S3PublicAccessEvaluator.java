@@ -43,7 +43,7 @@ final class S3PublicAccessEvaluator {
     private static final String DATA_ACCESS_POINT_ARN_CONDITION_KEY = "s3:dataaccesspointarn";
     private static final String PRINCIPAL_ARN_CONDITION_KEY = "aws:principalarn";
     private static final Pattern BUCKET_POLICY_ACCESS_POINT_ARN = Pattern.compile(
-            "arn:[a-z0-9-]+:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-zA-Z0-9*?._-]+");
+            "arn:[a-z0-9-]+:s3:[a-z0-9-]+:[0-9]{12}:" + S3ResourceType.ACCESS_POINT.prefix() + "[a-zA-Z0-9*?._-]+");
 
     enum PublicAccessDecision {
         ALLOW,
@@ -240,6 +240,10 @@ final class S3PublicAccessEvaluator {
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
                 String key = entry.getKey().toLowerCase(Locale.ROOT);
+                if ("aws:principalarn".equals(key)
+                        && principalArnEqualityPinsAccess(operatorName, entry.getValue())) {
+                    return true;
+                }
                 if (DATA_ACCESS_POINT_ARN_CONDITION_KEY.equals(key)
                         && allValuesFixed(entry.getValue(), S3PublicAccessEvaluator::isFixedAccountAccessPointArn)) {
                     return true;
@@ -259,6 +263,19 @@ final class S3PublicAccessEvaluator {
             }
         }
         return false;
+    }
+
+    private static boolean principalArnEqualityPinsAccess(String operator, JsonNode value) {
+        if (!"StringEquals".equalsIgnoreCase(operator) && !"ArnEquals".equalsIgnoreCase(operator)) {
+            return false;
+        }
+        // A signed principal has a non-empty ARN; anonymous requests omit the key, which cannot
+        // satisfy positive equality. Empty alternatives therefore grant nobody, including the
+        // empty default principal list in a bootstrap policy. Optional/negated operators cannot
+        // use this rule, and a wildcard or variable in another alternative still makes it public.
+        return value != null && (value.isArray() && value.isEmpty()
+                || allValuesFixed(value, candidate ->
+                        candidate.isEmpty() || PublicAccessConditions.isFixedValue(candidate)));
     }
 
     private static boolean operatorNarrowsAccess(String operator) {

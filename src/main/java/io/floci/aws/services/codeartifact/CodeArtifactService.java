@@ -25,6 +25,7 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -535,9 +536,9 @@ public class CodeArtifactService implements Resettable {
         d.setName(domain);
         d.setOwner(owner);
         d.setRegion(region);
-        d.setArn(regionResolver.buildArn("codeartifact", region, "domain/" + domain));
+        d.setArn(regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.DOMAIN.prefix() + domain));
         d.setEncryptionKey(encryptionKey != null ? encryptionKey
-                : regionResolver.buildArn("kms", region, "alias/aws/codeartifact"));
+                : regionResolver.buildArn("kms", region, KmsResourceType.ALIAS.resource("aws/codeartifact")));
         d.setCreatedTime(Instant.now().getEpochSecond());
         d.setTags(validateTags(tags, Map.of(), domain, "domain"));
         domains.putForAccount(owner, key, d);
@@ -560,7 +561,7 @@ public class CodeArtifactService implements Resettable {
      */
     private PackageGroup rootPackageGroup(String owner, CodeArtifactDomain d) {
         String arn = regionResolver.buildArn("codeartifact", d.getRegion(), owner,
-                "package-group/" + d.getName() + encodedPattern(ROOT_PACKAGE_GROUP));
+                CodeArtifactResourceType.PACKAGE_GROUP.prefix() + d.getName() + encodedPattern(ROOT_PACKAGE_GROUP));
         PackageGroup root = new PackageGroup(ROOT_PACKAGE_GROUP, arn, d.getName(), owner, d.getRegion(), null,
                 ROOT_PACKAGE_GROUP_DESCRIPTION, d.getCreatedTime());
         Map<String, PackageGroupRestriction> restrictions = new LinkedHashMap<>();
@@ -710,7 +711,8 @@ public class CodeArtifactService implements Resettable {
         r.setDomainOwner(owner);
         r.setAdministratorAccount(regionResolver.getAccountId());
         r.setRegion(region);
-        r.setArn(regionResolver.buildArn("codeartifact", region, "repository/" + domain + "/" + repository));
+        r.setArn(regionResolver.buildArn("codeartifact", region,
+                CodeArtifactResourceType.REPOSITORY.prefix() + domain + "/" + repository));
         r.setDescription(description);
         r.setUpstreams(upstreams != null ? new ArrayList<>(upstreams) : new ArrayList<>());
         r.setCreatedTime(Instant.now().getEpochSecond());
@@ -867,18 +869,17 @@ public class CodeArtifactService implements Resettable {
     }
 
     /**
-     * {@link #ensureFormatContainerId} plus {@link RepositorySidecarManager#beginUse}, both under
-     * this same {@code synchronized} monitor {@link #deleteRepository} also holds for its own
-     * sidecar cleanup, so a delete can never run its cleanup in the gap between resolving
-     * {@code repoId} and registering use of it. Used by every caller of {@link
-     * #ensureFormatContainerId} whose sidecar call is bracketed by {@code beginUse}/{@code
-     * endUse}. Exposed so the npm data plane can register use under this service's lock
-     * before its asynchronous fetch starts.
+     * Resolves and registers the lease under the repository deletion lock. Admission may wait
+     * for that repository's readiness, so it runs without holding the service-wide monitor.
+     * If deletion releases the registered lease first, beginUse rejects the stale admission.
      */
-    public synchronized String resolveContainerIdAndBeginUse(String format, String region, String domain,
+    public String resolveContainerIdAndBeginUse(String format, String region, String domain,
             String domainOwner, String repository, RepositorySidecarManager manager) {
-        String id = ensureFormatContainerId(format, region, domain, domainOwner, repository);
-        manager.registerRepository(id);
+        String id;
+        synchronized (this) {
+            id = ensureFormatContainerId(format, region, domain, domainOwner, repository);
+            manager.registerRepository(id);
+        }
         manager.beginUse(id);
         return id;
     }
@@ -894,7 +895,10 @@ public class CodeArtifactService implements Resettable {
         String owner = effectiveOwner(domainOwner);
         String key = repositoryKey(region, domain, repository);
         CodeArtifactRepository r = requireRepository(owner, key, repository);
-        validateDescription(description);
+        // Everything is validated before the stored repository is touched: a refused request changes nothing.
+        if (description != null) {
+            validateDescription(description);
+        }
         if (upstreams != null) {
             if (!upstreams.isEmpty() && !r.getExternalConnections().isEmpty()) {
                 throw conflict("Repository '" + repository + "' has an external connection; "
@@ -5530,7 +5534,7 @@ public class CodeArtifactService implements Resettable {
         // caller), the real CodeArtifact quotas page publishes no numbered "package groups per
         // domain" limit at all (confirmed against docs.aws.amazon.com/codeartifact/latest/ug/
         // service-limits.html's full table), so there is no documented threshold to enforce here.
-        String arn = regionResolver.buildArn("codeartifact", region, "package-group/" + domain + encodedPattern(pattern));
+        String arn = regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.PACKAGE_GROUP.prefix() + domain + encodedPattern(pattern));
         PackageGroup group = new PackageGroup(pattern, arn, domain, owner, region, contactInfo, description,
                 Instant.now().getEpochSecond());
         group.setTags(validateTags(tags, Map.of(), pattern, "package-group"));

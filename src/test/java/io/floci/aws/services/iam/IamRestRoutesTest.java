@@ -75,8 +75,8 @@ class IamRestRoutesTest {
         assertEquals(Optional.of("TagResource"),
                 vendored.operation("apigateway", "PUT", "/tags/arn:aws:apigateway:us-east-1::/restapis/abc", null));
         assertEquals(Optional.of("GetTags"), vendored.operation("apigateway", "GET", "/tags", null));
-        assertEquals(Optional.of("TagResource"),
-                vendored.operation("apigateway", "POST", "/v2/tags/arn:aws:apigateway:us-east-1::/apis/abc", null));
+        assertEquals(Optional.of("TagResource"), vendored.operation("apigateway", "POST",
+                "/v2/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fabc", null));
 
         IamRestRoutes own = routes(ROUTES.replace("\"requestUri\": \"/things/{ThingName}?tagging\"",
                 "\"requestUri\": \"/things/{ThingName}?tagging\", \"alternatives\": [{\"method\": \"PUT\", "
@@ -367,6 +367,72 @@ class IamRestRoutesTest {
                         + "{\"Op\": {\"method\": \"GET\", \"requestUri\": \"op\"}}}}}")) {
             assertThrows(IllegalStateException.class, () -> routes(bad), bad);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/v2/tags/", "/v2;one=1/tags/", "/v2/tags;ignored=yes/",
+            "/v2;one=1/tags;ignored=yes/"})
+    void routedSpanningLabelsIgnoreLiteralMatrixParameters(String prefix) {
+        String arn = "arn:aws:apigateway:us-east-1::/apis/abc";
+        IamRestRoutes table = IamRestRoutes.vendored();
+        IamRestRoutes.Match match = table.match("apigateway", "POST", prefix + arn, null,
+                false, null, List.of(arn)).orElseThrow();
+        assertEquals("TagResource", match.operation());
+        assertTrue(match.labels().containsValue(arn));
+        assertFalse(table.ambiguous("apigateway", "POST", prefix + arn, null, false, null, List.of(arn)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"role/team", "role%2Fteam", "role%2fteam"})
+    void routerAgreementOutranksASingleSegmentCandidate(String rolePath) {
+        String principal = "arn:aws:iam::123456789012:" + rolePath + "/access-policies/not-policy";
+        String decoded = "arn:aws:iam::123456789012:role/team/access-policies/not-policy";
+        String path = "/clusters/demo/access-entries/" + principal;
+        IamRestRoutes table = IamRestRoutes.vendored();
+        IamRestRoutes.Match match = table.match("eks", "DELETE", path, null, false, null,
+                List.of("demo", decoded)).orElseThrow();
+        assertEquals("DeleteAccessEntry", match.operation());
+        assertEquals(decoded, match.labels().get("principalArn"));
+        assertFalse(table.ambiguous("eks", "DELETE", path, null, false, null, List.of("demo", decoded)));
+    }
+
+    @Test
+    void encodedSemicolonAndPlusRemainPartOfTheRoutedLabel() {
+        String name = "arn:example:part;literal+plus/path";
+        IamRestRoutes.Match match = routes.match("svc", "GET",
+                "/things;ignored=yes/arn:example:part%3Bliteral+plus/path", null, false, null,
+                List.of(name)).orElseThrow();
+        assertEquals("GetThing", match.operation());
+        assertEquals(Map.of("ThingName", name), match.labels());
+    }
+
+    @Test
+    void genuineDisassociateRouteKeepsItsThreeRouterValues() {
+        String principal = "arn:aws:iam::123456789012:role/team";
+        String policy = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy";
+        IamRestRoutes.Match match = IamRestRoutes.vendored().match("eks", "DELETE",
+                "/clusters/demo/access-entries/arn:aws:iam::123456789012:role%2Fteam/access-policies/"
+                        + "arn:aws:eks::aws:cluster-access-policy%2FAmazonEKSViewPolicy",
+                null, false, null, List.of("demo", principal, policy)).orElseThrow();
+        assertEquals("DisassociateAccessPolicy", match.operation());
+        assertEquals(principal, match.labels().get("principalArn"));
+        assertEquals(policy, match.labels().get("policyArn"));
+    }
+
+    @Test
+    void ambiguityUsesTheSameSpanningAgreementAsMatching() {
+        IamRestRoutes table = routes("""
+                {"models":{"svc":{"credentialScope":"svc","operations":{
+                  "BroadOne":{"method":"DELETE","requestUri":"/things/{name}"},
+                  "BroadTwo":{"method":"DELETE","requestUri":"/things/{other}"},
+                  "Narrow":{"method":"DELETE","requestUri":"/things/{name}/parts/{part}"}
+                }}}}
+                """);
+        String path = "/things/team%2Frole/parts/item";
+        List<String> parameters = List.of("team/role/parts/item");
+        assertTrue(table.ambiguous("svc", "DELETE", path, null, false, null, parameters));
+        assertTrue(List.of("BroadOne", "BroadTwo").contains(table.match("svc", "DELETE", path, null,
+                false, null, parameters).orElseThrow().operation()));
     }
 
     private Optional<String> get(String path) {

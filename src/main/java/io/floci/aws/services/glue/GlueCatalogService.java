@@ -18,6 +18,7 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -324,7 +325,7 @@ public class GlueCatalogService {
      */
     private void validateS3TablesIdentifier(Map<String, Object> federatedCatalog, String region) {
         Object identifier = federatedCatalog.get("Identifier");
-        String prefix = AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), "bucket/").toString();
+        String prefix = AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), S3TablesResourceType.BUCKET.prefix()).toString();
         if (!(identifier instanceof String value) || !value.startsWith(prefix) || value.length() == prefix.length()
                 || (value.endsWith("*") && !value.equals(prefix + "*"))) {
             throw invalid("FederatedCatalog.Identifier for the aws:s3tables connection must be " + prefix
@@ -470,7 +471,7 @@ public class GlueCatalogService {
     }
 
     private String arn(String region, String path) {
-        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), "catalog/" + path).toString();
+        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), GlueResourceType.CATALOG.resource(path)).toString();
     }
 
     private static Instant instant(String timestamp) {

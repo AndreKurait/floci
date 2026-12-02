@@ -9,6 +9,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +20,7 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.xml.HasXPath.hasXPath;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * DistributionConfig members that a caller may omit on input but still expects to read
@@ -256,6 +259,139 @@ class CloudFrontDistributionConfigMembersTest {
             .body(hasXPath(LOGGING_INCLUDE_COOKIES, equalTo("false")))
             .body(hasXPath(LOGGING_BUCKET, equalTo("update-logs.s3.amazonaws.com")))
             .body(hasXPath(LOGGING_PREFIX, equalTo("update/")));
+    }
+
+    @Test
+    void tenantParameterDefinitionAcceptsNumericXmlBoolean() {
+        String originId = "origin-tenant-parameter-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, """
+                <ConnectionMode>tenant-only</ConnectionMode>
+                <TenantConfig>
+                  <ParameterDefinitions><member>
+                    <Name>tenantDomain</Name>
+                    <Definition><StringSchema><Required>1</Required></StringSchema></Definition>
+                  </member></ParameterDefinitions>
+                </TenantConfig>"""));
+
+        given()
+        .when()
+            .get(API + id + "/config")
+        .then()
+            .statusCode(200)
+            .body(hasXPath(
+                    "//*[local-name()='TenantConfig']//*[local-name()='Required']",
+                    equalTo("true")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false", "1", "0", " true ", " 0 "})
+    void tenantRequiredAcceptsXmlBooleans(String required) {
+        String originId = "origin-tenant-boolean-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig(required)));
+        boolean expected = "true".equals(required.trim()) || "1".equals(required.trim());
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='TenantConfig']//*[local-name()='Required']",
+                        equalTo(Boolean.toString(expected))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
+    void tenantInvalidRequiredCannotCreateDistribution(String required) {
+        List<String> before = cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).sorted().toList();
+
+        given().contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-invalid-" + UUID.randomUUID(),
+                        tenantRequiredConfig(required)))
+        .when().post(DISTRIBUTIONS).then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+
+        assertEquals(before, cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).sorted().toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
+    void tenantInvalidRequiredPreservesDistributionAndEtag(String required) {
+        String originId = "origin-tenant-invalid-update-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig("true")));
+        String before = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().asString();
+        String etag = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().header("ETag");
+
+        updateDistribution(id, distributionConfigBody(originId, tenantRequiredConfig(required)))
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200).header("ETag", equalTo(etag)).body(equalTo(before));
+    }
+
+    private static String tenantRequiredConfig(String required) {
+        return """
+                <ConnectionMode>tenant-only</ConnectionMode>
+                <TenantConfig><ParameterDefinitions><member><Name>tenantDomain</Name>
+                  <Definition><StringSchema><Required>%s</Required></StringSchema></Definition>
+                </member></ParameterDefinitions></TenantConfig>
+                """.formatted(required);
+    }
+
+    @Test
+    void tenantParameterDefinitionsEnforceTheCloudFrontQuota() {
+        String members = "<member><Name>parameter</Name></member>".repeat(6);
+
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-parameter-limit-" + UUID.randomUUID(), """
+                        <TenantConfig><ParameterDefinitions>%s</ParameterDefinitions></TenantConfig>
+                        """.formatted(members)))
+        .when()
+                .post(DISTRIBUTIONS)
+        .then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+    }
+
+    @Test
+    void tenantParameterDefinitionsAcceptTheCloudFrontQuotaOfFive() {
+        StringBuilder members = new StringBuilder();
+        for (int index = 1; index <= 5; index++) {
+            members.append("<member><Name>parameter-").append(index)
+                    .append("</Name><Definition><StringSchema><Required>false</Required>")
+                    .append("</StringSchema></Definition></member>");
+        }
+        String originId = "origin-tenant-parameter-five-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId,
+                "<ConnectionMode>tenant-only</ConnectionMode><TenantConfig><ParameterDefinitions>"
+                        + members + "</ParameterDefinitions></TenantConfig>"));
+        String response = given()
+        .when()
+                .get(API + id + "/config")
+        .then()
+                .statusCode(200)
+                .extract().asString();
+
+        XmlParser.XmlElement definitions = XmlParser.extractElementTree(response, "ParameterDefinitions");
+        assertEquals(5, definitions.children().size());
+    }
+
+    @Test
+    void tenantConfigRejectsExcessiveNesting() {
+        String nested = "<unknown>".repeat(32) + "</unknown>".repeat(32);
+
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-config-depth-" + UUID.randomUUID(),
+                        "<TenantConfig><Unknown>" + nested + "</Unknown></TenantConfig>"))
+        .when()
+                .post(DISTRIBUTIONS)
+        .then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
     }
 
     @Test

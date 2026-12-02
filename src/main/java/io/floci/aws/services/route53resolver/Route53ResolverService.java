@@ -212,7 +212,7 @@ public class Route53ResolverService {
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
         list.put("Id", id);
-        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "firewall-domain-list/" + id).toString());
+        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString());
         list.put("Name", name);
         list.put("DomainCount", 0);
         list.put("Status", "COMPLETE");
@@ -274,7 +274,8 @@ public class Route53ResolverService {
         String id = id(idPrefix);
         ObjectNode endpoint = objectMapper.createObjectNode();
         endpoint.put("Id", id);
-        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-endpoint/" + id).toString());
+        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_ENDPOINT.prefix() + id).toString());
         endpoint.put("Name", text(request, "Name"));
         endpoint.put("Direction", direction);
         endpoint.set("SecurityGroupIds", request.path("SecurityGroupIds").deepCopy());
@@ -525,7 +526,8 @@ public class Route53ResolverService {
         String id = id("rslvr-rr");
         ObjectNode rule = objectMapper.createObjectNode();
         rule.put("Id", id);
-        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-rule/" + id).toString());
+        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_RULE.prefix() + id).toString());
         rule.put("DomainName", domainName);
         rule.put("Status", "COMPLETE");
         rule.put("RuleType", text(request, "RuleType"));
@@ -829,6 +831,31 @@ public class Route53ResolverService {
      * the caller owns it, so another account cannot claim it by naming its ARN. AWS-managed
      * firewall domain lists are not stored and so are not taggable here.
      */
+    /**
+     * The tags of the caller's endpoint, rule or firewall domain list the ARN names, by key, as {@link #tagResource}
+     * set them; empty for a resource of another account, Region or ARN, or one this service holds none of. Read under
+     * the monitor tag changes hold, so the set read is one whole set.
+     */
+    public synchronized Map<String, String> storedTags(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
+            return Map.of();
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        try {
+            requireTaggable(arn, region, accountId);
+        } catch (AwsException expected) {
+            // A resource the service does not hold has no stored tags for IAM to read.
+            return Map.of();
+        }
+        ObjectNode stored = tagStore.get(arn).orElse(null);
+        if (stored == null) {
+            return Map.of();
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        stored.fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText("")));
+        return tags;
+    }
+
     private ObjectNode requireTaggable(String arn, String region, String accountId) {
         if (arn == null || arn.isBlank()) {
             throw new AwsException(INVALID_PARAMETER, "ResourceArn is required", 400);
@@ -1247,7 +1274,7 @@ public class Route53ResolverService {
     private static FirewallDomainList managedList(String region, String name) {
         String id = "rslvr-fdl-" + deterministicHex(region + "|" + name, 17);
         // Managed lists are AWS-owned: their ARNs carry no account id.
-        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", "firewall-domain-list/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString();
         return new FirewallDomainList(id, arn, name, MANAGED_OWNER_NAME);
     }
 

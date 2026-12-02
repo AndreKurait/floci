@@ -1,11 +1,21 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,6 +33,98 @@ import static org.junit.jupiter.api.Assertions.fail;
  */
 @QuarkusTest
 class CloudFormationS3BucketPropertiesIntegrationTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void replacementUsesTheDeclaredRetentionPolicy(boolean retain) {
+        String name = "cfn-bucket-replace-" + Long.toString(System.nanoTime(), 36);
+        String original = name + "-old";
+        String replacement = name + "-new";
+        try {
+            stack("CreateStack", name, replacementTemplate(original, retain, false));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            stack("UpdateStack", name, replacementTemplate(replacement, retain, false));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            given().when().head("/" + replacement).then().statusCode(200);
+            given().when().head("/" + original).then().statusCode(retain ? 200 : 404);
+
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DeleteStack").formParam("StackName", name)
+                    .post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(name);
+            given().when().head("/" + replacement).then().statusCode(404);
+            given().when().head("/" + original).then().statusCode(retain ? 200 : 404);
+        } finally {
+            deleteReplacementFixtures(name, original, replacement);
+        }
+    }
+
+    @Test
+    void failedReplacementRestoresTheOriginalBucketAndItsObjects() {
+        String name = "cfn-bucket-rollback-" + Long.toString(System.nanoTime(), 36);
+        String original = name + "-old";
+        String replacement = name + "-new";
+        try {
+            stack("CreateStack", name, replacementTemplate(original, false, false));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            given().body("retained document").put("/" + original + "/document").then().statusCode(200);
+            stack("UpdateStack", name, replacementTemplate(replacement, false, true));
+            CfnStackWaits.StackState terminal = CfnStackWaits.awaitTerminal(name);
+            List<Map<String, String>> events = XmlParser.extractGroups(stackEvents(name), "member");
+            assertTrue(events.stream().anyMatch(event -> "Bucket".equals(event.get("LogicalResourceId"))
+                    && replacement.equals(event.get("PhysicalResourceId"))
+                    && "UPDATE_COMPLETE".equals(event.get("ResourceStatus"))),
+                    "Replacement bucket was not created before rollback: " + events);
+            assertTrue(events.stream().anyMatch(event -> "Failure".equals(event.get("LogicalResourceId"))
+                    && "AWS::SecretsManager::Secret".equals(event.get("ResourceType"))
+                    && "CREATE_FAILED".equals(event.get("ResourceStatus"))),
+                    "The dependent secret did not trigger rollback: " + events);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", terminal.status());
+            given().get("/" + original + "/document").then().statusCode(200).body(containsString("retained document"));
+            given().head("/" + replacement).then().statusCode(404);
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DescribeStackResources").formParam("StackName", name)
+                    .post("/").then().statusCode(200)
+                    .body(containsString("<PhysicalResourceId>" + original + "</PhysicalResourceId>"));
+        } finally {
+            deleteReplacementFixtures(name, original, replacement);
+        }
+        given().head("/" + original).then().statusCode(404);
+        given().head("/" + replacement).then().statusCode(404);
+    }
+
+    private static void deleteReplacementFixtures(String name, String original, String replacement) {
+        for (String bucket : List.of(original, replacement)) {
+            given().delete("/" + bucket + "/document").then().statusCode(anyOf(equalTo(204), equalTo(404)));
+        }
+        given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteStack").formParam("StackName", name)
+                .post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(name);
+        for (String bucket : List.of(original, replacement)) {
+            given().delete("/" + bucket).then().statusCode(anyOf(equalTo(204), equalTo(404)));
+        }
+    }
+
+    private static String replacementTemplate(String bucket, boolean retain, boolean fail) {
+        String failure = fail ? """
+                , "Failure": {
+                  "Type": "AWS::SecretsManager::Secret",
+                  "DependsOn": "Bucket",
+                  "Properties": {
+                    "SecretString": "explicit", "GenerateSecretString": {"PasswordLength": 32}
+                  }
+                }
+                """ : "";
+        return """
+                {"Resources": {
+                  "Bucket": {
+                    "Type": "AWS::S3::Bucket", "UpdateReplacePolicy": "%s",
+                    "Properties": {"BucketName": "%s"}
+                  }%s
+                }}
+                """.formatted(retain ? "Retain" : "Delete", bucket, failure);
+    }
 
     private static String template(String bucket, int noncurrentDays) {
         return """
@@ -270,6 +372,126 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             .body(not(containsString("Fn::")));
     }
 
+    /** ObjectLockEnabled and ObjectLockConfiguration reach the bucket the template declares. */
+    @Test
+    void objectLockFollowsTheTemplate() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-" + suffix;
+        String stackId = stack("CreateStack", "cfn-object-lock-stack-" + suffix,
+                objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
+        await(stackId, "CREATE_COMPLETE");
+
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<ObjectLockEnabled>Enabled</ObjectLockEnabled>"))
+            .body(containsString("<Mode>GOVERNANCE</Mode>"))
+            .body(containsString("<Days>1</Days>"));
+    }
+
+    @Test
+    void aStackUpdateChangesTheDefaultRetention() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-retention-" + suffix;
+        String stackName = "cfn-object-lock-retention-stack-" + suffix;
+        String stackId = stack("CreateStack", stackName,
+                objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
+        await(stackId, "CREATE_COMPLETE");
+
+        stack("UpdateStack", stackName, objectLockTemplate(bucket, retention("COMPLIANCE", "Years", 2)));
+        await(stackId, "UPDATE_COMPLETE");
+
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<Mode>COMPLIANCE</Mode>"))
+            .body(containsString("<Years>2</Years>"))
+            .body(not(containsString("<Days>")));
+    }
+
+    /** A retention a stack update does not declare survives the update: a tag-only one keeps it. */
+    @Test
+    void anUpdateWithoutAConfigurationKeepsARetentionTheLockCarries() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-keep-" + suffix;
+        String stackName = "cfn-object-lock-keep-stack-" + suffix;
+        String template = objectLockTemplate(bucket, "");
+        String stackId = stack("CreateStack", stackName, template);
+        await(stackId, "CREATE_COMPLETE");
+        given().body("""
+                <ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>
+                  <Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>3</Days></DefaultRetention></Rule>
+                </ObjectLockConfiguration>
+                """)
+            .when().put("/" + bucket + "?object-lock").then().statusCode(200);
+
+        stack("UpdateStack", stackName, """
+                { "Resources": { "Bucket": { "Type": "AWS::S3::Bucket", "Properties": {
+                    "BucketName": "%s", "ObjectLockEnabled": true,
+                    "Tags": [{ "Key": "marker", "Value": "after" }] } } } }
+                """.formatted(bucket));
+        await(stackId, "UPDATE_COMPLETE");
+
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<Mode>GOVERNANCE</Mode>"))
+            .body(containsString("<Days>3</Days>"));
+    }
+
+    /** A default retention without a mode is refused, as it requires both a mode and a period. */
+    @Test
+    void aDefaultRetentionWithoutAModeFailsTheCreate() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackId = stack("CreateStack", "cfn-object-lock-mode-stack-" + suffix, objectLockTemplate(
+                "cfn-object-lock-mode-" + suffix,
+                ", \"ObjectLockConfiguration\": { \"ObjectLockEnabled\": \"Enabled\", "
+                        + "\"Rule\": { \"DefaultRetention\": { \"Days\": 1 } } }"));
+        await(stackId, "ROLLBACK_COMPLETE");
+
+        String events = stackEvents(stackId);
+        assertTrue(events.contains("Model validation failed (#/ObjectLockConfiguration/Rule/DefaultRetention:"
+                + " required key [Mode] not found)"), "the create failed on the missing mode: " + events);
+    }
+
+    /** A later failure restores the retention the update attempted to change, as the snapshot carries it. */
+    @Test
+    void aFailedUpdateRestoresTheDefaultRetention() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-rollback-" + suffix;
+        String stackName = "cfn-object-lock-rollback-stack-" + suffix;
+        String stackId = stack("CreateStack", stackName,
+                objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 1)));
+        await(stackId, "CREATE_COMPLETE");
+
+        String update = """
+                { "Resources": {
+                    "Bucket": { "Type": "AWS::S3::Bucket",
+                        "Properties": { "BucketName": "%s", "ObjectLockEnabled": true,
+                            "ObjectLockConfiguration": { "ObjectLockEnabled": "Enabled",
+                                "Rule": { "DefaultRetention": { "Mode": "GOVERNANCE", "Days": 7 } } } } },
+                    "Broken": { "Type": "AWS::S3::Bucket", "DependsOn": "Bucket",
+                        "Properties": { "BucketName": "cfn-broken-%s",
+                            "VersioningConfiguration": { "Status": "Bogus" } } }
+                } }
+                """.formatted(bucket, suffix);
+        stack("UpdateStack", stackName, update);
+        await(stackId, "UPDATE_ROLLBACK_COMPLETE");
+
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<Mode>GOVERNANCE</Mode>"))
+            .body(containsString("<Days>1</Days>"))
+            .body(not(containsString("<Days>7</Days>")));
+    }
+
+    private static String objectLockTemplate(String bucket, String objectLock) {
+        return """
+                { "Resources": { "Bucket": { "Type": "AWS::S3::Bucket", "Properties": {
+                    "BucketName": "%s", "ObjectLockEnabled": true%s } } } }
+                """.formatted(bucket, objectLock);
+    }
+
+    /** The ObjectLockConfiguration property whose rule enables the lock with one default retention. */
+    private static String retention(String mode, String unit, int value) {
+        return ", \"ObjectLockConfiguration\": { \"ObjectLockEnabled\": \"Enabled\", "
+                + "\"Rule\": { \"DefaultRetention\": { \"Mode\": \"" + mode + "\", \"" + unit
+                + "\": " + value + " } } }";
+    }
+
     @Test
     void aStackUpdateChangesTheLifecycleWindow() throws InterruptedException {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -381,22 +603,16 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
     }
 
     private static void await(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = given()
+        String wanted = "<StackStatus>" + status + "</StackStatus>";
+        String xml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(10), () -> given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackId)
-            .when().post("/").then().statusCode(200).extract().asString();
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            if (xml.contains("_FAILED</StackStatus>") || xml.contains("ROLLBACK_COMPLETE</StackStatus>")) {
-                break;
-            }
-            Thread.sleep(50);
+            .when().post("/").then().statusCode(200).extract().asString(),
+                described -> described.contains(wanted) || described.contains("_FAILED</StackStatus>")
+                        || described.contains("ROLLBACK_COMPLETE</StackStatus>"));
+        if (!xml.contains(wanted)) {
+            fail("stack " + stackId + " never reached " + status + ": " + xml);
         }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
     }
 }

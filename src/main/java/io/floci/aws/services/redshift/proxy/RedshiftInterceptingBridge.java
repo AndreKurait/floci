@@ -359,12 +359,14 @@ public class RedshiftInterceptingBridge {
             boolean intercepted = runWithBackendOwned(() -> switch (statement) {
                 case CopyStatementParser.S3CopyJobRun run -> CopyEtlLoader.runSimple(
                         client, backend, run, s3Service, iamService, clusterAccountId, iamRoleArns,
-                        coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink);
+                        coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
+                        loadErrorSink, parquetWriter);
                 case CopyStatementParser.S3CopyFrom copy -> loadErrorSink != null ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
-                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink) : S3CopySimulator.runCopyFrom(
+                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink, parquetWriter)
+                        : S3CopySimulator.runCopyFrom(
                         client, backend, copy, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
-                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}));
+                        status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
                 case CopyStatementParser.S3Unload unload -> S3CopySimulator.runUnload(
                         client, backend, unload, s3Service, iamService, clusterAccountId, iamRoleArns, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), parquetWriter);
@@ -663,6 +665,9 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedSpectrumWithBackendOwned(SpectrumInterceptor.Plan plan, String portalName, int maxRows,
             BackendResponseCoordinator.Ticket ticket) throws IOException {
+        if (!coordinator.canOwnExtendedExecute(ticket)) {
+            write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
+        }
         BackendResponseCoordinator.GateResult gate;
         try {
             gate = coordinator.awaitExtendedExecuteTurn(ticket);
@@ -800,7 +805,9 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedWithBackendOwned(PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket) throws IOException {
-        write(backend.getOutputStream(), new byte[]{'H', 0, 0, 0, 4});
+        if (!coordinator.canOwnExtendedExecute(ticket)) {
+            write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
+        }
         BackendResponseCoordinator.GateResult gate;
         try {
             gate = coordinator.awaitExtendedExecuteTurn(ticket);

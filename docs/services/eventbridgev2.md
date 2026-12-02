@@ -20,7 +20,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -32,6 +32,9 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `RotateWebhookCredentials` | Replace the credential in a webhook event source's secret, with a given or a generated one |
 | `RevokeResource` | Revoke a webhook event source or a subscriber for good, keeping it but ending its use |
 | `DeleteEventSource` | Delete a webhook event source and schedule its secret for deletion |
+| `TagResource` | Add tags to an event bus, a subscriber or an event source |
+| `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
+| `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 <!-- floci:actions:end -->
 
@@ -42,22 +45,32 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - A new bus is `ACTIVE` at once. AWS creates it in the `CREATING` state first; the `EventBusActive`
   waiter accepts either.
 - A bus name is unique per account and Region. Creating one that exists fails with
-  `ResourceAlreadyExistsException`.
+  `ResourceAlreadyExistsException` and `Resource already exists`.
 - A retried `CreateEventBus` or `CreateSubscriber` with the same `ClientToken` returns what the first
   call created. The same token with a different request fails with `IdempotentParameterMismatchException`.
 - `DeleteEventBus` fails with `ResourceInUseException` while the bus has subscribers or event sources.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
+  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  of another Region, fails with `AccessDeniedException` and
+  `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
+  An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
+  `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
+  An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
   is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
   retained, so they cannot be replayed.
 
 ## Subscribers and filters
 
-A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** in your
-account. Any other target type is refused with `InvalidInputException`, as is a parameter block other
-than `SqsParameters`.
+A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** or an
+**AWS Lambda function** in your account and Region. The `TargetArn` of a function may carry a qualifier.
+Any other target type is refused with `InvalidInputException`, as is a parameter block that does not
+belong to the target: `SqsParameters` for a queue and `LambdaParameters` for a function.
+
+A subscriber name is unique on its bus. Creating one that exists fails with
+`ResourceAlreadyExistsException` and `Resource already exists`.
 
 `FilterConfiguration.Filters` holds at most one EventBridge pattern for each scope, and an event must
 match every filter. A subscriber without a `FilterConfiguration` receives every event on the bus.
@@ -85,10 +98,20 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   take a literal, or an expression that is a path into the event, such as
   `{% $events.SystemMetadata.EventGroupId %}` or `{% $events.SystemMetadata."aws:EventId" %}`. Other
   JSONata is refused when the subscriber is created.
-- Delivery is immediate, one message per event, in the bus's sequence order, also across concurrent
-  `PutEvents` requests. A delivery that fails, for example to a queue that
-  does not exist, is logged and the event is dropped: `RetryPolicy` and `OnFailureConfiguration` are
-  stored but not applied, and neither is `BatchConfiguration`.
+- A queue gets one message per event at once, in the bus's sequence order, also across concurrent
+  `PutEvents` requests. A delivery that fails, for example to a queue or a function that does not
+  exist, is logged and its events are dropped: `RetryPolicy` and `OnFailureConfiguration` are stored
+  but not applied.
+- A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
+  `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
+  sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
+  With a `MaxBatchSize` of 1 the function receives each event alone, not in an array.
+  `MaxBatchWindowInSeconds` is stored but not applied.
+- `LambdaParameters.Qualifier` and `DurableExecutionName` take a literal or a path into the event, as
+  `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed
+  to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
+  default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
+  `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
 - The `RoleArn` is checked for shape only; delivery does not assume it.
@@ -145,7 +168,10 @@ section covers the webhook kind. A `PartnerEventsConfiguration` always fails, as
   Basic keeps its username. A repeat of a `ClientToken` of the source with the same request changes nothing.
   Floci forgets a token 8 hours after its rotation. A rotation answers `InvalidStateException` (409) when the
   secret is scheduled for deletion or deleted.
-- `KmsKeyIdentifier` is stored and returned. It is not used for the secret.
+- `KmsKeyIdentifier` is returned as given, and the secret is encrypted with that key. An update that changes the key
+  re-encrypts the secret, and one that leaves it out or sets `""` returns the secret to the default key. A key that
+  does not exist answers `AccessDeniedException` (403), and an AWS managed key such as `alias/aws/secretsmanager`
+  answers `InvalidInputException` (400), and so does a key ARN of another Region or account.
 - `DeleteEventSource` schedules the secret for deletion at once.
 - `DescribeEventSource` and `ListEventSources` return `Revoked` once the source is revoked, and leave it out before.
 
@@ -222,6 +248,15 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
 A `PartnerEventsConfiguration` always fails with `InvalidInputException`, as AWS does for a partner event source
 that does not exist, since Floci models no partner event sources.
 
+## Tags
+
+`TagResource` refuses to take a bus, a subscriber or an event source past 50 tags with `LimitExceededException`.
+A key that starts with `aws:` in any case is refused with `AccessDeniedException` (403). A revoked subscriber or
+event source cannot be tagged or untagged, and still lists its tags. `TagResource` and `UntagResource` do not change
+`LastModifiedTime`. `DescribeEventBus`, `DescribeSubscriber` and `DescribeEventSource` return no tags.
+`CreateEventBus`, `CreateSubscriber` and `CreateEventSource` refuse a key that starts with `aws:` and more than
+50 tags in the same way.
+
 ## IAM
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
@@ -230,6 +265,8 @@ and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber o
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.
+
+The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
 
 Where the two APIs share an operation name, the API serving the request decides which resource is
 checked, not the members the request gives. An EventBridge request that adds a V2 bus's

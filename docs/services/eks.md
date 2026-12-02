@@ -39,11 +39,13 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 |---|---|
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
-| `UpdateClusterConfig` | Update a cluster's endpoint access, logging, authentication mode or upgrade policy |
+| `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection or EKS Auto Mode |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
+| `ListAccessPolicies` | List the bundled access-policy catalog with pagination |
 | `DescribeAccessEntry` | Describe an access entry by IAM principal ARN |
+| `UpdateAccessEntry` | Replace supplied username or Kubernetes groups while preserving access-entry identity and policies |
 | `ListAccessEntries` | List principal ARNs with pagination |
 | `DeleteAccessEntry` | Delete access-entry metadata |
 | `AssociateAccessPolicy` | Associate an EKS access policy and its cluster or namespace scope with a STANDARD or EC2 access entry |
@@ -58,6 +60,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeAddon` | Describe an addon by cluster and addon name |
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
+| `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
 | `DescribeUpdate` | Describe an update for an addon or a cluster's configuration |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
@@ -76,6 +79,19 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 
 ## Access-entry management
 
+`ListAccessPolicies` serves `GET /access-policies` without requiring a cluster or access entry.
+It returns policy names and global ARNs in the request's partition, under `accessPolicies`.
+`maxResults` defaults to 100 and accepts 1 through 100. Continue with the opaque `nextToken`;
+the final page omits it. IAM enforcement checks `eks:ListAccessPolicies` on `*`.
+
+The bundled catalog contains 39 names from the
+[AWS emulator catalog at f515581](https://github.com/aws/aws-emulator/blob/f515581569b98a9dcbd2e686c12f912fdce51bba/services/service-com-amazonaws-eks-awswesleyfrontend/src/state.rs),
+checked on 2026-11-12 against its SDK responses. The
+[AWS API reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_ListAccessPolicies.html)
+defines the listing and pagination contract. This is a fixed local snapshot, with no automatic
+AWS synchronization or emulation of policy availability by partition. Listing names does not
+expose policy contents or grant Kubernetes permissions.
+
 `CreateCluster` accepts `accessConfig.authenticationMode` (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, or `API`) and `bootstrapClusterCreatorAdminPermissions`. The API default is `CONFIG_MAP`; access-entry operations require an ACTIVE cluster created with `API` or `API_AND_CONFIG_MAP`.
 
 The access-entry management operations support `STANDARD` (the default), `EC2_LINUX` and `EC2`. STANDARD accepts existing IAM users or roles, including principals in another account. EC2_LINUX requires a role in the cluster account and generates `system:node:{{EC2PrivateDNSName}}`; custom usernames and Kubernetes groups are not accepted for node entries. `EC2`, the type of EKS Auto Mode's node role, accepts roles only and generates `system:node:{{SessionName}}` in the `system:nodes` group; like AWS, it refuses Kubernetes groups, a username or an IAM user with AWS's messages, and access policies can be associated with it. When a cluster's EKS Auto Mode compute capability is turned on, by `CreateCluster` or `UpdateClusterConfig`, Floci makes the node role's `EC2` entry with `AmazonEKSAutoNodePolicy` on the cluster scope, as EKS does, unless the role already has an entry, IAM doesn't have the role, or the cluster's authentication mode is `CONFIG_MAP`. Tags supplied at creation are preserved. Repeating a create with the same client token and normalized parameters returns the existing entry. Listing accepts `maxResults` from 1 to 100 and cluster-specific `nextToken` values.
@@ -83,6 +99,28 @@ The access-entry management operations support `STANDARD` (the default), `EC2_LI
 Access policies are management metadata, like the entries they belong to: Floci stores and returns them but does not enforce their Kubernetes permissions. `policyArn` must be an `arn:<partition>:eks::aws:cluster-access-policy/<name>` ARN in the cluster's partition. The policy name itself is not checked against AWS's list of access policies. The scope `type` is `cluster` (no namespaces) or `namespace` (one or more names; wildcards such as `dev-*` are kept as given, and a repeated name is stored once). Associating a policy that is already associated replaces its scope and keeps its `associatedAt`. Only STANDARD and EC2 entries accept access policies, and deleting an entry removes its policies. Disassociating a policy the entry does not hold succeeds. `ListAccessEntries` accepts `associatedPolicyArn`.
 
 The principal ARN in an access-entry path should be URL-encoded, as the SDKs and the CLI send it. Sent unencoded, a principal whose ARN ends in `/access-policies` (a role named `access-policies`) is read as the access-policies route of the shorter principal before it. A DELETE is a disassociate only when a cluster access policy ARN follows `access-policies`, so an entry with `access-policies` inside its IAM path can always be deleted.
+
+`UpdateAccessEntry` uses the native POST route and returns the complete access entry. It replaces only supplied
+`username` and `kubernetesGroups`, retaining the entry ARN, principal, type, tags, creation time, stable principal ID,
+creation token and policy associations. Both fields are validated before publishing one detached replacement;
+invalid usernames, malformed field types and node-entry overrides cannot partially apply another field.
+Floci accepts an empty group list as clearing the groups and omitted or null members as unchanged. These empty/null
+rules are local behavior consistent with the compared emulator source, without a separate live AWS oracle.
+`clientRequestToken` is accepted but does not maintain a historical update-response replay cache.
+
+The update shares the cluster-deletion lock and the access-entry service lock. Entries remain scoped to the caller's
+account, Region and cluster incarnation. The IAM lookup reads scoped rows and default-account legacy rows without
+migrating them, checking the stored ARN's owner and Region. The authorized update may migrate a matching legacy row
+before replacing it; unrelated EKS APIs retain their existing legacy-read behavior. The replacement uses the existing
+storage backend's atomic batch operation. Persistent and WAL backends publish after their synchronous write succeeds; hybrid storage retains its asynchronous durability.
+
+With IAM enforcement enabled, the new action authorizes the actual access-entry ARN, not the cluster ARN or principal
+ARN. It reads live `aws:ResourceTag` values, including empty values. `eks:clusterName` and `eks:principalArn` come from the
+path; `eks:username` and `eks:kubernetesGroups` come only from supplied request members. Omitted fields do not borrow
+stored values to satisfy conditions, and an explicit empty group list supplies an empty value set. This omitted-value
+rule is a local policy: the AWS service reference does not fully specify the fallback behavior. The update does not
+populate `eks:accessEntryType`, whose meaning for an API without a type input is not established here. This change does
+not add Kubernetes authorization, node bootstrap behavior or broader EKS IAM condition support.
 
 Access entries use EKS storage and retain the IAM principal's stable ID internally. Cluster deletion removes its entries, and a cluster recreated with the same name does not inherit previous entries or pagination tokens.
 
@@ -104,7 +142,7 @@ rejects instance credentials. Obtain fresh IMDS credentials after upgrading so t
 includes the stable role ID.
 
 !!! note "Authentication scope"
-    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode, UpdateAccessEntry, ListAccessPolicies, and entry tag updates remain unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
+    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode remains unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
 
 ```bash
 aws --endpoint-url http://localhost:4566 eks create-cluster \
@@ -361,6 +399,9 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 - **Supported log types**: The valid EKS log types are `api`, `audit`, `authenticator`, `controllerManager`, and `scheduler`. Specifying an unrecognized type causes `InvalidParameterException` (HTTP 400).
 - **Response normalization**: AWS EKS always returns the status of all five log types. Enabled types are returned first (`enabled: true`), followed by disabled types (`enabled: false`).
 - **Changing logging later**: A logging change made through `UpdateClusterConfig` is stored and returned by `DescribeCluster`; it is read when a cluster's container is started or adopted, when the control plane log stream and audit follower are attached and the audit flags are given to the API server, so it does not change what a running cluster exports.
+- **Subnets, security groups and egress**: `UpdateClusterConfig` applies a named `resourcesVpcConfig.subnetIds` (at least two distinct subnets, all in the cluster's VPC) or `securityGroupIds` (at most five) as a `VpcConfigUpdate`; naming both in one request is one `VpcConfigUpdate`, not refused. `controlPlaneEgressMode` is applied as a `ControlPlaneEgressUpdate`: Floci stores and returns it, but it does not change the emulated networking. Once `CUSTOMER_ROUTED`, it cannot return to `AWS_MANAGED`. Like EKS, a request making more than one of these (or an endpoint access change) is refused with `Only one type of update can be allowed.` `controlPlaneEgressMode` must be `AWS_MANAGED`, `CUSTOMER_ROUTED` or `CUSTOMER_ISOLATED` on create and update; `CreateCluster` keeps it, and `DescribeCluster` reports `AWS_MANAGED` when none was given. Resubmitting the stored subnets or security groups is recorded as an update, as EKS does.
+- **ListUpdates**: lists a cluster's updates whatever its status. Naming both `nodegroupName` and `addonName` is refused with `Only one of nodegroupName, addonName and capabilityName can be specified.`, and an unknown node group or add-on is `ResourceNotFoundException` (`The requested resource does not exist.`). A cluster not held is `No cluster found for name: <name>.` (with the final period) on every operation.
+- **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on.
 - **Refused updates**: `UpdateClusterConfig` moves the authentication mode one step forward only (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), and refuses an endpoint or logging update that changes nothing, as EKS does.
 - **Default logging**: When omitted or empty at creation time, Floci returns all five log types disabled in a single entry (`enabled: false`).
 - **Backfill**: Existing persisted clusters created before this feature was introduced are automatically backfilled on startup with default disabled logging.
@@ -429,9 +470,10 @@ neither is accepted, as AWS accepts it for Auto Mode without its built-in node p
 `UpdateClusterConfig` turns Auto Mode on or off for an existing cluster and changes its node pools, taking
 `computeConfig`, `storageConfig` and `kubernetesNetworkConfig.elasticLoadBalancing` together as one update, which
 it records as an `AutoModeUpdate`. A member the request leaves out keeps its stored value, and while compute stays
-on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. A request
-that changes nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode
-configuration provided").
+on, a `computeConfig` without `nodeRoleArn` keeps the cluster's role, which can't change while it is on. The
+`kubernetesNetworkConfig` may also carry the cluster's current `ipFamily` and `serviceIpv4Cidr`, as the Terraform
+AWS provider sends them; another value for either is refused, as Floci doesn't change them. A request that changes
+nothing is refused with `InvalidRequestException` ("No changes needed for EKS Auto Mode configuration provided").
 
 In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`, `StorageConfig` and
 `KubernetesNetworkConfig.ElasticLoadBalancing`, and an update changes them in place through `UpdateClusterConfig`:
@@ -449,9 +491,11 @@ Floci acts on the configuration as EKS does:
   the cluster's subnets and security group) and the built-in `general-purpose` and `system` NodePools
   `computeConfig.nodePools` names, as Auto Mode makes them: on-demand c, m and r instances of generation 5 and later,
   `amd64` (`system` also `arm64`, with a `CriticalAddonsOnly` `NoSchedule` taint), expiring after 336 hours. A pool
-  `UpdateClusterConfig` drops is removed. The cluster's node carries Auto Mode's `eks.amazonaws.com/compute-type: auto`
-  label, so workloads that select Auto Mode nodes run on it. Pods it can't take get nodes of their own (see
-  [Auto Mode nodes](#auto-mode-nodes)).
+  `UpdateClusterConfig` drops is removed. In a cluster created with Auto Mode compute, the cluster's node carries Auto
+  Mode's `eks.amazonaws.com/compute-type: auto` label, so workloads that select Auto Mode nodes run on it. A cluster
+  that turns compute on later keeps its node as it was, without the label, as Auto Mode leaves the nodes a cluster
+  already has: a DaemonSet kept off Auto Mode nodes, such as the EBS CSI driver's node plugin, keeps running there. Pods
+  it can't take get nodes of their own (see [Auto Mode nodes](#auto-mode-nodes)).
 - **Block storage.** While it is on, claims of a StorageClass naming `ebs.csi.eks.amazonaws.com` are provisioned
   (see [Storage classes](#storage-classes)).
 - **Load balancing.** While it is on, Services get Network Load Balancers (see
@@ -467,12 +511,13 @@ launches nodes on AWS. Floci checks every 10 seconds.
 
 - **Pool.** The pod goes to the first NodePool, by `weight` then name, with an instance type the pool's requirements
   allow, whose node the pod's `nodeSelector`, required node affinity and tolerations accept, and that fits its CPU and
-  memory requests. A type whose node would take the pool's nodes, joined or joining, past its `limits` (`cpu`,
+  memory requests in what a node of the type offers pods: its CPU less the EKS AMI's kube reservation tiers, its
+  memory less 11 MiB per pod plus 255 MiB and the 100 MiB eviction threshold, as Karpenter sizes it. A type whose node would take the pool's nodes, joined or joining, past its `limits` (`cpu`,
   `memory`, `nodes`) is left out, as AWS stopped at two 2-vCPU nodes for a pool limited to 4 vCPUs, so a pod such a
   pool can't take goes to the next pool, or waits. A requirement on a label Floci doesn't give its nodes (a GPU count, say) is left out. A pod one of
   the pool's schedulable nodes has room for, joined or still joining, waits for the scheduler instead. A joined
   node's room is its `status.allocatable` CPU, memory and pods less its pods' requests (sidecars included); one still
-  joining has its instance type's whole size and 110 pods. A cordoned node, one with a taint of its own the pod
+  joining has what its instance type offers pods and 110 pods. A cordoned node, one with a taint of its own the pod
   doesn't tolerate, or one with a pod that the pod's required anti-affinity on `kubernetes.io/hostname` keeps it
   apart from (either pod's, counting pods placed on it in the same pass) has none; anti-affinity on another topology
   key isn't modelled; the taints a node carries while it starts (`node.kubernetes.io/not-ready` and the
@@ -484,19 +529,38 @@ launches nodes on AWS. Floci checks every 10 seconds.
   100m CPU. It is launched in a subnet of the pool's NodeClass, in the zone the pods ask for if they do, with its
   security groups, the instance
   profile `eks-<region>-<cluster>-<number>` (path `/eks/<region>/<cluster>/`) holding the NodeClass's role, and the
-  tags Auto Mode sets: `eks:eks-cluster-name`, `eks:kubernetes-node-pool-name`, `eks:kubernetes-node-class-name`,
-  `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
+  tags Auto Mode sets (measured): `eks:eks-cluster-name` and `aws:eks:cluster-name`, `eks:kubernetes-node-pool-name`,
+  `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
+  AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
 - **Image.** The EKS optimized Amazon Linux 2023 image of the cluster's Kubernetes version and the node's
   architecture, the one a managed node group of that version runs. AWS runs its own EKS Auto Mode image, which Floci
   doesn't have. When the [image catalog](ec2.md) maps that image to one whose `kubeletRegistersNode` is on, pods
-  really run on the node. Otherwise the instance joins with the Ready node Floci registers for every joined
-  instance, and pods are scheduled to it but don't start.
+  really run on the node, and their logs, exec and port-forward work: the API server dials the kubelet directly (a
+  cluster node started before it did, with Auto Mode compute on, is replaced on its data volume when Floci restores
+  the cluster),
+  the node's `certificateAuthority` carries both the cluster's CA and the client CA k3s signs the API server's
+  kubelet certificate with (EKS's one CA signs both), and Floci approves the kubelet's
+  `kubernetes.io/kubelet-serving` CertificateSigningRequest when it names only that node and its instance's ID,
+  private DNS name or private address, as EKS approves it. Such a node offers its instance type's CPU and memory, as
+  an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
+  and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
+  host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
+  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
+  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
+  it but don't start.
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
-  instance does. Its kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's
-  labels and taints, so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance
-  honours those flags too. The labels are: `karpenter.sh/nodepool`,
+  instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
+  address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
+  `DescribeCluster` returns is the one Floci publishes for clients outside it, which the instance can't reach. Its
+  kubelet flags (`--node-labels`, `--register-with-taints`) register the node with its pool's labels and taints,
+  so no pod the taints keep off lands there first; Floci's own Ready node for a joined instance honours those flags
+  too. The labels are: `karpenter.sh/nodepool`,
   `eks.amazonaws.com/compute-type: auto`, `node.kubernetes.io/instance-type`, `karpenter.sh/capacity-type`, and the
-  `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels.
+  `eks.amazonaws.com/instance-*` category, generation, family, size, CPU and memory labels. The node is named by its
+  instance ID (`i-0123456789abcdef0`), as are its `kubernetes.io/hostname` label, as AWS names Auto Mode's nodes; its
+  `InternalDNS` and `Hostname` addresses keep the private DNS name (`ip-10-0-1-10.ec2.internal`). An image whose own
+  kubelet registers the node is told so too: the `NodeConfig` turns on nodeadm's `InstanceIdNodeName` feature gate,
+  and the node authenticates as `system:node:<instance-id>`.
 - **Empty nodes.** A node that runs no workload (DaemonSet and static pods aside) and that no pending pod is counting
   on is removed once it has been empty for its pool's `disruption.consolidateAfter`, as Auto Mode's consolidation
   removes it: it is tainted `karpenter.sh/disrupted:NoSchedule`, as Karpenter marks a node it removes, and unless
@@ -510,6 +574,28 @@ launches nodes on AWS. Floci checks every 10 seconds.
   `reasons` leave out `Empty` doesn't count); a budget with a `schedule` is
   left out, as Floci doesn't model its window. How long a node has been empty is kept in memory, so a restart starts
   the wait again.
+- **Underutilized nodes.** In a pool whose `disruption.consolidationPolicy` is `WhenEmptyOrUnderutilized` (the default,
+  as on Karpenter) or `Balanced` (Auto Mode's built-in pools', read as `WhenEmptyOrUnderutilized`), a node whose
+  workload pods have stayed the same for the pool's `consolidateAfter` is consolidated, as AWS consolidated it within
+  about 90 seconds of a 30-second `consolidateAfter`. When its pods fit on the pool's other Ready nodes, it is tainted,
+  drained and removed as an empty node is, and its pods are placed again there. Otherwise, when a smaller instance type
+  the pool allows (fewer vCPUs, or as many and less memory) has room for every one of its pods, a node of that type is
+  launched for them, and the old node goes once the new one is joined and Ready, as AWS launched the replacement first.
+  As Karpenter does, the old node is tainted `karpenter.sh/disrupted:NoSchedule` before the launch, so no new pod lands
+  on it meanwhile, and counts against its pool's budget until it goes; a pool replaces one node at a time. What it
+  begins on is checked once, before the taint and the launch, as Karpenter validates a command once. Once the new node
+  is Ready, a pod that can't be evicted (annotated `karpenter.sh/do-not-disrupt`, pinned to it, or covered by a
+  PodDisruptionBudget that allows no disruption) holds the old node, still tainted, until a later pass can drain it, as
+  it holds a node's termination on Karpenter. When the new node never joins or isn't Ready within 10 minutes (as
+  Karpenter gives a replacement), the replacement is called off: the old node stays, uncordoned if a failed drain left
+  it cordoned, and its taint is lifted, and the new node, empty, goes as an empty node does. One node of a pool a pass,
+  a finished replacement among them, and only while no pod waits for room; a node removed earlier in the pass has no
+  room for another's pods. A node stays while one of its pods is annotated `karpenter.sh/do-not-disrupt: "true"`, or
+  pinned to named nodes, or covered by a PodDisruptionBudget that allows no disruption now (`status.disruptionsAllowed`
+  0), as AWS kept it ("Pdb prevents pod evictions"). The budgets that cover `Underutilized` count as those covering
+  `Empty` do for empty nodes, so a budget of `nodes: "0"` for that reason keeps underutilized nodes while empty ones
+  still go. A `WhenEmpty` pool consolidates only empty nodes. How long a node's pods have stayed the same, and the
+  replacements under way, are kept in memory.
 - **Deleted pools.** The nodes of a NodePool that is deleted (or being deleted, held by its NodeClaims), or that
   `UpdateClusterConfig` drops, are tainted, drained and removed the same way, whatever they run, as Karpenter removes
   them. A pool being deleted launches nothing more. So is the node of a NodeClaim that is deleted (`kubectl delete
@@ -518,14 +604,24 @@ launches nodes on AWS. Floci checks every 10 seconds.
   terminated, say), by its provider ID, is deleted by the next pass, while EC2 keeps the instance, an hour as on AWS, with compute on or
   off.
 - **NodeClaim.** Each node has a `NodeClaim` (`karpenter.sh/v1`), as on AWS: named after its pool with five
-  characters (`general-purpose-kw46r`) no other instance's claim has, kept in its instance's `karpenter.sh/nodeclaim`
-  tag as Karpenter tags its instances, owned by its NodePool and held by the `karpenter.sh/termination` finalizer,
+  characters (`general-purpose-kw46r`) no other instance's claim has, and found again by its `status.providerID`
+  (`aws:///<zone>/<instance-id>`), as Karpenter matches a claim to its instance (an instance launched before by an
+  older Floci keeps the `karpenter.sh/nodeclaim` tag that named its claim, which still does), owned by its NodePool and held by the `karpenter.sh/termination` finalizer,
   labelled as its node, with the pool's requirements (plus the chosen instance type, the pool and the NodeClass), its
   pods' requests, and the pool's `expireAfter` and `terminationGracePeriod` (336h and 24h0m0s when the pool doesn't
   say, as on AWS). Its status says `Launched` once the instance is up, then, once the node joins, `Registered`,
   `Initialized` and `Ready`
   (as the node's own Ready), with the node's name, capacity and allocatable, kept in step as they change. It goes
-  with its instance, Karpenter's finalizer taken off (other finalizers stay). A claim that couldn't be made is made
+  with its instance, Karpenter's finalizer taken off (other finalizers stay). Once it has lived its `expireAfter`,
+  counted from its creation, it is deleted, whatever the pool's disruption budgets, as AWS expired a `5m` pool's
+  claims five minutes in, a `nodes: "0"` budget aside; its node then goes as a deleted claim's does, and its pods get
+  another. No claim lives more than 21 days, Auto Mode's documented maximum node lifetime, which `expireAfter` can
+  only shorten: a claim whose `expireAfter` is `Never`, or longer than that, still goes at 21 days. The NodePool kind
+  refuses such a pool with the rules and messages AWS's NodePool kind has: an `expireAfter` of `Never` ("expireAfter
+  may not be set to Never"), or an `expireAfter` and `terminationGracePeriod` that come to more than 21 days ("the sum
+  of expireAfter and terminationGracePeriod may not exceed 21 days", with "(defaulted to 24h)" when the pool names no
+  grace period), so the largest `expireAfter` with the default grace period is `480h`. A pool without an
+  `expireAfter` is stored with `336h`, and one that isn't a duration or `Never` is refused by its pattern. A claim that couldn't be made is made
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
@@ -535,10 +631,11 @@ launches nodes on AWS. Floci checks every 10 seconds.
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the
   instance profiles made for it.
 
-On AWS, a node is named after its instance ID and is a managed instance a plain `DescribeInstances` doesn't list.
-In Floci it is named as other joined instances are, after its private DNS name, and `DescribeInstances` lists it.
-Floci doesn't replace underutilized nodes with smaller ones, and a NodeClaim's requirements name only the instance
-type chosen, where AWS lists every type that would do.
+Each node is a managed instance, as on AWS: its `Operator` names `eks.amazonaws.com`, and a plain
+`DescribeInstances` or `DescribeInstanceStatus` leaves it out (see [EC2](ec2.md#managed-instances)).
+A NodeClaim's requirements name only the instance type chosen, where AWS lists every type that would do. Auto Mode
+consolidates by price, replacing a node with a cheaper one and moving pods to nodes of other pools too; Floci picks a
+smaller type, as its catalog has no prices, and moves a node's pods only within its pool.
 
 ### Auto Mode load balancing for Services
 
@@ -796,7 +893,21 @@ services:
 !!! note "No port mapping needed for k3s ports"
     k3s containers bind their API server port (6500-6599) directly on the host via Docker: no `ports:` entry is required in `docker-compose.yml`. See [Ports Reference](../configuration/ports.md#ports-65006599-eks-real-mode) for the full explanation.
 
+#### A node that stops by itself comes back
+
+On EKS the control plane comes back by itself. While Floci runs, a cluster's k3s container that exits without
+Floci stopping it, k3s crashing say, is adopted again as a Floci restart adopts it, and the devices of the EBS
+volumes attached to its node are made again, as a stopped container loses them. Once its API server answers, what
+Floci sets up in the node is made again too, as after a Floci restart: the link-local metadata and Pod Identity
+addresses, the VPC routes and the audit log follower, and the node is finalized (its joined instances' nodes and
+its Auto Mode label). A container started again outside Floci meanwhile (`docker start`) gets the same. A node that
+exits more than 3 times within 10 minutes is left stopped, with an error in Floci's log.
+
 #### Clusters survive a restart
+
+Removing a retired k3s container also removes its anonymous Docker volumes.
+The named k3s data volume follows the storage policy below, including when a
+capacity replacement retires the old container.
 
 With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
@@ -956,6 +1067,12 @@ For simulated workers, Floci registers a Kubernetes `Node` matching AWS conventi
 - **Node name**: Uses the instance's private DNS name (`privateDnsName`), matching AWS EKS conventions.
 - **Provider ID**: Set to `spec.providerID: aws:///<availability-zone>/<instance-id>`.
 - **Labels & Status**: Includes topology and instance-type labels, ready status, internal IP, and catalog capacity.
+- **Heartbeat**: Every 10 seconds, as a kubelet does, Floci renews the node's Lease in `kube-node-lease` (owned by
+  the node, 40 seconds long) while its instance is running, and posts Ready again if the node lifecycle controller
+  marked it not Ready (as while Floci was down). Without it, the controller would mark the node `Unknown` once its
+  `node-monitor-grace-period` had passed since it was registered (40 seconds up to Kubernetes 1.31, 50 from 1.32),
+  taint it `node.kubernetes.io/unreachable` and evict its pods 5 minutes later. A node whose
+  instance is stopped isn't renewed, so it goes not Ready, as a stopped instance's node does on EKS.
 - **EC2 persistence**: The instance remains an authentic EC2 instance reported by `DescribeInstances`.
 
 ### Guest kubelet registration
@@ -1539,7 +1656,7 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 The following EKS features are not yet supported:
 
 - `UpdateClusterVersion`
-- `UpdateClusterConfig` members other than `resourcesVpcConfig` endpoint access and `publicAccessCidrs`, `logging`, `accessConfig.authenticationMode` and `upgradePolicy`; a different `subnetIds` or `securityGroupIds` list is refused
+- `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
 - `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
 - Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
 - Identity provider configs

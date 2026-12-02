@@ -149,7 +149,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         double timestamp = now();
         ObjectNode template = mapper.createObjectNode();
         template.put("id", id);
-        template.put("arn", regionResolver.buildArn(SERVICE, region, "experiment-template/" + id));
+        template.put("arn", regionResolver.buildArn(SERVICE, region, FisResourceType.EXPERIMENT_TEMPLATE.resource(id)));
         template.put("description", input.path("description").asText());
         template.set("targets", copyObject(input.path("targets")));
         template.set("actions", input.path("actions").deepCopy());
@@ -370,7 +370,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         double timestamp = now();
         ObjectNode experiment = mapper.createObjectNode();
         experiment.put("id", id);
-        experiment.put("arn", regionResolver.buildArn(SERVICE, region, "experiment/" + id));
+        experiment.put("arn", regionResolver.buildArn(SERVICE, region, FisResourceType.EXPERIMENT.resource(id)));
         experiment.put("experimentTemplateId", templateId);
         experiment.put("roleArn", template.path("roleArn").asText());
         experiment.put("creationTime", timestamp);
@@ -671,7 +671,7 @@ public class FisService implements TagHandler, StoredResourceArns {
             case "experiment" -> AccountAwareStorageBackend.readInAccount(stores.experiments, account,
                             experimentKey(region, id))
                     .filter(experiment -> arn.equals(experiment.getArn())).map(Experiment::getTags).orElse(null);
-            case "action" -> arn.equals(regionResolver.buildArn(SERVICE, region, "action/" + id))
+            case "action" -> arn.equals(regionResolver.buildArn(SERVICE, region, FisResourceType.ACTION.prefix() + id))
                     ? AccountAwareStorageBackend.readInAccount(stores.actionTags, account, actionTagsKey(region, id))
                             .orElse(null)
                     : null;
@@ -1609,7 +1609,7 @@ public class FisService implements TagHandler, StoredResourceArns {
     private ObjectNode safetyLever(String region, String status, String reason) {
         ObjectNode lever = mapper.createObjectNode();
         lever.put("id", "default");
-        lever.put("arn", regionResolver.buildArn(SERVICE, region, "safety-lever/default"));
+        lever.put("arn", regionResolver.buildArn(SERVICE, region, FisResourceType.SAFETY_LEVER.resource("default")));
         lever.set("state", state(status, reason));
         return lever;
     }

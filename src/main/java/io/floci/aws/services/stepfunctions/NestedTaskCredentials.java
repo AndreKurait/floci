@@ -3,7 +3,9 @@ package io.floci.aws.services.stepfunctions;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,7 +23,6 @@ import java.util.Set;
  */
 @ApplicationScoped
 public class NestedTaskCredentials {
-    private static final String WAIT_FOR_TASK_TOKEN = ".waitForTaskToken";
 
     private final IamService iam;
     private final EmulatorConfig config;
@@ -58,7 +59,7 @@ public class NestedTaskCredentials {
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (!"iam".equals(role.service()) || !role.region().isEmpty()
-                || !role.resource().startsWith("role/") || !role.accountId().matches("\\d{12}")
+                || !role.resource().startsWith(IamResourceType.ROLE.prefix()) || !role.accountId().matches("\\d{12}")
                 || !role.partition().equals(owner.partition())) {
             throw new AslExecutor.FailStateException("States.Runtime",
                     "Task Credentials must name an IAM role in the execution partition");
@@ -76,7 +77,7 @@ public class NestedTaskCredentials {
                         machine.getStateMachineArn());
                 if (refusal.isPresent()) {
                     // The Lambda task's own check refuses an assumption this way, so the error stays the same.
-                    throw isLambda(resource, integration)
+                    throw isLambda(resource, integration) || SdkComputeTaskInvoker.supports(integration)
                             ? new AslExecutor.FailStateException("States.Permissions", refusal.get())
                             : assumptionDenied(machine, roleArn);
                 }
@@ -145,7 +146,7 @@ public class NestedTaskCredentials {
     }
 
     private static boolean isLambdaFunctionArn(String resource) {
-        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":function:");
+        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix());
     }
 
     static void validateShape(JsonNode credentials) {
@@ -169,9 +170,9 @@ public class NestedTaskCredentials {
      */
     static void validateTarget(String resource, JsonNode input, StateMachine machine, String taskAccount) {
         // A callback task, optimized or AWS SDK, starts the child too once the executor strips .waitForTaskToken.
-        boolean callback = resource != null && resource.endsWith(WAIT_FOR_TASK_TOKEN);
-        StatesIntegration integration = StatesIntegration.parse(callback
-                ? resource.substring(0, resource.length() - WAIT_FOR_TASK_TOKEN.length()) : resource).orElse(null);
+        boolean callback = StatesIntegration.isCallback(resource);
+        StatesIntegration integration = StatesIntegration.parse(StatesIntegration.withoutCallback(resource))
+                .orElse(null);
         String target = input.path("StateMachineArn").asText(null);
         if (!isNested(integration) || !AwsArnUtils.isArn(target)) {
             return;

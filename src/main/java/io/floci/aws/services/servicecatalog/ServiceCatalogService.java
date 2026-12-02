@@ -92,7 +92,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String id = id("port");
         ObjectNode portfolio = copy(request);
         portfolio.put("Id", id);
-        portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "portfolio/" + id).toString());
+        portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PORTFOLIO.prefix() + id).toString());
         portfolio.put("CreatedTime", nowEpochSeconds());
         portfolioStore.put(id, portfolio);
         return portfolio.deepCopy();
@@ -126,7 +126,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             ObjectNode portfolio = objectMapper.createObjectNode();
             portfolio.put("Id", CONTROL_TOWER_PORTFOLIO_ID);
             portfolio.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId,
-                    "portfolio/" + CONTROL_TOWER_PORTFOLIO_ID).toString());
+                    ServiceCatalogResourceType.PORTFOLIO.prefix() + CONTROL_TOWER_PORTFOLIO_ID).toString());
             portfolio.put("DisplayName", CONTROL_TOWER_PORTFOLIO_NAME);
             portfolio.put("ProviderName", CONTROL_TOWER_PROVIDER_NAME);
             portfolio.put("Description", "AWS Control Tower Account Factory Portfolio");
@@ -137,7 +137,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             ObjectNode product = objectMapper.createObjectNode();
             product.put("Id", CONTROL_TOWER_PRODUCT_ID);
             product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId,
-                    "product/" + CONTROL_TOWER_PRODUCT_ID).toString());
+                    ServiceCatalogResourceType.PRODUCT.prefix() + CONTROL_TOWER_PRODUCT_ID).toString());
             product.put("Name", CONTROL_TOWER_PRODUCT_NAME);
             product.put("Owner", CONTROL_TOWER_PROVIDER_NAME);
             product.put("Type", "CLOUD_FORMATION_TEMPLATE");
@@ -181,7 +181,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String id = id("prod");
         ObjectNode product = copy(request);
         product.put("Id", id);
-        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "product/" + id).toString());
+        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PRODUCT.prefix() + id).toString());
         product.put("CreatedTime", nowEpochSeconds());
         ArrayNode artifactIds = product.putArray("ProvisioningArtifactIds");
         ArrayNode artifactNames = product.putArray("ProvisioningArtifactNames");
@@ -243,7 +243,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
         provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                "provisionedproduct/" + provisionedId).toString());
+                ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix() + provisionedId).toString());
         provisioned.put("Name", name);
         if (CONTROL_TOWER_PRODUCT_ID.equals(productId)) {
             provisioned.put("Type", "CONTROL_TOWER_ACCOUNT");
@@ -734,7 +734,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String newId = id("prod");
         ObjectNode product = source.deepCopy();
         product.put("Id", newId);
-        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, "product/" + newId).toString());
+        product.put("ARN", AwsArnUtils.Arn.of("catalog", region, accountId, ServiceCatalogResourceType.PRODUCT.prefix() + newId).toString());
         product.put("CreatedTime", nowEpochSeconds());
         String targetName = text(request, "TargetProductName");
         if (targetName != null && !targetName.isBlank()) {
@@ -1233,7 +1233,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
         provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                "provisionedproduct/" + provisionedId).toString());
+                ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix() + provisionedId).toString());
         provisioned.put("Name", provisionedProductName);
         provisioned.put("Type", "IMPORTED");
         provisioned.put("Status", "AVAILABLE");
@@ -1589,7 +1589,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         if (product == null && provisionedProductName != null && !provisionedProductName.isBlank()) {
             String identifier = provisionedProductName;
-            if (identifier.contains(":provisionedproduct/")) {
+            if (identifier.contains((":" + ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix()))) {
                 identifier = identifier.substring(identifier.lastIndexOf('/') + 1);
             }
             final String finalIdentifier = identifier;

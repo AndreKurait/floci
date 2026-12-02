@@ -39,6 +39,12 @@ public class DockerHostResolver {
         this(config, containerDetector, null);
     }
 
+    /** Address on the selected workload network, independent of a Lambda hostname override. */
+    public Optional<String> resolveContainerIp() {
+        return containerDetector.isRunningInContainer() && currentContainerNetworkResolver != null
+                ? currentContainerNetworkResolver.resolveContainerIp() : Optional.empty();
+    }
+
     public String resolve() {
         Optional<String> override = config.services().lambda().dockerHostOverride();
         if (override.isPresent() && !override.get().isBlank()) {
@@ -47,13 +53,11 @@ public class DockerHostResolver {
         }
 
         if (containerDetector.isRunningInContainer()) {
-            if (currentContainerNetworkResolver != null) {
-                Optional<String> currentNetworkIp = currentContainerNetworkResolver.resolveContainerIp();
-                if (currentNetworkIp.isPresent()) {
-                    LOG.infov("Running in Docker — using current network IP for Runtime API: {0}",
-                            currentNetworkIp.get());
-                    return currentNetworkIp.get();
-                }
+            Optional<String> currentNetworkIp = resolveContainerIp();
+            if (currentNetworkIp.isPresent()) {
+                LOG.infov("Running in Docker — using current network IP for Runtime API: {0}",
+                        currentNetworkIp.get());
+                return currentNetworkIp.get();
             }
 
             // Use this container's own IP so Lambda containers on the same network
@@ -104,6 +108,19 @@ public class DockerHostResolver {
             }
         }
         return resolve();
+    }
+
+    /**
+     * Floci's own address on {@code network} when Floci is on it, whatever the docker host override says: a container
+     * there reaches it directly, and Floci sees the container's own address, which a service answering by its caller
+     * (EC2's instance metadata) needs. The override names Floci as other hosts reach it, through which a request
+     * arrives from the Docker host instead. Empty when Floci isn't on the network.
+     */
+    public Optional<String> attachedAddressOn(String network) {
+        if (network == null || currentContainerNetworkResolver == null) {
+            return Optional.empty();
+        }
+        return currentContainerNetworkResolver.resolveContainerIpOn(network);
     }
 
     /** True when the Floci JVM is running natively on a Linux host (not on Docker Desktop). */

@@ -271,7 +271,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 .anyMatch(parameter -> "enable_user_activity_logging".equals(parameter.getParameterKey())
                         && "true".equalsIgnoreCase(parameter.getParameterValue()));
         return new RedshiftAuditTarget(backendId, "serverless", "/aws/redshift/" + namespace.getNamespaceName(),
-                "namespace/" + namespace.getNamespaceName(), !exports.isEmpty(), "cloudwatch", null, null, exports,
+                RedshiftServerlessResourceType.NAMESPACE.prefix() + namespace.getNamespaceName(), !exports.isEmpty(), "cloudwatch", null, null, exports,
                 activityLogging, 0L);
     }
 
@@ -324,7 +324,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         namespace.setNamespaceName(namespaceName);
         namespace.setNamespaceId(UUID.randomUUID().toString());
         namespace.setNamespaceArn(regionResolver.buildArn("redshift-serverless", region,
-                "namespace/" + namespace.getNamespaceId()));
+                RedshiftServerlessResourceType.NAMESPACE.prefix() + namespace.getNamespaceId()));
         namespace.setAdminUsername(adminUsername);
         namespace.setAdminUserPassword(blankToNull(adminUserPassword));
         namespace.setDbName(validateDbName(dbName));
@@ -598,7 +598,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         snapshot.setRegion(region);
         snapshot.setAccountId(regionResolver.getAccountId());
         snapshot.setOwnerAccount(regionResolver.getAccountId());
-        snapshot.setSnapshotArn(regionResolver.buildArn("redshift-serverless", region, "snapshot/" + snapshotName));
+        snapshot.setSnapshotArn(regionResolver.buildArn("redshift-serverless", region, RedshiftServerlessResourceType.SNAPSHOT.prefix() + snapshotName));
         snapshot.setStatus("AVAILABLE");
         snapshot.setSnapshotCreateTime(Instant.now());
         snapshot.setAdminUsername(adminUserOf(namespace));
@@ -711,7 +711,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     /** Same as above for a snapshot {@code ownerAccount} owns, as a cross-account restore names it. */
     public String snapshotNameFromArn(String snapshotArn, String region, String ownerAccount, String memberName) {
-        String prefix = regionResolver.buildArn("redshift-serverless", region, ownerAccount, "snapshot/");
+        String prefix = regionResolver.buildArn("redshift-serverless", region, ownerAccount, RedshiftServerlessResourceType.SNAPSHOT.prefix());
         if (snapshotArn == null || !snapshotArn.startsWith(prefix) || snapshotArn.length() == prefix.length()) {
             throw ServerlessSupport.validation(memberName + " does not identify a snapshot in this account and Region.");
         }
@@ -861,7 +861,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         RedshiftServerlessSnapshot copy = new RedshiftServerlessSnapshot(source);
         copy.setRegion(rule.destinationRegion());
         copy.setSnapshotArn(AwsArnUtils.Arn.of("redshift-serverless", rule.destinationRegion(), rule.accountId(),
-                "snapshot/" + name).toString());
+                RedshiftServerlessResourceType.SNAPSHOT.prefix() + name).toString());
         copy.setStatus("AVAILABLE");
         copy.setSnapshotCreateTime(now);
         copy.setKmsKeyId(rule.destinationKmsKeyId());
@@ -1334,7 +1334,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         workgroup.setWorkgroupName(workgroupName);
         workgroup.setWorkgroupId(UUID.randomUUID().toString());
         workgroup.setWorkgroupArn(regionResolver.buildArn("redshift-serverless", region,
-                "workgroup/" + workgroup.getWorkgroupId()));
+                RedshiftServerlessResourceType.WORKGROUP.prefix() + workgroup.getWorkgroupId()));
         workgroup.setNamespaceName(namespaceName);
         workgroup.setBaseCapacity(orDefault(settings.baseCapacity(), DEFAULT_BASE_CAPACITY));
         workgroup.setMaxCapacity(settings.maxCapacity());

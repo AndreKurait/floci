@@ -2,6 +2,8 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -43,11 +45,11 @@ public class RedshiftIamDbUserResolver {
             return FALLBACK_DB_USER;
         }
         String resource = AwsArnUtils.parse(arn.get()).resource();
-        if (resource.startsWith("assumed-role/")) {
+        if (resource.startsWith(StsResourceType.ASSUMED_ROLE.prefix())) {
             String[] parts = resource.split("/");
             return parts.length >= 2 ? "IAMR:" + parts[1] : FALLBACK_DB_USER;
         }
-        if (resource.startsWith("user/")) {
+        if (resource.startsWith(IamResourceType.USER.prefix())) {
             // Drop any IAM path prefix (user/team/alice -> alice), matching how AWS names the DbUser.
             return "IAM:" + resource.substring(resource.lastIndexOf('/') + 1);
         }

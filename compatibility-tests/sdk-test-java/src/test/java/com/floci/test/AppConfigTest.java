@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfiguratio
 import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfigurationResponse;
 import software.amazon.awssdk.services.appconfigdata.model.StartConfigurationSessionRequest;
 import software.amazon.awssdk.services.appconfigdata.model.StartConfigurationSessionResponse;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -155,7 +156,7 @@ class AppConfigTest {
 
         assertThat(response.configuration().asString(StandardCharsets.UTF_8)).isEqualTo("{\"key\": \"value\"}");
         assertThat(response.contentType()).startsWith("application/json");
-        assertThat(response.versionLabel()).isEqualTo("1");
+        assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotNull();
         assertThat(response.nextPollConfigurationToken()).isNotEqualTo(configurationToken);
         secondConfigurationToken = response.nextPollConfigurationToken();
@@ -187,7 +188,7 @@ class AppConfigTest {
                 .build());
 
         assertThat(response.configuration().asByteArray()).isEmpty();
-        assertThat(response.contentType()).isEqualTo("application/octet-stream");
+        assertThat(response.contentType()).startsWith("application/json");
         assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotNull();
         assertThat(response.nextPollConfigurationToken()).isNotEqualTo(secondConfigurationToken);
@@ -219,7 +220,7 @@ class AppConfigTest {
                 .build());
 
         assertThat(response.configuration().asString(StandardCharsets.UTF_8)).isEqualTo("{\"key\": \"value-2\"}");
-        assertThat(response.versionLabel()).isEqualTo("2");
+        assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotNull();
         assertThat(response.nextPollConfigurationToken()).isNotEqualTo(unchangedConfigurationToken);
     }
@@ -342,17 +343,63 @@ class AppConfigTest {
                 .deploymentDurationInMinutes(0)
                 .growthFactor(100f)
                 .finalBakeTimeInMinutes(0)
+                .tags(Map.of("owner", "Alice"))
                 .build()).id();
         String arn = "arn:aws:appconfig:us-east-1:000000000000:deploymentstrategy/" + tagStrategyId;
+        try {
+            assertTagRoundTrip(arn);
+        } finally {
+            try {
+                appConfig.deleteDeploymentStrategy(DeleteDeploymentStrategyRequest.builder()
+                        .deploymentStrategyId(tagStrategyId).build());
+            } catch (Exception ignored) {
+                // Best-effort cleanup: a failed delete must not hide the assertion that failed above it.
+            }
+        }
+    }
 
+    @Test
+    @Order(60)
+    @DisplayName("TagResource / ListTagsForResource / UntagResource - configuration profile, create-time Tags kept")
+    void tagConfigurationProfileViaSdk() {
+        String tagAppId = appConfig.createApplication(CreateApplicationRequest.builder()
+                .name("tag-roundtrip-profile-app")
+                .build()).id();
+        try {
+            String profileId = appConfig.createConfigurationProfile(CreateConfigurationProfileRequest.builder()
+                    .applicationId(tagAppId)
+                    .name("tag-roundtrip-profile")
+                    .locationUri("hosted")
+                    .tags(Map.of("owner", "Alice"))
+                    .build()).id();
+            assertTagRoundTrip("arn:aws:appconfig:us-east-1:000000000000:application/" + tagAppId
+                    + "/configurationprofile/" + profileId);
+            appConfig.deleteConfigurationProfile(DeleteConfigurationProfileRequest.builder()
+                    .applicationId(tagAppId).configurationProfileId(profileId).build());
+        } finally {
+            try {
+                appConfig.deleteApplication(DeleteApplicationRequest.builder()
+                        .applicationId(tagAppId).build());
+            } catch (Exception ignored) {
+                // Best-effort cleanup: a failed delete must not hide the assertion that failed above it.
+            }
+        }
+    }
+
+    /** The resource {@code arn} names was created with owner=Alice: a tag is added, then one removed. */
+    private void assertTagRoundTrip(String arn) {
+        assertThat(appConfig.listTagsForResource(ListTagsForResourceRequest.builder().resourceArn(arn).build()).tags())
+                .containsExactlyEntriesOf(Map.of("owner", "Alice"));
         appConfig.tagResource(TagResourceRequest.builder()
                 .resourceArn(arn)
                 .tags(Map.of("env", "prod"))
                 .build());
-
-        ListTagsForResourceResponse listed = appConfig.listTagsForResource(
-                ListTagsForResourceRequest.builder().resourceArn(arn).build());
-        assertThat(listed.tags()).isNotNull();
+        appConfig.untagResource(UntagResourceRequest.builder()
+                .resourceArn(arn)
+                .tagKeys("owner")
+                .build());
+        assertThat(appConfig.listTagsForResource(ListTagsForResourceRequest.builder().resourceArn(arn).build()).tags())
+                .containsExactlyEntriesOf(Map.of("env", "prod"));
     }
 
     @Test
@@ -542,7 +589,7 @@ class AppConfigTest {
                 .isEqualTo("{\"enabled\":{\"enabled\":true,\"number\":0,\"beta\":false},"
                         + "\"disabled\":{\"enabled\":false}}");
         assertThat(response.contentType()).startsWith("application/json");
-        assertThat(response.versionLabel()).isEqualTo("1");
+        assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotBlank();
     }
 
@@ -618,15 +665,25 @@ class AppConfigTest {
     @Order(57)
     @DisplayName("Environments return their monitors and deployments their profile's name and location")
     void monitorsAndDeploymentSourceRoundTrip() {
+        String errorAlarm = TestFixtures.uniqueName("configuration-errors");
+        String latencyAlarm = TestFixtures.uniqueName("configuration-latency");
         String monitoredAppId = appConfig.createApplication(CreateApplicationRequest.builder()
                 .name(TestFixtures.uniqueName("monitored-app")).build()).id();
-        try {
+        try (CloudWatchClient cloudWatch = TestFixtures.cloudWatchClient()) {
+            for (String alarmName : new String[]{errorAlarm, latencyAlarm}) {
+                cloudWatch.putMetricAlarm(request -> request.alarmName(alarmName)
+                        .namespace("AppConfigLifecycle").metricName("Errors").statistic("Sum")
+                        .period(60).evaluationPeriods(1).threshold(1.0)
+                        .comparisonOperator("GreaterThanThreshold").actionsEnabled(false));
+            }
             Monitor withRole = Monitor.builder()
-                    .alarmArn("arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-errors")
+                    .alarmArn(cloudWatch.describeAlarms(request -> request.alarmNames(errorAlarm))
+                            .metricAlarms().get(0).alarmArn())
                     .alarmRoleArn("arn:aws:iam::000000000000:role/appconfig-alarm-monitor")
                     .build();
             Monitor withoutRole = Monitor.builder()
-                    .alarmArn("arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-latency")
+                    .alarmArn(cloudWatch.describeAlarms(request -> request.alarmNames(latencyAlarm))
+                            .metricAlarms().get(0).alarmArn())
                     .build();
             CreateEnvironmentResponse monitored = appConfig.createEnvironment(CreateEnvironmentRequest.builder()
                     .applicationId(monitoredAppId).name("monitored").monitors(withRole, withoutRole).build());
@@ -672,6 +729,9 @@ class AppConfigTest {
                     .applicationId(monitoredAppId).name("untyped").locationUri("hosted").build()).type())
                     .isEqualTo("AWS.Freeform");
         } finally {
+            try (CloudWatchClient cloudWatch = TestFixtures.cloudWatchClient()) {
+                cloudWatch.deleteAlarms(request -> request.alarmNames(errorAlarm, latencyAlarm));
+            }
             try {
                 appConfig.deleteApplication(DeleteApplicationRequest.builder().applicationId(monitoredAppId).build());
             } catch (Exception ignored) {

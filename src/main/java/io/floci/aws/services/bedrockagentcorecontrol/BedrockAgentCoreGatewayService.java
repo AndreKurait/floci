@@ -67,7 +67,7 @@ public class BedrockAgentCoreGatewayService {
         gateway.setDescription(description);
         gateway.setGatewayUrl("https://" + id + ".gateway." + AwsEndpoints.host("bedrock-agentcore", region));
         gateway.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                "workload-identity-directory/default/workload-identity/" + id));
+                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(id)));
         gateway.setCreatedAt(now);
         gateway.setUpdatedAt(now);
         gateway.setAccountId(regionResolver.getAccountId());
@@ -98,10 +98,10 @@ public class BedrockAgentCoreGatewayService {
 
     private Gateway findByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("gateway/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("gateway/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.GATEWAY.prefix().length()), region);
     }
 
     public Gateway get(String id, String region) {
@@ -151,7 +151,7 @@ public class BedrockAgentCoreGatewayService {
     }
 
     public String gatewayArn(Gateway gateway, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "gateway/" + gateway.getGatewayId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.GATEWAY.prefix() + gateway.getGatewayId());
     }
 
     // ── Targets ──

@@ -3,10 +3,12 @@ package io.floci.aws.services.autoscaling;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -50,6 +52,24 @@ class AutoScalingStandbyStorageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void acceptedTerminationCompletesTheSameActivityAfterRestart(String mode) throws IOException {
+        AutoScalingService service = storedService(mode);
+        storeGroup(service);
+        ScalingActivity accepted = service.terminateInstanceInAutoScalingGroup(REGION, "i-a", true);
+        service = restart(mode);
+        assertEquals("Terminating", lifecycle(service, "i-a"));
+        assertEquals("InProgress", activity(service, accepted.getActivityId(), "StatusCode"));
+        Ec2Service ec2 = reconcile(service, Set.of());
+        verify(ec2).terminateInstances(REGION, List.of("i-a"));
+        service = restart(mode);
+        assertEquals(List.of("i-b"), memberIds(service));
+        assertEquals("Successful", activity(service, accepted.getActivityId(), "StatusCode"));
+        assertEquals("100", activity(service, accepted.getActivityId(), "Progress"));
+        assertFalse(activity(service, accepted.getActivityId(), "EndTime").isBlank());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
     void failedTargetCleanupRetainsStoredMembershipAcrossRestart(String mode) throws IOException {
         AutoScalingService service = storedService(mode);
         storeGroup(service);
@@ -58,6 +78,7 @@ class AutoScalingStandbyStorageTest {
         stored.setTargetGroupARNs(List.of("owned-target-group"));
         service.saveAutoScalingGroupIfPresent(stored);
         Ec2Service ec2 = mock(Ec2Service.class);
+        when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.NOT_RUNNING);
         ElbV2Service elb = mock(ElbV2Service.class);
         IllegalStateException failure = new IllegalStateException("target storage write failed");
         doThrow(failure).when(elb).deregisterTargets(eq(REGION), eq("owned-target-group"), anyList());
@@ -139,8 +160,8 @@ class AutoScalingStandbyStorageTest {
     /** One reconcile pass in which EC2 reports every instance running, except {@code stopped}. */
     private Ec2Service reconcile(AutoScalingService service, Set<String> stopped) {
         Ec2Service ec2 = mock(Ec2Service.class);
-        when(ec2.isInstanceContainerRunning(anyString())).thenAnswer(invocation ->
-                !stopped.contains(invocation.<String>getArgument(0)));
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
+                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
             List<Instance> found = new ArrayList<>();
             for (String id : invocation.<List<String>>getArgument(1)) {

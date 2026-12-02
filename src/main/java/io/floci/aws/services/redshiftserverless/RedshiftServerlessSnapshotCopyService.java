@@ -79,7 +79,7 @@ public class RedshiftServerlessSnapshotCopyService implements Resettable {
         SnapshotCopyConfiguration configuration = new SnapshotCopyConfiguration();
         configuration.setSnapshotCopyConfigurationId(UUID.randomUUID().toString());
         configuration.setSnapshotCopyConfigurationArn(regionResolver.buildArn("redshift-serverless", region,
-                "snapshotcopyconfiguration/" + configuration.getSnapshotCopyConfigurationId()));
+                RedshiftServerlessResourceType.SNAPSHOT_COPY_CONFIGURATION.prefix() + configuration.getSnapshotCopyConfigurationId()));
         configuration.setNamespaceName(namespaceName);
         configuration.setOwnerId(namespace.getNamespaceId());
         configuration.setDestinationRegion(destinationRegion);

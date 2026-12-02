@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
@@ -11,8 +12,10 @@ import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.testing.InlineMocks;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -21,7 +24,9 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.SSLOptions;
+import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -30,8 +35,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
+import java.util.logging.LogRecord;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
@@ -39,6 +47,7 @@ import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.servedCert
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -127,6 +136,7 @@ class ElbV2ReservedPortTest {
         when(config.port()).thenReturn(4566);
         when(config.tls()).thenReturn(tls);
         when(config.services()).thenReturn(services);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
 
         // 443 is already in failedPorts, so subscribing replays it synchronously, exactly as
         // TlsProxyServer.onPortReleased does.
@@ -158,6 +168,156 @@ class ElbV2ReservedPortTest {
         assertDoesNotThrow(() -> publishRuntime(dataPlane, listener, "us-west-2", listener.getPort(), List.of()),
                 "the released-port replay re-entered the server map for the key it was computing");
         verify(vertx, times(1)).createHttpServer(any(HttpServerOptions.class));
+    }
+
+    /** A data plane whose TLS proxy holds 443, with one HTTPS listener ready to publish there. */
+    private static final class ProxiedPort {
+        final AtomicBoolean proxyHolds443 = new AtomicBoolean(true);
+        final TlsProxyServer proxy = mock(TlsProxyServer.class);
+        final HttpServer local = mock(HttpServer.class);
+        final HttpServer public443 = mock(HttpServer.class);
+        final Vertx vertx = mock(Vertx.class);
+        final ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        final Listener listener = new Listener();
+        final Rule hostRule = fixedRule("api");
+
+        ProxiedPort() {
+            EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
+            when(tls.enabled()).thenReturn(true);
+            when(tls.awsHttpsPort()).thenReturn(443);
+            EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+            when(elbv2.mock()).thenReturn(false);
+            EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+            when(services.elbv2()).thenReturn(elbv2);
+            EmulatorConfig config = mock(EmulatorConfig.class);
+            when(config.port()).thenReturn(4566);
+            when(config.tls()).thenReturn(tls);
+            when(config.services()).thenReturn(services);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
+            when(proxy.reservesPort(anyInt())).thenAnswer(inv -> proxyHolds443.get() && (int) inv.getArgument(0) == 443);
+            when(proxy.registerTlsRoute(anyInt(), any(), any(), any())).thenReturn(true);
+            for (HttpServer server : List.of(local, public443)) {
+                when(server.requestHandler(any())).thenReturn(server);
+                when(server.listen()).thenReturn(Future.succeededFuture(server));
+                when(server.close()).thenReturn(Future.succeededFuture());
+            }
+            when(local.actualPort()).thenReturn(50443);
+            ElbV2MergeTestFixtures.serverFactory(vertx, local, public443);
+            dataPlane.config = config;
+            dataPlane.tlsProxyServer = proxy;
+            dataPlane.vertx = vertx;
+            dataPlane.elbV2Service = mock(ElbV2Service.class);
+            dataPlane.certificateResolver = mock(CertificateReferenceResolver.class);
+
+            String certificateArn = "arn:aws:acm:us-west-2:000000000000:certificate/sni";
+            listener.setListenerArn("arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/lb/1/2");
+            listener.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/app/lb/1");
+            listener.setPort(443);
+            listener.setProtocol("HTTPS");
+            listener.setDefaultCertificate(certificateArn);
+            LoadBalancer loadBalancer = new LoadBalancer();
+            loadBalancer.setDnsName("lb-1.elb.example.test");
+            when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn())).thenReturn(loadBalancer);
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                    "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn())).thenReturn(loadBalancer);
+            CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                    "www.example.test", List.of(), KeyAlgorithm.RSA_2048);
+            when(dataPlane.certificateResolver.publishedMaterial(listener.getListenerArn(), "us-west-2", certificateArn))
+                    .thenReturn(new CertificateMaterial(certificateArn, certificate.certificatePem(),
+                            certificate.privateKeyPem(), null));
+            RuleCondition condition = new RuleCondition();
+            condition.setField("host-header");
+            condition.setValues(List.of("api.example.test"));
+            hostRule.setDefault(false);
+            hostRule.setConditions(List.of(condition));
+        }
+
+        void publish() {
+            publishRuntime(dataPlane, listener, "us-west-2", 443, List.of(hostRule));
+        }
+
+        TlsProxyServer.ServerNameRoute route() {
+            ArgumentCaptor<TlsProxyServer.ServerNameRoute> route = ArgumentCaptor.forClass(TlsProxyServer.ServerNameRoute.class);
+            verify(proxy).routeServerNames(any(), route.capture());
+            return route.getValue();
+        }
+
+        /** What tells the proxy whether a ClientHello on a port is worth reading for its server name. */
+        IntPredicate claimsServerNames() {
+            ArgumentCaptor<IntPredicate> claims = ArgumentCaptor.forClass(IntPredicate.class);
+            verify(proxy).routeServerNames(claims.capture(), any());
+            return claims.getValue();
+        }
+    }
+
+    @Test
+    void anHttpsListenerOnTheProxyPortIsServedLocallyAndRoutedByServerName() {
+        ProxiedPort fixture = new ProxiedPort();
+        try {
+            fixture.publish();
+
+            ArgumentCaptor<HttpServerOptions> options = ArgumentCaptor.forClass(HttpServerOptions.class);
+            verify(fixture.vertx, times(2)).createHttpServer(options.capture());
+            assertEquals("127.0.0.1", options.getValue().getHost());
+            assertEquals(0, options.getValue().getPort());
+            assertTrue(options.getValue().isSsl());
+            TlsProxyServer.ServerNameRoute route = fixture.route();
+            IntPredicate claims = fixture.claimsServerNames();
+            assertTrue(claims.test(443));
+            assertFalse(claims.test(8443));
+            ServerNameTarget expected = new ServerNameTarget(50443, fixture.listener.getListenerArn());
+            assertEquals(expected, route.resolve(443, "lb-1.elb.example.test", false));
+            assertNull(route.resolve(443, "api.example.test", false));
+            assertEquals(expected, route.resolve(443, "www.example.test", true));
+            assertEquals(expected, route.resolve(443, "api.example.test", true));
+            assertNull(route.resolve(443, "s3.amazonaws.com", true),
+                    "an unclaimed name stays with Floci even when a single load balancer serves the port");
+            assertNull(route.resolve(8443, "lb-1.elb.example.test", true));
+
+            ArgumentCaptor<IntConsumer> released = ArgumentCaptor.forClass(IntConsumer.class);
+            verify(fixture.proxy).onPortReleased(released.capture());
+            fixture.proxyHolds443.set(false);
+            released.getValue().accept(443);
+            verify(fixture.local).close();
+            verify(fixture.vertx, times(3)).createHttpServer(options.capture());
+            assertEquals("0.0.0.0", options.getValue().getHost());
+            assertEquals(443, options.getValue().getPort());
+            assertNull(route.resolve(443, "lb-1.elb.example.test", true),
+                    "once the listener owns 443 itself the proxy no longer forwards to it");
+            assertFalse(claims.test(443), "nor waits for a whole ClientHello on it");
+        } finally {
+            fixture.dataPlane.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void modifyingTheProxiedListenerAwayFromHttpsStopsRoutingAndWarnsTheirPortIsReserved(String protocol) {
+        ProxiedPort fixture = new ProxiedPort();
+        try {
+            fixture.publish();
+            TlsProxyServer.ServerNameRoute route = fixture.route();
+            IntPredicate claims = fixture.claimsServerNames();
+            assertTrue(claims.test(443));
+            assertEquals(new ServerNameTarget(50443, fixture.listener.getListenerArn()),
+                    route.resolve(443, "lb-1.elb.example.test", false));
+            assertNull(route.resolve(443, "api.example.test", false));
+
+            fixture.listener.setProtocol(protocol);
+            fixture.listener.setDefaultCertificate(null);
+            List<LogRecord> records = LogCapture.capture(ElbV2DataPlane.class, fixture::publish);
+
+            verify(fixture.local).close();
+            verify(fixture.vertx, times(2)).createHttpServer(any(HttpServerOptions.class));
+            verify(fixture.vertx, never()).createNetServer(any(NetServerOptions.class));
+            assertNull(route.resolve(443, "lb-1.elb.example.test", true));
+            assertFalse(claims.test(443), "an HTTP or TCP listener on the proxy port claims no server names");
+            assertTrue(records.stream().map(LogCapture::formatted)
+                            .anyMatch(message -> message.contains("port 443 is reserved by Floci itself")),
+                    "expected the reserved-port warning, got " + records.stream().map(LogCapture::formatted).toList());
+        } finally {
+            fixture.dataPlane.shutdown();
+        }
     }
 
     @Test
@@ -193,7 +353,8 @@ class ElbV2ReservedPortTest {
         listener.setDefaultCertificate(certificateArn);
         LoadBalancer loadBalancer = new LoadBalancer();
         loadBalancer.setDnsName("tls.example.test");
-        when(dataPlane.elbV2Service.getLoadBalancer(region, listener.getLoadBalancerArn())).thenReturn(loadBalancer);
+        when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        region, listener.getListenerArn(), listener.getLoadBalancerArn())).thenReturn(loadBalancer);
         CertificateGenerator generator = new CertificateGenerator();
         CertificateGenerator.GeneratedCertificate old = generator.generateSelfSignedCertificate(
                 "tls.example.test", List.of(), KeyAlgorithm.RSA_2048);
@@ -259,7 +420,8 @@ class ElbV2ReservedPortTest {
             listener.setDefaultCertificate(certificateArn);
             LoadBalancer loadBalancer = new LoadBalancer();
             loadBalancer.setDnsName(name + ".example.test");
-            when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn()))
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
                     .thenReturn(loadBalancer);
             CertificateGenerator.GeneratedCertificate certificate = generator.generateSelfSignedCertificate(
                     name + ".example.test", List.of(), KeyAlgorithm.RSA_2048);
@@ -325,7 +487,8 @@ class ElbV2ReservedPortTest {
             listener.setProtocol("HTTP");
             LoadBalancer loadBalancer = new LoadBalancer();
             loadBalancer.setDnsName(name + ".example.test");
-            when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn()))
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
                     .thenReturn(loadBalancer);
         }
         try {
@@ -379,12 +542,13 @@ class ElbV2ReservedPortTest {
             listener.setProtocol("HTTP");
             LoadBalancer loadBalancer = new LoadBalancer();
             loadBalancer.setDnsName(name + ".example.test");
-            when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn()))
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
                     .thenReturn(loadBalancer);
         }
         try {
             publishRuntime(dataPlane, old, "us-west-2", old.getPort(), List.of(fixedRule("old")));
-            assertFixedResponse(oldServer, "old.example.test", "old");
+            assertFixedResponse(oldServer, old.getPort(), "old.example.test", "old");
             removeRuntime(dataPlane, old.getListenerArn(), old.getPort());
             verify(oldServer).close();
             publishRuntime(dataPlane, moved, "us-west-2", moved.getPort(), List.of(fixedRule("pending")));
@@ -395,10 +559,10 @@ class ElbV2ReservedPortTest {
             oldClose.complete();
             verify(reusedServer, never()).listen();
             verify(movedServer, never()).close();
-            assertFixedResponse(movedServer, "moved.example.test", "moved");
+            assertFixedResponse(movedServer, moved.getPort(), "moved.example.test", "moved");
             publishRuntime(dataPlane, reused, "us-west-2", reused.getPort(), List.of(fixedRule("reused")));
             verify(reusedServer).listen();
-            assertFixedResponse(reusedServer, "reused.example.test", "reused");
+            assertFixedResponse(reusedServer, reused.getPort(), "reused.example.test", "reused");
             removeRuntime(dataPlane, reused.getListenerArn(), reused.getPort());
             verify(reusedServer).close();
             verify(movedServer, never()).close();
@@ -445,7 +609,8 @@ class ElbV2ReservedPortTest {
         listener.setProtocol("HTTP");
         LoadBalancer loadBalancer = new LoadBalancer();
         loadBalancer.setDnsName("retry.example.test");
-        when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn()))
+        when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
                 .thenReturn(loadBalancer);
         try {
             if ("failed-future".equals(stage)) {
@@ -466,7 +631,7 @@ class ElbV2ReservedPortTest {
                 retry.getValue().handle(0L);
             }
             verify(replacement).listen();
-            assertFixedResponse(replacement, "retry.example.test", "recovered");
+            assertFixedResponse(replacement, listener.getPort(), "retry.example.test", "recovered");
             removeRuntime(dataPlane, listener.getListenerArn(), listener.getPort());
             verify(replacement).close();
             verify(dataPlane.vertx, times(2)).createHttpServer(any(HttpServerOptions.class));
@@ -507,7 +672,8 @@ class ElbV2ReservedPortTest {
             listener.setProtocol("HTTP");
             LoadBalancer loadBalancer = new LoadBalancer();
             loadBalancer.setDnsName(name + ".example.test");
-            when(dataPlane.elbV2Service.getLoadBalancer("us-west-2", listener.getLoadBalancerArn()))
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
                     .thenReturn(loadBalancer);
         }
         try {
@@ -523,7 +689,7 @@ class ElbV2ReservedPortTest {
             verify(replacement).listen();
             oldListen.fail(new IllegalStateException("obsolete listen failure"));
             verify(replacement, never()).close();
-            assertFixedResponse(replacement, "replacement.example.test", "replacement");
+            assertFixedResponse(replacement, second.getPort(), "replacement.example.test", "replacement");
             publishRuntime(dataPlane, second, "us-west-2", second.getPort(), List.of(fixedRule("replacement")));
             verify(dataPlane.vertx, times(2)).createHttpServer(any(HttpServerOptions.class));
             removeRuntime(dataPlane, second.getListenerArn(), second.getPort());
@@ -546,12 +712,15 @@ class ElbV2ReservedPortTest {
         return rule;
     }
 
-    private static void assertFixedResponse(HttpServer server, String host, String body) {
+    private static void assertFixedResponse(HttpServer server, int port, String host, String body) {
         ArgumentCaptor<Handler<HttpServerRequest>> handler = ArgumentCaptor.captor();
         verify(server).requestHandler(handler.capture());
         HttpServerRequest request = mock(HttpServerRequest.class);
+            SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
+            when(request.localAddress()).thenReturn(localAddress);
         HttpServerResponse response = mock(HttpServerResponse.class);
         when(request.host()).thenReturn(host);
+        when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(port, "127.0.0.1"));
         when(request.response()).thenReturn(response);
         when(response.setStatusCode(anyInt())).thenReturn(response);
         handler.getValue().handle(request);
