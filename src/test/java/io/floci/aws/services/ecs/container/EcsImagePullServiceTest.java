@@ -20,7 +20,6 @@ import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -87,10 +86,8 @@ class EcsImagePullServiceTest {
         authorization = new EcrRegistryAuthorization(storage, iam, evaluator, request, config);
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(new Repository()));
-        // CDI Instance shares its name with the EC2 instance model used below.
-        jakarta.enterprise.inject.Instance<ScpProvider> scps = mock(jakarta.enterprise.inject.Instance.class);
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), scps);
+                new AssumeRolePolicyEvaluator(mapper, evaluator));
         service = new EcsImagePullService(config, ec2, iam, roles, new EcrWorkloadImagePull(ecr, authorization));
         executionRole = role("execution", "ecs-tasks.amazonaws.com");
         task = new EcsTask();

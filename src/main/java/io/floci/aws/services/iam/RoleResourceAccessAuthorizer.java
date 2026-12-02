@@ -40,16 +40,13 @@ public class RoleResourceAccessAuthorizer {
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> resourcePolicies;
-    private final Instance<ScpProvider> scpProvider;
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
-                                        Instance<ResourcePolicyProvider> resourcePolicies,
-                                        Instance<ScpProvider> scpProvider) {
+                                        Instance<ResourcePolicyProvider> resourcePolicies) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.resourcePolicies = resourcePolicies;
-        this.scpProvider = scpProvider;
     }
 
     /**
@@ -116,7 +113,7 @@ public class RoleResourceAccessAuthorizer {
     }
 
     public List<List<String>> scpLevels(String accountId) {
-        return scpProvider.isResolvable() ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        return iamService.effectiveScpLevels(accountId);
     }
 
     /**

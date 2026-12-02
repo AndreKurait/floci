@@ -5,7 +5,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -30,9 +29,8 @@ class ServiceRoleSourceAccountTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         IamService iam = mock(IamService.class);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        Instance<ScpProvider> scps = mock(Instance.class);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), scps);
+                new AssumeRolePolicyEvaluator(mapper, evaluator));
         IamRole role = new IamRole("owned", "receiver", "/", roleArn, """
                 {"Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},
                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"111111111111"},
