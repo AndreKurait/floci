@@ -4965,8 +4965,12 @@ public class S3Controller {
         S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
                 s3Service.signedPrincipalResourcePolicyDecision(
                         source.bucket(), action, resource, authorization);
+        // An unsigned carrier means S3 did not evaluate the caller's policy. Let IAM resolve it
+        // with the request's signing facts instead of overriding that lookup with a neutral result.
+        ResourcePolicyDecision sourcePolicyDecision = authorization != null && authorization.signed()
+                ? resourcePolicyEvaluation.decision() : null;
         iamEnforcementFilter.authorizeAdditionalResource(iamCredential(httpHeaders, uriInfo), action, resource,
-                resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId(),
+                sourcePolicyDecision, resourcePolicyEvaluation.resourceOwnerAccountId(),
                 S3SignatureConditions.request(
                         httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
         s3Service.authorizeGetObject(
