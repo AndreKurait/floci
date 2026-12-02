@@ -8,6 +8,8 @@ public enum OrganizationsResourceType implements ArnResourcePrefix {
     ACCOUNT("account/"),
     ROOT("root/"),
     ORGANIZATIONAL_UNIT("ou/"),
+    HANDSHAKE("handshake/"),
+    POLICY("policy/"),
     RESOURCE_POLICY("resourcepolicy/");
 
     private final String prefix;

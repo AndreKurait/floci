@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -1423,6 +1424,69 @@ class AppConfigIntegrationTest {
                         + "/environment/" + taggedEnvId))
                 .then().statusCode(200)
                 .body("Tags.Team", equalTo("a"));
+    }
+
+    /** A configuration profile keeps its create-time Tags and those TagResource adds, and answers leave them out. */
+    @Test @Order(67)
+    void aConfigurationProfileKeepsItsTags() {
+        String taggedProfileId = given()
+                .contentType(ContentType.JSON)
+                .body("{\"Name\": \"tagged-profile\", \"LocationUri\": \"hosted\", \"Tags\": {\"Team\": \"a\"}}")
+                .when().post("/applications/" + appId + "/configurationprofiles")
+                .then().statusCode(201)
+                .body("$", not(hasKey("tags")))
+                .extract().path("Id");
+        given().when().get("/applications/" + appId + "/configurationprofiles/" + taggedProfileId)
+                .then().statusCode(200)
+                .body("$", not(hasKey("tags")));
+        given().when().get("/applications/" + appId + "/configurationprofiles")
+                .then().statusCode(200)
+                .body("Items.find { it.Id == '" + taggedProfileId + "' }", not(hasKey("tags")));
+
+        assertTagsRoundTrip("arn:aws:appconfig:us-east-1:000000000000:application/" + appId
+                + "/configurationprofile/" + taggedProfileId);
+
+        given().when().delete("/applications/" + appId + "/configurationprofiles/" + taggedProfileId)
+                .then().statusCode(204);
+    }
+
+    /** A deployment strategy keeps its create-time Tags and those TagResource adds, and answers leave them out. */
+    @Test @Order(68)
+    void aDeploymentStrategyKeepsItsTags() {
+        String taggedStrategyId = given()
+                .contentType(ContentType.JSON)
+                .body("{\"Name\": \"tagged-strategy\", \"DeploymentDurationInMinutes\": 0, "
+                        + "\"GrowthFactor\": 100, \"ReplicateTo\": \"NONE\", \"Tags\": {\"Team\": \"a\"}}")
+                .when().post("/deploymentstrategies")
+                .then().statusCode(201)
+                .body("$", not(hasKey("tags")))
+                .extract().path("Id");
+        given().when().get("/deploymentstrategies/" + taggedStrategyId)
+                .then().statusCode(200)
+                .body("$", not(hasKey("tags")));
+        given().when().get("/deploymentstrategies")
+                .then().statusCode(200)
+                .body("Items.find { it.Id == '" + taggedStrategyId + "' }", not(hasKey("tags")));
+
+        assertTagsRoundTrip("arn:aws:appconfig:us-east-1:000000000000:deploymentstrategy/" + taggedStrategyId);
+
+        given().when().delete("/deployementstrategies/" + taggedStrategyId).then().statusCode(204);
+    }
+
+    /** The resource {@code arn} names was created with Team=a: TagResource adds a tag, UntagResource removes one. */
+    private static void assertTagsRoundTrip(String arn) {
+        given().urlEncodingEnabled(false).when().get(tagsPath(arn))
+                .then().statusCode(200)
+                .body("Tags", equalTo(Map.of("Team", "a")));
+        given().urlEncodingEnabled(false).contentType(ContentType.JSON)
+                .body("{\"Tags\": {\"env\": \"local\"}}")
+                .when().post(tagsPath(arn))
+                .then().statusCode(204);
+        given().urlEncodingEnabled(false).when().delete(tagsPath(arn) + "?tagKeys=Team")
+                .then().statusCode(204);
+        given().urlEncodingEnabled(false).when().get(tagsPath(arn))
+                .then().statusCode(200)
+                .body("Tags", equalTo(Map.of("env", "local")));
     }
 
     /** The modeled {@code /tags/{ResourceArn}} for an ARN, encoded as one path segment as an SDK sends it. */

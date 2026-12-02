@@ -29,6 +29,19 @@ public record StatesIntegration(String partition, String service, String api, bo
 
     private static final Pattern TAIL = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":states:::(.*)$");
 
+    /** The suffix of a callback task, which waits for a task token after calling its integration. */
+    public static final String WAIT_FOR_TASK_TOKEN = ".waitForTaskToken";
+
+    /** True when {@code resource}, an integration id or any other task resource, ends in the callback suffix. */
+    public static boolean isCallback(String resource) {
+        return resource != null && resource.endsWith(WAIT_FOR_TASK_TOKEN);
+    }
+
+    /** {@code resource} without its callback suffix, the integration the task calls; unchanged when it has none. */
+    public static String withoutCallback(String resource) {
+        return isCallback(resource) ? resource.substring(0, resource.length() - WAIT_FOR_TASK_TOKEN.length()) : resource;
+    }
+
     public static Optional<StatesIntegration> parse(String resource) {
         if (resource == null) {
             return Optional.empty();
@@ -82,7 +95,7 @@ public record StatesIntegration(String partition, String service, String api, bo
 
     /** The id without its suffix, as an error message names it. */
     public String withoutSuffix() {
-        return AwsArnUtils.Arn.global(partition, "states", "", (sdk ? "aws-sdk:" : "") + service + ":" + api).toString();
+        return AwsArnUtils.Arn.global(partition, "states", "", (sdk ? StepFunctionsResourceType.AWS_SDK.prefix() : "") + service + ":" + api).toString();
     }
 
     @Override

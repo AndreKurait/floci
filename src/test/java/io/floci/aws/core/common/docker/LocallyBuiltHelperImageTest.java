@@ -14,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -168,10 +167,15 @@ class LocallyBuiltHelperImageTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"duplicate", "unsafe", "missing"})
-    void rejectsInvalidDeclaredContextBeforeDockerBuild(String fixture) {
-        assertThrows(IOException.class, () -> LocallyBuiltHelperImage.buildContext(
+    @CsvSource({
+            "duplicate, Invalid helper build-context filename: helper-context.txt",
+            "unsafe, Invalid helper build-context filename: ../helper-context.txt",
+            "missing, Missing helper build-context file: /docker/absent-helper-context.txt"
+    })
+    void rejectsInvalidDeclaredContextBeforeDockerBuild(String fixture, String expectedMessage) {
+        IOException error = assertThrows(IOException.class, () -> LocallyBuiltHelperImage.buildContext(
                 "/docker/" + fixture + "-context.Dockerfile", "FROM scratch\n".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expectedMessage, error.getMessage());
     }
 
     @ParameterizedTest

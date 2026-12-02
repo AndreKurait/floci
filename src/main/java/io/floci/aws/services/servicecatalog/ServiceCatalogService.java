@@ -1589,7 +1589,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         if (product == null && provisionedProductName != null && !provisionedProductName.isBlank()) {
             String identifier = provisionedProductName;
-            if (identifier.contains(":provisionedproduct/")) {
+            if (identifier.contains((":" + ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix()))) {
                 identifier = identifier.substring(identifier.lastIndexOf('/') + 1);
             }
             final String finalIdentifier = identifier;

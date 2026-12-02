@@ -325,6 +325,13 @@ validation of documentation properties.
 A nonterminal page includes `position`; the final page omits it. An unknown or blank `position`
 is a `BadRequestException`.
 
+### API Key Pagination
+
+`GetApiKeys` accepts `limit` and `position`, returns 25 keys by default and caps pages at 500.
+A nonterminal page includes `position`; the final page omits it. An unknown or blank `position`
+is a `BadRequestException`. `includeValues` applies to every page. `name` keeps the keys whose
+name starts with it and `customerId` the keys of that customer; both apply before paging.
+
 ### Base Path Mapping Pagination
 
 `GetBasePathMappings` accepts `limit` and `position`, returns 25 mappings by default,
@@ -1406,6 +1413,7 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   - `ws://localhost:4566/ws/{apiId}/{stage}` — the explicit path form
 
   The `@connections` management API is likewise reachable on the execute-api host (`http://{apiId}.execute-api.{region}.localhost:4566/{stage}/@connections/{connectionId}`).
+- **Mapping templates**: in a request template of an `AWS` or `HTTP` integration, `$input` is the message as the client sent it (base64 for a binary frame, empty on `$connect` and `$disconnect`). In a response template it is the integration's reply. In both, `$context` holds the route's request context: `connectionId`, `routeKey`, `eventType`, `apiId`, `stage`, `requestId`, `extendedRequestId`, `connectedAt`, `requestTime`, `requestTimeEpoch`, `domainName`, `identity.sourceIp` and `identity.userAgent`. `$context.messageId` is not set, and `$context.authorizer` is set on `$connect` only.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.

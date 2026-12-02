@@ -10,7 +10,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -455,7 +457,7 @@ public class KinesisEventSourcePoller implements Resettable {
                 record.put("eventID", shardId + ":" + rec.getSequenceNumber());
                 record.put("eventName", "aws:kinesis:record");
                 record.put("invokeIdentityArn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(esm.getRegion()), "iam",
-                        esm.getAccountId(), "role/lambda-role").toString());
+                        esm.getAccountId(), IamResourceType.ROLE.resource("lambda-role")).toString());
                 record.put("awsRegion", esm.getRegion());
                 record.put("eventSourceARN", esm.getEventSourceArn());
                 recordsArray.add(record);
@@ -573,7 +575,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
     /** The stream ARN of a stream or stream-consumer ARN: an enhanced fan-out mapping reads its stream. */
     static String streamArnFromArn(String arn) {
-        int consumer = arn.indexOf("/consumer/");
+        int consumer = arn.indexOf(KinesisResourceType.CONSUMER.prefix());
         return consumer >= 0 ? arn.substring(0, consumer) : arn;
     }
 
@@ -584,12 +586,13 @@ public class KinesisEventSourcePoller implements Resettable {
      * malformed ARN names no stream rather than a real one.
      */
     static String streamNameFromArn(String arn) {
-        int streamIdx = arn.indexOf(":stream/");
+        String streamPrefix = ":" + KinesisResourceType.STREAM.prefix();
+        int streamIdx = arn.indexOf(streamPrefix);
         if (streamIdx < 0) {
             return arn.substring(arn.lastIndexOf("/") + 1);
         }
-        String after = arn.substring(streamIdx + ":stream/".length());
-        int consumer = after.indexOf("/consumer/");
+        String after = arn.substring(streamIdx + streamPrefix.length());
+        int consumer = after.indexOf(KinesisResourceType.CONSUMER.prefix());
         return consumer >= 0 ? after.substring(0, consumer) : after;
     }
 }

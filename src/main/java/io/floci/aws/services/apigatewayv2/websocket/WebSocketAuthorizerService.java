@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
+import io.floci.aws.services.apigateway.ExecuteApiResourceType;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -155,7 +156,7 @@ public class WebSocketAuthorizerService {
             Decision decision;
             if (credentials == null || credentials.isBlank()) {
                 String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
-                        apiId + "/authorizers/" + authorizerId).toString();
+                        apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                         sourceArn, accountId);
             } else {

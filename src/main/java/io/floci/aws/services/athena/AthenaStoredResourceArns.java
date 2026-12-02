@@ -42,7 +42,8 @@ public class AthenaStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> findDefault(String type, String region) {
         return switch (type) {
-            case "workgroup" -> Optional.of(regionResolver.buildArn("athena", region, "workgroup/primary"));
+            case "workgroup" -> Optional.of(regionResolver.buildArn("athena", region,
+                    AthenaResourceType.WORKGROUP.resource("primary")));
             case "datacatalog" -> Optional.of(regionResolver.buildArn("athena", region,
                     AthenaResourceType.DATA_CATALOG.prefix() + AthenaService.DEFAULT_CATALOG));
             default -> Optional.empty();

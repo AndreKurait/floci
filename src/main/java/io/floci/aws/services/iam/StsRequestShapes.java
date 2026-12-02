@@ -47,6 +47,11 @@ public final class StsRequestShapes {
         return CHECK.hasMember(action, member);
     }
 
+    /** Every constraint the model declares for {@code action}'s {@code member} that {@code value} breaks. */
+    static List<String> valueViolations(String action, String member, String value) {
+        return CHECK.valueViolations(action, member, value);
+    }
+
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
     public static List<String> violations(String action, MultivaluedMap<String, String> params) {
         return CHECK.violations(action, params);

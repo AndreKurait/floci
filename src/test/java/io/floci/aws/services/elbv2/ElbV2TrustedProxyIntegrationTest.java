@@ -144,14 +144,21 @@ class ElbV2TrustedProxyIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void trustedForwardedCannotRouteAnUnknownHost(boolean tls) throws Exception {
+    void trustedForwardedPreservesListenerRoutingForAnUnknownHost(boolean tls) throws Exception {
         startListener(tls);
         addSecondLoadBalancer(tls);
 
-        assertEquals(502, request(tls, TRUSTED_PROXY, "unknown.invalid",
-                "Forwarded: for=" + GUEST + ";proto=https\r\n"));
-
-        assertNull(received.get(), "An unknown Host must not reach the ALB target");
+        int status = request(tls, TRUSTED_PROXY, "unknown.invalid",
+                "Forwarded: for=" + GUEST + ";proto=https\r\n");
+        if (tls) {
+            // The verified SNI route pins this connection even when Host is unknown.
+            assertEquals(200, status);
+            assertEquals(new ReceivedRequest(GUEST, "POST", REQUEST_URI, AUTHORIZATION, BODY), received.get());
+            assertEquals("unknown.invalid:" + listenerPort, receivedHost.get());
+        } else {
+            assertEquals(502, status);
+            assertNull(received.get(), "An unknown Host cannot select a listener on the shared plain port");
+        }
     }
 
     @ParameterizedTest

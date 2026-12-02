@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum ControlTowerResourceType implements ArnResourcePrefix {
+    BASELINE("baseline/"),
     ENABLED_CONTROL("enabledcontrol/"),
     LANDING_ZONE("landingzone/"),
     ENABLED_BASELINE("enabledbaseline/");

@@ -31,6 +31,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
@@ -77,6 +78,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -277,7 +279,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       CloudWatchMetricsService metricsService) {
         this(containerManager, proxyManager, ec2Service, regionResolver, config, storageFactory,
                 secretsManagerService, dockerHostResolver, currentContainerNetworkResolver, taggingService,
-                kmsService, metricsService, null, null);
+                kmsService, metricsService, null, null, null);
     }
 
     @Inject
@@ -294,7 +296,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                       KmsService kmsService,
                       CloudWatchMetricsService metricsService,
                       RdsEventPublisher eventPublisher,
-                      RdsEndpointAddresses endpointAddresses) {
+                      RdsEndpointAddresses endpointAddresses,
+                      Instance<TagResourceResolver> cdiTagResourceResolvers) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.ec2Service = ec2Service;
@@ -308,6 +311,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.metricsService = metricsService;
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = cdiTagResourceResolvers;
         this.instances = storageFactory.create("rds", "rds-instances.json",
                 new TypeReference<Map<String, DbInstance>>() {});
         this.eventSubscriptions = storageFactory.create("rds", "rds-event-subscriptions.json",
@@ -508,6 +512,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         this.metricsService = null;
         this.eventPublisher = eventPublisher;
         this.endpointAddresses = endpointAddresses;
+        this.cdiTagResourceResolvers = null;
         this.globalClusters = new InMemoryStorage<>();
         this.snapshots = new InMemoryStorage<>();
         this.clusterSnapshots = new InMemoryStorage<>();
@@ -2469,7 +2474,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         Instant now = Instant.now();
         DbClusterAutomatedBackup backup = new DbClusterAutomatedBackup();
         backup.setDbClusterAutomatedBackupsArn(regionResolver.buildArn("rds", region,
-                "cluster-auto-backup:" + cluster.getDbClusterResourceId()));
+                RdsResourceType.CLUSTER_AUTOMATED_BACKUP.prefix() + cluster.getDbClusterResourceId()));
         backup.setStatus(DbClusterAutomatedBackup.RETAINED);
         backup.setCluster(cluster);
         backup.setRegion(region);
@@ -2553,15 +2558,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** {@code db-XXXX} names the instance; its backups are {@code auto-backup:ab-XXXX}, as in AWS. */
     private String instanceBackupArn(String region, String dbiResourceId) {
         String suffix = dbiResourceId.startsWith("db-") ? dbiResourceId.substring("db-".length()) : dbiResourceId;
-        return regionResolver.buildArn("rds", region, "auto-backup:ab-" + suffix);
+        return regionResolver.buildArn("rds", region, RdsResourceType.AUTOMATED_BACKUP.resource("ab-" + suffix));
     }
 
     private String instanceBackupDataKey(String region, String dbiResourceId) {
-        return dbResourceKey(region, "auto-backup:" + dbiResourceId);
+        return dbResourceKey(region, RdsResourceType.AUTOMATED_BACKUP.resource(dbiResourceId));
     }
 
     private String clusterBackupDataKey(String region, String clusterResourceId) {
-        return dbResourceKey(region, "cluster-auto-backup:" + clusterResourceId);
+        return dbResourceKey(region, RdsResourceType.CLUSTER_AUTOMATED_BACKUP.resource(clusterResourceId));
     }
 
     private static AwsException instanceBackupNotFound(String name) {
@@ -3693,6 +3698,32 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save) {}
 
     /**
+     * Resolves tags for an RDS resource type owned outside this service. {@code tags} returns null
+     * only for a missing resource on a stored-only read; otherwise it throws the resource type's
+     * not-found fault.
+     */
+    public interface TagResourceResolver {
+        String resourceType();
+
+        Map<String, String> readTags(String resourceArn, boolean storedOnly);
+
+        void saveTags(String resourceArn, Map<String, String> tags);
+    }
+
+    private final Instance<TagResourceResolver> cdiTagResourceResolvers;
+
+    private TagResourceResolver findTagResourceResolver(String type) {
+        if (cdiTagResourceResolvers != null) {
+            for (TagResourceResolver resolver : cdiTagResourceResolvers) {
+                if (type.equals(resolver.resourceType())) {
+                    return resolver;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves a tagging ResourceName to its backing resource.
      *
      * RDS tags can be attached to many resource types (DB instances, clusters, subnet groups, ...),
@@ -3746,6 +3777,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
                 : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
+        TagResourceResolver externalResolver = findTagResourceResolver(type);
+        if (externalResolver != null) {
+            Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
+            if (tags == null) {
+                return null;
+            }
+            return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated));
+        }
         return switch (type) {
             case "db" -> {
                 DbInstance instance = readTagResource(instances, targetArn, resourceId, DbInstance::getDbInstanceArn)
@@ -4074,7 +4113,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             Secret secret = secretsManagerService.describeSecret(secretArn, region);
             String keyId = secret.getKmsKeyId();
             return keyId != null ? keyId : RequestScopes.callAs(accountIdFromArn(secretArn), region,
-                    () -> kmsService.describeKey("alias/aws/secretsmanager", region).getArn());
+                    () -> kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn());
         } catch (RuntimeException e) {
             // Old metadata remains readable if its secret or key is temporarily unavailable.
             LOG.debugv(e, "Could not recover the managed key for secret {0}", secretArn);
@@ -4088,7 +4127,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "ManageMasterUserPassword requires Secrets Manager support.", 400);
         }
         return kmsKeyId != null ? kmsKeyId
-                : kmsService.describeKey("alias/aws/secretsmanager", region).getArn();
+                : kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn();
     }
 
     private void attachManagedMasterUserSecret(DbInstance instance, String region, String kmsKeyId,
@@ -7687,7 +7726,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private static String globalClusterArn(String partition, String accountId, String id) {
-        return AwsArnUtils.Arn.global(partition, "rds", accountId, "global-cluster:" + id).toString();
+        return AwsArnUtils.Arn.global(partition, "rds", accountId, RdsResourceType.GLOBAL_CLUSTER.prefix() + id).toString();
     }
 
     private static void requireGlobalClusterEngine(String engine, String clusterId) {
@@ -7853,7 +7892,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(dbProxyName);
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", effectiveRegion,
-                "target-group:prx-tg-" + randomResourceSuffix()));
+                RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         if ("SQLSERVER".equalsIgnoreCase(engineFamily)) {
             targetGroup.setMaxConnectionsPercent(10);
@@ -8612,7 +8651,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private Certificate certificate(RdsCaCertificates.CaCertificate ca, String region, boolean override) {
         String arn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "rds", region, "",
-                "cert:" + ca.identifier()).toString();
+                RdsResourceType.CERTIFICATE.resource(ca.identifier())).toString();
         return new Certificate(ca.identifier(), ca.thumbprint(), ca.validFrom(), ca.validTill(), arn, override,
                 override ? ca.validTill() : null);
     }
@@ -8681,7 +8720,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbProxyEndpoint endpoint = new DbProxyEndpoint();
         endpoint.setDbProxyEndpointName(name);
         endpoint.setDbProxyEndpointArn(regionResolver.buildArn("rds", effectiveRegion,
-                "db-proxy-endpoint:prx-endpoint-" + randomResourceSuffix()));
+                RdsResourceType.DB_PROXY_ENDPOINT.resource("prx-endpoint-") + randomResourceSuffix()));
         endpoint.setDbProxyName(proxy.getDbProxyName());
         endpoint.setStatus("available");
         endpoint.setVpcId(vpcId);
@@ -10637,7 +10676,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     && "rds".equals(arn.service())
                     && Objects.equals(accountId, arn.accountId())
                     && Objects.equals(region, arn.region())
-                    && arn.resource().matches("target-group:prx-tg-[A-Za-z0-9-]+");
+                    && arn.resource().matches(RdsResourceType.DB_PROXY_TARGET_GROUP.prefix() + "[A-Za-z0-9-]+");
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -11723,7 +11762,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         targetGroup.setDbProxyName(proxy.getDbProxyName());
         targetGroup.setTargetGroupName("default");
         targetGroup.setTargetGroupArn(regionResolver.buildArn("rds", region,
-                accountId, "target-group:prx-tg-" + randomResourceSuffix()));
+                accountId, RdsResourceType.DB_PROXY_TARGET_GROUP.resource(randomResourceSuffix())));
         targetGroup.setDefaultTargetGroup(true);
         targetGroup.setCreatedAt(now);
         targetGroup.setUpdatedAt(now);
@@ -13030,7 +13069,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // says nothing about a default, so an omitted Enabled activates it as the console does.
         subscription.setEnabled(enabled == null || enabled);
         subscription.setEventSubscriptionArn(regionResolver.buildArn("rds", region,
-                "es:" + subscriptionName));
+                RdsResourceType.EVENT_SUBSCRIPTION.prefix() + subscriptionName));
         subscription.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         eventSubscriptions.put(key, subscription);
         return subscription;
@@ -13173,7 +13212,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (accountId == null || name == null) {
             return subscription;
         }
-        String resource = "es:" + name;
+        String resource = RdsResourceType.EVENT_SUBSCRIPTION.prefix() + name;
         String legacyArn = AwsArnUtils.Arn.of("rds", region, accountId, resource).toString();
         String expectedArn = regionResolver.buildArn("rds", region, accountId, resource);
         // Earlier versions minted custom-region subscriptions with the catalog's fallback
@@ -13744,7 +13783,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         endpoint.setStaticMembers(staticMembers != null ? new ArrayList<>(staticMembers) : new ArrayList<>());
         endpoint.setExcludedMembers(excludedMembers != null ? new ArrayList<>(excludedMembers) : new ArrayList<>());
         endpoint.setExclusionList(staticMembers == null || staticMembers.isEmpty());
-        endpoint.setDbClusterEndpointArn(regionResolver.buildArn("rds", effectiveRegion, "cluster-endpoint:" + id));
+        endpoint.setDbClusterEndpointArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_CLUSTER_ENDPOINT.resource(id)));
         endpoint.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         clusterEndpoints.put(key, endpoint);
         routeClusterNames(cluster);
@@ -14178,7 +14217,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             String id = "bgd-" + randomLowercase(16);
             deployment.setBlueGreenDeploymentIdentifier(id);
             deployment.setBlueGreenDeploymentName(name);
-            deployment.setBlueGreenDeploymentArn(regionResolver.buildArn("rds", region, "deployment:" + id));
+            deployment.setBlueGreenDeploymentArn(regionResolver.buildArn("rds", region, RdsResourceType.BLUE_GREEN_DEPLOYMENT.resource(id)));
             deployment.setSource(blue.getDbInstanceArn());
             deployment.setTarget(green.getDbInstanceArn());
             deployment.setStatus(BlueGreenDeployment.AVAILABLE);

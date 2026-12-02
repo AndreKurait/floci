@@ -848,19 +848,20 @@ public class ApiGatewayController {
     @GET
     @Path("/apikeys")
     public Response getApiKeys(@Context HttpHeaders headers,
-                               @QueryParam("includeValues") boolean includeValues) {
+                               @QueryParam("includeValues") boolean includeValues,
+                               @QueryParam("name") String name, @QueryParam("customerId") String customerId,
+                               @QueryParam("limit") String limit, @QueryParam("position") String position,
+                               @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
-        List<ApiKey> keys = service.getApiKeys(region);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        keys.forEach(k -> {
-            ObjectNode node = toApiKeyNode(k);
+        PaginatedResult<ApiKey> page = service.getApiKeyPage(region, name, customerId, pageLimit(limit),
+                requestedPosition(position, uriInfo));
+        return pageResponse(page, key -> {
+            ObjectNode node = toApiKeyNode(key);
             if (!includeValues) {
                 node.remove("value");
             }
-            items.add(node);
+            return node;
         });
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @GET
@@ -2534,6 +2535,9 @@ public class ApiGatewayController {
         node.put("httpMethod", m.getHttpMethod());
         node.put("authorizationType", m.getAuthorizationType());
         node.put("apiKeyRequired", m.isApiKeyRequired());
+        if (m.getOperationName() != null) {
+            node.put("operationName", m.getOperationName());
+        }
         if (m.getAuthorizerId() != null) node.put("authorizerId", m.getAuthorizerId());
         if (m.getAuthorizationScopes() != null && !m.getAuthorizationScopes().isEmpty()) {
             node.set("authorizationScopes", objectMapper.valueToTree(m.getAuthorizationScopes()));

@@ -954,8 +954,8 @@ public class EcrJsonHandler {
 
     private static String repoNameFromArn(String arn) {
         if (arn == null) return null;
-        int idx = arn.indexOf(":repository/");
-        return idx < 0 ? null : arn.substring(idx + ":repository/".length());
+        int idx = arn.indexOf(":" + EcrResourceType.REPOSITORY.prefix());
+        return idx < 0 ? null : arn.substring(idx + (1 + EcrResourceType.REPOSITORY.prefix().length()));
     }
 
     private static String accountFromArn(String arn) {

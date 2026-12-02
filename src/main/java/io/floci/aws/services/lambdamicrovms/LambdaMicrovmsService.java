@@ -877,7 +877,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
     /** True when the ARN names a MicroVM-family resource this service owns. */
     public static boolean ownsArn(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "lambda").orElse("");
-        return resource.startsWith(IMAGE_RESOURCE) || resource.startsWith("microvm:")
+        return resource.startsWith(IMAGE_RESOURCE) || resource.startsWith(LambdaResourceType.LEGACY_MICROVM.prefix())
                 || resource.startsWith(CONNECTOR_RESOURCE);
     }
 

@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -184,6 +185,23 @@ class DocDbClusterSnapshotServiceTest {
     }
 
     @Test
+    void aFailedRestoreLeavesAReplacementClusterWithTheSameIdentifierAlone() {
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+        doAnswer(invocation -> {
+            docDbService.deleteDbCluster("restored");
+            docDbService.createDbCluster("restored", "5.0.0", "replacement", "replacement-password", false);
+            throw new IllegalStateException("The original restore target was deleted");
+        }).when(containerManager).restoreCluster("container-restored", ARCHIVE);
+
+        AwsException failure = assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
+                "restored", "snap", null, DocDbClusterSettings.defaults(), Map.of()));
+
+        assertEquals("InvalidRestoreFault", failure.getErrorCode());
+        assertEquals("replacement", docDbService.getDbCluster("restored").getMasterUsername());
+    }
+
+    @Test
     void aFailedLoadDiscardsTheRestoredClustersVolumeWhateverTheStoragePolicy() {
         when(storageConfig.mode()).thenReturn("persistent");
         source(DocDbClusterSettings.defaults());
@@ -201,6 +219,7 @@ class DocDbClusterSnapshotServiceTest {
         verify(containerManager).discardStorage(volume.getValue());
         verify(containerManager, never()).removeStorage(any());
     }
+
 
     @Test
     void bothRestoresKeepTheSourcesEncryptionAndKey() {

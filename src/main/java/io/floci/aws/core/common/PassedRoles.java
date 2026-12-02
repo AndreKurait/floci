@@ -140,7 +140,8 @@ final class PassedRoles {
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
 
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
-    private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
+    private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:"
+            + IamResourceType.ROLE.prefix() + ".+");
 
     private static final Pattern V2_API = Pattern.compile("^/v2/apis/[^/]+$");
     private static final Pattern REST_API = Pattern.compile("^/restapis/[^/]+$");
@@ -1288,8 +1289,7 @@ final class PassedRoles {
                     && encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
                 body = AwsJsonCborController.decodeBody(body);
             }
-            String contentType = ctx.getHeaderString(HttpHeaders.CONTENT_TYPE);
-            MediaType mediaType = contentType != null && contentType.isBlank() ? null : ctx.getMediaType();
+            MediaType mediaType = ResteasyRequests.mediaType(ctx);
             JsonNode node = (isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
             return node;

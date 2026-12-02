@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
 
@@ -54,9 +56,12 @@ final class DsqlClusterPolicies {
     /** Measured: a document without a Version is kept as the older one. */
     private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
-    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|role/.+|user/.+)");
+    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|"
+                    + IamResourceType.ROLE.prefix() + ".+|"
+                    + IamResourceType.USER.prefix() + ".+)");
     /** A role session, which has no record to look up. */
-    private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:assumed-role/.+");
+    private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:"
+                    + StsResourceType.ASSUMED_ROLE.prefix() + ".+");
     /** Jackson's default pretty printer, with the line feed AWS writes on any platform. */
     private static final DefaultPrettyPrinter PRETTY =
             new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n"));

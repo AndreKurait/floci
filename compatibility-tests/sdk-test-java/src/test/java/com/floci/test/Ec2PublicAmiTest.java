@@ -38,10 +38,16 @@ class Ec2PublicAmiTest {
             String imageId = ssm.getParameter(request -> request.name(
                     "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"))
                     .parameter().value();
-            Image image = ec2.describeImages(request -> request.imageIds("ami-amazonlinux2023-arm64"))
-                    .images().get(0);
-            assertThat(image.imageId()).isEqualTo(imageId);
+            Image canonical = ec2.describeImages(request -> request.imageIds(imageId)).images().get(0);
+            String alias = "ami-amazonlinux2023-arm64";
+            Image image = ec2.describeImages(request -> request.imageIds(alias)).images().get(0);
+            // Explicit alias requests retain that identity for IaC providers; both identify the same public image.
+            assertThat(image.imageId()).isEqualTo(alias);
+            assertThat(canonical.imageId()).isEqualTo(imageId);
+            assertThat(image.name()).isEqualTo(canonical.name());
             assertThat(image.architectureAsString()).isEqualTo("arm64");
+            assertThat(image.state()).isEqualTo(ImageState.AVAILABLE);
+            assertThat(image.publicLaunchPermissions()).isTrue();
         }
     }
 }

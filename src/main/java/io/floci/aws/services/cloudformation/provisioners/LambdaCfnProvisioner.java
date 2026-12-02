@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -219,7 +220,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         String role = ctx.resolveOrDefault(props, "Role",
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(ctx.region()), "iam", ctx.accountId(),
-                        "role/default").toString());
+                        IamResourceType.ROLE.resource("default")).toString());
         createRequest.put("Role", role);
         configRequest.put("Role", role);
 

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -57,7 +58,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private static final String EVENT_VERSION = "1.11";
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
-    private static final String TRAIL_RESOURCE = "trail/";
+    private static final String TRAIL_RESOURCE = CloudTrailResourceType.TRAIL.prefix();
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -1203,7 +1204,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
         identity.put("type", "IAMUser");
         identity.put("principalId", "AIDA" + repeat('A', 17));
-        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"));
+        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("anonymous")));
         identity.put("accountId", accountId);
         identity.put("accessKeyId", accessKeyId);
         identity.put("userName", "anonymous");

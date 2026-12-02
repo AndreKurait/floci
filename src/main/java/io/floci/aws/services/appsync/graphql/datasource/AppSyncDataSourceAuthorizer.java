@@ -17,6 +17,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -146,7 +147,7 @@ public class AppSyncDataSourceAuthorizer {
         String index = normalized.path("index").asText(null);
         if (index != null && !index.isBlank()
                 && ("dynamodb:Query".equals(action) || "dynamodb:Scan".equals(action))) {
-            resource += "/index/" + index;
+            resource += DynamoDbResourceType.INDEX.nestedPrefix() + index;
         }
         return List.of(new Permission(action, resource));
     }
@@ -170,7 +171,7 @@ public class AppSyncDataSourceAuthorizer {
         String endpointRegion = text(endpoint, "awsRegion");
         String clusterArn = AwsArnUtils.looksLikeArn(cluster) ? cluster
                 : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
-                        regionResolver.getAccountId(), "cluster:" + cluster).toString();
+                        regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + cluster).toString();
         List<Permission> permissions = new ArrayList<>();
         permissions.add(new Permission("rds-data:ExecuteStatement", clusterArn));
         permissions.add(new Permission("secretsmanager:GetSecretValue", secret));

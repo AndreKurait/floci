@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -37,7 +38,7 @@ public class BedrockAgentCoreHarnessService {
      * runtime session id has a documented minimum length that a short test value does not meet.
      */
     private static final Pattern HARNESS_ARN = Pattern.compile(
-            "arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:harness/[a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}");
+            "arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:" + BedrockAgentCoreResourceType.HARNESS.prefix() + "[a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}");
     private static final Pattern RUNTIME_SESSION_ID = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9-_]*");
     private static final int RUNTIME_SESSION_ID_MIN = 33;
     private static final int RUNTIME_SESSION_ID_MAX = 100;

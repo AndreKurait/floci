@@ -8,9 +8,12 @@ import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -884,14 +887,7 @@ class SamTransformProcessor {
     }
 
     private ObjectNode authorizerInvokeUri(JsonNode functionArn) {
-        ObjectNode sub = objectMapper.createObjectNode();
-        ArrayNode args = objectMapper.createArrayNode();
-        args.add("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerArn}/invocations");
-        ObjectNode vars = objectMapper.createObjectNode();
-        vars.set("AuthorizerArn", functionArn.deepCopy());
-        args.add(vars);
-        sub.set("Fn::Sub", args);
-        return sub;
+        return lambdaInvokeUri("AuthorizerArn", functionArn.deepCopy());
     }
 
     private void applyImplicitRestApiAuthorization(ObjectNode methodProperties, String requestedAuthorizer,
@@ -1060,14 +1056,24 @@ class SamTransformProcessor {
 
     /** Two-arg Fn::Sub producing the AWS_PROXY integration URI for a function (the form floci resolves). */
     private ObjectNode lambdaInvokeUri(String functionLogicalId) {
+        return lambdaInvokeUri("FnArn", getAtt(functionLogicalId, "Arn"));
+    }
+
+    private ObjectNode lambdaInvokeUri(String variable, JsonNode functionArn) {
         ObjectNode sub = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        arr.add("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FnArn}/invocations");
+        arr.add(new AwsArnUtils.Arn("${AWS::Partition}", "apigateway", "${AWS::Region}", "lambda",
+                ApiGatewayIntegrationResourceType.PATH.resource("2015-03-31/functions/${" + variable + "}/invocations")).toString());
         ObjectNode vars = objectMapper.createObjectNode();
-        vars.set("FnArn", getAtt(functionLogicalId, "Arn"));
+        vars.set(variable, functionArn);
         arr.add(vars);
         sub.set("Fn::Sub", arr);
         return sub;
+    }
+
+    static String awsServiceRolePolicyArn(String name) {
+        return AwsArnUtils.Arn.global("${AWS::Partition}", "iam", "aws",
+                IamResourceType.POLICY.resource("/service-role/", name)).toString();
     }
 
     private String sanitize(String s) {
@@ -1861,9 +1867,8 @@ class SamTransformProcessor {
 
         ArrayNode managedPolicies = objectMapper.createArrayNode();
         JsonNode durableConfig = properties.path("DurableConfig");
-        String basicPolicyArn = durableConfig.isObject() && !durableConfig.isEmpty()
-                ? "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicDurableExecutionRolePolicy"
-                : "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
+        String basicPolicyArn = awsServiceRolePolicyArn(durableConfig.isObject() && !durableConfig.isEmpty()
+                ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");
         ObjectNode basicExecutionRole = objectMapper.createObjectNode();
         basicExecutionRole.put("Fn::Sub", basicPolicyArn);
         managedPolicies.add(basicExecutionRole);

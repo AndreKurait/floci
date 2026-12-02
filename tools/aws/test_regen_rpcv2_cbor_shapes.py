@@ -98,6 +98,33 @@ def test_api_gateway_json_facade_preserves_member_names_and_numeric_dates():
     assert result["shapes"]["Root"]["members"] == {"CreatedDate": {"shape": "Date"}}
 
 
+def test_athena_legacy_json_facade_survives_a_rest_only_sdk_model(tmp_path):
+    import json
+
+    data = tmp_path / "data"
+    version = data / "athena" / "2017-05-18"
+    version.mkdir(parents=True)
+    rest_model = model({
+        "Root": {"type": "structure", "members": {
+            "QueryExecutionId": {"shape": "Text", "locationName": "queryExecutionId"},
+            "SubmissionDateTime": {"shape": "Date", "locationName": "submissionDateTime"}}},
+        "Text": {"type": "string"},
+        "Date": {"type": "timestamp", "timestampFormat": "iso8601"}}, protocol="rest-json")
+    rest_model["metadata"]["serviceId"] = "Athena"
+    (version / "service-2.json").write_text(json.dumps(rest_model))
+    catalog = tmp_path / "Catalog.java"
+    catalog.write_text('Set.of("AmazonAthena.")')
+
+    result = build(data, catalog, "test")
+
+    assert result["aliases"]["AmazonAthena"] == "athena"
+    assert result["aliases"]["Athena"] == "athena"
+    assert result["services"]["athena"]["timestampFormat"] == "unixTimestamp"
+    assert result["services"]["athena"]["shapes"]["Date"] == {"type": "timestamp"}
+    assert result["services"]["athena"]["shapes"]["Root"]["members"] == {
+        "SubmissionDateTime": {"shape": "Date"}}
+
+
 def test_check_command_ignores_provenance_and_detects_data_drift(tmp_path, monkeypatch):
     import json
     import sys

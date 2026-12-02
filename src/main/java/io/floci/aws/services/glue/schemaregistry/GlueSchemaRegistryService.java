@@ -762,7 +762,7 @@ public class GlueSchemaRegistryService {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidInputException", "ResourceArn is required", 400);
         }
-        if (resourceArn.contains(":registry/")) {
+        if (resourceArn.contains(":" + GlueResourceType.REGISTRY.prefix())) {
             String name = parseRegistryNameFromArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Registry not found: " + name, 400);
@@ -775,7 +775,7 @@ public class GlueSchemaRegistryService {
                 @Override public void persist() { registryStore.put(key, r); }
             };
         }
-        if (resourceArn.contains(":schema/")) {
+        if (resourceArn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             String[] parts = parseSchemaArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Schema not found: " + parts[0] + "/" + parts[1], 400);

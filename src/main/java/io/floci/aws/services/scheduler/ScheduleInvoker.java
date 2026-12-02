@@ -12,7 +12,9 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -53,6 +55,7 @@ import java.util.UUID;
 public class ScheduleInvoker {
 
     private static final Logger LOG = Logger.getLogger(ScheduleInvoker.class);
+    private static final String UNIVERSAL_TARGET_MARKER = ":" + SchedulerResourceType.AWS_SDK_TARGET.prefix();
 
     static final String CONTEXT_SCHEDULE_ARN = "<aws.scheduler.schedule-arn>";
     static final String CONTEXT_SCHEDULED_TIME = "<aws.scheduler.scheduled-time>";
@@ -119,7 +122,7 @@ public class ScheduleInvoker {
         String region = regionResolver.regionOf(schedule.getArn());
         String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
         if (isUniversalTarget(arn)) {
-            invokeUniversalTarget(arn.substring(arn.indexOf(":aws-sdk:") + ":aws-sdk:".length()),
+            invokeUniversalTarget(arn.substring(arn.indexOf(UNIVERSAL_TARGET_MARKER) + UNIVERSAL_TARGET_MARKER.length()),
                     input, region, schedule.getAccountId(), target.getRoleArn());
             return universalTargetRequest(input);
         }
@@ -227,7 +230,7 @@ public class ScheduleInvoker {
             if (arn.contains(":sqs:")) {
                 return SQS;
             }
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (arn.contains(":lambda:") || arn.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
                 return LAMBDA;
             }
             if (arn.contains(":sns:")) {
@@ -253,7 +256,7 @@ public class ScheduleInvoker {
      * "aws-sdk:sns:publish" contains ":sns:").
      */
     private static boolean isUniversalTarget(String arn) {
-        return arn.contains(":aws-sdk:");
+        return arn.contains(UNIVERSAL_TARGET_MARKER);
     }
 
     private String universalTargetRequest(String input) {
@@ -519,7 +522,7 @@ public class ScheduleInvoker {
     }
 
     private static boolean isEventBridgePutEventsArn(String arn) {
-        return arn.contains(":events:") && arn.contains(":event-bus/");
+        return arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.EVENT_BUS.prefix()));
     }
 
     private static boolean isStateMachineArn(String arn) {
@@ -538,7 +541,7 @@ public class ScheduleInvoker {
     /** One PutEvents entry for an event-bus target, as delivered and as reported in diagnostics. */
     private Map<String, Object> eventBridgeEntry(Target target, String payload) {
         String busArn = target.getArn();
-        String busName = busArn.substring(busArn.indexOf(":event-bus/") + ":event-bus/".length());
+        String busName = busArn.substring(busArn.indexOf((":" + EventBridgeResourceType.EVENT_BUS.prefix())) + (1 + EventBridgeResourceType.EVENT_BUS.prefix().length()));
 
         // AWS requires DetailType and Source on the target's EventBridgeParameters for
         // event-bus targets; honor them. Keep the historical defaults as a fallback for

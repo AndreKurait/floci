@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 
 import java.util.Iterator;
@@ -108,7 +109,7 @@ final class ServiceEventsConfigurations {
     /** The error for a partner source that Floci does not model, named as AWS words it. */
     static AwsException partnerSourceMissing(JsonNode variant) {
         String arn = variant.path("PartnerEventSourceArn").textValue();
-        String name = AwsArnUtils.parse(arn).resource().substring("event-source/".length());
+        String name = AwsArnUtils.parse(arn).resource().substring(EventBridgeResourceType.PARTNER_EVENT_SOURCE.prefix().length());
         return invalidInput("The partner event source " + name + " could not be described: Event source " + name
                 + " does not exist.");
     }

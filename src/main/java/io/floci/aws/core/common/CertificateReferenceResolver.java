@@ -172,7 +172,7 @@ public class CertificateReferenceResolver {
      */
     private Optional<ServerCertificate> iamServerCertificate(AwsArnUtils.Arn arn,
                                                              String certificateArn) {
-        if (!arn.resource().startsWith("server-certificate/")) {
+        if (!arn.resource().startsWith(IamResourceType.SERVER_CERTIFICATE.prefix())) {
             return Optional.empty();
         }
         String name = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);

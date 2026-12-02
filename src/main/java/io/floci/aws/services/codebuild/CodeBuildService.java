@@ -518,7 +518,7 @@ public class CodeBuildService {
                     "Source credentials already exist for " + serverType + "/" + authType, 400);
         }
 
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "token/" + serverType.toLowerCase() + "-" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.TOKEN.resource(serverType.toLowerCase() + "-" + UUID.randomUUID())).toString();
         if (existing != null) {
             arn = existing.getArn();
             store.remove(existing.getArn());
@@ -620,7 +620,7 @@ public class CodeBuildService {
         }
 
         String buildId = projectName + ":" + buildNumber;
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "build/" + buildId).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.BUILD.resource(buildId)).toString();
 
         Build build = new Build();
         build.setId(buildId);

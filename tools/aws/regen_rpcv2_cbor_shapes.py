@@ -2,7 +2,8 @@
 """Vendor RPC v2 blob/timestamp shapes from the repository-pinned botocore models.
 
 Only ancestors of wire-sensitive leaves are retained. Ordinary fields are copied verbatim by
-RpcV2CborCodec. The API Gateway V2 JSON facade uses Smithy names and numeric dates, unlike its REST model.
+RpcV2CborCodec. The API Gateway V2 and legacy Athena JSON facades use Smithy names and numeric dates,
+unlike their REST models.
 """
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCat
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rpcv2-cbor-shapes.json"
 JSON_ONLY_PREFIXES = {"DynamoDB_20111205", "CloudWatchVersion20130116"}
 # Floci's JSON facades/short alias do not use the model's targetPrefix.
-MODEL_ALIASES = {"AmazonApiGatewayV2": "apigatewayv2", "CloudTrail_20131101": "cloudtrail",
+MODEL_ALIASES = {"AmazonApiGatewayV2": "apigatewayv2", "AmazonAthena": "athena",
+                 "CloudTrail_20131101": "cloudtrail",
                  "SNS_20100331": "sns"}
 AGENT_PREFIXES = ("AmazonSSMMessageDeliveryService", "EC2WindowsMessageDeliveryService")
 CODEDEPLOY_AGENT_PREFIXES = ("CodeDeployCommandService", "CodeDeployCommandService_v20141006")
@@ -100,7 +102,8 @@ def build(data: Path, catalog: Path, provenance: str) -> dict:
             models[directory.name] = load_model(files[0])
     selected = {name for name, model in models.items() if model["metadata"].get("targetPrefix") in prefixes}
     selected.update(name for prefix, name in MODEL_ALIASES.items() if prefix in prefixes)
-    services = {name: project_model(models[name], json_facade=name == "apigatewayv2") for name in sorted(selected)}
+    services = {name: project_model(models[name], json_facade=name in {"apigatewayv2", "athena"})
+                for name in sorted(selected)}
     aliases = {}
     for name in sorted(selected):
         metadata = models[name]["metadata"]

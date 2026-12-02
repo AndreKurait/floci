@@ -2,10 +2,24 @@
 
 Floci supports optional TLS, enabling `https://` for all REST/JSON/Query endpoints and `wss://` for WebSocket connections. Both HTTP and HTTPS are served simultaneously (LocalStack parity).
 
+## Local AWS HTTPS fallback
+
+The AWS HTTPS listener can forward an unclaimed TLS connection to a configured
+local destination. This fallback is disabled by default and keeps the original
+TLS connection intact; the destination supplies its certificate and validates
+its callers.
+
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `FLOCI_TLS_AWS_HTTPS_FALLBACK_PORT` | `0` | Destination TCP port; zero disables fallback. |
+| `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOST` | `127.0.0.1` | Explicit local IPv4 destination. |
+| `FLOCI_TLS_AWS_HTTPS_FALLBACK_PROXY_PROTOCOL` | `false` | Send a PROXY protocol header when the destination supports it. |
+| `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOSTS` | Empty | Exact TLS names selecting this destination before owned listener lookup. |
+
 ## Quick Start
 
 ```bash
-docker run -e FLOCI_TLS_ENABLED=true -p 4566:4566 floci/floci:latest
+docker run -e FLOCI_TLS_ENABLED=true -p 127.0.0.1:4566:4566 floci/floci:latest
 ```
 
 Then point your SDK at `https://localhost:4566` and trust Floci's local CA in the processes that talk to it. Every certificate Floci issues (its HTTPS endpoint, every ACM certificate and every IoT device certificate) chains to that one CA. With TLS on, `GET /_floci/tls-cert` serves the same PEM as `application/x-pem-file`, at the path every Floci emulator uses (see [Control-Plane Endpoints](endpoints.md)):
@@ -168,7 +182,7 @@ docker run \
   -e FLOCI_TLS_CERT_PATH=/certs/server.crt \
   -e FLOCI_TLS_KEY_PATH=/certs/server.key \
   -v ./certs:/certs:ro \
-  -p 4566:4566 \
+  -p 127.0.0.1:4566:4566 \
   floci/floci:latest
 ```
 

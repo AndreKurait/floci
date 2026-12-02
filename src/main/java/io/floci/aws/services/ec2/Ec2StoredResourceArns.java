@@ -58,8 +58,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
         if (("instance".equals(type) || "network-interface".equals(type)) && names.size() == 1) {
+            Ec2ResourceType resourceType = "instance".equals(type)
+                    ? Ec2ResourceType.INSTANCE : Ec2ResourceType.NETWORK_INTERFACE;
             return ec2.networkInterfaceAttachmentArns(region, names.getFirst()).stream()
-                    .filter(arn -> AwsArnUtils.parse(arn).resource().startsWith(type + "/"))
+                    .filter(arn -> AwsArnUtils.parse(arn).resource().startsWith(resourceType.prefix()))
                     .findFirst();
         }
         return find(type, names, region);

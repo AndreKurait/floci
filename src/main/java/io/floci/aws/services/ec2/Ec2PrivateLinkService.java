@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -352,14 +353,14 @@ public class Ec2PrivateLinkService {
             if ("root".equals(resource)) {
                 return "Account";
             }
-            for (String kind : List.of("role", "user")) {
-                if (resource.startsWith(kind + "/")) {
-                    String name = resource.substring(kind.length() + 1);
+            for (IamResourceType kind : List.of(IamResourceType.ROLE, IamResourceType.USER)) {
+                if (resource.startsWith(kind.prefix())) {
+                    String name = resource.substring(kind.prefix().length());
                     if (name.isEmpty() || name.contains("/")) {
                         throw new AwsException("InvalidParameterValue",
                                 "Principal ARNs with path components aren't supported: " + principal, 400);
                     }
-                    return "role".equals(kind) ? "Role" : "User";
+                    return kind == IamResourceType.ROLE ? "Role" : "User";
                 }
             }
         }

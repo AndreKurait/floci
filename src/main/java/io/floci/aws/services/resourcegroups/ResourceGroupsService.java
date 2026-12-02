@@ -149,7 +149,7 @@ public class ResourceGroupsService implements Resettable {
             return "ValidationException";
         }
         if (!arn.accountId().equals(account)
-                || !arn.resource().matches("capacity-reservation/cr-[0-9a-f]{17}")) {
+                || !arn.resource().matches(Ec2ResourceType.CAPACITY_RESERVATION.prefix() + "cr-[0-9a-f]{17}")) {
             return "ResourceGroupsValidationException";
         }
         List<CapacityReservation> found;

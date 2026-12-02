@@ -49,6 +49,7 @@ import io.floci.aws.services.eventbridge.EventBridgeInvoker.ConnectionHttpParame
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaTargetResolver;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -1044,10 +1045,8 @@ public class AslExecutor {
                                          JsonNode context, ObjectNode variables,
                                          long executionDeadlineNanos) throws Exception {
         String resource = stateDef.path("Resource").asText();
-        boolean isWaitForToken = resource.endsWith(".waitForTaskToken");
-        String effectiveResource = isWaitForToken
-                ? resource.substring(0, resource.length() - ".waitForTaskToken".length())
-                : resource;
+        boolean isWaitForToken = StatesIntegration.isCallback(resource);
+        String effectiveResource = StatesIntegration.withoutCallback(resource);
         boolean isActivity = isActivityArn(effectiveResource);
         MockedTaskInvocation mockedInvocation = findMockedInvocation(context, stateName);
         // A mocked task never calls the integrated service, so it neither registers a task token
@@ -1319,9 +1318,9 @@ public class AslExecutor {
             return null;
         }
         String fn = ref;
-        int fi = ref.indexOf(":function:");
+        int fi = ref.indexOf(":" + LambdaResourceType.FUNCTION.prefix());
         if (fi >= 0) {
-            fn = ref.substring(fi + ":function:".length());
+            fn = ref.substring(fi + (1 + LambdaResourceType.FUNCTION.prefix().length()));
         }
         // Drop an optional trailing version/alias qualifier (e.g. ":$LATEST", ":1", ":prod").
         int colon = fn.indexOf(':');
@@ -1335,8 +1334,8 @@ public class AslExecutor {
         if (ref == null) {
             return null;
         }
-        int fi = ref.indexOf(":function:");
-        String fn = fi >= 0 ? ref.substring(fi + ":function:".length()) : ref;
+        int fi = ref.indexOf(":" + LambdaResourceType.FUNCTION.prefix());
+        String fn = fi >= 0 ? ref.substring(fi + (1 + LambdaResourceType.FUNCTION.prefix().length())) : ref;
         int colon = fn.indexOf(':');
         return colon >= 0 ? fn.substring(colon + 1) : null;
     }
@@ -1468,7 +1467,7 @@ public class AslExecutor {
         boolean optimizedLambdaInvoke = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
 
-        if (resource.contains(":lambda:") && resource.contains(":function:")) {
+        if (resource.contains(":lambda:") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
             // Direct Lambda ARN: arn:<partition>:lambda:region:account:function:name[:qualifier]
             functionRef = resource;
             functionName = extractLambdaFunctionName(resource);
@@ -4051,7 +4050,7 @@ public class AslExecutor {
         }
         String id = UUID.randomUUID().toString();
         return new MapRunIdentity(label, id, AwsArnUtils.Arn.of("states", region, account,
-                "mapRun:" + smName + "/" + label + ":" + id).toString());
+                StepFunctionsResourceType.MAP_RUN.prefix() + smName + "/" + label + ":" + id).toString());
     }
 
     private JsonNode applyResultWriter(String mapStateName, JsonNode stateDef, JsonNode input,
@@ -6387,7 +6386,7 @@ public class AslExecutor {
         if (isActivity) {
             return new TaskEventProfile("Activity", null, resource);
         }
-        if (resource.contains(":lambda:") && resource.contains(":function:")) {
+        if (resource.contains(":lambda:") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
             return new TaskEventProfile("LambdaFunction", null, resource);
         }
         // A well-formed integration id splits at its service: AWS reports states / startExecution.sync:2,
