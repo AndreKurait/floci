@@ -16,6 +16,9 @@ import java.util.Map;
  * {@code S3CrossAccountNotificationSdkIntegrationTest} also uses this profile for signed
  * cross-account notification delivery.
  *
+ * {@code S3CrossAccountNotificationSdkIntegrationTest} also uses this profile for signed
+ * cross-account notification delivery.
+ *
  * <p>The overrides, and who relies on them:
  * <ul>
  *   <li>{@code floci.services.s3.enforce-auth=true} makes S3 verify every signature and run its own
