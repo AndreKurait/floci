@@ -76,7 +76,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     /**
      * Label carrying a fresh id per {@code create()} invocation, used to tell this call's own
      * replayed create apart from a genuinely concurrent caller's, see
-     * {@link #createWithConflictRecovery}.
+     * {@link #createWithRecovery}.
      */
     static final String CREATE_ATTEMPT_LABEL = "floci_create_attempt_id";
 
@@ -535,6 +535,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (spec.workingDir() != null && !spec.workingDir().isBlank()) {
             createCmd.withWorkingDir(spec.workingDir());
         }
+        if (spec.healthCheck() != null) {
+            createCmd.withHealthcheck(spec.healthCheck());
+        }
         // A container sharing a network namespace (host, none, container:<id>) has no endpoint
         // of its own for Docker to expose a port on, and the daemon refuses an exposed port
         // together with container:<id> ("conflicting options: port exposing and the container
@@ -549,7 +552,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         // A fresh id per create() call, not per spec: two calls can carry identical image, name,
         // and labels (a second, genuinely concurrent caller racing on the same fixed name), and
         // matchesSpec must be able to tell that apart from a replay of THIS call's own create
-        // hitting a lost-response conflict, see createWithConflictRecovery.
+        // hitting a lost-response conflict, see createWithRecovery.
         String createAttemptId = UUID.randomUUID().toString();
         Map<String, String> labels = mergedLabels(spec.labels());
         labels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
@@ -561,7 +564,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         String containerId;
         try {
-            containerId = createWithConflictRecovery(createCmd, spec, createAttemptId);
+            containerId = createWithRecovery(createCmd, spec, createAttemptId);
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -617,12 +620,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * {@code create()} racing on the same fixed name/image/labels, which would otherwise be adopted
      * as if it were this invocation's container.
      */
-    private String createWithConflictRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
-                                              String createAttemptId) {
+    private String createWithRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
+                                      String createAttemptId) {
         try {
             return createCmd.exec().getId();
         } catch (RuntimeException e) {
-            if (spec.name() == null || !(e instanceof ConflictException || DockerRetry.isTransientIo(e))) {
+            if (spec.name() == null || !mayHaveCreatedContainer(e)) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -666,7 +669,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     break;
                 }
                 if (attempt == 0) {
-                    LOG.infov("Reconciling reserved name {0} while its container creation finishes", spec.name());
+                    LOG.infov("Waiting for container {0} after losing its create response", spec.name());
                 }
                 attempt++;
                 long delay = TimeUnit.MILLISECONDS.toNanos(DockerRetry.backoffDelay(
@@ -683,10 +686,18 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
     }
 
+    private static boolean mayHaveCreatedContainer(RuntimeException failure) {
+        if (failure instanceof DockerException response && response.getHttpStatus() > 0) {
+            return response instanceof ConflictException;
+        }
+        return DockerRetry.isTransientIo(failure);
+    }
+
     /**
      * Applies endpoint IPAM while the container is still in CREATED state. docker-java does not
      * expose Docker's {@code NetworkingConfig} on create, but it does expose the equivalent
-     * network-connect endpoint, so the container is reconnected before it starts.
+     * network-connect endpoint, so the container is reconnected before it starts, with the alias
+     * of its {@code dnsName} it was created with, which the endpoint it left took with it.
      */
     private void attachNetworkBeforeStart(String containerId, ContainerSpec spec) {
         if (!connectsAfterStart(spec)) {
@@ -696,6 +707,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     .exec();
         }
         ContainerNetwork endpoint = new ContainerNetwork().withIpamConfig(new LinkLocalIpam(spec.linkLocalIps()));
+        if (spec.dnsName() != null) {
+            endpoint.withAliases(spec.dnsName());
+        }
         dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
                 .withNetworkId(spec.networkMode())
@@ -2278,9 +2292,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Any other daemon publishes them on the named network, so the container is created there and
      * joins it alone. A daemon that cannot be asked is treated as Docker Desktop, and the answer is
      * kept either way, so a container's create and its start always take the same path.
+     * A protected native namespace must start on its declared network.
      */
     private boolean connectsAfterStart(ContainerSpec spec) {
-        return spec.publishesPorts() && isDockerDesktop();
+        if (!spec.publishesPorts()) {
+            return false;
+        }
+        EmulatorConfig.NetworkConfig network = config.network();
+        boolean nativeRouting = network != null && network.vpcRouting() != null && network.vpcRouting().enabled();
+        boolean protectedNamespace = "true".equals(ContainerStorageHelper.labelValue(spec.labels(),
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL)) || !spec.linuxOptions().networkSysctls().isEmpty();
+        return !(nativeRouting && protectedNamespace) && isDockerDesktop();
     }
 
     private boolean isDockerDesktop() {
