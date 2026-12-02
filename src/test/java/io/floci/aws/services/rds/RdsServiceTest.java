@@ -31,7 +31,6 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
@@ -897,11 +896,9 @@ class RdsServiceTest {
         when(rdsConfig.proxyMaxPort()).thenReturn(rdsPortCandidate);
         when(rdsConfig.proxyMaxConnections()).thenReturn(10);
         @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scps = mock(Instance.class);
-        @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> policies = mock(Instance.class);
         DsqlEndpoint dsql = new DsqlEndpoint(mock(DsqlTlsCertificates.class), mock(IamService.class),
-                mock(IamPolicyEvaluator.class), scps, policies, mock(DsqlPrincipals.class),
+                mock(IamPolicyEvaluator.class), policies, mock(DsqlPrincipals.class),
                 dsqlEndpointConfig(dsqlPort), Clock.systemUTC());
         RdsProxyManager manager = new RdsProxyManager(mock(RdsSigV4Validator.class),
                 mock(RdsProxyTlsCertificates.class), config, RdsBackendGate.OPEN, containerManager);

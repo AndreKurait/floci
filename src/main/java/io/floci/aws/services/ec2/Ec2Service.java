@@ -126,7 +126,6 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
@@ -21822,7 +21821,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         return iamService.resolveCallerArns(accessKeyId)
                 .map(IamService.CallerArns::principalArn)
-                .filter(arn -> arn != null && arn.contains(":role" + ServiceLinkedRoles.PATH))
+                .filter(arn -> arn != null && arn.contains(":" + IamResourceType.SERVICE_LINKED_ROLE.prefix()))
                 .isPresent();
     }
 
