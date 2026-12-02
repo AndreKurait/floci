@@ -31,8 +31,6 @@ public class AppIntegrationsService implements TagHandler {
     private static final Logger LOG = Logger.getLogger(AppIntegrationsService.class);
 
     static final String SERVICE = "app-integrations";
-    private static final String EVENT_INTEGRATION_RESOURCE = "event-integration";
-    private static final String DATA_INTEGRATION_RESOURCE = "data-integration";
 
     private final StorageBackend<String, EventIntegration> eventIntegrations;
     private final StorageBackend<String, DataIntegration> dataIntegrations;
@@ -67,7 +65,7 @@ public class AppIntegrationsService implements TagHandler {
         integration.setName(name);
         integration.setDescription(description);
         integration.setEventIntegrationArn(
-                regionResolver.buildArn(SERVICE, region, EVENT_INTEGRATION_RESOURCE + "/" + name));
+                regionResolver.buildArn(SERVICE, region, AppIntegrationsResourceType.EVENT_INTEGRATION.resource(name)));
         integration.setEventBridgeBus(eventBridgeBus);
         integration.setEventFilterSource(eventFilter.get("Source").asText());
         integration.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
@@ -79,7 +77,7 @@ public class AppIntegrationsService implements TagHandler {
     }
 
     public EventIntegration getEventIntegration(String name, String region) {
-        String resolved = resolveIdentifier(name, EVENT_INTEGRATION_RESOURCE);
+        String resolved = resolveIdentifier(name, AppIntegrationsResourceType.EVENT_INTEGRATION);
         return eventIntegrations.get(key(region, resolved))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Event integration " + name + " does not exist.", 404));
@@ -123,7 +121,7 @@ public class AppIntegrationsService implements TagHandler {
         String id = UUID.randomUUID().toString();
         DataIntegration integration = new DataIntegration();
         integration.setId(id);
-        integration.setArn(regionResolver.buildArn(SERVICE, region, DATA_INTEGRATION_RESOURCE + "/" + id));
+        integration.setArn(regionResolver.buildArn(SERVICE, region, AppIntegrationsResourceType.DATA_INTEGRATION.resource(id)));
         integration.setName(name);
         integration.setDescription(description);
         integration.setKmsKey(kmsKey);
@@ -140,7 +138,7 @@ public class AppIntegrationsService implements TagHandler {
     }
 
     public DataIntegration getDataIntegration(String identifier, String region) {
-        String id = resolveIdentifier(identifier, DATA_INTEGRATION_RESOURCE);
+        String id = resolveIdentifier(identifier, AppIntegrationsResourceType.DATA_INTEGRATION);
         return dataIntegrations.get(key(region, id))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Data integration " + identifier + " does not exist.", 404));
@@ -249,7 +247,7 @@ public class AppIntegrationsService implements TagHandler {
      * An ARN naming a different AppIntegrations resource type is rejected rather than
      * silently resolving against the wrong store.
      */
-    private String resolveIdentifier(String identifier, String expectedResourceType) {
+    private String resolveIdentifier(String identifier, AppIntegrationsResourceType expectedResourceType) {
         if (identifier == null || identifier.isBlank()) {
             throw new AwsException("InvalidRequestException", "Identifier is required", 400);
         }
@@ -264,7 +262,7 @@ public class AppIntegrationsService implements TagHandler {
         }
         int slash = resource.indexOf('/');
         if (slash < 0 || slash == resource.length() - 1
-                || !expectedResourceType.equals(resource.substring(0, slash))) {
+                || !expectedResourceType.prefix().equals(resource.substring(0, slash + 1))) {
             throw new AwsException("InvalidRequestException", "Invalid ARN: " + identifier, 400);
         }
         return resource.substring(slash + 1);
