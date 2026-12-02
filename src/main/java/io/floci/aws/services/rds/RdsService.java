@@ -3776,7 +3776,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         String resourceId = id;
         String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
-                : regionResolver.buildArn("rds", effectiveRegion, type + ":" + resourceId);
+                : regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_INSTANCE.resource(resourceId));
         TagResourceResolver externalResolver = findTagResourceResolver(type);
         if (externalResolver != null) {
             Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
