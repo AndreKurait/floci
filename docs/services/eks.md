@@ -520,9 +520,16 @@ launches nodes on AWS. Floci checks every 10 seconds.
   joining has what its instance type offers pods and 110 pods. A cordoned node, one with a taint of its own the pod
   doesn't tolerate, or one with a pod that the pod's required anti-affinity on `kubernetes.io/hostname` keeps it
   apart from (either pod's, counting pods placed on it in the same pass) has none; anti-affinity on another topology
-  key isn't modelled; the taints a node carries while it starts (`node.kubernetes.io/not-ready` and the
+  key isn't modelled; a node in a zone the pod's zone spread constraint refuses has none either (see Zone spread); the taints a node carries while it starts (`node.kubernetes.io/not-ready` and the
   like) don't count in the 3 minutes after its launch, as Karpenter counts a starting node.
-- **Instance.** One node a pool and pass, of the smallest type in the instance type catalog with at least 2 vCPUs
+- **Zone spread.** A pod's `topologySpreadConstraints` on `topology.kubernetes.io/zone` that the scheduler enforces
+  (`whenUnsatisfiable: DoNotSchedule`, the default) count the pods their `labelSelector` names in the pod's namespace,
+  in each zone where a node the pod could run on is, as the scheduler counts them. A node in a zone where the pod would
+  make that zone's count exceed the fewest by more than `maxSkew` has no room for it, and its new node goes to the
+  zone of the pool's NodeClass that keeps within `maxSkew` with the fewest such pods, as Karpenter spreads them, so
+  pods spread over zones get a node in each. `ScheduleAnyway` constraints, those on another key (`kubernetes.io/
+  hostname` among them), `minDomains`, `matchLabelKeys` and the node affinity and taint policies aren't modelled.
+- **Instance.** One node a pool and pass (one a zone for pods that spread over zones), of the smallest type in the instance type catalog with at least 2 vCPUs
   that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
   required node affinity and tolerations, against its labels and region), or else the largest of them. A node still joining has room for its
   DaemonSet pods taken too. AWS picked a 2-vCPU `c6a.large` for a pod of
@@ -1101,7 +1108,7 @@ does not enable it; omitted or false values keep the simulated behavior.
 | `FLOCI_SERVICES_EKS_MAX_MEMORY_MIB` | `0` | Optional k3s container memory ceiling in MiB |
 | `FLOCI_SERVICES_EKS_MAX_VCPUS` | `0` | Optional k3s container vCPU ceiling |
 | `FLOCI_SERVICES_EKS_NODE_INSTANCE_TYPE` | *(unset)* | Catalog instance type the k3s node container is sized from; the API keeps the node group's type |
-| `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` | `rancher/k3s:latest` | k3s Docker image fallback |
+| `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` | `rancher/k3s:v1.36.0-k3s1` | k3s Docker image fallback |
 | `FLOCI_SERVICES_EKS_IMAGE_TEMPLATE` | *(unset)* | Format string for custom k3s images (e.g. `myregistry.io/k3s:v%s`), taking cluster version |
 | `FLOCI_SERVICES_EKS_API_SERVER_BASE_PORT` | `6500` | First port in the k3s API server range |
 | `FLOCI_SERVICES_EKS_API_SERVER_MAX_PORT` | `6599` | Last port in the k3s API server range |
@@ -1182,7 +1189,7 @@ Floci supports standard AWS EKS Kubernetes versions (`1.xx`, 1.28 and above). Kn
 - `1.36` (`rancher/k3s:v1.36.0-k3s1`)
 - `1.37+` (dynamically resolved to `rancher/k3s:v<version>.0-k3s1`)
 
-When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:latest` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
+When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 
 You can specify standard EKS `version` and `kubernetesNetworkConfig.serviceIpv4Cidr` when creating a cluster:
 
