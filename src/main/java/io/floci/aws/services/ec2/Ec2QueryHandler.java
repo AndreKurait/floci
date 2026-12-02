@@ -2745,6 +2745,20 @@ public class Ec2QueryHandler {
         }
     }
 
+    /**
+     * As above; a dry run first needs the members the call's model marks required, as their absence refuses the
+     * request without a lookup. It answers before any resource is looked up, as AWS answered the address and network
+     * interface calls even for an unknown or in-use resource.
+     */
+    static void checkDryRun(MultivaluedMap<String, String> params, String... required) {
+        if (dryRun(params)) {
+            for (String name : required) {
+                requiredParam(params, name);
+            }
+            throw Ec2Service.dryRunOperation();
+        }
+    }
+
     /** {@code IncludeManagedResources}: whether a list or filter call also returns hidden managed resources. */
     private static boolean includeManagedResources(MultivaluedMap<String, String> params) {
         return flag(params, "IncludeManagedResources");
@@ -5598,6 +5612,7 @@ public class Ec2QueryHandler {
 
     private Response handleAllocateAddress(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, "elastic-ip");
+        checkDryRun(p);
         Address addr = service.allocateAddress(region, p.getFirst("PublicIpv4Pool"), p.getFirst("NetworkBorderGroup"));
         applyResourceTags(resourceTags, region, addr.getAllocationId());
         XmlBuilder xml = new XmlBuilder()
@@ -5615,6 +5630,7 @@ public class Ec2QueryHandler {
     private Response handleAssociateAddress(MultivaluedMap<String, String> p, String region) {
         String allocationId = p.getFirst("AllocationId");
         String instanceId = p.getFirst("InstanceId");
+        checkDryRun(p);
         Address addr = service.associateAddress(region, allocationId, instanceId,
                 p.getFirst("NetworkInterfaceId"), p.getFirst("PrivateIpAddress"));
         XmlBuilder xml = new XmlBuilder()
@@ -6132,6 +6148,7 @@ public class Ec2QueryHandler {
                 : p.getFirst("Ipv6Prefix.1.Ipv6Prefix") != null ? "Ipv6Prefix"
                 : p.getFirst("Ipv6PrefixCount") != null ? "Ipv6PrefixCount" : null;
         Ec2Service.requireIpv6Source(ipv6Source, ipv6AddressCount);
+        checkDryRun(p, "SubnetId");
 
         NetworkInterface ni = service.createNetworkInterface(region, subnetId, description,
                 privateIpAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList,
@@ -6146,7 +6163,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNetworkInterface(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        checkDryRun(p, "NetworkInterfaceId");
         service.deleteNetworkInterface(region, p.getFirst("NetworkInterfaceId"));
         return booleanResponse("DeleteNetworkInterface");
     }
@@ -6155,6 +6172,7 @@ public class Ec2QueryHandler {
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         String instanceId = p.getFirst("InstanceId");
         int deviceIndex = parseIntParam(p, "DeviceIndex", 0);
+        checkDryRun(p, "NetworkInterfaceId", "InstanceId", "DeviceIndex");
         NetworkInterfaceAttachment attachment =
                 service.attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex);
         XmlBuilder xml = new XmlBuilder()
@@ -6163,6 +6181,14 @@ public class Ec2QueryHandler {
                 .elem("attachmentId", attachment.getAttachmentId())
                 .end("AttachNetworkInterfaceResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleDetachNetworkInterface(MultivaluedMap<String, String> p, String region) {
+        String attachmentId = p.getFirst("AttachmentId");
+        boolean force = "true".equalsIgnoreCase(p.getFirst("Force"));
+        checkDryRun(p, "AttachmentId");
+        service.detachNetworkInterface(region, attachmentId, force);
+        return booleanResponse("DetachNetworkInterface");
     }
 
     private Response handleAssignIpv6Addresses(MultivaluedMap<String, String> p, String region) {
@@ -6219,13 +6245,6 @@ public class Ec2QueryHandler {
         }
         xml.end(listName).end(action + "Response");
         return xmlResponse(xml.build());
-    }
-
-    private Response handleDetachNetworkInterface(MultivaluedMap<String, String> p, String region) {
-        String attachmentId = p.getFirst("AttachmentId");
-        boolean force = "true".equalsIgnoreCase(p.getFirst("Force"));
-        service.detachNetworkInterface(region, attachmentId, force);
-        return booleanResponse("DetachNetworkInterface");
     }
 
     private Response handleModifyNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
