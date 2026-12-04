@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -968,6 +969,36 @@ class VpcPublicPeerRoutingTest {
         assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "frontend").isEmpty());
         assertThrows(IllegalStateException.class,
                 () -> manager.publishFrontendListeners(ACCOUNT, REGION, "frontend", "frontend", Set.of(443)));
+    }
+
+    @Test
+    void frontendDnsCanCheckAnOwnedTransportWhileAnotherHelperAppliesPolicy() throws Exception {
+        prepareNamespace("frontend", 2, true);
+        manager.register(identity("frontend", 2), "frontend", List.of());
+        manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor("frontend", 2), "frontend");
+        admit("peer", 3, true);
+        gateway.setAttachments(List.of());
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecCreateCmd exec = docker.execCreateCmd("peer");
+        when(docker.execCreateCmd("peer")).thenAnswer(invocation -> {
+            writing.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return exec;
+        });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread writer = reconcileInBackground(failure);
+        try {
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
+                    () -> manager.publicFrontendTransport(ACCOUNT, REGION, "frontend"), Thread::startVirtualThread);
+            assertEquals(Optional.of("240.0.0.2"), answer.get(2, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            writer.join(5000);
+        }
+        assertFalse(writer.isAlive());
+        assertNull(failure.get());
     }
 
     @Test

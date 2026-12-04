@@ -38,6 +38,9 @@ public class ElbV2FrontendManager {
     private final Map<String, Node> nodes = new LinkedHashMap<>();
     private final Map<String, Listener> listeners = new LinkedHashMap<>();
     private final Map<String, RequestedListener> requested = new LinkedHashMap<>();
+    // DNS readers must not wait behind helper I/O performed by the lifecycle writer.
+    private volatile List<Node> dnsNodes = List.of();
+    private volatile Set<String> sharedBalancers = Set.of();
 
     public ElbV2FrontendManager(EmulatorConfig config, ContainerLifecycleManager lifecycle,
                                VpcRoutingManager routing, LoadBalancerProxySources sources) {
@@ -66,10 +69,11 @@ public class ElbV2FrontendManager {
             throw new IllegalStateException("An ALB frontend already owns this interface");
         }
         if (node.publicFacing) {
-            routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
+            node.publicAddress = routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
             node.publicTransport = routing.publicFrontendTransport(account, node.region, attachment.eniId())
                     .orElseThrow(() -> new IllegalStateException("ALB public frontend has no native transport"));
         }
+        dnsNodes = List.copyOf(nodes.values());
     }
 
     synchronized void reconcile(String eni) {
@@ -89,6 +93,7 @@ public class ElbV2FrontendManager {
             return false;
         }
         invalidate(balancer);
+        updateSharedBalancers();
         if (usesSharedListener(balancer)) {
             LOG.infov("ALB {0} retains its shared listeners because port {1} belongs to its backend control socket",
                     balancer, String.valueOf(ElbV2VpcNetworkManager.PROXY_PORT));
@@ -100,14 +105,20 @@ public class ElbV2FrontendManager {
         RequestedListener previous = requested.remove(arn);
         if (previous != null) {
             invalidate(previous.balancer());
+            updateSharedBalancers();
             return previous.balancer();
         }
         return null;
     }
 
-    synchronized boolean usesSharedListener(String balancer) {
-        return requested.values().stream().anyMatch(listener -> listener.balancer().equals(balancer)
-                && listener.port() == ElbV2VpcNetworkManager.PROXY_PORT);
+    boolean usesSharedListener(String balancer) {
+        return sharedBalancers.contains(balancer);
+    }
+
+    private void updateSharedBalancers() {
+        sharedBalancers = requested.values().stream()
+                .filter(listener -> listener.port() == ElbV2VpcNetworkManager.PROXY_PORT)
+                .map(RequestedListener::balancer).collect(Collectors.toUnmodifiableSet());
     }
 
     private void invalidate(String balancer) {
@@ -240,20 +251,21 @@ public class ElbV2FrontendManager {
             }
         });
         nodes.remove(eni, node);
+        dnsNodes = List.copyOf(nodes.values());
     }
 
     void releaseRoute(String account, String region, String eni) {
         routing.unregister(account, region, eni);
     }
 
-    synchronized List<String> addresses(LoadBalancer balancer, ClientVpc origin) {
+    List<String> addresses(LoadBalancer balancer, ClientVpc origin) {
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         if (!"internet-facing".equals(balancer.getScheme()) && (origin == null
                 || !new ClientVpc(account, balancer.getRegion(), balancer.getVpcId()).equals(origin))) {
             return List.of();
         }
         List<String> result = new ArrayList<>();
-        for (Node node : nodes.values()) {
+        for (Node node : dnsNodes) {
             if (!node.balancer.equals(balancer.getLoadBalancerArn()) || !node.ready) {
                 continue;
             }
@@ -261,14 +273,9 @@ public class ElbV2FrontendManager {
                 result.add(node.privateAddress);
             } else {
                 routing.publicFrontendTransport(node.account, node.region, node.attachment.eniId())
-                        .ifPresent(transport -> {
-                            if (origin == null) {
-                                result.add(transport);
-                            } else {
-                                routing.publicAddress(node.account, node.region, node.attachment.eniId())
-                                        .ifPresent(result::add);
-                            }
-                        });
+                        .filter(transport -> node.ready)
+                        .map(transport -> origin == null ? transport : node.publicAddress)
+                        .ifPresent(result::add);
             }
         }
         return List.copyOf(result);
@@ -386,6 +393,7 @@ public class ElbV2FrontendManager {
         final boolean publicFacing;
         final Set<Integer> running = new LinkedHashSet<>();
         String publicTransport;
+        String publicAddress;
         boolean registered;
         volatile boolean ready;
 

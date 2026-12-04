@@ -13,12 +13,17 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -50,7 +55,8 @@ class ElbV2FrontendManagerTest {
     @Test
     void publicFrontendsUseAnOwnedReachableTransportWithoutChangingVpcPublicAddresses() {
         when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("240.0.0.2"));
-        when(routing.publicAddress(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("198.51.100.1"));
+        when(routing.attachPublicFrontend(eq(ACCOUNT), eq(REGION), any(NetworkInterface.class), eq("owned-helper")))
+                .thenReturn("198.51.100.1");
         prepare("internet-facing");
         when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("172.16.0.10"));
         assertEquals(List.of("172.16.0.10"), manager.addresses(balancer, null));
@@ -58,6 +64,36 @@ class ElbV2FrontendManagerTest {
                 new ClientVpc(ACCOUNT, REGION, "vpc-caller")));
         when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.empty());
         assertTrue(manager.addresses(balancer, null).isEmpty());
+    }
+
+    @Test
+    void slowNamespaceInspectionDoesNotQueueOtherDnsQueries() throws Exception {
+        when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("240.0.0.2"));
+        prepare("internet-facing");
+        CountDownLatch inspecting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenAnswer(invocation -> {
+            inspecting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return Optional.of("172.16.0.10");
+        });
+        CompletableFuture<List<String>> first = CompletableFuture.supplyAsync(
+                () -> manager.addresses(balancer, null), Thread::startVirtualThread);
+        try {
+            assertTrue(inspecting.await(5, TimeUnit.SECONDS));
+            LoadBalancer other = new LoadBalancer();
+            other.setLoadBalancerArn(balancer.getLoadBalancerArn() + "2");
+            other.setScheme("internet-facing");
+            CompletableFuture<List<String>> second = CompletableFuture.supplyAsync(() -> {
+                assertFalse(manager.usesSharedListener(other.getLoadBalancerArn()));
+                return manager.addresses(other, null);
+            }, Thread::startVirtualThread);
+            assertTrue(second.get(2, TimeUnit.SECONDS).isEmpty());
+            assertTrue(manager.select("pending", balancer.getLoadBalancerArn(), 443));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(first.get(5, TimeUnit.SECONDS).isEmpty(), "DNS must recheck readiness after inspection");
     }
 
     @Test
