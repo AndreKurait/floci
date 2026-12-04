@@ -816,6 +816,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 } else {
                     endpoints.put(endpoint.eniId(), previous);
                 }
+                if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
+                    // Registration may have reserved a public address before route reconciliation failed.
+                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>()).add(helperId);
+                }
             }
             try {
                 quarantine(helperId);
