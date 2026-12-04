@@ -38,6 +38,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -344,6 +346,29 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 ? Optional.ofNullable(address.dnsTransport) : Optional.empty();
     }
 
+    public Optional<String> publicFrontendIpv6Transport(String account, String region, String eni, String helper) {
+        String key = key(account, region, eni);
+        PublicAddress address = publicAddresses.get(key);
+        if (address == null || !helper.equals(address.namespace.id()) || unavailableNamespaces.contains(helper)) {
+            return Optional.empty();
+        }
+        String ipv6 = address.externalIpv6;
+        String ipv4 = address.externalTransport;
+        if (ipv6 == null || ipv4 == null) {
+            return Optional.empty();
+        }
+        try {
+            InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
+            boolean attached = Boolean.TRUE.equals(inspection.getState().getRunning()) && inspection.getNetworkSettings().getNetworks()
+                    .values().stream().anyMatch(network -> ipv4.equals(network.getIpAddress())
+                            && sameIpv6(ipv6, network.getGlobalIPv6Address()));
+            return attached && publicAddresses.get(key) == address && !unavailableNamespaces.contains(helper)
+                    && ipv6.equals(address.externalIpv6) ? Optional.of(ipv6) : Optional.empty();
+        } catch (NotFoundException absent) {
+            return Optional.empty();
+        }
+    }
+
     /** Publishes only an exact owner's listening ports; native subnet routes and security groups still apply. */
     public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
                                                        Set<Integer> ports) {
@@ -357,6 +382,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
      */
     public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
                                                         Set<Integer> ports, String externalTransport) {
+        publishFrontendListeners(account, region, eni, helper, ports, externalTransport, null);
+    }
+
+    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
+                                                       Set<Integer> ports, String externalTransport, String externalIpv6) {
         requireActive();
         String identity = key(account, region, eni);
         PublicAddress address = publicAddresses.get(identity);
@@ -374,18 +404,30 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalArgumentException("External frontend must use its own observed control transport");
             }
             long matches = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values()
-                    .stream().filter(network -> literal.equals(network.getIpAddress())).count();
+                    .stream().filter(network -> literal.equals(network.getIpAddress())
+                            && (externalIpv6 == null || sameIpv6(externalIpv6, network.getGlobalIPv6Address()))).count();
             if (matches != 1) {
                 throw new IllegalStateException("External frontend transport does not identify one owned interface");
             }
             externalDevice = deviceFor(helper, literal);
         }
+        if (externalIpv6 != null && (externalTransport == null
+                || !sameIpv6(externalIpv6, endpoint.identity.transportIpv6Address()))) {
+            throw new IllegalArgumentException("External IPv6 listener must use its registered helper transport");
+        }
         address.listeners = VpcFrontendIngress.checkedPorts(ports);
         address.dnsTransport = null;
         address.externalTransport = externalTransport;
         address.externalDevice = externalDevice;
+        address.externalIpv6 = externalIpv6;
         reconcile();
         address.dnsTransport = externalTransport == null ? address.transport : externalTransport;
+    }
+
+    private static boolean sameIpv6(String address, String observed) {
+        return observed != null && !observed.isBlank()
+                && InetAddress.ofLiteral(address) instanceof Inet6Address ip
+                && ip.equals(InetAddress.ofLiteral(observed));
     }
 
     /** Create holds the native EIP and private address before attaching the runtime. */
@@ -752,7 +794,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             List<VpcFrontendIngress.Decision> decisions = VpcFrontendIngress.decisions(vpc, routes, topology.gateways);
             frontends.add(new VpcFrontendIngress(own.transport, own.device, own.listeners, decisions));
             if (own.externalTransport != null) {
-                frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions));
+                VpcFrontendIngress.Ipv6 ipv6 = own.externalIpv6 == null ? null : VpcFrontendIngress.Ipv6.fromRoutes(
+                        own.externalIpv6, vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
+                        topology.gateways, prefix -> ec2.getManagedPrefixListEntries(region, prefix, null)
+                                .stream().map(PrefixListEntry::getCidr).toList());
+                frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions, ipv6));
             }
         }
         VpcPublicInstanceIngress instanceIngress = nativeAddress == null ? null : new VpcPublicInstanceIngress(
@@ -1168,9 +1214,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         final NetworkNamespaceLease namespace;
         String transport;
         String device;
-        String externalTransport;
+        volatile String externalTransport;
         String externalDevice;
         volatile String dnsTransport;
+        volatile String externalIpv6;
         Set<Integer> listeners = Set.of();
 
         PublicAddress(String address, NetworkNamespaceLease namespace) {
