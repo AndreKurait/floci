@@ -13,6 +13,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class VpcFrontendIngressTest {
     @Test
+    void ipv6UsesOnlyTheListeningSocketAndItsSubnetInternetReturnRoute() {
+        Route internet = route(null, "igw");
+        internet.setDestinationIpv6CidrBlock("::/0");
+        Route specific = route(null, "igw");
+        specific.setDestinationIpv6CidrBlock("fd11:2::/64");
+        specific.setState("blackhole");
+        VpcFrontendIngress.Ipv6 decisions = VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc", List.of(internet, specific),
+                List.of(gateway("vpc")), id -> List.of());
+        VpcFrontendIngress frontend = new VpcFrontendIngress("192.0.2.10", "eth0", Set.of(443), List.of(), decisions);
+        StringBuilder rules = new StringBuilder();
+        frontend.appendIngress(rules);
+        frontend.appendReply(rules);
+        String script = rules.toString();
+        String socket = "ip6 daddr fd22::42 tcp dport { 443 } ip6 saddr ";
+        assertTrue(script.contains(socket + "fd11:2::/64 counter drop"));
+        assertTrue(script.contains(socket + "::/0 counter accept"));
+        assertTrue(script.indexOf(socket + "fd11:2::/64") < script.indexOf(socket + "::/0"));
+        assertTrue(script.contains("ct original ip6 daddr fd22::42 ct original proto-dst { 443 } ip6 daddr ::/0 counter accept"));
+        assertTrue(script.contains("ingress iifname \"eth0\" ip6 daddr fd22::42 counter drop"));
+        assertTrue(VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc", List.of(internet), List.of(gateway("other")),
+                id -> List.of()).prefixes().containsValue(false));
+    }
+
+    @Test
     void moreSpecificBlackholeAndLocalRoutesPrecedeTheInternetDefault() {
         Route blocked = route("192.0.2.0/24", "igw");
         blocked.setState("blackhole");
