@@ -271,7 +271,8 @@ public class Ec2IpamService {
         }
         Ipam ipam = new Ipam();
         ipam.setIpamId("ipam-" + randomHex(17));
-        ipam.setIpamArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId, "ipam/" + ipam.getIpamId()).toString());
+        ipam.setIpamArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId,
+                Ec2ResourceType.IPAM.prefix() + ipam.getIpamId()).toString());
         ipam.setOwnerId(ownerId);
         ipam.setRegion(region);
         ipam.setDescription(description);
@@ -294,7 +295,8 @@ public class Ec2IpamService {
     private static IpamScope defaultScope(Ipam ipam, String ownerId, String scopeType) {
         IpamScope scope = new IpamScope();
         scope.setIpamScopeId("ipam-scope-" + randomHex(17));
-        scope.setIpamScopeArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(ipam.getRegion()), "ec2", ownerId, "ipam-scope/" + scope.getIpamScopeId()).toString());
+        scope.setIpamScopeArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(ipam.getRegion()), "ec2", ownerId,
+                Ec2ResourceType.IPAM_SCOPE.prefix() + scope.getIpamScopeId()).toString());
         scope.setIpamId(ipam.getIpamId());
         scope.setScopeType(scopeType);
         scope.setDefault(true);
@@ -510,7 +512,8 @@ public class Ec2IpamService {
         }
         IpamPool pool = new IpamPool();
         pool.setIpamPoolId("ipam-pool-" + randomHex(17));
-        pool.setIpamPoolArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId, "ipam-pool/" + pool.getIpamPoolId()).toString());
+        pool.setIpamPoolArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId,
+                Ec2ResourceType.IPAM_POOL.prefix() + pool.getIpamPoolId()).toString());
         pool.setIpamId(ipamIdOfScope(ipamScopeId));
         pool.setIpamScopeId(ipamScopeId);
         pool.setOwnerId(ownerId);

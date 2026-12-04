@@ -76,6 +76,7 @@ class ElbV2OwnedFrontendTlsTest {
             return vertx.createHttpServer(options.setHost("127.0.0.1"));
         }).when(localBindings).createHttpServer(any(HttpServerOptions.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         int sharedPort = FreePorts.anyInterfacePort();
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().awsHttpsPort()).thenReturn(sharedPort);
@@ -169,6 +170,7 @@ class ElbV2OwnedFrontendTlsTest {
                 .listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         int sharedPort = FreePorts.anyInterfacePort();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().awsHttpsPort()).thenReturn(sharedPort);
         when(config.port()).thenReturn(0);

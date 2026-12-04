@@ -2,7 +2,7 @@
 
 Floci spawns real Docker containers for services that need them: Lambda, RDS, ElastiCache, OpenSearch, MSK, and ECS. All of these share the same Docker client configuration, controlled under `floci.docker`.
 
-## Built-in Helper Build Inputs
+## Built-in helper build inputs
 
 Built-in helper Dockerfiles may declare additional source files in a sibling
 `<Dockerfile>.files` manifest, with one filename per line. The local builder includes

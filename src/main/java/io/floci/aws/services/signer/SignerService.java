@@ -12,6 +12,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -49,8 +50,8 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
 
     private static final Logger LOG = Logger.getLogger(SignerService.class);
     private static final String SERVICE = "signer";
-    private static final String PROFILE_RESOURCE = "/signing-profiles/";
-    private static final String JOB_RESOURCE = "/signing-jobs/";
+    private static final String PROFILE_RESOURCE = SignerResourceType.PROFILE.prefix();
+    private static final String JOB_RESOURCE = SignerResourceType.JOB.prefix();
 
     private static final Pattern PROFILE_NAME = Pattern.compile("[0-9a-zA-Z_]{2,64}");
     private static final Pattern PROFILE_VERSION = Pattern.compile("[0-9a-zA-Z]{10}");
@@ -58,7 +59,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static final Pattern TAG_KEY = Pattern.compile("^(?!aws:)[a-zA-Z+-=._:/]+$");
     private static final Pattern STATEMENT_ID = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final Pattern CERTIFICATE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":acm:[a-z0-9-]+:[0-9]+:certificate/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":acm:[a-z0-9-]+:[0-9]+:" + AcmResourceType.CERTIFICATE.prefix() + ".+");
 
     private static final Set<String> VALIDITY_TYPES = Set.of("DAYS", "MONTHS", "YEARS");
     private static final Map<String, Integer> MAX_VALIDITY =

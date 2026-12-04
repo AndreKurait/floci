@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.config.TlsProxyServer.PinnedRoute;
+import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -54,6 +56,7 @@ import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.PemKeyCertOptions;
+import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PostConstruct;
@@ -67,6 +70,7 @@ import org.jboss.logging.Logger;
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -182,7 +186,12 @@ public class ElbV2DataPlane {
         private long bindRetryTimer = -1;
         private long bindRetryDelay = INITIAL_BIND_RETRY_MILLIS;
         private ReloadingKeyManager tlsKeyManager;
+        /** The server listens on loopback behind the TLS proxy, which holds the public port. */
+        private volatile boolean behindProxy;
+        /** Its loopback port once listening, which the proxy forwards claimed SNI names to; 0 otherwise. */
+        private volatile int serverNamePort;
         private volatile RoutingView routing = new RoutingView(Map.of(), Map.of(), null);
+        private HttpServer serverNameServer;
     }
 
     private <T> T onPort(int port, Function<PortState, T> operation) {
@@ -335,6 +344,12 @@ public class ElbV2DataPlane {
         for (Map.Entry<Integer, PortState> entry : portStates.entrySet()) {
             synchronized (entry.getValue()) {
                 cancelBindRetry(entry.getValue());
+                HttpServer serverNameServer = entry.getValue().serverNameServer;
+                entry.getValue().serverNameServer = null;
+                entry.getValue().serverNamePort = 0;
+                if (serverNameServer != null) {
+                    serverNameServer.close();
+                }
                 HttpServer server = servers.remove(entry.getKey());
                 if (server != null) {
                     releaseSharedTlsServer(entry.getKey(), server);
@@ -663,6 +678,7 @@ public class ElbV2DataPlane {
     private void ensureReleaseHandlerRegistered() {
         if (releaseHandlerRegistered.compareAndSet(false, true)) {
             tlsProxyServer.onPortReleased(this::bindListenersWaitingOn);
+            tlsProxyServer.routeServerNames(this::servesBehindProxy, this::serverNameTarget);
         }
     }
 
@@ -673,6 +689,33 @@ public class ElbV2DataPlane {
                 && listenersByHostAndPort.containsKey(port)) {
             startPortServer(port, state);
         }
+    }
+
+    /**
+     * The loopback port and identity of the HTTPS listener behind the TLS proxy that claims {@code serverName}
+     * on {@code port}, by the same selection as a Host header but without the sole-listener
+     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name
+     * can claim the connection.
+     */
+    private ServerNameTarget serverNameTarget(int port, String serverName, boolean allowAliases) {
+        PortState state = portStates.get(port);
+        int backend = state == null ? 0 : state.serverNamePort;
+        if (backend <= 0) {
+            return null;
+        }
+        RoutingView routing = state.routing;
+        if (!allowAliases) {
+            String arn = routing.hosts().get(serverName);
+            return arn == null ? null : new ServerNameTarget(backend, arn);
+        }
+        RoutedListener listener = resolveListener(routing, serverName, false);
+        return listener == null ? null : new ServerNameTarget(backend, listener.arn());
+    }
+
+    /** Whether an HTTPS listener on {@code port} is listening on loopback behind the TLS proxy right now. */
+    private boolean servesBehindProxy(int port) {
+        PortState state = portStates.get(port);
+        return state != null && state.serverNamePort > 0;
     }
 
     private void startPortServer(int port, PortState state) {
@@ -687,7 +730,8 @@ public class ElbV2DataPlane {
             // advice: freeing floci.tls.aws-https-port is only meaningful for the TLS proxy.
             String remedy = port == config.port()
                     ? "This is the emulator's own port, so it cannot be freed; give the listener a different port."
-                    : "Set floci.tls.aws-https-port=0 (or disable TLS) to free it.";
+                    : "Only HTTPS listeners share it, by TLS server name; set floci.tls.aws-https-port=0 "
+                            + "(or disable TLS) to free it.";
             LOG.warnv("ELBv2 listener port {0} is reserved by Floci itself; the listener is "
                     + "registered but serves no traffic. {1}", String.valueOf(port), remedy);
             return;
@@ -723,7 +767,13 @@ public class ElbV2DataPlane {
         try {
             server.requestHandler(standaloneRequestHandler(port));
             server.listen()
-                    .onSuccess(s -> httpPortStarted(port, state, generation, server, sharedTls, secure))
+                    .onSuccess(started -> {
+                        if (sharedTls) {
+                            startServerNameBackend(port, state, generation, server, options, secure);
+                        } else {
+                            httpPortStarted(port, state, generation, server, false, secure);
+                        }
+                    })
                     .onFailure(err -> onCurrentPort(port, state, () -> {
                         if (state.generation == generation && servers.remove(port, server)) {
                             scheduleBindRetry(port, state);
@@ -878,6 +928,51 @@ public class ElbV2DataPlane {
         frontendTask(() -> vpcNetworks.withdrawFrontend(arn, selected)).whenComplete((completed, failure) -> {
             if (failure != null) {
                 LOG.warnv(failure, "ELBv2 frontend retirement failed for listener {0}", arn);
+            }
+        });
+    }
+
+    /** Ordinary SNI streams carry a connection pin; protected helper streams carry a PROXY header. */
+    private void startServerNameBackend(int port, PortState state, long generation, HttpServer primary,
+                                       HttpServerOptions options, boolean secure) {
+        synchronized (state) {
+            if (stopping || portStates.get(port) != state || state.generation != generation
+                    || servers.get(port) != primary) {
+                primary.close();
+                return;
+            }
+        }
+        HttpServer server = vertx.createHttpServer(new HttpServerOptions(options).setUseProxyProtocol(false));
+        synchronized (state) {
+            if (stopping || portStates.get(port) != state || state.generation != generation
+                    || servers.get(port) != primary) {
+                server.close();
+                return;
+            }
+            state.serverNameServer = server;
+        }
+        server.requestHandler(request -> handleRequest(request, port, true));
+        server.listen().onSuccess(started -> {
+            synchronized (state) {
+                if (stopping || portStates.get(port) != state || state.generation != generation
+                        || servers.get(port) != primary || state.serverNameServer != server) {
+                    server.close();
+                    return;
+                }
+                state.behindProxy = true;
+                state.serverNamePort = started.actualPort();
+                httpPortStarted(port, state, generation, primary, true, secure);
+            }
+        }).onFailure(failure -> {
+            synchronized (state) {
+                if (!stopping && portStates.get(port) == state && state.generation == generation
+                        && servers.remove(port, primary)) {
+                    scheduleBindRetry(port, state);
+                    closeOwnedServer(port, state, primary);
+                } else {
+                    server.close();
+                }
+                LOG.warnv(failure, "ELBv2 SNI backend failed to start on port {0}", String.valueOf(port));
             }
         });
     }
@@ -1211,7 +1306,10 @@ public class ElbV2DataPlane {
 
     private void closeOwnedServer(int port, PortState state, HttpServer server) {
         releaseSharedTlsServer(port, server);
-        closeOwnedServer(port, state, server::close);
+        HttpServer serverNameServer = state.serverNameServer;
+        state.serverNameServer = null;
+        closeOwnedServer(port, state, () -> serverNameServer == null ? server.close()
+                : Future.all(server.close(), serverNameServer.close()).mapEmpty());
     }
 
     private void releaseSharedTlsServer(int port, HttpServer server) {
@@ -1222,6 +1320,8 @@ public class ElbV2DataPlane {
 
     private void closeOwnedServer(int port, PortState state, Supplier<Future<Void>> close) {
         long generation = ++state.generation;
+        state.behindProxy = false;
+        state.serverNamePort = 0;
         state.closing++;
         Future<Void> closed;
         try {
@@ -1357,30 +1457,56 @@ public class ElbV2DataPlane {
     }
 
     private void handleRequest(HttpServerRequest req, int port) {
+        handleRequest(req, port, false);
+    }
+
+    private void handleRequest(HttpServerRequest req, int port, boolean behindProxy) {
         PortState state = portStates.get(port);
         RoutingView routing = state == null ? null : state.routing;
         RoutedListener listener = null;
+        SocketAddress client = req.remoteAddress();
         if (routing != null) {
-            boolean publicAlb = EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS
-                    .equals(req.localAddress().hostAddress());
-            listener = publicAlb ? publicAlbListener(routing, req.host()) : resolveListener(routing, req.host());
+            if (behindProxy) {
+                PinnedRoute pin = tlsProxyServer.pinnedRoute(req.localAddress().port(), req.remoteAddress());
+                if (pin != null) {
+                    listener = routing.listeners().get(pin.routeId());
+                    client = pin.client();
+                }
+            } else {
+                boolean publicAlb = EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS
+                        .equals(req.localAddress().hostAddress());
+                listener = publicAlb ? publicAlbListener(routing, req.host()) : resolveListener(routing, req.host());
+            }
         }
         if (listener == null) {
             req.response().setStatusCode(502).end("No listener for host");
             return;
         }
-        handleListener(req, listener);
+        if (behindProxy && proxyConfig != null) {
+            // Check forwarding headers against the peer accepted by the TLS proxy, while
+            // retaining the listener selected by SNI for this connection.
+            RoutedListener pinnedListener = listener;
+            Handler<HttpServerRequest> handler = ElbV2ProxyHandler.create(proxyConfig, vertx,
+                    forwarded -> handleListener(forwarded, forwarded.remoteAddress(), pinnedListener));
+            handler.handle(ElbV2ProxyHandler.withClientAddress(req, client));
+            return;
+        }
+        handleListener(req, client, listener);
     }
 
     private void handleListener(HttpServerRequest req, RoutedListener listener) {
-        RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchListener(req, listener));
+        handleListener(req, req.remoteAddress(), listener);
     }
 
-    private void dispatchListener(HttpServerRequest req, RoutedListener listener) {
+    private void handleListener(HttpServerRequest req, SocketAddress client, RoutedListener listener) {
+        RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
+                () -> dispatchListener(req, client, listener));
+    }
+
+    private void dispatchListener(HttpServerRequest req, SocketAddress client, RoutedListener listener) {
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req)) {
-                executeAction(req, compiled.action, listener.region(), listener.arn());
+                executeAction(req, client, compiled.action, listener.region(), listener.arn());
                 return;
             }
         }
@@ -1567,20 +1693,22 @@ public class ElbV2DataPlane {
         return normalized.endsWith(".") ? normalized.substring(0, normalized.length() - 1) : normalized;
     }
 
-    private void executeAction(HttpServerRequest req, Action action, String region, String listenerArn) {
+    private void executeAction(HttpServerRequest req, SocketAddress client, Action action, String region,
+                               String listenerArn) {
         if (action == null) {
             req.response().setStatusCode(502).end("No action");
             return;
         }
         switch (action.getType() != null ? action.getType() : "") {
-            case "forward" -> executeForward(req, action, region, listenerArn);
+            case "forward" -> executeForward(req, client, action, region, listenerArn);
             case "redirect" -> executeRedirect(req, action);
             case "fixed-response" -> executeFixedResponse(req, action);
             default -> req.response().setStatusCode(502).end("Unsupported action type");
         }
     }
 
-    private void executeForward(HttpServerRequest req, Action action, String region, String listenerArn) {
+    private void executeForward(HttpServerRequest req, SocketAddress client, Action action, String region,
+                                String listenerArn) {
         ElbV2TraceHeader.update(req.headers());
         String tgArn = resolveTgArn(action);
         if (tgArn == null) {
@@ -1593,12 +1721,12 @@ public class ElbV2DataPlane {
             return;
         }
 
-        ElbV2ForwardedHeaders forwarded = ElbV2ForwardedHeaders.of(req,
+        ListenerBinding binding = listenerBindings.get(listenerArn);
+        int listenerPort = binding != null ? binding.port() : req.localAddress().port();
+        ElbV2ForwardedHeaders forwarded = ElbV2ForwardedHeaders.of(req, client, listenerPort,
                 loadBalancerAttribute(listenerArn, region, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE),
                 Boolean.parseBoolean(
                         loadBalancerAttribute(listenerArn, region, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE)));
-        ListenerBinding binding = listenerBindings.get(listenerArn);
-        int listenerPort = binding != null ? binding.port() : req.localAddress().port();
         boolean preserveHost = Boolean.parseBoolean(
                 loadBalancerAttribute(listenerArn, region, PRESERVE_HOST_HEADER_ATTRIBUTE));
         String authority = RequestHost.of(req);
@@ -2184,12 +2312,13 @@ public class ElbV2DataPlane {
 
         final String finalReqHost = reqHost;
         final String finalReqPort = reqPort;
+        String pathWithoutLeadingSlash = reqPath.startsWith("/") ? reqPath.substring(1) : reqPath;
 
-        protocol = substitute(protocol, finalReqHost, finalReqPort, reqPath, reqProtocol, reqQuery);
-        host = substitute(host, finalReqHost, finalReqPort, reqPath, reqProtocol, reqQuery);
-        portStr = substitute(portStr, finalReqHost, finalReqPort, reqPath, reqProtocol, reqQuery);
-        path = substitute(path, finalReqHost, finalReqPort, reqPath, reqProtocol, reqQuery);
-        query = substitute(query, finalReqHost, finalReqPort, reqPath, reqProtocol, reqQuery);
+        protocol = substitute(protocol, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        host = substitute(host, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        portStr = substitute(portStr, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        path = substitute(path, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        query = substitute(query, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
 
         StringBuilder location = new StringBuilder(protocol.toLowerCase()).append("://").append(host);
         if (!portStr.isEmpty()) {
@@ -2212,9 +2341,6 @@ public class ElbV2DataPlane {
             return "";
         }
         String pathComponent = path != null ? path : "";
-        if (pathComponent.startsWith("/")) {
-            pathComponent = pathComponent.substring(1);
-        }
         String result = template
                 .replace("#{host}", host != null ? host : "")
                 .replace("#{port}", port != null ? port : "")

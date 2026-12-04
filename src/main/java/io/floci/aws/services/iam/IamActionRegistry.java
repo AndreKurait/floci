@@ -33,7 +33,6 @@ import io.floci.aws.services.s3tables.S3TablesController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
@@ -672,11 +671,7 @@ public class IamActionRegistry {
         if (path != null && !path.isEmpty() && !"/".equals(path)) {
             return false;
         }
-        MediaType mediaType = ctx.getMediaType();
-        return "POST".equalsIgnoreCase(ctx.getMethod())
-                && mediaType != null
-                && "application".equalsIgnoreCase(mediaType.getType())
-                && "x-www-form-urlencoded".equalsIgnoreCase(mediaType.getSubtype());
+        return "POST".equalsIgnoreCase(ctx.getMethod()) && RequestBodyReader.isForm(ctx);
     }
 
     private record SubResourceAction(String queryParameter, String action) {}

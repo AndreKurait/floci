@@ -705,14 +705,8 @@ public class IotService {
     }
 
     private List<AccountAwareStorageBackend.AccountEntry<IotCertificate>> registeredCertificates(Predicate<String> keyFilter) {
-        if (certificateStore instanceof AccountAwareStorageBackend<IotCertificate> aware) {
-            return aware.scanAllAccountEntries(keyFilter);
-        }
-        return certificateStore.keys().stream()
-                .filter(keyFilter)
-                .flatMap(key -> certificateStore.get(key).stream()
-                        .map(value -> new AccountAwareStorageBackend.AccountEntry<>(regionResolver.getDefaultAccountId(), key, value)))
-                .toList();
+        return AccountAwareStorageBackend.entriesInEveryAccount(
+                certificateStore, regionResolver.getDefaultAccountId(), keyFilter);
     }
 
     private static <V> Set<String> keysForAccount(StorageBackend<String, V> store, String accountId) {
@@ -1300,7 +1294,7 @@ public class IotService {
         }
         IotThingType type = new IotThingType();
         type.setThingTypeName(thingTypeName);
-        type.setThingTypeArn(regionResolver.buildArn("iot", region, "thingtype/" + thingTypeName));
+        type.setThingTypeArn(regionResolver.buildArn("iot", region, IotResourceType.THING_TYPE.resource(thingTypeName)));
         type.setThingTypeId(UUID.randomUUID().toString());
         updateThingTypeProperties(type, properties);
         type.setCreationDate(Instant.now());

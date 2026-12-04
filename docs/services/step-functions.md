@@ -1212,9 +1212,12 @@ Floci refuses it too, from `CreateStateMachine`, `UpdateStateMachine` and
 `phone` does not put a bare `phone` in scope on AWS either.
 
 Only the first step of a path is read against the top-level context, so a name in a later step,
-in a predicate, in a sort term or in an object grouping stays legal and
-`$states.input.items[value > 3]` is accepted. A lambda body keeps the context of the expression
-that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the top level.
+in a predicate, in a sort term or in a grouping expression on that path stays legal:
+`$states.input.items[value > 3]` and `$states.input.items{'k': value}` are accepted. A grouping
+expression on a bare variable is different: `$p{$string(user_id): $max(id)}` names `user_id` and
+`id` at the top level and is refused, as AWS refuses it. A lambda body keeps the context of the
+expression that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the
+top level.
 
 A JSONata expression that fails to parse, such as `{% a[1,2) %}`, is refused the same way, with
 `INVALID_JSONATA_EXPRESSION` and the parser's own message at the field's location. `$$`, the
@@ -1303,6 +1306,13 @@ fails the task with the given `Error` and `Cause`, which flow through `Retry` an
 `Catch` unchanged. States not named in the test case run their real integration, so
 mocked and real service calls can be combined in one execution. The file is re-read
 when it changes, so it can be edited without restarting Floci.
+
+With IAM enforcement enabled, `StartExecution` and `StartSyncExecution` requests
+naming a Local `#<test case>` suffix are checked against the underlying state
+machine ARN. A grant on that ARN reaches the request, and a deny on it prevents
+the request. Execution ARN resource checks use the same machine identity. Other
+operations retain the supplied selector. This authorization rule does not change
+the `StartSyncExecution` suffix restrictions below.
 
 Behavior was verified against Step Functions Local 2.0.0. As there, `StartSyncExecution`
 rejects a test case suffix with `UnsupportedOperation` and does not strip a bare trailing

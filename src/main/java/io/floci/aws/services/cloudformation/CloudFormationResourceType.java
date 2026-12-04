@@ -5,7 +5,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** Resource and identifier prefixes owned by this service. */
 public enum CloudFormationResourceType implements ArnResourcePrefix {
     STACK("stack/"),
-    CHANGE_SET("changeSet/");
+    CHANGE_SET("changeSet/"),
+    STACK_SET("stackset/");
 
     private final String prefix;
 

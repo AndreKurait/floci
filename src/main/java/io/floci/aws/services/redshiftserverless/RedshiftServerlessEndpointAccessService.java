@@ -73,7 +73,7 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
         EndpointAccess endpoint = new EndpointAccess();
         endpoint.setEndpointName(endpointName);
         endpoint.setEndpointArn(regionResolver.buildArn("redshift-serverless", region,
-                "managedvpcendpoint/" + UUID.randomUUID()));
+                RedshiftServerlessResourceType.MANAGED_VPC_ENDPOINT.prefix() + UUID.randomUUID()));
         endpoint.setWorkgroupName(workgroupName);
         endpoint.setOwnerId(workgroup.getWorkgroupId());
         endpoint.setStatus("ACTIVE");

@@ -471,7 +471,7 @@ public class GlueCatalogService {
     }
 
     private String arn(String region, String path) {
-        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), "catalog/" + path).toString();
+        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), GlueResourceType.CATALOG.resource(path)).toString();
     }
 
     private static Instant instant(String timestamp) {

@@ -8,9 +8,6 @@ AWS::ApiGateway::DomainName	MutualTlsAuthentication	accepted and ignored, as the
 AWS::ApiGateway::DomainName	OwnershipVerificationCertificateArn	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::DomainName	RoutingMode	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::Method	AuthorizationScopes	accepted and ignored
-AWS::ApiGateway::Method	OperationName	accepted and ignored
-AWS::ApiGateway::Method	RequestModels	accepted and ignored
-AWS::ApiGateway::Method	RequestValidatorId	accepted and ignored
 AWS::ApiGateway::RestApi	ApiKeySourceType	accepted and ignored
 AWS::ApiGateway::RestApi	BinaryMediaTypes	accepted and ignored
 AWS::ApiGateway::RestApi	CloneFrom	accepted and ignored
@@ -23,13 +20,11 @@ AWS::ApiGateway::RestApi	Parameters	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
 AWS::ApiGateway::RestApi	Tags	accepted and ignored
 AWS::ApiGateway::RestApi	Version	accepted and ignored
-AWS::ApiGateway::Stage	AccessLogSetting	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterEnabled	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
 AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
 AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
-AWS::ApiGateway::Stage	MethodSettings	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	TracingEnabled	accepted and ignored
 AWS::ApiGateway::Stage	Variables	accepted and ignored
@@ -589,6 +584,7 @@ AWS::S3::Bucket	AbacStatus	accepted and ignored
 AWS::S3::Bucket	AccelerateConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	AccessControl	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	AnalyticsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
+AWS::S3::Bucket	DefaultStorageClass	accepted and ignored
 AWS::S3::Bucket	IntelligentTieringConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	InventoryConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	MetadataConfiguration	accepted and ignored

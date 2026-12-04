@@ -1,0 +1,123 @@
+"""Dependency retries must not turn compile or test failures into passing gates."""
+
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import maven_compile
+
+
+class MavenCompileTest(unittest.TestCase):
+    def run_responses(self, responses):
+        calls = []
+        delays = []
+        output = io.StringIO()
+        pending = iter(responses)
+
+        def runner(command, stream):
+            calls.append(list(command))
+            status, log = next(pending)
+            stream.write(log)
+            return status, log
+
+        result = maven_compile.compile_with_retry(
+            runner=runner, sleeper=delays.append, output=output
+        )
+        return result, calls, delays, output.getvalue()
+
+    def test_success_compiles_once_with_the_original_goal_and_negative_cache_refresh(self):
+        result, calls, delays, _ = self.run_responses([(0, "compiled\n")])
+        self.assertEqual(0, result)
+        self.assertEqual([["./mvnw", "-U", "test-compile", "-B"]], calls)
+        self.assertEqual([], delays)
+
+    def test_explicit_transient_transfers_retry_without_discarding_the_error_log(self):
+        for status in (429, 502, 503, 504):
+            with self.subTest(status=status):
+                log = f"Could not transfer artifact example:jar:1 from/to central: HTTP Status: {status}\n"
+                result, calls, delays, output = self.run_responses([(1, log), (0, "compiled\n")])
+                self.assertEqual(0, result)
+                self.assertEqual(2, len(calls))
+                self.assertEqual([15], delays)
+                self.assertIn(log, output)
+                self.assertIn("compiled", output)
+                self.assertTrue(all(call == calls[0] for call in calls))
+
+    def test_http_client_status_code_spelling_is_also_recognized(self):
+        result, calls, delays, _ = self.run_responses([
+            (1, "Could not transfer artifact example:jar:1: status code: 429, reason phrase: Too Many Requests\n"),
+            (0, "compiled\n"),
+        ])
+        self.assertEqual(0, result)
+        self.assertEqual(2, len(calls))
+        self.assertEqual([15], delays)
+
+    def test_a_permanently_missing_artifact_fails_without_retry(self):
+        for log in (
+            "Could not find artifact example:jar:1 in central\n",
+            "Could not transfer artifact example:jar:1: HTTP Status: 404\n",
+        ):
+            with self.subTest(log=log):
+                result, calls, delays, _ = self.run_responses([(17, log)])
+                self.assertEqual(17, result)
+                self.assertEqual(1, len(calls))
+                self.assertEqual([], delays)
+
+    def test_compile_and_test_failures_are_not_retried_even_after_a_transient_warning(self):
+        warning = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
+        for failure in ("COMPILATION ERROR", "Compilation failure", "There are test failures"):
+            with self.subTest(failure=failure):
+                result, calls, delays, _ = self.run_responses([(23, warning + failure)])
+                self.assertEqual(23, result)
+                self.assertEqual(1, len(calls))
+                self.assertEqual([], delays)
+
+    def test_an_http_status_in_an_unrelated_message_is_not_a_transfer_retry(self):
+        result, calls, delays, _ = self.run_responses([(31, "Expected HTTP Status: 429 but received 200\n")])
+        self.assertEqual(31, result)
+        self.assertEqual(1, len(calls))
+        self.assertEqual([], delays)
+
+    def test_exhausted_transfers_preserve_the_final_failure(self):
+        log = "Could not transfer artifact example:jar:1: HTTP Status: 429\n"
+        result, calls, delays, _ = self.run_responses([(3, log), (5, log), (71, log)])
+        self.assertEqual(71, result)
+        self.assertEqual(3, len(calls))
+        self.assertEqual([15, 45], delays)
+
+    def test_real_child_process_output_and_arguments_survive_a_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            history = root / "calls.json"
+            fake = root / "fake_maven.py"
+            fake.write_text(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "p = Path(sys.argv[1])\n"
+                "calls = json.loads(p.read_text()) if p.exists() else []\n"
+                "calls.append(sys.argv[2:])\n"
+                "p.write_text(json.dumps(calls))\n"
+                "if len(calls) == 1:\n"
+                "    print('Could not transfer artifact example:jar:1: HTTP Status: 429')\n"
+                "    sys.exit(7)\n"
+                "print('compiled')\n"
+            )
+            output = io.StringIO()
+            delays = []
+            result = maven_compile.compile_with_retry(
+                [sys.executable, str(fake), str(history)],
+                sleeper=delays.append,
+                output=output,
+            )
+            self.assertEqual(0, result)
+            self.assertEqual([["-U", "test-compile", "-B"]] * 2, json.loads(history.read_text()))
+            self.assertEqual([15], delays)
+            self.assertIn("HTTP Status: 429", output.getvalue())
+            self.assertIn("compiled", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

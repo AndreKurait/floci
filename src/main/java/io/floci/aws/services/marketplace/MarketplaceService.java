@@ -157,7 +157,7 @@ public class MarketplaceService implements Resettable {
         ArrayNode normalized = normalizeChanges(changes, region);
         validateNoDuplicateChanges(normalized);
         String id = "cs-" + compactId();
-        String arn = arn(region, "AWSMarketplace/ChangeSet/" + id);
+        String arn = arn(region, MarketplaceResourceType.CHANGE_SET.resource(id));
         ObjectNode cs = mapper.createObjectNode();
         cs.put("ChangeSetId", id);
         cs.put("ChangeSetArn", arn);
@@ -418,7 +418,7 @@ public class MarketplaceService implements Resettable {
                 ((ObjectNode) entity).put("Identifier", identifier);
             }
             change.put("EntityArn", arn(region,
-                    "AWSMarketplace/" + arnEntityType(type) + "/" + identifier));
+                    MarketplaceResourceType.CATALOG.resource(arnEntityType(type) + "/" + identifier)));
             out.add(change);
         }
         return out;
@@ -455,7 +455,7 @@ public class MarketplaceService implements Resettable {
                 entity.put("EntityIdentifier", id);
                 entity.put("EntityId", id);
                 entity.put("EntityArn", arn(changeSet.path("_Region").asText(REGION),
-                        "AWSMarketplace/" + arnEntityType(type) + "/" + id));
+                        MarketplaceResourceType.CATALOG.resource(arnEntityType(type) + "/" + id)));
                 entity.put("LastModifiedDate", Instant.now().toString());
                 JsonNode details = change.get("DetailsDocument");
                 if (details != null && !details.isNull()) {

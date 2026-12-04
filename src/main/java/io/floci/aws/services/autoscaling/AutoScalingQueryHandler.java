@@ -285,8 +285,10 @@ public class AutoScalingQueryHandler {
     }
 
     private Response handleDescribeAutoScalingGroups(MultivaluedMap<String, String> p, String region) {
-        List<AutoScalingGroup> groups = service.describeAutoScalingGroups(
-                region, memberList(p, "AutoScalingGroupNames"));
+        PaginatedResult<AutoScalingGroup> page = service.describeAutoScalingGroups(region,
+                memberList(p, "AutoScalingGroupNames"), parseFilters(p),
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
+        List<AutoScalingGroup> groups = page.items();
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingGroupsResponse", NS)
                   .start("DescribeAutoScalingGroupsResult")
@@ -298,8 +300,11 @@ public class AutoScalingQueryHandler {
                 xml.end("member");
             });
         }
-        xml.end("AutoScalingGroups")
-           .end("DescribeAutoScalingGroupsResult")
+        xml.end("AutoScalingGroups");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        xml.end("DescribeAutoScalingGroupsResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeAutoScalingGroupsResponse");
         return ok(xml.build());
@@ -570,7 +575,7 @@ public class AutoScalingQueryHandler {
                 .end("DeleteTagsResponse").build());
     }
 
-    private Response handleDescribeTags(MultivaluedMap<String, String> p, String region) {
+    private List<Map.Entry<String, List<String>>> parseFilters(MultivaluedMap<String, String> p) {
         List<Map.Entry<String, List<String>>> filters = new ArrayList<>();
         for (int i = 1; ; i++) {
             String prefix = "Filters.member." + i;
@@ -580,6 +585,11 @@ public class AutoScalingQueryHandler {
             filters.add(new AbstractMap.SimpleImmutableEntry<>(name,
                     hasValues ? memberList(p, prefix + ".Values") : null));
         }
+        return filters;
+    }
+
+    private Response handleDescribeTags(MultivaluedMap<String, String> p, String region) {
+        List<Map.Entry<String, List<String>>> filters = parseFilters(p);
         String maxRecords = p.getFirst("MaxRecords");
         Integer limit = null;
         if (maxRecords != null) {

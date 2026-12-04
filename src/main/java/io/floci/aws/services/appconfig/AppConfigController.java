@@ -188,7 +188,7 @@ public class AppConfigController {
                                               @Context UriInfo uriInfo) {
         PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPage(appId,
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items(), page.nextToken());
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     @DELETE
@@ -291,7 +291,7 @@ public class AppConfigController {
                                              @Context UriInfo uriInfo) {
         PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items(), page.nextToken());
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     // AWS's own API model spells this path "deployementstrategies" (extra "e") - every other

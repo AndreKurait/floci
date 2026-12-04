@@ -25,6 +25,18 @@ import static org.mockito.Mockito.when;
 class TagOnCreateTest {
 
     @Test
+    void capacityReservationDateChangeQuoteChecksTagsOnItsOwnAction() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
+                form("Action=CreateCapacityReservationDateChangeQuote"
+                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
+                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+        assertEquals("ec2:CreateTags", tagging.action());
+    }
+
+    @Test
     void controlTowerUsesModeledTagMapsAndChecksTheCreateActionWithTheirTags() {
         for (String operation : List.of("CreateLandingZone", "EnableControl", "EnableBaseline")) {
             Tagging tagging = TagOnCreate.of("controltower:" + operation, json(

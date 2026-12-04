@@ -107,7 +107,7 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
             return ResourceKind.RUNTIME;
         }
         if (resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
-            return resource.contains("/runtime-endpoint/") ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
+            return resource.contains(BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix()) ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
         }
         if (resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
             return ResourceKind.MEMORY;

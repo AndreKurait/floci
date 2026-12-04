@@ -1326,9 +1326,40 @@ tables still load, and the integration finishes `failed` with `InitialLoadFailed
 or the target cannot be reached, Floci tries the load again a few times, then leaves the integration
 `failed`, with the cause under `Errors` (`InitialLoadFailed`).
 
+### Replicating ongoing changes
+
+As on RDS, the source needs logical replication: set `rds.logical_replication` to `1` in its DB
+parameter group (its DB cluster parameter group for Aurora) before the instance or writer starts, or
+reboot it after the change. Floci then replicates each loaded database: rows inserted, updated or
+deleted on the source, and tables truncated, reach the destination database about a second later.
+An update that changes a row's primary key moves the row.
+
+Floci replicates through PostgreSQL logical replication, as RDS does. Before copying a source
+database it creates, in that database, a publication of the tables it copies and a `pgoutput`
+replication slot, both named `zetl_<integration-id>_<digest>`. Changes are applied to the target in
+whole transactions before the slot moves past them, so after a Floci restart replication carries on
+from the first change not yet applied, without copying the tables again. `DeleteIntegration` stops
+replication and drops the slot and the publication from the source.
+
+When the target refuses a change, for example because the destination table was dropped, or a value
+is longer than its column, the integration goes to `failed` with `ReplicationFailed` under `Errors`
+and its slot is dropped. So does an update whose unchanged large (TOASTed) values Floci reads from
+the source row, when that row's table or one of its columns has since been dropped or renamed on the
+source. Creating the database again loads it afresh. While the source or the
+target cannot be reached, Floci keeps trying.
+
 What differs from RDS:
 
-- Only the initial load is copied. Changes made to the source after it are not replicated.
+- A source without logical replication is copied once, and Floci logs a warning instead of
+  replicating its changes. RDS requires logical replication on every zero-ETL source.
+- Only the tables copied by the initial load are replicated. A table created on the source later,
+  a change to the integration's `DataFilter`, and schema changes (`ALTER TABLE`, `DROP TABLE`) are
+  not replicated; create the database again to pick them up. A generated column keeps the value the
+  initial load copied.
+- Floci does not check `rds.replica_identity_full`, `max_replication_slots` or the other parameters
+  RDS asks a zero-ETL source to set.
+- An integration deleted while Floci is stopped leaves its slot on the source; drop it with
+  `pg_drop_replication_slot`.
 - A table without a primary key, or with a column type AWS does not replicate (an enum, a domain, a
   range, a type from an extension, `numeric` without a precision), is skipped and logged as a
   warning. Floci also skips `bit` and `bit varying` columns. The table states of
@@ -1524,7 +1555,7 @@ Underneath, the proxy reaches the container as `rdsadmin` and hands the session 
 
 The parameters a PostgreSQL client sends when it connects (`options` such as `-c search_path=app`, `application_name`, and any other run-time parameter) apply to the session as they do on RDS. An IAM session for a role other than the master gets them once the session has been handed over to the token's role, applied with `set_config()` so PostgreSQL checks each one against that role's privileges, and a parameter PostgreSQL refuses fails the login with PostgreSQL's own error, as it would at startup. The role's own `ALTER ROLE ... SET` defaults load as they do at login: the role-wide ones, then those for the database. They are the values `RESET` returns to, and they apply with the authority of whoever stored them, so a superuser-only default set by an administrator binds the role even after `RESET ALL`. To get this, a role with defaults has its backend session opened a second time, with the defaults as startup options. A default PostgreSQL refuses is skipped with a `WARNING`, as at login. A `role` default is checked against the role's memberships, and a `client_encoding` default applies unless the client chose an encoding; both are set once the session is the role's, so `RESET` does not return to them. Defaults stored on the role the proxy connects as are not undone for these sessions. A `session_authorization` naming any other role is refused with `permission denied to set session authorization` before anything is applied, since PostgreSQL would authorize it against the superuser the proxy connected as. Because those sessions have already started, two things differ from RDS: `options` may carry only `-c name=value` and `--name=value` switches, and a parameter that can only be set at connection start is refused with `cannot be set after connection start`. And because the values are set with `set_config()` rather than at startup, `RESET` (and `RESET ALL`) takes such a parameter back to the server default, not to the value the client connected with: after `-c search_path=app`, `RESET search_path` gives `"$user", public` where RDS keeps `app`.
 
-A logical replication connection (`replication=database`) can log in with an IAM token when the token's role may replicate: it is a member of `rds_replication`, directly or through another role, or has the `REPLICATION` attribute. Any other role is refused with `FATAL: permission denied to start WAL sender`. A physical replication connection (`replication=true`) is refused by the instance, as it is for a password login. On a logical replication connection, physical replication commands are refused, as on RDS, where `rds_replication` covers logical replication only: `BASE_BACKUP`, `START_REPLICATION` other than `START_REPLICATION SLOT ... LOGICAL`, `CREATE_REPLICATION_SLOT` other than a `LOGICAL` slot, `READ_REPLICATION_SLOT`, `TIMELINE_HISTORY` and `UPLOAD_MANIFEST` fail with `ERROR: permission denied to use physical replication` (SQLSTATE `42501`) and the session stays open. PostgreSQL raises that error from PL/pgSQL, so it carries a `CONTEXT` line. Two things differ from RDS. RDS accepts these logins only once `rds.iam_auth_for_replication` and `rds.logical_replication` are both set to 1 in the parameter group; Floci accepts them whenever IAM database authentication is enabled. And `rds_replication` is an ordinary role here, so it lets a role start a replication connection but not call the SQL slot functions such as `pg_create_logical_replication_slot()`, which PostgreSQL allows only to a role with the `REPLICATION` attribute; create slots with `CREATE_REPLICATION_SLOT` over the replication connection, or give the role `REPLICATION`.
+A logical replication connection (`replication=database`) can log in with an IAM token when the token's role may replicate: it is a member of `rds_replication`, directly or through another role, or has the `REPLICATION` attribute. Any other role is refused with `FATAL: permission denied to start WAL sender`. A physical replication connection (`replication=true`) is refused by the instance, as it is for a password login. On a logical replication connection, physical replication commands are refused, as on RDS, where `rds_replication` covers logical replication only: `BASE_BACKUP`, `START_REPLICATION` other than `START_REPLICATION SLOT ... LOGICAL`, `CREATE_REPLICATION_SLOT` other than a `LOGICAL` slot, `READ_REPLICATION_SLOT`, `TIMELINE_HISTORY` and `UPLOAD_MANIFEST` fail with `ERROR: permission denied to use physical replication` (SQLSTATE `42501`) and the session stays open. PostgreSQL raises that error from PL/pgSQL, so it carries a `CONTEXT` line. Two things differ from RDS. RDS accepts these logins only once `rds.iam_auth_for_replication` and `rds.logical_replication` are both set to 1 in the parameter group; Floci accepts them whenever IAM database authentication is enabled. And `rds_replication` is an ordinary role here, so it lets a role start a replication connection but not call the SQL slot functions such as `pg_create_logical_replication_slot()`, which PostgreSQL allows only to a role with the `REPLICATION` attribute; create slots with `CREATE_REPLICATION_SLOT` over the replication connection. For the same reason a member of `rds_replication` that logs in with its password cannot open a replication connection, so it needs an IAM token for one. The master cannot give a role `REPLICATION`, as it does not have the attribute itself, except where the master is the bootstrap superuser (see [PostgreSQL master user](#postgresql-master-user)).
 
 On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public MySQL build, so
 `CREATE USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` would fail against the container

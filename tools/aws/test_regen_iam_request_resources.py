@@ -501,6 +501,33 @@ def write_models(root, models: dict[str, dict]):
         (directory / "service-2.json").write_text(json.dumps(value), encoding="utf-8")
 
 
+def test_athena_json_facade_keeps_body_resource_members_with_a_rest_only_sdk_model(tmp_path):
+    rest = model({"StartSession": {"WorkGroup": "String", "ExecutionRole": "String"}}, "rest-json")
+    rest["operations"]["StartSession"]["http"] = {
+        "method": "POST", "requestUri": "/workgroups/{WorkGroup}/sessions"}
+    rest["shapes"]["StartSessionIn"]["members"]["WorkGroup"].update(
+        location="uri", locationName="WorkGroup")
+    write_models(tmp_path, {"athena": rest, "other": rest})
+
+    loaded = r.load_models(tmp_path, {"athena", "other"})
+    formats = {"workgroup": "arn:${Partition}:athena:${Region}:${Account}:workgroup/${WorkGroupName}",
+               "session": "arn:${Partition}:athena:${Region}:${Account}:session/${SessionId}"}
+    operation = "athena:StartSession"
+    facade = {"athena": loaded["athena"]}
+    entry = r.with_read_apis(r.entry_for(
+        operation, {"action": operation, "types": ["session", "workgroup"]}, formats, facade), operation, facade)
+
+    assert entry == {
+        "action": operation, "types": ["session", "workgroup"],
+        "resources": [{"type": "session", "fill": {}, "made": True, "apis": ["json/2020-01-01"]},
+                      {"type": "workgroup", "fill": {"WorkGroupName": "WorkGroup"},
+                       "apis": ["json/2020-01-01"]}]}
+    assert loaded["athena"]["operations"]["StartSession"]["http"] == {
+        "method": "POST", "requestUri": "/"}
+    assert loaded["other"] == rest
+    assert r.load_sdk_models(tmp_path, {"athena"})["athena"] == rest
+
+
 def tables_model() -> dict:
     """A rest-json model naming a table by its table bucket's ARN, its namespace and its name, as S3 Tables does: in its
     path, documented as the table's name or holding a `TableName`, and in `GetTable`'s query string beside an optional
@@ -984,10 +1011,11 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
                                                document["arnFormats"]["redshift-serverless"], models, None,
                                                document["forwardedActions"]), operation, models)
         assert derived == entry, operation
-        if r.account_members(models, operation.split(":", 1)[1]) == ["ownerAccount"]:
+        if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
-    assert account_operations == {"GetSnapshot", "ListEndpointAccess", "ListSnapshots", "ListWorkgroups",
-                                  "RestoreFromSnapshot"}
+    # The snapshot a request names is its ownerAccount's: botocore 1.44.14 types the member `.*(\d{12}).*`, no
+    # account id pattern, so it is the Snapshot structure's own ownerAccount that says so (structure_account_members).
+    assert account_operations == {"GetSnapshot", "RestoreFromSnapshot"}
 
 
 def test_a_format_whose_account_is_an_account_id_variable_takes_the_account_every_other_format_does():
@@ -1620,12 +1648,28 @@ def test_the_vendored_file_is_well_formed():
          "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
     assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"}} in operations[
         "config:PutConfigurationRecorder"]["resources"]
-    # DMS is read whole: an existing resource by the ARN its request names it by, each format ending in a literal `*`.
-    assert document["arnFormats"]["dms"]["Endpoint"] == "arn:${Partition}:dms:${Region}:${Account}:endpoint:*"
+    # DMS is read whole: an existing resource by the ARN its request names it by, each format the DMS User Guide's
+    # syntax gives where the Service Reference ends it in a wildcard (`ARN_FORMAT_SOURCES`), and a subnet group by its
+    # identifier, which the reader finds as DMS stores it.
+    assert document["arnFormats"]["dms"]["Endpoint"] == \
+        "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"
     assert "dms" in document["namespaces"] and "dms" not in document["notCovered"]
     assert without_apis(operations["dms:DeleteEndpoint"]["resources"]) == [{"types": ["Endpoint"], "arn": "EndpointArn"}]
-    # An endpoint written with no CertificateArn names no certificate.
-    assert not any(resource.get("type") == "Certificate" for resource in operations["dms:CreateEndpoint"]["resources"])
+    assert without_apis(operations["dms:DeleteReplicationSubnetGroup"]["resources"]) == [
+        {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}]
+    # AWS answers a create with an ARN ending in an id DMS mints (the source's recorded `creates`), so the instance a
+    # create makes is left open, though its request names it; a subnet group's ARN ends in the identifier it is given.
+    assert {"type": "ReplicationInstance", "fill": {}, "made": True} in without_apis(
+        operations["dms:CreateReplicationInstance"]["resources"])
+    assert {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}} in \
+        without_apis(operations["dms:CreateReplicationSubnetGroup"]["resources"])
+    # So is the task whose tags a CreateReplicationTask checks, which its action does not act on.
+    assert without_apis(operations["dms:CreateReplicationTask"]["makes"]) == [{"type": "ReplicationTask", "fill": {}}]
+    # An endpoint written with no CertificateArn names the certificate DMS uses for one naming none, which the reader
+    # asks DMS for, and DMS has none.
+    assert [resource for resource in without_apis(operations["dms:CreateEndpoint"]["resources"])
+            if resource.get("type") == "Certificate"] == [
+        {"type": "Certificate", "fill": {}, "when": {"CertificateArn": [None]}, "default": True}]
     # ElastiCache is read whole: a cluster, group or user by the identifier its request names.
     assert "elasticache" in document["namespaces"] and "elasticache" not in document["notCovered"]
     assert operations["elasticache:DeleteCacheCluster"]["resources"][0] == {
@@ -2994,6 +3038,52 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
         "aws:ResourceTag/${TagKey}", "rds:pg-tag/${TagKey}", "rds:pg-tag/tag-key",
         "rds:req-tag/${TagKey}", "rds:db-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
+
+
+def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
+    # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
+    # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
+    # and in no bucket's; a key of another namespace, or naming no type, is not read.
+    formats = {"s3": {
+        "bucket": "arn:${Partition}:s3:::${BucketName}",
+        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
+                             "${ObjectName}"}}
+    tagged = ["aws:ResourceTag/${TagKey}", "s3:BucketTag/${TagKey}"]
+    documents = [{"Name": "s3", "Resources": [
+        {"Name": "bucket", "ConditionKeys": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"]},
+        {"Name": "object", "ConditionKeys": tagged},
+        {"Name": "accesspoint", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"]},
+        {"Name": "accesspointobject", "ConditionKeys": tagged + ["s3:AccessPointTag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {"s3": {
+        "accesspoint": ["aws:ResourceTag/", "s3:AccessPointTag/"], "accesspointobject": ["aws:ResourceTag/"],
+        "bucket": ["aws:ResourceTag/", "s3:BucketTag/"], "object": ["aws:ResourceTag/"]}}
+    assert r.container_tag_keys(documents, formats) == {"s3": {
+        "accesspointobject": {"s3:AccessPointTag/": {
+            "type": "accesspoint", "arn": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}},
+        "object": {"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}}}
+
+
+def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vectors():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["resourceTagKeys"]["s3"]["bucket"] == ["aws:ResourceTag/", "s3:BucketTag/"]
+    assert table["containerTagKeys"]["s3"]["object"] == {
+        "s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}
+    assert table["containerTagKeys"]["s3tables"]["Table"]["s3tables:TableBucketTag/"]["type"] == "TableBucket"
+    assert table["containerTagKeys"]["s3vectors"]["Index"]["s3vectors:VectorBucketTag/"]["type"] == "VectorBucket"
+
+
+def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = "containerTagKeys is not the prefixes of keys naming a type a supported type lies in"
+    assert refused not in r.validate(table)
+    for wrong in ({"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::other"}},
+                  {"s3:ObjectTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}},
+                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerTagKeys"]["s3"]["object"] = wrong
+        assert refused in r.validate(changed)
 
 
 def test_distinct_qualified_parameter_groups_do_not_collapse_to_one_ambiguous_member():
@@ -4497,6 +4587,159 @@ def test_the_callers_permissions_check_each_action_on_the_repository_their_words
         r.caller_permission_resources("svc:CopyPackageVersions", read, missing, known, REPOSITORIES, {"svc": copy})
 
 
+REDRIVE = {"groups": [
+    {"resource": "source queue", "actions": ["svc:StartMessageMoveTask", "svc:CancelMessageMoveTask",
+                                             "svc:ListMessageMoveTasks", "svc:ReceiveMessage",
+                                             "svc:GetQueueAttributes"]},
+    {"resource": "destination queue", "actions": ["svc:SendMessage"]},
+    {"resource": "KMS keys", "actions": ["kms:Decrypt"]},
+    {"resource": "source queue", "actions": ["svc:StartMessageMoveTask", "svc:ReceiveMessage"]}]}
+QUEUE_ACTIONS = {f"svc:{name}": ["queue"] for name in ("StartMessageMoveTask", "CancelMessageMoveTask",
+                                                         "ListMessageMoveTasks", "ReceiveMessage", "SendMessage",
+                                                         "GetQueueAttributes")}
+START = {"svc:StartMessageMoveTask", "svc:ReceiveMessage", "svc:SendMessage"}
+
+
+def test_each_authorized_action_is_checked_on_the_member_its_groups_words_name():
+    read = [{"types": ["queue"], "arn": "DestinationArn"}, {"types": ["queue"], "arn": "SourceArn"}]
+    # The operation's own action first, the others in the groups' order.
+    assert r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE,
+                                        QUEUE_ACTIONS, START) == (
+        [{"types": ["queue"], "arn": "SourceArn", "action": "svc:StartMessageMoveTask"},
+         {"types": ["queue"], "arn": "SourceArn", "action": "svc:ReceiveMessage"},
+         {"types": ["queue"], "arn": "DestinationArn", "action": "svc:SendMessage"}],
+        {"svc:StartMessageMoveTask": ["queue"], "svc:ReceiveMessage": ["queue"], "svc:SendMessage": ["queue"]})
+    listed = [{"types": ["queue"], "arn": "SourceArn"}]
+    assert r.group_permission_resources("svc:ListMessageMoveTasks", "svc:ListMessageMoveTasks", listed, REDRIVE,
+                                        QUEUE_ACTIONS, {"svc:ListMessageMoveTasks", "svc:GetQueueAttributes"})[0] == [
+        {"types": ["queue"], "arn": "SourceArn", "action": "svc:ListMessageMoveTasks"},
+        {"types": ["queue"], "arn": "SourceArn", "action": "svc:GetQueueAttributes"}]
+
+
+def test_an_operation_its_own_action_authorizes_alone_or_a_group_does_not_cover_keeps_its_reading():
+    read = [{"type": "queue", "fill": {}, "find": ["QueueUrl"]}]
+    assert r.group_permission_resources("svc:ReceiveMessage", "svc:ReceiveMessage", read, REDRIVE, QUEUE_ACTIONS,
+                                        {"svc:ReceiveMessage"}) == (read, None)
+    assert r.group_permission_resources("svc:PurgeQueue", "svc:PurgeQueue", read, REDRIVE, QUEUE_ACTIONS,
+                                        {"svc:PurgeQueue", "svc:ReceiveMessage"}) == (read, None)
+    # A request with no member the words name, as a task handle, keeps the rules' reading.
+    assert r.group_permission_resources("svc:CancelMessageMoveTask", "svc:CancelMessageMoveTask", [], REDRIVE,
+                                        QUEUE_ACTIONS, {"svc:CancelMessageMoveTask", "svc:ReceiveMessage"}) == (
+        [], None)
+
+
+def test_groups_the_reference_does_not_bear_out_are_refused():
+    read = [{"types": ["queue"], "arn": "DestinationArn"}, {"types": ["queue"], "arn": "SourceArn"}]
+    split = {"groups": REDRIVE["groups"] + [{"resource": "destination queue", "actions": ["svc:ReceiveMessage"]}]}
+    with pytest.raises(ValueError, match="group svc:ReceiveMessage under the source queue and the destination queue"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, split,
+                                     QUEUE_ACTIONS, START)
+    known = {action: kinds for action, kinds in QUEUE_ACTIONS.items() if action != "svc:ReceiveMessage"}
+    with pytest.raises(ValueError, match="check svc:ReceiveMessage, which the Service Reference does not have"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE, known,
+                                     START)
+    untyped = {**QUEUE_ACTIONS, "svc:SendMessage": ["topic"]}
+    with pytest.raises(ValueError, match="no type the Service Reference gives that action"):
+        r.group_permission_resources("svc:StartMessageMoveTask", "svc:StartMessageMoveTask", read, REDRIVE,
+                                     untyped, START)
+
+
+VALIDATE = {"required": [
+    {"operation": "ValidateResourcePolicy", "permissions": [{"action": "svc:ValidateResourcePolicy"},
+                                                            {"action": "svc:PutResourcePolicy"}]},
+    {"operation": "BatchGetSecretValue", "permissions": [{"action": "svc:BatchGetSecretValue"},
+                                                         {"action": "svc:GetSecretValue", "each": "secret"},
+                                                         {"action": "svc:ListSecrets", "when": "filters"}]}]}
+SECRET_ACTIONS = {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"],
+                  "svc:BatchGetSecretValue": [], "svc:GetSecretValue": ["Secret"], "svc:ListSecrets": []}
+
+
+def test_the_actions_an_operation_always_needs_are_each_checked_on_what_the_rules_read():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    assert r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read,
+                                           VALIDATE, SECRET_ACTIONS,
+                                           {"svc:ValidateResourcePolicy", "svc:PutResourcePolicy"}) == (
+        [{"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:ValidateResourcePolicy"},
+         {"type": "Secret", "fill": {"SecretId": "SecretId"}, "action": "svc:PutResourcePolicy"}],
+        {"svc:ValidateResourcePolicy": ["Secret"], "svc:PutResourcePolicy": ["Secret"]})
+    # What is needed for each thing named, or when the request does something, is not always needed.
+    assert r.required_permission_resources("svc:BatchGetSecretValue", "svc:BatchGetSecretValue", [], VALIDATE,
+                                           SECRET_ACTIONS, set(SECRET_ACTIONS)) == ([], None)
+
+
+def test_an_always_needed_action_the_reference_does_not_list_is_refused():
+    read = [{"type": "Secret", "fill": {"SecretId": "SecretId"}}]
+    with pytest.raises(ValueError, match="does not list the operation as authorized by"):
+        r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read, VALIDATE,
+                                        SECRET_ACTIONS, {"svc:ValidateResourcePolicy"})
+
+
+LAYERS = {"apiPermissions": [{"sentence": "Make sure that you have permission to call the GetLayerVersion API on the "
+                                            "layer version.", "action": "svc:GetLayerVersion", "on": "layer version"}]}
+LAYER_ACTIONS = {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"],
+                 "svc:GetFunction": ["function"]}
+LAYER_MODELS = {"svc": {"operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "GetFunction": {"input": {"shape": "GetFunctionRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"},
+                                                               "Layers": {"shape": "LayerList"}}},
+    "GetFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"}}},
+    "FunctionName": {"type": "string"},
+    "LayerList": {"type": "list", "member": {"shape": "LayerVersionArn"}},
+    "LayerVersionArn": {"type": "string", "pattern": "arn:aws:svc:[a-z0-9-]+:\\d{12}:layer:[a-z]+:[0-9]+"}}}}
+
+
+def test_an_api_the_guide_asks_permission_for_is_checked_on_each_value_of_the_member_holding_its_types_arn():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion", "iam:PassRole"},
+                                      LAYER_MODELS) == (
+        [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "action": "svc:CreateFunction"},
+         {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}],
+        {"svc:CreateFunction": ["function"], "svc:GetLayerVersion": ["layerVersion"]})
+    assert r._arn_shape_paths(LAYER_MODELS, "CreateFunction", "layerVersion") == ["Layers[]"]
+    # An operation the rules read nothing of is still checked as the action on what the member gives.
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", [], LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)[0] == [
+        {"types": ["layerVersion"], "arn": "Layers[]", "action": "svc:GetLayerVersion"}]
+
+
+def test_an_operation_not_authorized_by_the_api_or_holding_no_such_member_keeps_its_reading():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:CreateFunction", "iam:PassRole"}, LAYER_MODELS) == (read, None)
+    assert r.api_permission_resources("svc:GetFunction", "svc:GetFunction", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetFunction", "svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+    # The API's own operation is checked as that action already.
+    assert r.api_permission_resources("svc:GetLayerVersion", "svc:GetLayerVersion", read, LAYERS, LAYER_ACTIONS,
+                                      {"svc:GetLayerVersion"}, LAYER_MODELS) == (read, None)
+
+
+def test_an_api_asked_for_on_no_type_the_reference_gives_its_action_is_refused():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    with pytest.raises(ValueError, match="check svc:GetLayerVersion on the layer version, no type the Service "
+                                         "Reference gives that action"):
+        r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, LAYERS,
+                                   {**LAYER_ACTIONS, "svc:GetLayerVersion": ["layer"]},
+                                   {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)
+
+
+def test_an_api_check_the_reference_no_longer_lists_as_authorizing_the_operation_is_drift(monkeypatch):
+    monkeypatch.setattr(r, "load_permission_source", lambda namespace: LAYERS if namespace == "svc" else None)
+    vendored = {"operations": {"svc:CreateFunction": {"action": "svc:CreateFunction", "types": ["function"],
+                                                      "actions": {"svc:CreateFunction": ["function"],
+                                                                  "svc:GetLayerVersion": ["layerVersion"]}}}}
+
+    def documents(*actions: str) -> list[dict]:
+        return [{"Name": "svc", "Operations": [{"Name": "CreateFunction", "AuthorizedActions": [
+            {"Service": "svc", "Name": action} for action in actions]}]}]
+
+    assert r.verify_api_actions(vendored, documents("CreateFunction", "GetLayerVersion")) == []
+    assert r.verify_api_actions(vendored, documents("CreateFunction")) == [
+        "AWS no longer lists svc:GetLayerVersion among the actions svc:CreateFunction is authorized by, as the file "
+        "checks it"]
+
+
 def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leaving_its_member_out():
     package = {"type": "package", "fill": {"DomainName": "domain", "PackageFormat": "format", "PackageName": "package",
                                            "PackageNamespace": "namespace", "RepositoryName": "repository"},
@@ -4530,3 +4773,278 @@ def test_appconfig_session_uses_full_configuration_resource():
         "fill": {"ApplicationId": "ApplicationIdentifier", "EnvironmentId": "EnvironmentIdentifier",
                  "ConfigurationProfileId": "ConfigurationProfileIdentifier"},
     }]
+
+
+ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"
+LISTENER = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+ENDPOINT_GROUP = ("arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+                  "/endpoint-group/${EndpointGroupId}")
+
+
+def test_a_format_lies_within_another_when_every_arn_of_it_fits_the_other():
+    """A format lies within another when the other's pattern matches every ARN its own does, each variable read as the
+    reader reads it: an id takes any character, so an endpoint group's format lies within its accelerator's and its
+    listener's; the Region and the account take none or any but a colon, so an empty Region, or the account `aws`,
+    lies within a variable one; an id takes a colon too; a literal takes itself alone, and a variable may not
+    stand for one."""
+    assert r.format_within(ENDPOINT_GROUP, ACCELERATOR)
+    assert r.format_within(ENDPOINT_GROUP, LISTENER)
+    assert r.format_within(LISTENER, ACCELERATOR)
+    assert not r.format_within(ACCELERATOR, LISTENER)
+    assert r.format_within("arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}",
+                           "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}")
+    assert not r.format_within("arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+                               "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}")
+    assert r.format_within("arn:${Partition}:ram::aws:permission/${ResourcePath}",
+                           "arn:${Partition}:ram:${Region}:${Account}:permission/${ResourcePath}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:a:b${Id}")
+    assert r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:b:${Id}",
+                           "arn:${Partition}:svc:${Region}:${Account}:a:${Id}")
+    assert not r.format_within("arn:${Partition}:svc:${Region}:${Account}:a:${Id}",
+                               "arn:${Partition}:svc:${Region}:${Account}:${Kind}/${Id}")
+
+
+def test_a_namespace_gives_each_format_the_ones_strictly_within_it():
+    """Each type is given the types of its namespace whose formats lie within its own and not the other way, route types
+    among them; formats that only overlap, or match the same ARNs, give nothing."""
+    formats = {"globalaccelerator": {"accelerator": ACCELERATOR, "listener": LISTENER, "endpointgroup": ENDPOINT_GROUP,
+                                     "attachment": "arn:${Partition}:globalaccelerator::${Account}:attachment/${Id}"},
+               "svc": {"one": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}",
+                       "same": "arn:${Partition}:svc:${Region}:${Account}:thing/${Other}",
+                       "left": "arn:${Partition}:svc:${Region}:${Account}:a/${Id}",
+                       "right": "arn:${Partition}:svc:${Region}:${Account}:${Id}/b"}}
+    assert r.narrower_formats(formats, {"svc": {"route": "arn:${Partition}:svc:${Region}:${Account}:thing/x/y"}}) == {
+        "globalaccelerator": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]},
+        "svc": {"one": ["route"], "same": ["route"]}}
+
+
+REST_API = "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}"
+REST_STAGE = "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}/stages/${StageName}"
+DOMAIN_NAME = "arn:${Partition}:apigateway:${Region}::/domainnames/${DomainName}"
+ROUTING_RULE = "arn:${Partition}:apigateway:${Region}:${Account}:/domainnames/${DomainName}/routingrules/${RuleId}"
+
+
+def test_a_type_whose_path_continues_a_parent_s_has_the_parent_s_format_in_its_names():
+    """A type whose resource path continues a parent's past a `/` is under it, the parent's variables standing where the
+    type's do, whatever the account part; a path that continues the parent's otherwise, or with a literal where the
+    parent has a variable, or of another Region, is not."""
+    assert r.parent_format(REST_API, REST_STAGE) == "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}"
+    assert r.parent_format(DOMAIN_NAME, ROUTING_RULE) == DOMAIN_NAME
+    assert r.parent_format(DOMAIN_NAME, "arn:${Partition}:apigateway:${Region}::/domainnames/${DomainName}"
+                                        "+${DomainIdentifier}/basepathmappings/${BasePath}") is None
+    assert r.parent_format(REST_API, "arn:${Partition}:apigateway:${Region}::/restapis/models/${ModelName}/template") \
+        is None
+    assert r.parent_format(REST_API, REST_API) is None
+    assert r.parent_format(REST_API, REST_STAGE.replace("${Region}", "us-east-1")) is None
+
+
+def test_the_types_under_a_parent_the_source_names_inherit_its_tags(tmp_path, monkeypatch):
+    """Each type under a parent the tag inheritance source names is given it, the parents' own types and the types
+    under no named parent nothing; a parent the namespace lacks is refused."""
+    source = tmp_path / "apigateway-tag-inheritance.json"
+    monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"apigateway": source})
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_apigateway_tag_inheritance.py"},
+                "parents": [{"type": "RestApi"}, {"type": "DomainName"}]}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    formats = {"apigateway": {"RestApi": REST_API, "DomainName": DOMAIN_NAME, "RoutingRule": ROUTING_RULE,
+                              "Api": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}",
+                              "Route": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}/routes/${RouteId}"}}
+    assert r.tag_parents(formats, {"apigateway": {"Stage (REST API resources)": REST_STAGE}}) == {"apigateway": {
+        "RoutingRule": {"type": "DomainName", "arn": DOMAIN_NAME},
+        "Stage (REST API resources)": {"type": "RestApi",
+                                       "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${ApiId}"}}}
+    vendored["parents"].append({"type": "UsagePlan"})
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    with pytest.raises(ValueError, match="fetch_apigateway_tag_inheritance"):
+        r.tag_parents(formats, {})
+
+
+def test_an_s3_object_is_under_the_bucket_the_s3_source_names(tmp_path, monkeypatch):
+    """The S3 source names the bucket, and an object's path continues its bucket's, so the object has its bucket as
+    its tag parent; no other type is under it."""
+    source = tmp_path / "s3-tag-inheritance.json"
+    source.write_text(json.dumps({"_source": {"fetcher": "tools/aws/fetch_s3_tag_inheritance.py"},
+                                  "parents": [{"type": "bucket"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
+    formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
+                      "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+                      "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
+    assert r.tag_parents(formats, {}) == {"s3": {"object": {"type": "bucket",
+                                                            "arn": "arn:${Partition}:s3:::${BucketName}"}}}
+
+
+def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
+    """The table gives each type the types whose formats lie within its own, and the check derives them again from
+    the formats, reporting a file that gives others."""
+    write_models(tmp_path, {"svc": model({"DescribeListener": {"ListenerArn": "String"}})})
+    formats = {kind: written.replace("globalaccelerator", "svc") for kind, written in
+               (("accelerator", ACCELERATOR), ("listener", LISTENER), ("endpointgroup", ENDPOINT_GROUP))}
+    document = r.build([reference("svc", {"DescribeListener": ["listener"]}, formats)], "test", tmp_path,
+                       "botocore test")
+    assert document["narrowerFormats"] == {"svc": {"accelerator": ["endpointgroup", "listener"],
+                                                   "listener": ["endpointgroup"]}}
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    document["narrowerFormats"] = {"svc": {"accelerator": ["listener"]}}
+    assert any("narrowerFormats differ from the formats" in problem for problem in r.derive(document, tmp_path))
+    assert document["tagParents"] == {}
+    document["tagParents"] = {"svc": {"listener": {"type": "accelerator", "arn": formats["accelerator"]}}}
+    assert any("tagParents differ from the tag inheritance sources" in problem
+               for problem in r.derive(document, tmp_path))
+
+
+def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
+    """A namespace's vendored ARN format takes the place of the Service Reference's where the reference ends the format
+    in a wildcard, the vendored one having a variable there; one differing anywhere else is refused, the source being
+    one the reference no longer agrees with."""
+    source = tmp_path / "dms-arn-formats.json"
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    document = {"Name": "dms", "Resources": [
+        {"Name": "Endpoint", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:endpoint:*"]},
+        {"Name": "Certificate", "ARNFormats": ["arn:${Partition}:dms:${Region}:${Account}:cert:*"]}]}
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_dms_arn_formats.py"}, "arnFormats": {
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    assert r.arn_formats([document], {"dms"})["dms"] == {
+        "Certificate": "arn:${Partition}:dms:${Region}:${Account}:cert:*",
+        "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"}
+    for written in ("arn:${Partition}:dms:${Region}:${Account}:ep:${resourcename}",
+                    "arn:${Partition}:dms:${Region}:${Account}:endpoint:x${resourcename}"):
+        vendored["arnFormats"]["Endpoint"] = written
+        source.write_text(json.dumps(vendored), encoding="utf-8")
+        with pytest.raises(ValueError, match="fetch_dms_arn_formats"):
+            r.arn_formats([document], {"dms"})
+
+
+def test_a_vendored_arn_format_replaces_an_account_wildcard(tmp_path, monkeypatch):
+    """A vendored ARN format takes the place of the Service Reference's where the reference has a wildcard in the
+    account's place, AWS Backup's recovery point, the vendored one having a variable there; one with more changed, or
+    for a format with no wildcard, is refused."""
+    source = tmp_path / "backup-arn-formats.json"
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "backup", source)
+    document = {"Name": "backup", "Resources": [
+        {"Name": "recoveryPoint",
+         "ARNFormats": ["arn:${Partition}:${Vendor}:${Region}:*:${ResourceType}:${RecoveryPointId}"]},
+        {"Name": "backupPlan", "ARNFormats": ["arn:${Partition}:backup:${Region}:${Account}:backup-plan:${Id}"]}]}
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_backup_arn_formats.py"}, "arnFormats": {
+        "recoveryPoint": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${RecoveryPointId}"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    assert r.arn_formats([document], {"backup"})["backup"] == {
+        "backupPlan": "arn:${Partition}:backup:${Region}:${Account}:backup-plan:${Id}",
+        "recoveryPoint": "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${RecoveryPointId}"}
+    for kind, written in (
+            ("recoveryPoint", "arn:${Partition}:backup:${Region}:${Account}:${ResourceType}:${RecoveryPointId}"),
+            ("recoveryPoint", "arn:${Partition}:${Vendor}:${Region}:1${Account}:${ResourceType}:${RecoveryPointId}"),
+            ("backupPlan", "arn:${Partition}:backup:${Region}:${Account}:backup-plan:${Id}")):
+        vendored["arnFormats"] = {kind: written}
+        source.write_text(json.dumps(vendored), encoding="utf-8")
+        with pytest.raises(ValueError, match="fetch_backup_arn_formats"):
+            r.arn_formats([document], {"backup"})
+
+
+RECOVERY_POINT_FORMAT = "arn:${Partition}:${Vendor}:${Region}:${Account}:${ResourceType}:${RecoveryPointId}"
+EBS_RECOVERY_POINT = "arn:${Partition}:ec2:${Region}::snapshot/${RecoveryPointId}"
+
+
+def test_a_member_the_passed_roles_table_gives_as_a_role_is_no_resource_of_the_action(tmp_path, monkeypatch):
+    """A row read as an ARN from a member the passed-roles table gives as a role the operation passes is dropped, its
+    ARN being iam:PassRole's resource, not the action's; another operation's rows, and rows of other members, stay."""
+    passed = tmp_path / "iam-passed-roles.json"
+    passed.write_text(json.dumps({"operations": {"backup:StartRestoreJob": {
+        "passedTo": ["backup"], "roles": [{"member": "IamRoleArn", "passedTo": "backup"}]}}}), encoding="utf-8")
+    monkeypatch.setattr(r, "PASSED_ROLES", passed)
+    resources = [{"types": ["recoveryPoint"], "arn": "IamRoleArn"},
+                 {"types": ["recoveryPoint"], "arn": "RecoveryPointArn"},
+                 {"type": "recoveryPoint", "fill": {"RecoveryPointId": "IamRoleArn"}}]
+    assert r.without_passed_roles(resources, "backup:StartRestoreJob") == resources[1:]
+    assert r.without_passed_roles(resources, "backup:StartCopyJob") == resources
+
+
+def test_a_source_s_alternate_formats_are_kept_where_the_type_s_format_does_not_fit_them(tmp_path, monkeypatch):
+    """An ARN format source's alternate formats of a type are kept where the type's own format does not fit them
+    already, and count when one type's formats lie within another's; one of a type the namespace lacks, or not an
+    ARN's, is refused."""
+    source = tmp_path / "backup-arn-formats.json"
+    monkeypatch.setattr(r, "ARN_FORMAT_SOURCES", {"backup": source})
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_backup_arn_formats.py"}, "alternateFormats": {
+        "recoveryPoint": [EBS_RECOVERY_POINT, "arn:${Partition}:backup:${Region}:${Account}:recovery-point:${Id}"]}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    formats = {"backup": {"recoveryPoint": RECOVERY_POINT_FORMAT,
+                          "backupVault": "arn:${Partition}:backup:${Region}:${Account}:backup-vault:${Name}"},
+               "ec2": {"snapshot": "arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}"}}
+    alternates = r.alternate_formats(formats)
+    assert alternates == {"backup": {"recoveryPoint": [EBS_RECOVERY_POINT]}}
+    assert r.narrower_formats({"backup": formats["backup"]}, {}, alternates) == {
+        "backup": {"recoveryPoint": ["backupVault"]}}
+    assert r.narrower_formats({"backup": {**formats["backup"], "snapshot": formats["ec2"]["snapshot"]}}, {},
+                              alternates)["backup"]["recoveryPoint"] == ["backupVault", "snapshot"]
+    for kind, written in (("unknown", [EBS_RECOVERY_POINT]), ("recoveryPoint", ["snapshot/${Id}"])):
+        vendored["alternateFormats"] = {kind: written}
+        source.write_text(json.dumps(vendored), encoding="utf-8")
+        with pytest.raises(ValueError, match="fetch_backup_arn_formats"):
+            r.alternate_formats(formats)
+
+
+def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_path, monkeypatch):
+    """A create the namespace's ARN format source records AWS answering with an ARN no member of its request gives
+    leaves the type it makes open, whatever member a rule filled it from; one recorded as named by a member, or a type
+    of another row, keeps its fill."""
+    source = tmp_path / "dms-arn-formats.json"
+    source.write_text(json.dumps({"creates": {
+        "CreateReplicationInstance": {"type": "ReplicationInstance", "arn": "minted", "evidence": []},
+        "CreateReplicationSubnetGroup": {"type": "ReplicationSubnetGroup", "arn": "named",
+                                         "member": "ReplicationSubnetGroupIdentifier", "evidence": []}}}),
+        encoding="utf-8")
+    monkeypatch.setitem(r.ARN_FORMAT_SOURCES, "dms", source)
+    r._recorded_creates.cache_clear()
+    made = {"type": "ReplicationInstance", "fill": {"resourcename": "ReplicationInstanceIdentifier"}, "made": True}
+    group = {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}}
+    assert r.with_recorded_mints([made, group], "dms:CreateReplicationInstance") == [
+        {"type": "ReplicationInstance", "fill": {}, "made": True}, group]
+    assert r.with_recorded_mints([group], "dms:CreateReplicationSubnetGroup") == [group]
+    assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
+    r._recorded_creates.cache_clear()
+
+
+
+def test_legacy_configuration_profile_read_does_not_leak_to_cloud_extension_api():
+    legacy_inputs = {"Application": "String", "Environment": "String", "Configuration": "String"}
+    legacy = rest_model({"GetConfiguration": legacy_inputs},
+                        {"GetConfiguration": {member: "uri:" + member for member in legacy_inputs}})
+    legacy["metadata"].update(endpointPrefix="appconfig", apiVersion="2019-10-09")
+    extension = model({"GetConfiguration": {"application": "String", "environment": "String"}})
+    extension["metadata"].update(endpointPrefix="appconfigcloudextension", apiVersion="2024-10-09")
+    clients = {"appconfig": legacy, "appconfigcloudextension": extension}
+    operation = "appconfig:GetConfiguration"
+    entry = r.with_read_apis(r.entry_for(operation,
+                                        {"action": operation,
+                                         "types": ["application", "configurationprofile", "environment"]},
+                                        APPCONFIG_FORMATS, clients), operation, clients)
+    profiles = [resource for resource in entry["resources"] if resource.get("type") == "configurationprofile"]
+    assert profiles == [{"type": "configurationprofile",
+                         "fill": {"ApplicationId": "Application", "ConfigurationProfileId": "Configuration"},
+                         "endpoint": "appconfig", "apis": ["rest-json/2019-10-09"]}]
+    cloud = [resource for resource in entry["resources"]
+             if resource.get("endpoint") == "appconfigcloudextension"]
+    assert {resource["type"] for resource in cloud} == {"application", "environment"}
+    assert all(resource["apis"] == ["json/2024-10-09"] for resource in cloud)
+
+
+def test_a_fixed_format_within_another_types_is_that_types_resource_and_named_only_by_naming_it():
+    # A pool of a fixed name, as Redshift Serverless's Express workgroup is a workgroup: beside the pool the request
+    # names, it is not the account's one, which every request would name.
+    formats = dict(FORMATS, **{"default-pool": "arn:${Partition}:svc:${Region}:${Account}:pool/default/main"})
+    assert r.resources_for("svc:GetPoolCredentials", ["default-pool", "pool"], formats, members("PoolId")) == [
+        {"type": "pool", "fill": {"PoolId": "PoolId"}}]
+    # Alone, it is what the action acts on, as the account's one is.
+    assert r.resources_for("svc:GetDefaultPool", ["default-pool"], formats, {}) == [
+        {"type": "default-pool", "fill": {}}]
+    # A fixed format within none of the action's other types is still the account's one.
+    assert {"type": "catalog", "fill": {}} in r.resources_for("svc:CreatePool", ["catalog", "pool"], FORMATS,
+                                                              members("Description"))
+
+
+def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_names_alone():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
+        {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]

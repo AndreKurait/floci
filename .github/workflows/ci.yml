@@ -16,6 +16,9 @@ on:
       - 'mvnw'
       - '.mvn/wrapper/maven-wrapper.properties'
       - '.github/ci/**'
+      - '.github/scripts/release-binaries-*'
+      - '.github/scripts/release-images-*'
+      - '.github/release-tooling/contributors*'
       - '.github/workflows/ci.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
@@ -27,6 +30,9 @@ on:
       - 'mvnw'
       - '.mvn/wrapper/maven-wrapper.properties'
       - '.github/ci/**'
+      - '.github/scripts/release-binaries-*'
+      - '.github/scripts/release-images-*'
+      - '.github/release-tooling/contributors*'
       - '.github/workflows/ci.yml'
 
   # Runs each merge queue entry against main plus the PRs queued ahead of it. paths does not
@@ -147,6 +153,9 @@ jobs:
             > "$GITHUB_WORKSPACE/all-classes.txt"
           cd "$GITHUB_WORKSPACE"
           python3 -m unittest discover -s .github/ci -p test_partition.py
+          python3 -m unittest discover -s .github/ci -p test_release_binaries.py
+          python3 -m unittest discover -s .github/ci -p test_release_images.py
+          node --test .github/release-tooling/contributors.test.mjs
           .github/ci/partition.sh all-classes.txt "$SHARD_TOTAL" "${{ matrix.shard }}" > shard.txt
           # An empty includesFile makes surefire fall back to its default includes
           # and run the ENTIRE suite into this shard's timeout.
@@ -179,8 +188,12 @@ jobs:
           path: ~/.m2/wrapper/dists
           key: ${{ steps.maven-wrapper-cache.outputs.cache-primary-key }}
 
+      - name: Test Maven dependency retries
+        if: matrix.shard == 1
+        run: python3 -m unittest discover -s .github/ci -p test_maven_compile.py
+
       - name: Compile
-        run: ./mvnw test-compile -B
+        run: python3 .github/ci/maven_compile.py
 
       # all-classes.txt is derived from file names, so a test class whose name
       # differs from its file would drop out of both it and the shard union

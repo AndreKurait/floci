@@ -47,6 +47,7 @@ public class PerKeyContainerPool {
     private final ConcurrentHashMap<String, Object> startLocks = new ConcurrentHashMap<>();
     private final Object registryLock = new Object();
     private record PendingRemoval(String key, String containerId) {}
+    private boolean refusingStarts;
 
     private final Map<String, PendingRemoval> pendingCleanup = new ConcurrentHashMap<>();
     private long generation;
@@ -122,6 +123,17 @@ public class PerKeyContainerPool {
     }
 
     /**
+     * Makes every later {@link #ensureReady} that would start a container fail instead. For process
+     * shutdown: a container started after the final stop would have nothing left to stop it. A start
+     * already past the check is still caught by the generation bump of that final stop.
+     */
+    public void refuseNewStarts() {
+        synchronized (registryLock) {
+            refusingStarts = true;
+        }
+    }
+
+    /**
      * Base URL of a ready container for {@code key}, starting one via {@code starter} if this is
      * the first use or the previous container is no longer healthy. Concurrent calls for
      * different keys never block on each other; concurrent calls for the same key serialize so
@@ -163,6 +175,10 @@ public class PerKeyContainerPool {
             }
             long startedGeneration;
             synchronized (registryLock) {
+                if (refusingStarts) {
+                    throw new IllegalStateException("Sidecar pool is shutting down; not starting a container for key "
+                            + key);
+                }
                 startedGeneration = generation;
             }
             StartedContainer started = starter.start();

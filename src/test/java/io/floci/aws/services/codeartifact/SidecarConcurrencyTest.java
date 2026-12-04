@@ -88,7 +88,7 @@ class SidecarConcurrencyTest {
         worker.start();
 
         // Every item is accounted for: eight are running and held, the other 24 are parked on the cap.
-        awaitRunningAndQueued(key, concurrent, 8, itemCount - 8);
+        awaitRunningAndQueued(key, concurrent, maxObserved, 8, itemCount - 8);
         assertEquals(8, maxObserved.get());
 
         hold.release(itemCount);
@@ -121,7 +121,7 @@ class SidecarConcurrencyTest {
 
         // Twelve items across the two calls: eight running, which is more than one call has, and
         // the other four parked on the shared cap.
-        awaitRunningAndQueued(sharedKey, concurrent, 8, 2 * itemsPerCall - 8);
+        awaitRunningAndQueued(sharedKey, concurrent, maxObserved, 8, 2 * itemsPerCall - 8);
         assertThat("expected the two calls' work to actually overlap under the shared cap", maxObserved.get(),
                 greaterThan(itemsPerCall));
 
@@ -133,11 +133,12 @@ class SidecarConcurrencyTest {
                 "two simultaneous calls sharing one sidecar key must not exceed the shared cap in aggregate");
     }
 
-    /** Waits until {@code running} items are inside {@code perItem} and {@code queued} more wait for a permit. */
-    private static void awaitRunningAndQueued(Object key, AtomicInteger concurrent, int running, int queued)
-            throws Exception {
+    /** Waits for admitted work and its recorded peak, with {@code queued} more waiting for a permit. */
+    private static void awaitRunningAndQueued(Object key, AtomicInteger concurrent, AtomicInteger maxObserved,
+                                              int running, int queued) throws Exception {
         await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
-                .until(() -> concurrent.get() == running && permitsOf(key).getQueueLength() == queued);
+                .until(() -> concurrent.get() == running && maxObserved.get() >= running
+                        && permitsOf(key).getQueueLength() == queued);
         assertEquals(0, permitsOf(key).availablePermits());
     }
 

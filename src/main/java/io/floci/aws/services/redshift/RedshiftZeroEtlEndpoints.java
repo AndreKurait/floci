@@ -104,7 +104,7 @@ public class RedshiftZeroEtlEndpoints {
 
     /** Whether a DynamoDB ARN names a stream ({@code table/<name>/stream/<label>}) rather than a table. */
     public static boolean isStreamArn(String dynamoDbArn) {
-        return AwsArnUtils.parse(dynamoDbArn).resource().contains("/stream/");
+        return AwsArnUtils.parse(dynamoDbArn).resource().contains(DynamoDbResourceType.STREAM.nestedPrefix());
     }
 
     /** Whether an ARN names a Redshift Serverless namespace. */

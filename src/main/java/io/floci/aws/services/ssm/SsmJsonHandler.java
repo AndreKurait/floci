@@ -226,8 +226,8 @@ public class SsmJsonHandler {
     private Response handlePutParameter(JsonNode request, String region) {
         String name = request.path("Name").asText();
         String value = request.path("Value").asText();
-        // Null when the request has no Type, so an overwrite keeps the type the parameter has.
-        String type = request.hasNonNull("Type") ? request.path("Type").asText() : null;
+        // Null when the request has no Type, so an overwrite keeps the stored one.
+        String type = optionalText(request, "Type");
         String description = request.has("Description") ? request.path("Description").asText() : null;
         boolean overwrite = request.path("Overwrite").asBoolean(false);
 

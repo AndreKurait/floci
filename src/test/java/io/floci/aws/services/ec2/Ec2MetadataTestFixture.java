@@ -7,7 +7,10 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -25,8 +28,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 final class Ec2MetadataTestFixture implements AutoCloseable {
@@ -58,6 +65,22 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
 
     void startUnregistered(EmulatorConfig config) throws Exception {
         start(config, null, null, Clock.systemUTC());
+    }
+
+    void startUnregistered(EmulatorConfig config, InetAddress bindAddress) throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, bindAddress)) {
+            port = socket.getLocalPort();
+        }
+        when(config.services().ec2().imdsPort()).thenReturn(port);
+        vertx = spy(Vertx.vertx());
+        HttpServer http = spy(vertx.createHttpServer());
+        doAnswer(invocation -> http.listen(invocation.getArgument(0, Integer.class), bindAddress.getHostAddress()))
+                .when(http).listen(anyInt());
+        doReturn(http).when(vertx).createHttpServer();
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect);
+        server.start().get(10, TimeUnit.SECONDS);
+        endpoint = "http://" + bindAddress.getHostAddress() + ":" + port;
     }
 
     private void start(EmulatorConfig config, IamService iam, Instance registeredInstance,

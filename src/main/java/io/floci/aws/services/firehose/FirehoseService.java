@@ -23,6 +23,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -72,7 +73,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
      * encryption key that could never exist, where real AWS rejects the call outright.
      */
     private static final Pattern SSE_KEY_ARN_PATTERN = Pattern.compile(
-            "arn:.*:kms:[a-zA-Z0-9\\-]+:\\d{12}:key/[a-zA-Z_0-9+=,.@\\-_/]+");
+            "arn:.*:kms:[a-zA-Z0-9\\-]+:\\d{12}:"
+                    + KmsResourceType.KEY.prefix() + "[a-zA-Z_0-9+=,.@\\-_/]+");
     private static final int SSE_KEY_ARN_MAX_LENGTH = 512;
 
     // Per shard, per tick. GetRecords caps at 1000 anyway; a smaller page keeps one

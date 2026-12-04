@@ -201,7 +201,7 @@ class HttpAuthorizerPermissionTest {
                 eq("arn:aws:lambda:us-west-2:444455556666:function:authorizer:live"),
                 any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, invalidPayload, null, "request"));
-        List<LogRecord> records = LogCapture.capture(ApiGatewayExecuteController.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(ApiGatewayExecuteController.class, () -> {
             try (Response response = controller(version, "2.0".equals(version))
                     .handleGet(headers, uri, "api", "test", "items")) {
                 assertEquals(500, response.getStatus());
@@ -222,7 +222,7 @@ class HttpAuthorizerPermissionTest {
     }
 
     private List<LogRecord> captureFailure() {
-        return LogCapture.capture(ApiGatewayExecuteController.class, () -> {
+        return LogCapture.captureFromThisThread(ApiGatewayExecuteController.class, () -> {
             try (Response response = controller("2.0", false).handleGet(headers, uri, "api", "test", "items")) {
                 assertEquals(500, response.getStatus());
                 assertTrue(response.getEntity().toString().contains("Internal Server Error"));

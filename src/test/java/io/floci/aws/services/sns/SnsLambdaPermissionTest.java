@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -54,7 +55,7 @@ class SnsLambdaPermissionTest {
         when(services.iam()).thenReturn(iam);
         when(iam.enforcementEnabled()).thenReturn(true);
         ObjectMapper mapper = new ObjectMapper();
-        ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mapper);
+        ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class), mapper);
         @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());

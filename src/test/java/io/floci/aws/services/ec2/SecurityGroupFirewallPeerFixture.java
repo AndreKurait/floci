@@ -205,7 +205,9 @@ class SecurityGroupFirewallPeerFixture {
             InspectContainerCmd inspect = mock(InspectContainerCmd.class);
             InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
             when(response.getId()).thenReturn(helper);
-            when(response.getState().getRunning()).thenReturn(!stoppedHelpers.contains(helper));
+            boolean stopped = stoppedHelpers.contains(helper);
+            when(response.getState().getRunning()).thenReturn(!stopped);
+            when(response.getState().getStatus()).thenReturn(stopped ? "exited" : "running");
             Map<String, ContainerNetwork> networks = containerNetworks.get(helper);
             if (networks != null) {
                 when(response.getNetworkSettings().getNetworks()).thenReturn(networks);

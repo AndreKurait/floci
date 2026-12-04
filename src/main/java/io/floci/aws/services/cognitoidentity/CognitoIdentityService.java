@@ -47,7 +47,7 @@ public class CognitoIdentityService implements StoredResourceArns {
     private static final Pattern DEVELOPER_PROVIDER_NAME = Pattern.compile("[\\w._-]+");
     private static final Set<String> ROLE_TYPES = Set.of("authenticated", "unauthenticated");
     private static final Set<String> ROLE_MAPPING_TYPES = Set.of("Token", "Rules");
-    private static final String ARN_RESOURCE_PREFIX = "identitypool/";
+    private static final String ARN_RESOURCE_PREFIX = CognitoIdentityResourceType.IDENTITY_POOL.prefix();
     private static final int MAX_LIST_RESULTS = 60;
 
     private final StorageBackend<String, IdentityPool> pools;

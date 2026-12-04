@@ -1676,11 +1676,11 @@ public class SwfService implements Resettable {
         if (resourceArn == null || resourceArn.isEmpty()) {
             throw SwfFaults.missingRequired("resourceArn");
         }
-        int marker = resourceArn.indexOf("/domain/");
+        int marker = resourceArn.indexOf(SwfResourceType.DOMAIN.prefix());
         if (marker < 0) {
             throw SwfFaults.unknownDomain(resourceArn);
         }
-        String name = resourceArn.substring(marker + "/domain/".length());
+        String name = resourceArn.substring(marker + SwfResourceType.DOMAIN.prefix().length());
         // arn:aws:swf:<region>:<account>:/domain/<name>
         String arnRegion = AwsArnUtils.isArn(resourceArn)
                 ? AwsArnUtils.parse(resourceArn).region()
@@ -2101,7 +2101,7 @@ public class SwfService implements Resettable {
     }
 
     private String domainArn(String name, String region) {
-        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), "/domain/" + name).toString();
+        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), SwfResourceType.DOMAIN.resource(name)).toString();
     }
 
     public String domainArnFor(SwfDomain domain, String region) {

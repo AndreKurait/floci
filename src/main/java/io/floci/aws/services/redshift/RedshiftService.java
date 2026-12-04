@@ -23,6 +23,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
@@ -95,7 +96,7 @@ public class RedshiftService implements ManagedSecretRotator {
     static final String DEFAULT_PARAMETER_GROUP_NAME = "default.redshift-1.0";
     private static final int MAX_RESET_PARAMETERS = 20;
     // The alias of the AWS-managed key a snapshot copy grant gets when it names none.
-    private static final String DEFAULT_SNAPSHOT_COPY_GRANT_KEY = "alias/aws/redshift";
+    private static final String DEFAULT_SNAPSHOT_COPY_GRANT_KEY = KmsResourceType.ALIAS.resource("aws/redshift");
 
     private final AccountAwareStorageBackend<Cluster> clusters;
     private final AccountAwareStorageBackend<Snapshot> snapshots;
@@ -773,7 +774,7 @@ public class RedshiftService implements ManagedSecretRotator {
         Integration integration = new Integration();
         integration.setAccountId(integrations.accountId());
         integration.setIntegrationArn(AwsArnUtils.Arn.of("redshift", region, regionResolver.getAccountId(),
-                "integration:" + integrationId).toString());
+                RedshiftResourceType.INTEGRATION.prefix() + integrationId).toString());
         integration.setIntegrationName(integrationName);
         integration.setSourceArn(sourceArn);
         integration.setTargetArn(targetArn);
@@ -4271,7 +4272,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (events != null && (resourceType == null || "eventsubscription".equalsIgnoreCase(resourceType))) {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
-                                "eventsubscription:" + subscription.getCustSubscriptionId()),
+                                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId())),
                         "eventsubscription", subscription.getTags(), tagKeysFilter);
             }
         }
@@ -4316,11 +4317,11 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private String snapshotCopyGrantArn(String name) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotcopygrant:" + name);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_COPY_GRANT.resource(name));
     }
 
     private String snapshotScheduleArn(String scheduleIdentifier) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotschedule:" + scheduleIdentifier);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_SCHEDULE.resource(scheduleIdentifier));
     }
 
     /**
@@ -4364,7 +4365,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     private String eventSubscriptionTagName(String resourceName) {
         String resource = requireTagArn(resourceName).resource();
-        String prefix = "eventsubscription:";
+        String prefix = RedshiftResourceType.EVENT_SUBSCRIPTION.prefix();
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : null;
     }
 

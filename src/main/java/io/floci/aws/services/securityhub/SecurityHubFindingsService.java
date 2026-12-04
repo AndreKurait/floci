@@ -177,7 +177,7 @@ public class SecurityHubFindingsService implements Resettable {
             return new ImportError("InvalidAccess", "AwsAccountId must match the caller account for the default product.");
         }
         String defaultProductArn = regionResolver.buildArn("securityhub", region,
-                "product/" + accountId + "/default");
+                SecurityHubResourceType.PRODUCT.prefix() + accountId + "/default");
         if (!defaultProductArn.equals(text(finding, "ProductArn"))) {
             return new ImportError("InvalidAccess", "ProductArn must be the caller's default product ARN in this Region.");
         }

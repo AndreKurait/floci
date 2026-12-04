@@ -660,7 +660,7 @@ public class SesReceiptRuleService {
     private boolean sesMayPublish(String topicArn, String ruleSetName, ReceiptRule rule, String region) {
         String account = regionResolver.getAccountId();
         String ruleArn = AwsArnUtils.Arn.of("ses", region, account,
-                "receipt-rule-set/" + ruleSetName + ":receipt-rule/" + rule.getName()).toString();
+                SesResourceType.RECEIPT_RULE_SET.prefix() + ruleSetName + SesResourceType.RECEIPT_RULE.prefix() + rule.getName()).toString();
         return serviceCallAuthorizer.authorize("ses", "sns:Publish", topicArn, ruleArn, account) == Decision.ALLOW;
     }
 

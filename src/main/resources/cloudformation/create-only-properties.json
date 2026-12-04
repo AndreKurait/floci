@@ -37,6 +37,15 @@
     "ResourceId",
     "HttpMethod"
   ],
+  "AWS::ApiGateway::Model": [
+    "ContentType",
+    "Name",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::RequestValidator": [
+    "Name",
+    "RestApiId"
+  ],
   "AWS::ApiGateway::Resource": [
     "PathPart",
     "ParentId",

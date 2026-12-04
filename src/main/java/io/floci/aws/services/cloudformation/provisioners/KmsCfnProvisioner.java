@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -330,7 +331,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(aliasName != null
                 ? aliasName
-                : "alias/cfn-" + UUID.randomUUID().toString().substring(0, 8));
+                : KmsResourceType.ALIAS.resource("cfn-" + UUID.randomUUID().toString().substring(0, 8)));
     }
 
     @Override

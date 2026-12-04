@@ -35,7 +35,8 @@ public class CloudWatchLogsHandler {
 
     private static final Pattern LOG_GROUP_NAME = Pattern.compile("[._/#A-Za-z0-9-]+");
     private static final Pattern QUERY_LOG_GROUP_ARN_WITH_COLON = Pattern.compile("arn:"
-            + AwsArnUtils.PARTITION_REGEX + ":logs:[a-z0-9-]+:[0-9]{12}:log-group:(" + LOG_GROUP_NAME.pattern() + "):");
+            + AwsArnUtils.PARTITION_REGEX + ":logs:[a-z0-9-]+:[0-9]{12}:"
+            + CloudWatchLogsResourceType.LOG_GROUP.prefix() + "(" + LOG_GROUP_NAME.pattern() + "):");
 
     private final CloudWatchLogsService logsService;
     private final CloudWatchLogsCrossAccountService crossAccountService;
@@ -426,7 +427,7 @@ public class CloudWatchLogsHandler {
         for (LogStream s : result.logStreams()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("logStreamName", s.getLogStreamName());
-            node.put("arn", logGroupArn + ":log-stream:" + s.getLogStreamName());
+            node.put("arn", logGroupArn + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(s.getLogStreamName()));
             node.put("creationTime", s.getCreatedTime());
             node.put("lastIngestionTime", s.getLastIngestionTime());
             node.put("uploadSequenceToken", s.getUploadSequenceToken());
@@ -844,15 +845,17 @@ public class CloudWatchLogsHandler {
     }
 
     private String resolveLogStreamName(String name) {
-        if (name != null && name.contains(":log-stream:")) {
-            return name.substring(name.indexOf(":log-stream:") + ":log-stream:".length());
+        String prefix = ":" + CloudWatchLogsResourceType.LOG_STREAM.prefix();
+        if (name != null && name.contains(prefix)) {
+            return name.substring(name.indexOf(prefix) + prefix.length());
         }
         return name;
     }
 
     static String extractLogGroupNameFromArn(String arn) {
-        if (arn != null && arn.contains(":log-group:")) {
-            String name = arn.substring(arn.indexOf(":log-group:") + ":log-group:".length());
+        String prefix = ":" + CloudWatchLogsResourceType.LOG_GROUP.prefix();
+        if (arn != null && arn.contains(prefix)) {
+            String name = arn.substring(arn.indexOf(prefix) + prefix.length());
             if (name.endsWith(":*")) {
                 name = name.substring(0, name.length() - 2);
             }

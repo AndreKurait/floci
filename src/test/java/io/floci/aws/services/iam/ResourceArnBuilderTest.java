@@ -31,6 +31,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.KmsStoredResourceArns;
+import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaStoredResourceArns;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.s3.S3RequestPathLabels;
@@ -45,6 +46,7 @@ import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -272,7 +274,11 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<DelegationRequestOwnership> delegations = mock(Instance.class);
         when(delegations.isUnsatisfied()).thenReturn(true);
-        return reading(new IamStoredResourceArns(delegations, instance, new RegionResolver("us-east-1", ACCOUNT)));
+        @SuppressWarnings("unchecked")
+        Instance<SAMLProviderService> samlProviders = mock(Instance.class);
+        when(samlProviders.isUnsatisfied()).thenReturn(true);
+        return reading(new IamStoredResourceArns(delegations, instance, samlProviders,
+                new RegionResolver("us-east-1", ACCOUNT)));
     }
 
     private static IamService storeHolding(String userName, String path, String arn) {
@@ -1853,20 +1859,31 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * StartMessageMoveTask is checked for its own action on each queue ARN it carries, a named destination included,
-     * and on the dead-letter queue alone when it names none.
+     * StartMessageMoveTask is checked as the SQS developer guide's table gives a redrive's actions: its own
+     * action, sqs:ReceiveMessage, sqs:DeleteMessage and sqs:GetQueueAttributes on the dead-letter queue its
+     * SourceArn names, and sqs:SendMessage on the destination queue its DestinationArn names, which a request
+     * naming none is not checked for.
      */
     @Test
-    void sqsChecksAMoveTaskOnTheQueueArnsItCarries() {
+    void sqsChecksAMoveTaskAsTheActionsOfEachQueueItCarries() {
         ResourceArnBuilder builder = sqsHolding(ACCOUNT, "orders-dlq", "orders");
         String dlq = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
         String destination = "arn:aws:sqs:us-east-1:000000000000:orders";
+        List<String> onTheDeadLetterQueue = List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage",
+                "sqs:DeleteMessage", "sqs:GetQueueAttributes");
         setJsonBody("{\"SourceArn\":\"" + dlq + "\",\"DestinationArn\":\"" + destination + "\"}");
-        assertEquals(List.of(destination, dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        List<RequestResources.Target> targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("sqs:StartMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
+                        "sqs:GetQueueAttributes", "sqs:SendMessage"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq), List.of(destination)),
+                targets.stream().map(RequestResources.Target::resources).toList());
         setJsonBody("{\"SourceArn\":\"" + dlq + "\"}");
-        assertEquals(List.of(dlq),
-                builder.buildResources("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws"));
+        targets = builder.targets("sqs", "sqs:StartMessageMoveTask", ctx, "us-east-1", ACCOUNT, "aws");
+        assertEquals(onTheDeadLetterQueue, targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(dlq), List.of(dlq), List.of(dlq), List.of(dlq)),
+                targets.stream().map(RequestResources.Target::resources).toList());
     }
 
     /**
@@ -1996,20 +2013,90 @@ class ResourceArnBuilderTest {
         return builder.buildResources("config", "config:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
+    // ── ARN formats within others ───────────────────────────────────────────────
+
+    /**
+     * An ARN a member names that fits its own type's format and a narrower one the table gives as lying within it is
+     * the narrower type's, not checked as the member's own: an endpoint group's ARN named as an accelerator, and an AWS
+     * managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while the
+     * member's own type's ARN is checked on itself.
+     */
+    @Test
+    void anArnOfANarrowerTypeIsNotCheckedAsTheMembersOwn() {
+        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "\"}");
+        assertEquals(List.of(accelerator), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "/listener/0123abcd/endpoint-group/0123456789ab\"}");
+        assertEquals(List.of("*"), builder.buildResources("globalaccelerator",
+                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/updatepermission");
+        String permission = "arn:aws:ram:us-east-1:000000000000:permission/mine";
+        setJsonBody("{\"permissionArn\":\"" + permission + "\"}");
+        assertEquals(List.of(permission),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"permissionArn\":\"arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet\"}");
+        assertEquals(List.of("*"),
+                builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    // ── AWS Backup ──────────────────────────────────────────────────────────────
+
+    /**
+     * An AWS Backup request naming a recovery point by its ARN in its path is checked on that ARN, the account in the
+     * place the AWS Backup Developer Guide gives it, whether the ARN is sent encoded, as an SDK sends it, or not; a
+     * recovery point the guide gives with no colon between its type and id, an EBS snapshot's, is checked on its ARN
+     * too, sent as an SDK sends it, the {@code /} in it encoded within the one path segment its label takes.
+     */
+    @Test
+    void backupChecksARecoveryPointOnTheArnItsRequestNames() {
+        String arn = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("GET");
+        for (String sent : List.of(arn, URLEncoder.encode(arn, StandardCharsets.UTF_8))) {
+            request("/backup-vaults/vault-1/recovery-points/" + sent);
+            assertEquals(List.of(arn),
+                    builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+        String ebs = "arn:aws:ec2:us-east-1::snapshot/snap-0d40e49137e31d9e0";
+        request("/backup-vaults/vault-1/recovery-points/" + URLEncoder.encode(ebs, StandardCharsets.UTF_8));
+        assertEquals(List.of(ebs),
+                builder.buildResources("backup", "backup:DescribeRecoveryPoint", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A restore is checked on the recovery point it names and not on the role it passes, which {@code iam:PassRole} is
+     * checked on, even a role whose path holds a colon and so fits a recovery point's format.
+     */
+    @Test
+    void backupChecksARestoreOnItsRecoveryPointAndNotOnTheRoleItPasses() {
+        String point = "arn:aws:backup:us-east-1:000000000000:recovery-point:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        when(ctx.getMethod()).thenReturn("PUT");
+        request("/restore-jobs");
+        for (String role : List.of("arn:aws:iam::000000000000:role/backup",
+                "arn:aws:iam::000000000000:role/team:prod/restore")) {
+            setJsonBody("{\"RecoveryPointArn\":\"" + point + "\",\"IamRoleArn\":\"" + role + "\",\"Metadata\":{}}");
+            assertEquals(List.of(point),
+                    builder.buildResources("backup", "backup:StartRestoreJob", ctx, "us-east-1", ACCOUNT, "aws"), role);
+        }
+    }
+
     // ── AWS DMS ─────────────────────────────────────────────────────────────────
 
     /**
-     * The Service Reference gives each DMS type an ARN format ending in a literal {@code *}, which the reader matches
-     * as written, so a request naming an endpoint by its ARN matches no format and is checked on {@code *}, and one
-     * naming a subnet group by its identifier is checked on the format itself.
+     * Each DMS type's ARN is {@code arn:aws:dms:<region>:<account>:<resourcetype>:<resourcename>}, as the DMS User
+     * Guide gives it where the Service Reference ends the format in a wildcard, so a request naming an endpoint by its
+     * ARN is checked on that ARN, and one naming a subnet group by its identifier on the ARN that identifier gives,
+     * with no service to find it in.
      */
     @Test
-    void dmsChecksASubnetGroupOnTheFormatTheReferenceGivesIt() {
+    void dmsChecksAResourceOnTheArnItsRequestNames() {
         setJsonBody("{\"EndpointArn\":\"arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP\"}");
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:endpoint:ABCDEFGHIJKLMNOP"),
                 builder.buildResources("dms", "dms:DeleteEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{\"ReplicationSubnetGroupIdentifier\":\"default\"}");
-        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:*"),
+        assertEquals(List.of("arn:aws:dms:us-east-1:000000000000:subgrp:default"),
                 builder.buildResources("dms", "dms:DeleteReplicationSubnetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{}");
         assertEquals(List.of("*"),
@@ -2430,16 +2517,47 @@ class ResourceArnBuilderTest {
                 "GetProvisionedConcurrencyConfig")));
     }
 
-    /** CreateFunction is checked on the function its body names. */
+    /**
+     * CreateFunction is checked on the function its body names, and as {@code lambda:GetLayerVersion} on each layer
+     * version its Layers give ("Make sure that you have permission to call the GetLayerVersion API on the layer
+     * version"); a request giving no layers is not checked as that action.
+     */
     @Test
-    void createFunctionIsCheckedOnTheFunctionItsBodyNames() {
+    void createFunctionIsCheckedOnTheFunctionItsBodyNamesAndAsGetLayerVersionOnEachLayer() {
         setJsonBody("{\"FunctionName\":\"my-function\",\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(new RequestResources.Target("lambda:CreateFunction", List.of(FUNCTION), null)),
+                lambdaTargets("CreateFunction"));
         setJsonBody("{\"FunctionName\":\"" + OTHER_FUNCTION + "\"}");
-        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(lambda("POST", "/2015-03-31/functions",
-                "CreateFunction")));
+        List<RequestResources.Target> other = lambdaTargets("CreateFunction");
+        assertEquals(List.of("lambda:CreateFunction"), other.stream().map(RequestResources.Target::action).toList());
+        assertEquals(Set.of(OTHER_FUNCTION, FUNCTION), Set.copyOf(other.getFirst().resources()));
+        // Naming no function, it is checked on every resource as its own action alone, which IAM's filter does with
+        // what the table checks on the same rows as it: GetLayerVersion's are its own.
         setJsonBody("{\"Runtime\":\"nodejs20.x\"}");
-        assertEquals(List.of("*"), lambda("POST", "/2015-03-31/functions", "CreateFunction"));
+        assertEquals(List.of(), lambdaTargets("CreateFunction"));
+        assertEquals(List.of("lambda:CreateFunction"),
+                RequestResources.checkedWith("lambda:CreateFunction", "lambda:CreateFunction"));
+
+        String shared = "arn:aws:lambda:us-east-1:111122223333:layer:shared:3";
+        String own = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":layer:own:1";
+        // Another account's layer version is read in that account alone, never as the caller's layer of that name.
+        ResourceArnBuilder backed = reading(new LambdaStoredResourceArns(
+                LambdaLayerFixtures.accountScopedService(ACCOUNT, "us-east-1", Map.of()), null, null, null));
+        setJsonBody("{\"FunctionName\":\"my-function\",\"Layers\":[\"" + own + "\",\"" + shared + "\"]}");
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        List<RequestResources.Target> layered = backed.targets("lambda", "lambda:CreateFunction", ctx, "us-east-1",
+                ACCOUNT, "aws");
+        assertEquals(List.of("lambda:CreateFunction", "lambda:GetLayerVersion"),
+                layered.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(List.of(FUNCTION), List.of(own, shared)),
+                layered.stream().map(RequestResources.Target::resources).toList());
+    }
+
+    private List<RequestResources.Target> lambdaTargets(String operation) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/2015-03-31/functions");
+        return builder.targets("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
     @Test
@@ -2862,6 +2980,20 @@ class ResourceArnBuilderTest {
         assertNull(builder.taggedArn(ctx));
         when(uriInfo.getPath()).thenReturn("/v1/pipes/orders");
         assertNull(builder.taggedArn(ctx));
+    }
+
+    @Test
+    void taggedArnReadsTheJsonBodyWithABlankContentType() throws IOException {
+        String arn = "arn:aws:pipes:us-east-1:" + ACCOUNT + ":pipe/orders";
+        String json = "{\"resourceArn\":\"" + arn + "\"}";
+        setJsonBody(json);
+        when(uriInfo.getPath()).thenReturn("/tags");
+        when(ctx.getMethod()).thenReturn("POST");
+        when(ctx.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(" ");
+
+        assertEquals(arn, builder.taggedArn(ctx));
+        assertEquals(json, new String(ctx.getEntityStream().readAllBytes(), StandardCharsets.UTF_8));
+        verify(ctx, never()).getMediaType();
     }
 
     /** A tag route names the resource by its ARN, which keeps its account and Region beside the caller's. */

@@ -163,7 +163,7 @@ public class GlueService {
     // The catalog holds one resource policy and one security configuration; both stores are
     // account-scoped by StorageFactory, so a fixed key is the whole address.
     private static final String CATALOG_KEY = "catalog";
-    private static final ObjectMapper POLICY_JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
     private static final Set<String> CATALOG_ENCRYPTION_MODES = Set.of(
@@ -216,16 +216,26 @@ public class GlueService {
     private final StorageBackend<String, Trigger> triggerStore;
     private final StorageBackend<String, Workflow> workflowStore;
     private final GlueSchemaRegistryService schemaRegistryService;
+    private final GlueCustomEntityService customEntities;
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final KmsService kmsService;
+
+    public GlueService(StorageFactory storageFactory,
+                       GlueSchemaRegistryService schemaRegistryService,
+                       RegionResolver regionResolver,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       KmsService kmsService) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, kmsService,
+                new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService));
+    }
 
     @Inject
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       KmsService kmsService) {
+                       KmsService kmsService, GlueCustomEntityService customEntities) {
         this.databaseStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "databases.json", new TypeReference<>() {});
         this.tableStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -263,6 +273,7 @@ public class GlueService {
         this.workflowStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "workflows.json", new TypeReference<>() {});
         this.schemaRegistryService = schemaRegistryService;
+        this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
         this.kmsService = kmsService;
@@ -287,6 +298,7 @@ public class GlueService {
                 StorageBackend<String, Trigger> triggerStore,
                 StorageBackend<String, Workflow> workflowStore,
                 GlueSchemaRegistryService schemaRegistryService,
+                GlueCustomEntityService customEntities,
                 RegionResolver regionResolver,
                 ResourceGroupsTaggingService resourceGroupsTaggingService,
                 KmsService kmsService) {
@@ -309,9 +321,14 @@ public class GlueService {
         this.triggerStore = triggerStore;
         this.workflowStore = workflowStore;
         this.schemaRegistryService = schemaRegistryService;
+        this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
         this.kmsService = kmsService;
+    }
+
+    GlueCustomEntityService customEntities() {
+        return customEntities;
     }
 
     public SecurityConfiguration createSecurityConfiguration(String name, JsonNode encryptionConfiguration,
@@ -3200,7 +3217,7 @@ public class GlueService {
             throw new AwsException("InvalidInputException", "PolicyInJson must be at least 2 characters.", 400);
         }
         try {
-            JsonNode document = POLICY_JSON.readTree(policyInJson);
+            JsonNode document = JSON.readTree(policyInJson);
             if (document == null || !document.isObject()) {
                 throw new AwsException("InvalidInputException", "PolicyInJson must be a JSON policy document.", 400);
             }
@@ -3230,7 +3247,9 @@ public class GlueService {
 
     public void tagResource(String arn, Map<String, String> tags, String region) {
         validateArn(arn);
-        if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        if (GlueCustomEntityService.ownsArn(arn)) {
+            customEntities.tagResource(arn, tags, region);
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
             validateResourceExists(arn);
@@ -3240,7 +3259,9 @@ public class GlueService {
 
     public void untagResource(String arn, List<String> tagKeys, String region) {
         validateArn(arn);
-        if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        if (GlueCustomEntityService.ownsArn(arn)) {
+            customEntities.untagResource(arn, tagKeys, region);
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
             validateResourceExists(arn);
@@ -3250,7 +3271,9 @@ public class GlueService {
 
     public Map<String, String> getTags(String arn, String region) {
         validateArn(arn);
-        if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        if (GlueCustomEntityService.ownsArn(arn)) {
+            return customEntities.getTags(arn, region);
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             return schemaRegistryService.getTags(arn, region);
         } else {
             validateResourceExists(arn);

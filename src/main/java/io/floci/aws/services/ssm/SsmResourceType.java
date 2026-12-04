@@ -9,7 +9,8 @@ public enum SsmResourceType implements ArnResourcePrefix {
     PATCH_BASELINE("patchbaseline/"),
     RESOURCE_DATA_SYNC("resource-data-sync/"),
     SESSION("session/"),
-    MANAGED_INSTANCE("managed-instance/");
+    MANAGED_INSTANCE("managed-instance/"),
+    ASSOCIATION("association/");
 
     private final String prefix;
 
