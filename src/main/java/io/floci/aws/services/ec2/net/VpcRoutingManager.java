@@ -39,6 +39,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +47,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
@@ -64,11 +67,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final ObjectMapper mapper;
     private final VpcAwsApiBridge awsApi;
     private final Map<String, Endpoint> endpoints = new LinkedHashMap<>();
-    private final Map<String, PublicAddress> publicAddresses = new LinkedHashMap<>();
+    private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, NatRuntime> nats = new LinkedHashMap<>();
     private final Set<String> deletingNats = new HashSet<>();
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
-    private final Set<String> unavailableNamespaces = new HashSet<>();
+    private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     private String publicNetwork;
     private boolean draining;
 
@@ -320,6 +323,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         address.transport = networkAddress(helper, network);
         address.device = deviceFor(helper, address.transport);
         run(helper, VpcRoutingCommands.publicAddress(publicIp, eni.getPrivateIpAddress(), address.device));
+        address.dnsTransport = address.transport;
         return publicIp;
     }
 
@@ -328,11 +332,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         return address == null ? Optional.empty() : Optional.of(address.address);
     }
 
-    public synchronized Optional<String> publicFrontendTransport(String account, String region, String eni) {
-        PublicAddress address = publicAddresses.get(key(account, region, eni));
-        return address == null || unavailableNamespaces.contains(address.namespace.id()) || namespaceUnavailable(address.namespace.id())
-                ? Optional.empty() : Optional.ofNullable(
-                        address.externalTransport == null ? address.transport : address.externalTransport);
+    public Optional<String> publicFrontendTransport(String account, String region, String eni) {
+        String key = key(account, region, eni);
+        PublicAddress address = publicAddresses.get(key);
+        if (address == null || address.dnsTransport == null || unavailableNamespaces.contains(address.namespace.id())
+                || namespaceUnavailable(address.namespace.id())) {
+            return Optional.empty();
+        }
+        // Retirement or replacement may have completed during the Docker liveness check.
+        return publicAddresses.get(key) == address && !unavailableNamespaces.contains(address.namespace.id())
+                ? Optional.ofNullable(address.dnsTransport) : Optional.empty();
     }
 
     /** Publishes only an exact owner's listening ports; native subnet routes and security groups still apply. */
@@ -372,9 +381,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             externalDevice = deviceFor(helper, literal);
         }
         address.listeners = VpcFrontendIngress.checkedPorts(ports);
+        address.dnsTransport = null;
         address.externalTransport = externalTransport;
         address.externalDevice = externalDevice;
         reconcile();
+        address.dnsTransport = externalTransport == null ? address.transport : externalTransport;
     }
 
     /** Create holds the native EIP and private address before attaching the runtime. */
@@ -484,9 +495,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (!enabled() || draining) {
             return;
         }
+        long started = System.nanoTime();
+        int attempts = 0;
         try {
             while (true) {
                 try {
+                    attempts++;
                     reconcilePresentNamespaces();
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
@@ -517,6 +531,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
             }
             throw failure;
+        } finally {
+            LOG.debugv("VPC routing reconciliation held its monitor for {0} ms across {1} attempt(s)",
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), attempts);
         }
     }
 
@@ -554,7 +571,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             for (EndpointPolicy policy : batch) {
                 Endpoint endpoint = policy.endpoint();
                 // Retain the combined budget of the two former 20-second exec calls.
-                run(endpoint.helper, VpcRoutingCommands.guardedEndpoint(endpoint.resolvers, policy.script()), 40);
+                long started = System.nanoTime();
+                try {
+                    run(endpoint.helper, VpcRoutingCommands.guardedEndpoint(endpoint.resolvers, policy.script()), 40);
+                } catch (RuntimeException failure) {
+                    LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms",
+                            endpoint.helper, endpoint.identity.eniId(),
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                    throw failure;
+                }
             }
         }).toList());
         for (EndpointPolicy policy : policies) {
@@ -1145,6 +1170,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String device;
         String externalTransport;
         String externalDevice;
+        volatile String dnsTransport;
         Set<Integer> listeners = Set.of();
 
         PublicAddress(String address, NetworkNamespaceLease namespace) {

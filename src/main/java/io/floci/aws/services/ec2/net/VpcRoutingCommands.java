@@ -6,8 +6,10 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlListener;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** Linux commands for owned namespaces; no command addresses the Docker host. */
 final class VpcRoutingCommands {
@@ -142,7 +144,8 @@ final class VpcRoutingCommands {
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress) {
         String source = VpcRouteSelection.ipv4(privateAddress);
-        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush proto 186\n");
+        StringBuilder script = new StringBuilder("set -eu\n");
+        pruneEndpointRoutes(script, hops, deniedDestinations);
         // A retained namespace can cache the retired MAC of a recreated next hop.
         List<String> nextHops = hops.stream()
                 .map(hop -> hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
@@ -224,6 +227,23 @@ final class VpcRoutingCommands {
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
         return script.append(nft(rules.toString())).toString();
+    }
+
+    private static void pruneEndpointRoutes(StringBuilder script, List<Hop> hops, List<String> denied) {
+        Set<String> desired = new LinkedHashSet<>();
+        hops.forEach(hop -> desired.add(hop.destination()));
+        denied.forEach(address -> desired.add(VpcRouteSelection.ipv4(address)));
+        // ip route flush repeatedly dumps and deletes the entire set. Keep destinations that
+        // the replacements below will update, and remove stale routes under the endpoint guard.
+        script.append("routes=$(ip -4 route show table main proto 186)\n")
+                .append("while read -r destination attributes; do\n")
+                .append("  [ -n \"$destination\" ] || continue\n");
+        if (!desired.isEmpty()) {
+            script.append("  case \"${destination%/32}\" in ")
+                    .append(String.join("|", desired)).append(") continue ;; esac\n");
+        }
+        script.append("  ip -4 route del \"$destination\" proto 186\n")
+                .append("done <<EOF\n$routes\nEOF\n");
     }
 
     private static void appendFrontendControls(StringBuilder rules, List<String> resolvers,
