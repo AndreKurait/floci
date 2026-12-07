@@ -742,7 +742,7 @@ public class StsQueryHandler {
             return role.getArn();
         }
         return regionResolver.buildGlobalArn("iam", accountId,
-                "role" + IamService.normalizePath(role.getPath()) + roleName);
+                IamResourceType.ROLE.resource(IamService.normalizePath(role.getPath()), roleName));
     }
 
     private String callerSessionToken(MultivaluedMap<String, String> params) {
@@ -1540,7 +1540,7 @@ public class StsQueryHandler {
         if (!AwsManagedPolicies.isManagedPolicyArn(arn) || !AwsArnUtils.isArn(arn)) {
             return false;
         }
-        return AwsArnUtils.parse(arn).resource().startsWith("policy" + ROOT_TASK_POLICY_PATH);
+        return AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.POLICY.resource(ROOT_TASK_POLICY_PATH, ""));
     }
 
     /** The account a {@code TargetPrincipal} names, whether it is an account id or a principal ARN. */
