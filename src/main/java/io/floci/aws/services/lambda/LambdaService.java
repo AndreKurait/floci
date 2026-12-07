@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -26,6 +27,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
@@ -110,7 +112,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Pattern EFS_ACCESS_POINT_ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticfilesystem:(?:eusc-)?[a-z]{2}"
                     + "(?:(?:-gov)|(?:-iso[a-z]?))?-[a-z]+-\\d:"
-                    + "\\d{12}:access-point/fsap-[a-f0-9]{17}$");
+                    + "\\d{12}:" + EfsResourceType.ACCESS_POINT.prefix() + "fsap-[a-f0-9]{17}$");
     private static final Pattern FILE_SYSTEM_LOCAL_MOUNT_PATH = Pattern.compile("^/mnt/[A-Za-z0-9._-]+$");
     private static final Pattern LOG_GROUP_PATTERN = Pattern.compile("[.\\-_/#A-Za-z0-9]+");
     // The model's Topic shape: 1-249 characters, pattern [^.]([a-zA-Z0-9\-_.]+); Topics holds at most 1.
@@ -132,7 +134,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // The model's own Role pattern, which AWS quotes verbatim in its validation message; it
     // already accepts every partition.
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
-            "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$");
+            "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:" + IamResourceType.ROLE.prefix()
+                    + "?[a-zA-Z_0-9+=,.@\\-_/]+$");
     private static final Pattern HANDLER_PATTERN = Pattern.compile("^[^\\s]+$");
     private static final int MAX_HANDLER_LENGTH = 128;
     private static final Pattern TAG_KEY_PATTERN = Pattern.compile("([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)");

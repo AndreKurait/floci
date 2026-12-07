@@ -1147,7 +1147,7 @@ public class ResourceArnBuilder {
                 + (suffix == null || suffix.isBlank() ? "" : "_" + suffix);
         String path = ServiceLinkedRoles.PATH + ServicePrincipals.canonical(serviceName) + "/";
         return List.of(AwsArnUtils.Arn.global(partition, "iam", accountId,
-                "role" + path + roleName).toString());
+                IamResourceType.ROLE.resource(path, roleName)).toString());
     }
 
     /**
@@ -1170,7 +1170,7 @@ public class ResourceArnBuilder {
         }
         String pathAndName = taskId.substring("task".length(), uuidSeparator);
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role" + pathAndName).toString());
+                IamResourceType.ROLE.resource(pathAndName, "")).toString());
     }
 
     /**
