@@ -147442,6 +147442,8 @@
           "fill": {
             "QueueName": "QueueName"
           },
+          "account": "QueueOwnerAWSAccountId",
+          "accountOnly": true,
           "apis": [
             "json/2012-11-05"
           ]

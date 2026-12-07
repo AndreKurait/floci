@@ -2275,6 +2275,20 @@ def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
             and _strings(model, model["shapes"][member["shape"]]) is not None]
 
 
+def creator_account_member(operation: str, name: str, member: dict) -> bool:
+    """A non-create request's documented resource owner, not an account merely mentioned by its name."""
+    return bool(not CREATING_RE.match(operation) and name.lower().endswith("accountid")
+                and re.match(r"^(?:\(optional\) )?the (?:amazon web services|aws) account id "
+                             r"of the account that created the ", _lead_text(member.get("documentation"))))
+
+
+def creator_account_members(models: dict[str, dict], operation: str) -> set[str]:
+    return {name for model in models.values()
+            for spec in [model["operations"].get(operation)] if spec is not None and "input" in spec
+            for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
+            if creator_account_member(operation, name, member)}
+
+
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
     """The top-level members of the operation's request whose shape is an account id, by name, carried in its body or
     where a REST request locates it, its path or its query (CodeArtifact's `domain-owner`); not one naming the
@@ -2303,7 +2317,8 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
             if (member.get("location") in BODY_LOCATIONS or _located(member) is not None) and shape["type"] == "string" \
                     and not of_another \
                     and (shape.get("pattern") in ACCOUNT_ID_PATTERNS
-                         or (name in account_names and not CREATING_RE.match(operation))):
+                         or (name in account_names and not CREATING_RE.match(operation))
+                         or creator_account_member(operation, name, member)):
                 found.add(name)
     return sorted(found)
 
@@ -5142,6 +5157,10 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_map_fields(resources, types, formats, map_fields(models, name))
     resources = with_account_variables(resources, formats, account_members(models, name), region_members(models, name))
     resources = with_account(resources, formats, account_members(models, name))
+    owner_accounts = creator_account_members(models, name)
+    resources = [dict(resource, accountOnly=True)
+                 if resource.get("account") in owner_accounts and resource.get("fill") and not resource.get("find")
+                 else resource for resource in resources]
     resources = with_structure_account(resources, formats, structure_account_members(models, name, types))
     resources = with_structure_names(resources, formats, structure_name_fields(models, name, types))
     resources = with_nested_type_selectors(resources, types, formats, nested_type_selectors(models, name, types))
@@ -6443,12 +6462,15 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
                                                                                             "endpoint"}
-                                              or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account",
+                                              or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
+                                       or not resource.get("fill") or resource.get("find")):
+        return [f"{operation} names {resource!r} with accountOnly, not true beside an account and filled variables"]
     for key in ("whenDefault", "unlessDefault"):
         pair = resource.get(key)
         if key in resource and (not isinstance(pair, dict) or len(pair) != 1

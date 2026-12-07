@@ -4076,6 +4076,25 @@ def test_a_later_derive_reads_current_models_without_reusing_a_previous_call(iso
     assert '"resources": []' in problems[0].split("botocore gives", 1)[1]
 
 
+@pytest.mark.parametrize("prefix", ["", "(Optional) "])
+def test_documented_resource_creator_account_is_read_only_for_non_creates(tmp_path, prefix):
+    service = model({"GetThing": {"ThingOwnerAWSAccountId": "String"},
+                     "CreateThing": {"ThingOwnerAWSAccountId": "String"},
+                     "GetOther": {"ThingOwnerAWSAccountId": "String"}})
+    for operation in ["GetThing", "CreateThing"]:
+        shape = service["operations"][operation]["input"]["shape"]
+        service["shapes"][shape]["members"]["ThingOwnerAWSAccountId"]["documentation"] = (
+            "<p>" + prefix + "The Amazon Web Services account ID of the account that created the thing.</p>")
+    shape = service["operations"]["GetOther"]["input"]["shape"]
+    service["shapes"][shape]["members"]["ThingOwnerAWSAccountId"]["documentation"] = (
+        "<p>The account to notify when this request completes.</p>")
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    assert r.account_members(models, "GetThing") == ["ThingOwnerAWSAccountId"]
+    assert r.account_members(models, "CreateThing") == []
+    assert r.account_members(models, "GetOther") == []
+
+
 def reference_endpoint_model():
     return {"ec2": {"operations": {"CreateVpcEndpoint": {"output": {"shape": "Result"}}}, "shapes": {
         "Result": {"type": "structure", "members": {"VpcEndpoint": {
@@ -5048,3 +5067,16 @@ def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_name
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
         {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]
+
+
+@pytest.mark.parametrize("extra", [
+    {"account": "OwnerAccountId", "accountOnly": False},
+    {"account": "OwnerAccountId", "accountOnly": "true"},
+    {"accountOnly": True},
+    {"account": "OwnerAccountId", "accountOnly": True, "find": ["QueueUrl"]},
+])
+def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
+    resource = {"type": "queue", "fill": {"QueueName": "QueueName"}, **extra}
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    assert any("accountOnly" in problem for problem in r._resource_problems(
+        "sqs:GetQueueUrl", resource, {"queue"}, formats))
