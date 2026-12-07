@@ -147,16 +147,20 @@ class ElbV2OwnedFrontendTlsTest {
                 ElbV2TlsReadiness.await(() -> assertNotNull(deferredRoute.get()));
             }
             ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
-                try {
-                    assertTrue(request(trust(certificate), sharedPort, "127.0.0.4", null, "first.example.test",
-                            "first.example.test", true, certificate).contains("first"));
-                } catch (SSLException failure) {
-                    Runnable publishRoute = deferredRoute.getAndSet(null);
-                    if (publishRoute != null) {
-                        missingRouteFailures.incrementAndGet();
-                        publishRoute.run();
+                try (SSLSocket socket = ElbV2TlsReadiness.connect(() -> {
+                    try {
+                        return openTlsConnection(trust(certificate), sharedPort, "127.0.0.4", null,
+                                "first.example.test", true);
+                    } catch (SSLException failure) {
+                        Runnable publishRoute = deferredRoute.getAndSet(null);
+                        if (publishRoute != null) {
+                            missingRouteFailures.incrementAndGet();
+                            publishRoute.run();
+                        }
+                        throw failure;
                     }
-                    throw failure;
+                })) {
+                    assertTrue(request(socket, "first.example.test", certificate).contains("first"));
                 }
             });
             if (delaySniRoute) {
@@ -327,7 +331,15 @@ class ElbV2OwnedFrontendTlsTest {
 
     private static String request(SSLContext context, int port, String peer, String destination, String name,
                                    String host, boolean sni, GeneratedCertificate expected) throws Exception {
-        try (Socket tcp = new Socket()) {
+        try (SSLSocket socket = openTlsConnection(context, port, peer, destination, name, sni)) {
+            return request(socket, host, expected);
+        }
+    }
+
+    private static SSLSocket openTlsConnection(SSLContext context, int port, String peer, String destination,
+                                               String name, boolean sni) throws Exception {
+        Socket tcp = new Socket();
+        try {
             tcp.bind(new InetSocketAddress(peer, 0));
             tcp.connect(new InetSocketAddress("127.0.0.1", port), 1500);
             tcp.setSoTimeout(2000);
@@ -335,18 +347,31 @@ class ElbV2OwnedFrontendTlsTest {
                 tcp.getOutputStream().write(("PROXY TCP4 172.16.0.14 " + destination + " 40000 443\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
             }
-            try (SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(tcp, name, port, true)) {
+            SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(tcp, name, port, true);
+            try {
                 SSLParameters parameters = tls.getSSLParameters();
                 parameters.setEndpointIdentificationAlgorithm("HTTPS");
                 parameters.setServerNames(sni ? List.of(new SNIHostName(name)) : List.of());
                 tls.setSSLParameters(parameters);
                 tls.startHandshake();
-                assertEquals(Pem.parseCertificate(expected.certificatePem()), tls.getSession().getPeerCertificates()[0]);
-                tls.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + host
-                        + "\r\nForwarded: for=198.51.100.8;host=second.example.test\r\nConnection: close\r\n\r\n")
-                        .getBytes(StandardCharsets.US_ASCII));
-                return new String(tls.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                return tls;
+            } catch (Exception failure) {
+                try (tls) {
+                    throw failure;
+                }
+            }
+        } catch (Exception failure) {
+            try (tcp) {
+                throw failure;
             }
         }
+    }
+
+    private static String request(SSLSocket tls, String host, GeneratedCertificate expected) throws Exception {
+        assertEquals(Pem.parseCertificate(expected.certificatePem()), tls.getSession().getPeerCertificates()[0]);
+        tls.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + host
+                + "\r\nForwarded: for=198.51.100.8;host=second.example.test\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+        return new String(tls.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     }
 }
