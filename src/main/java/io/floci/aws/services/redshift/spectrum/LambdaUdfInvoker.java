@@ -63,7 +63,7 @@ public class LambdaUdfInvoker {
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
-    private static final Pattern ACCOUNT_FUNCTION = Pattern.compile("\\d{12}:function:.+");
+    private static final Pattern ACCOUNT_FUNCTION = Pattern.compile("\\d{12}:" + LambdaResourceType.FUNCTION.prefix() + ".+");
 
     private final LambdaService lambda;
     private final ServiceRoleAuthorizer authorizer;

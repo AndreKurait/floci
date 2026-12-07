@@ -35,7 +35,8 @@ public class IssuedSessionVerifier {
     private static final Pattern ACCESS_KEY = Pattern.compile("ASIA[A-Z0-9]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("AROA[A-Z0-9]+:[A-Za-z0-9_+=,.@-]{2,64}");
     private static final Pattern PRINCIPAL_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
-            + ":sts::[0-9]{12}:assumed-role/[A-Za-z0-9_+=,.@-]{1,64}/[A-Za-z0-9_+=,.@-]{2,64}");
+            + ":sts::[0-9]{12}:" + StsResourceType.ASSUMED_ROLE.prefix()
+            + "[A-Za-z0-9_+=,.@-]{1,64}/[A-Za-z0-9_+=,.@-]{2,64}");
     private static final DateTimeFormatter SIGNED_TIME = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
             .withResolverStyle(ResolverStyle.STRICT);
     private final IamService iam;
