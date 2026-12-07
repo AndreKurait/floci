@@ -1011,4 +1011,21 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType("es:domain", "es", true));
     }
+
+    /** Reads live certificate references without acquiring this service's mutation lock. */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (Domain domain : domainStore.scan(k -> true)) {
+            DomainEndpointOptions endpoint = domain.getDomainEndpointOptions();
+            if (domain.isDeleted() || domain.getArn() == null || endpoint == null
+                    || !endpoint.isCustomEndpointEnabled()) {
+                continue;
+            }
+            String certificateArn = endpoint.getCustomEndpointCertificateArn();
+            if (certificateArn != null && !certificateArn.isBlank()) {
+                references.add(new CertificateReference(certificateArn, domain.getArn()));
+            }
+        }
+        return references;
+    }
 }

@@ -1557,4 +1557,16 @@ public class AppSyncService {
         }
         return null;
     }
+
+    /** Reads live certificate references without acquiring this service's mutation lock. */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (DomainName domain : domainStore.scan(k -> true)) {
+            String certificateArn = domain.getCertificateArn();
+            if (certificateArn != null && !certificateArn.isBlank() && domain.getDomainNameArn() != null) {
+                references.add(new CertificateReference(certificateArn, domain.getDomainNameArn()));
+            }
+        }
+        return references;
+    }
 }
