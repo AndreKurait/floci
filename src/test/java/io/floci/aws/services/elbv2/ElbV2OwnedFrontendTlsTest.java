@@ -20,6 +20,8 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -44,11 +47,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -68,12 +74,36 @@ class ElbV2OwnedFrontendTlsTest {
     @Test
     @Timeout(30)
     void acceptedControlPortStillServesHttpAndTheWholeAlbSelectsItsSharedRoute() throws Exception {
+        assertSharedRoute(false);
+    }
+
+    @Test
+    @Timeout(30)
+    void readyControlPortDoesNotReplaceSharedSniRouteReadiness() throws Exception {
+        assertSharedRoute(true);
+    }
+
+    private void assertSharedRoute(boolean delaySniRoute) throws Exception {
+        AtomicReference<Runnable> deferredRoute = new AtomicReference<>();
+        AtomicInteger missingRouteFailures = new AtomicInteger();
         Vertx vertx = Vertx.vertx();
         Vertx localBindings = mock(Vertx.class, delegatesTo(vertx));
         // The real shared server is exercised on its native port, confined to test loopback.
         doAnswer(call -> {
             HttpServerOptions options = call.getArgument(0);
-            return vertx.createHttpServer(options.setHost("127.0.0.1"));
+            HttpServer server = vertx.createHttpServer(options.setHost("127.0.0.1"));
+            if (delaySniRoute && options.isSsl() && !options.isUseProxyProtocol()) {
+                HttpServer delayed = mock(HttpServer.class, delegatesTo(server));
+                doAnswer(listen -> {
+                    Promise<HttpServer> publication = Promise.promise();
+                    Future<HttpServer> binding = server.listen();
+                    binding.onSuccess(started -> deferredRoute.set(() -> publication.complete(started)))
+                            .onFailure(publication::fail);
+                    return publication.future();
+                }).when(delayed).listen();
+                return delayed;
+            }
+            return server;
         }).when(localBindings).createHttpServer(any(HttpServerOptions.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
@@ -113,8 +143,25 @@ class ElbV2OwnedFrontendTlsTest {
                     assertTrue(response.startsWith("HTTP/1.1 200") && response.contains("control-port"));
                 }
             });
-            assertTrue(request(trust(certificate), sharedPort, "127.0.0.4", null, "first.example.test",
-                    "first.example.test", true, certificate).contains("first"));
+            if (delaySniRoute) {
+                ElbV2TlsReadiness.await(() -> assertNotNull(deferredRoute.get()));
+            }
+            ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                try {
+                    assertTrue(request(trust(certificate), sharedPort, "127.0.0.4", null, "first.example.test",
+                            "first.example.test", true, certificate).contains("first"));
+                } catch (SSLException failure) {
+                    Runnable publishRoute = deferredRoute.getAndSet(null);
+                    if (publishRoute != null) {
+                        missingRouteFailures.incrementAndGet();
+                        publishRoute.run();
+                    }
+                    throw failure;
+                }
+            });
+            if (delaySniRoute) {
+                assertEquals(1, missingRouteFailures.get(), "The first SNI request must precede route publication");
+            }
             verify(networks, never()).publishFrontend(anyString(), anyString(), eq(1080), any(), any());
             removeRuntime(plane, control.getListenerArn(), 1080);
             assertFalse(manager.usesSharedListener(https.getLoadBalancerArn()));
