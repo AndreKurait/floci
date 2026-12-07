@@ -1785,7 +1785,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     && requested.region().equals(stored.region())
                     && requested.resource().equals(stored.resource());
         }
-        String expectedResource = "role" + normalizePath(role.getPath()) + role.getRoleName();
+        String expectedResource = IamResourceType.ROLE.resource(normalizePath(role.getPath()), role.getRoleName());
         return requested.region().isEmpty() && requested.resource().equals(expectedResource);
     }
 
@@ -4971,7 +4971,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         String pathAndName = deletionTaskId.substring("task".length(), deletionTaskId.lastIndexOf('/'));
-        return Optional.of(regionResolver.buildGlobalArn("iam", "role" + pathAndName));
+        return Optional.of(regionResolver.buildGlobalArn("iam", IamResourceType.ROLE.resource(pathAndName, "")));
     }
 
     // Service-specific credentials

@@ -1170,7 +1170,7 @@ public class ResourceArnBuilder {
         }
         String pathAndName = taskId.substring("task".length(), uuidSeparator);
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role" + pathAndName).toString());
+                IamResourceType.ROLE.resource(pathAndName, "")).toString());
     }
 
     /**

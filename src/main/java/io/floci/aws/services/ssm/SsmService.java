@@ -454,7 +454,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     /** AWS's form is {@code parameter/<name>} whether or not the name starts with a slash. */
     public static String parameterResource(String name) {
-        return "parameter" + (name.startsWith("/") ? name : "/" + name);
+        return SsmResourceType.PARAMETER.typeName() + (name.startsWith("/") ? name : "/" + name);
     }
 
     /** Reads on behalf of ECS task secrets, CodeBuild and CloudFormation ssm-secure, which decrypt and may pass an ARN. */
@@ -1550,10 +1550,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             return resourceId;
         }
-        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith("parameter")) {
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith(SsmResourceType.PARAMETER.typeName())) {
             return resourceId;
         }
-        String name = arn.resource().substring("parameter".length());
+        String name = arn.resource().substring(SsmResourceType.PARAMETER.typeName().length());
         if (name.isEmpty() || name.startsWith("/") || !arn.partition().equals(partition)
                 || !arn.region().equals(region) || !arn.accountId().equals(accountId)) {
             return resourceId;
@@ -1566,15 +1566,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
-                if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
+                if ("ssm".equals(arn.service()) && arn.resource().startsWith(SsmResourceType.PARAMETER.typeName())) {
                     if (parameterRead && (!arn.resource().startsWith(SsmResourceType.PARAMETER.prefix())
-                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                            || arn.resource().startsWith(SsmResourceType.PARAMETER.typeName() + SECRET_REFERENCE_PREFIX)
                             || !arn.accountId().equals(regionResolver.getAccountId())
                             || !arn.region().equals(region)
                             || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
                         return nameOrArn;
                     }
-                    String name = arn.resource().substring("parameter".length());
+                    String name = arn.resource().substring(SsmResourceType.PARAMETER.typeName().length());
                     int separator = name.lastIndexOf(':');
                     String baseName = separator > 0 ? name.substring(0, separator) : name;
                     if (baseName.startsWith("/") && !baseName.startsWith("//")
@@ -2300,7 +2300,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private String settingArn(String settingId, String region) {
         // Setting ids begin with "/", so concatenation yields .../servicesetting/ssm/...
-        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), "servicesetting" + settingId).toString();
+        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), SsmResourceType.SERVICE_SETTING.resource(settingId)).toString();
     }
 
     private static String regionKey(String region, String name) {
@@ -2389,7 +2389,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if ("document".equals(type) && BuiltinSessionDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
-        if (!"parameter".equals(type)) {
+        if (!SsmResourceType.PARAMETER.typeName().equals(type)) {
             return Optional.empty();
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,

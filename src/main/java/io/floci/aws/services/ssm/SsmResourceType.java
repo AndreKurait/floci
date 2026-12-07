@@ -10,12 +10,17 @@ public enum SsmResourceType implements ArnResourcePrefix {
     RESOURCE_DATA_SYNC("resource-data-sync/"),
     SESSION("session/"),
     MANAGED_INSTANCE("managed-instance/"),
-    ASSOCIATION("association/");
+    ASSOCIATION("association/"),
+    SERVICE_SETTING("servicesetting");
 
     private final String prefix;
 
     SsmResourceType(String prefix) {
         this.prefix = prefix;
+    }
+
+    public String typeName() {
+        return prefix.endsWith("/") ? prefix.substring(0, prefix.length() - 1) : prefix;
     }
 
     @Override

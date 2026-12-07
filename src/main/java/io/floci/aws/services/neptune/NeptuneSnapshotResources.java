@@ -2,6 +2,7 @@ package io.floci.aws.services.neptune;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -49,26 +50,26 @@ public class NeptuneSnapshotResources {
         if (creating || restoring || "rds:DescribeDBClusterSnapshots".equals(operation)) {
             // Existing Floci Neptune clusters use a neptune ARN. The control-plane IAM ARN is rds.
             String identifier = clusters.isEmpty() ? cluster : clusters.getFirst().getDbClusterIdentifier();
-            add(resources, identifier, "cluster", partition, region, account);
+            add(resources, identifier, RdsResourceType.DB_CLUSTER, partition, region, account);
         }
         if (creating || "rds:DeleteDBClusterSnapshot".equals(operation)
                 || "rds:DescribeDBClusterSnapshots".equals(operation)) {
-            add(resources, snapshot, "cluster-snapshot", partition, region, account);
+            add(resources, snapshot, RdsResourceType.DB_CLUSTER_SNAPSHOT, partition, region, account);
         }
         if (restoring) {
-            add(resources, sourceSnapshot, "cluster-snapshot", partition, region, account);
-            add(resources, parameters.get("DBClusterParameterGroupName"), "cluster-pg", partition, region, account);
-            add(resources, parameters.get("DBSubnetGroupName"), "subgrp", partition, region, account);
+            add(resources, sourceSnapshot, RdsResourceType.DB_CLUSTER_SNAPSHOT, partition, region, account);
+            add(resources, parameters.get("DBClusterParameterGroupName"), RdsResourceType.DB_CLUSTER_PARAMETER_GROUP, partition, region, account);
+            add(resources, parameters.get("DBSubnetGroupName"), RdsResourceType.DB_SUBNET_GROUP, partition, region, account);
         }
         return Optional.of(resources.isEmpty() ? List.of("*") : List.copyOf(resources));
     }
 
-    private static void add(List<String> resources, String value, String type,
+    private static void add(List<String> resources, String value, RdsResourceType type,
                              String partition, String region, String account) {
         if (value != null && !value.isBlank()) {
             resources.add(AwsArnUtils.looksLikeArn(value) ? value
                     : new AwsArnUtils.Arn(partition, "rds", region, account,
-                            type + ":" + value.toLowerCase(Locale.ROOT)).toString());
+                            type.resource(value.toLowerCase(Locale.ROOT))).toString());
         }
     }
 }
