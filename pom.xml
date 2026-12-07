@@ -13,6 +13,9 @@
     <description>Fast, free, open-source local AWS emulator supporting SSM, SQS, SNS, SES, S3, DynamoDB, Lambda, API Gateway, Cognito, KMS, Kinesis, Secrets Manager, CloudFormation, Step Functions, IAM, STS, ElastiCache, RDS, EventBridge, and CloudWatch</description>
 
     <properties>
+        <!-- Maven user properties reach the test JVM: keep this build setting
+             outside the strictly validated floci.* application namespace. -->
+        <test.jvm.heap>6g</test.jvm.heap>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>3.40.1.1</quarkus.platform.version>
