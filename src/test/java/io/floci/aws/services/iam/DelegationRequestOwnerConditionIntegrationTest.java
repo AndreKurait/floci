@@ -139,15 +139,25 @@ class DelegationRequestOwnerConditionIntegrationTest {
     }
 
     @Test
-    void theSummaryCarriesNoOwnerAsTheServiceReferenceGivesItTheKeyNowhere() {
+    void theSummaryRetainsStoredOwnerContextForExistingConditionalDenies() {
         String name = unique("deny-summary");
         S3RequestSigner owner = userWithPolicy(name,
                 MAY_CLAIM_DENIED_ON_ITS_OWN.formatted("iam:GetHumanReadableSummary", userArn(name)));
         String id = partnerCreate();
         byUser(owner, "AssociateDelegationRequest", id).statusCode(200);
 
-        // The Service Reference lists the key on neither the action nor its resource type, so the deny held to
-        // the owner never matches and the owner grant lets the owner read the summary.
+        // The canonical table no longer lists the key for summaries. Retain the previously supported
+        // stored-owner context so an existing conditional deny cannot silently lose its effect.
+        summaryBy(owner, id).statusCode(403);
+    }
+
+    @Test
+    void aSummaryDenyHeldToAnotherOwnerLeavesTheCallersOwnRequestAlone() {
+        S3RequestSigner owner = userWithPolicy(unique("summary-other"),
+                MAY_CLAIM_DENIED_ON_ITS_OWN.formatted("iam:GetHumanReadableSummary", STRANGER));
+        String id = partnerCreate();
+        byUser(owner, "AssociateDelegationRequest", id).statusCode(200);
+
         summaryBy(owner, id).statusCode(200);
     }
 

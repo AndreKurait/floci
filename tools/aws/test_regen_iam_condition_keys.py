@@ -109,7 +109,7 @@ def test_unread_pairs_name_their_reason():
     assert read == from_target == []
     assert {(e["action"], e["key"]): e["reason"] for e in not_read} == {
         ("iam:CreateServiceSpecificCredential", "iam:CredentialAgeDays"): "the key's type is Numeric",
-        ("iam:GetRole", "iam:RoleTemplateARN"): "no member named after the key",
+        ("iam:GetRole", "iam:RoleTemplateARN"): "the value is the role template a service acquires the role from",
         ("iam:PassRole", "iam:PassedToService"): "no SDK operation of this name"}
 
 
@@ -219,6 +219,11 @@ def reference_from_document(document):
                 action["Resources"].append({"Name": resource, "ConditionKeys": [entry["key"]]})
         else:
             action["ActionConditionKeys"].append(entry["key"])
+    for entry in document["requestTags"]:
+        name = entry["action"].removeprefix("iam:")
+        action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
+        action["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
+        action["ActionConditionKeys"].append(entry["key"])
     return {"Resources": [{"Name": name, "ARNFormats": [arn], "ConditionKeys": []}
                           for name, arn in sorted(formats.items())],
             "Actions": list(actions.values()),
@@ -325,7 +330,7 @@ def test_resource_tags_use_the_same_target_route():
     assert {(e["action"], e["target"]) for e in targets} == {
         ("iam:GetRole", "RoleName"), ("iam:GetUser", "UserName"), ("iam:CreateAccessKey", "UserName")}
     assert {e["action"]: e["reason"].split(";")[0] for e in not_read} == {
-        "iam:PassRole": "no SDK operation of this name",
+        "iam:PassRole": "AWS warns that ResourceTag conditions with PassRole do not have reliable results",
         "iam:CreateRole": "the target does not exist before creation",
         "iam:CreateUser": "the target does not exist before creation",
         "iam:AddRoleToInstanceProfile": "no member names a stored role or user whose resource tags can be read"}
@@ -362,11 +367,88 @@ def test_a_resource_tag_key_on_a_resource_the_request_resources_table_resolves_i
         ("iam:ListPolicies", "no member names a stored role or user whose resource tags can be read")}
 
 
+def test_a_tagging_action_botocore_does_not_model_carries_no_request_tags():
+    model = {"operations": {"ApplyLabels": {"input": {"shape": "Input"}}}, "shapes": {
+        "Input": {"members": {"Labels": {"shape": "List"}}},
+        "List": {"type": "list", "member": {"shape": "Tag"}},
+        "Tag": {"type": "structure", "members": {"Key": {"shape": "S"}, "Value": {"shape": "S"}}},
+        "S": {"type": "string"}}}
+    tagging = {"Annotations": {"Properties": {"IsTaggingOnly": True}}, "ActionConditionKeys": ["aws:TagKeys"]}
+    reference = {"Actions": [dict(tagging, Name="ApplyLabels", ActionConditionKeys=["aws:RequestTag/${TagKey}"]),
+                             dict(tagging, Name="TagNewThing")]}
+    assert regen_iam_condition_keys.request_tag_context(reference, model) == [
+        {"action": "iam:ApplyLabels", "key": "aws:RequestTag/${TagKey}", "member": "Labels", "keyMember": "Key",
+         "valueMember": "Value"}]
+
+
+def tag_model():
+    return {"operations": {"ApplyLabels": {"input": {"shape": "Input"}},
+                           "RemoveLabels": {"input": {"shape": "RemoveInput"}}}, "shapes": {
+        "Input": {"members": {"Labels": {"shape": "List", "locationName": "WireTags"}}},
+        "RemoveInput": {"members": {"Names": {"shape": "Keys"}}},
+        "List": {"type": "list", "member": {"shape": "Tag"}},
+        "Keys": {"type": "list", "member": {"shape": "String"}},
+        "Tag": {"type": "structure", "members": {"TagKey": {"shape": "String", "locationName": "Name"},
+                                                  "TagValue": {"shape": "String", "locationName": "Text"}}},
+        "String": {"type": "string"}}}
+
+
+def test_tag_request_actions_and_members_are_inferred_without_operation_or_member_names():
+    model = tag_model()
+    reference = {"Actions": [
+        {"Name": "ApplyLabels", "Annotations": {"Properties": {"IsTaggingOnly": True}},
+         "ActionConditionKeys": sorted(regen_iam_condition_keys.REQUEST_TAG_KEYS)},
+        {"Name": "RemoveLabels", "Annotations": {"Properties": {"IsTaggingOnly": True}},
+         "ActionConditionKeys": ["aws:TagKeys"]},
+        {"Name": "CreateRole", "ActionConditionKeys": sorted(regen_iam_condition_keys.REQUEST_TAG_KEYS)}]}
+    entries = regen_iam_condition_keys.request_tag_context(reference, model)
+    assert entries == [
+        {"action": "iam:ApplyLabels", "key": "aws:RequestTag/${TagKey}", "member": "WireTags",
+         "keyMember": "Name", "valueMember": "Text"},
+        {"action": "iam:ApplyLabels", "key": "aws:TagKeys", "member": "WireTags",
+         "keyMember": "Name", "valueMember": "Text"},
+        {"action": "iam:RemoveLabels", "key": "aws:TagKeys", "member": "Names"}]
+    regen_iam_condition_keys.validate_request_tags(entries, model)
+    entries[0]["valueMember"] = "Wrong"
+    with pytest.raises(ValueError, match="differ from pinned botocore"):
+        regen_iam_condition_keys.validate_request_tags(entries, model)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "ambiguous", "wrong-type"])
+def test_tag_request_shape_drift_fails_instead_of_silently_dropping_context(mutation):
+    model = tag_model()
+    if mutation == "missing":
+        model["shapes"]["Input"]["members"].clear()
+    elif mutation == "ambiguous":
+        model["shapes"]["Input"]["members"]["OtherTags"] = {"shape": "List"}
+    else:
+        model["shapes"]["String"]["type"] = "integer"
+    with pytest.raises(ValueError, match="expected one request tag list"):
+        regen_iam_condition_keys.request_tag_entry("iam:ApplyLabels", "aws:RequestTag/${TagKey}", model)
+
+
+def test_vendored_request_tags_cover_all_twenty_tagging_actions():
+    document = json.loads(OUTPUT.read_text())
+    assert {e["action"] for e in document["requestTags"]} == {
+        "iam:" + verb + resource for verb in ("Tag", "Untag") for resource in (
+            "InstanceProfile", "MFADevice", "OpenIDConnectProvider", "Policy", "Role",
+            "SAMLProvider", "ServerCertificate", "User", "WorkloadIdentityProvider",
+            "WorkloadIdentityTemplate")}
+
+
+def test_check_rejects_hand_edited_tag_fields(tmp_path, monkeypatch):
+    document = json.loads(OUTPUT.read_text())
+    document["requestTags"][0]["keyMember"] = "Wrong"
+    edited = tmp_path / "iam-condition-keys.json"
+    edited.write_text(json.dumps(document))
+    monkeypatch.setattr(regen_iam_condition_keys, "OUTPUT", edited)
+    with pytest.raises(ValueError, match="request tag members differ"):
+        regen_iam_condition_keys.main(["--check"])
 def test_iam_s_tagging_operations_take_their_request_tags_from_the_tag_on_create_table():
     """The tags an IAM tagging operation adds and the keys an untagging one removes are the tag-on-create table's, as a
-    create's are: this file names no request tag key."""
+    create's are: the native requestTags view remains alongside the generic tag-on-create table."""
     document = json.loads(OUTPUT.read_text())
-    assert "requestTags" not in document
+    assert "requestTags" in document
     tag_on_create = json.loads((OUTPUT.parent / "iam-tag-on-create.json").read_text())["operations"]
     for resource in ("InstanceProfile", "MFADevice", "OpenIDConnectProvider", "Policy", "Role", "SAMLProvider",
                      "ServerCertificate", "User", "WorkloadIdentityProvider", "WorkloadIdentityTemplate"):
@@ -483,3 +565,76 @@ def test_a_member_botocore_does_not_model_is_refused():
     vendored = {"keys": [{**VENDORED["keys"][0], "member": "Settings"}]}
     with pytest.raises(ValueError, match="Settings is not in botocore"):
         regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, vendored)
+
+
+def delegation_owner_reference(action_level=False):
+    """Both AWS reference layouts for the same stored delegation owner."""
+    key = "iam:DelegationRequestOwner"
+    return {"Resources": [{"Name": "delegation-request",
+                           "ARNFormats": ["arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"],
+                           "ConditionKeys": [] if action_level else [key]}],
+            "Actions": [{"Name": "CreateDelegationRequest", "Resources": [{"Name": "delegation-request"}],
+                         "ActionConditionKeys": [key] if action_level else []}],
+            "ConditionKeys": [{"Name": key, "Types": ["ARN"]}]}
+
+
+@pytest.mark.parametrize("action_level", [False, True])
+def test_resource_owner_is_read_from_the_record_in_both_reference_layouts(action_level):
+    reference = delegation_owner_reference(action_level)
+    measured = regen_iam_condition_keys.measured_resources(reference)
+    regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+    pairs, types = action_keys(reference)
+    read, targets, resources, tags, unread = classify(pairs, types, MODEL, measured=measured)
+    assert read == targets == tags == unread == []
+    assert resources == [{"action": "iam:CreateDelegationRequest", "key": "iam:DelegationRequestOwner",
+                          "type": "delegation-request", "member": "OwnerId",
+                          "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}]
+
+
+def test_action_level_owner_refuses_an_ambiguous_resource_type():
+    reference = delegation_owner_reference(True)
+    reference["Resources"].append({"Name": "another-request", "ARNFormats": ["arn:other"]})
+    reference["Actions"][0]["Resources"].append({"Name": "another-request"})
+    with pytest.raises(ValueError, match="more than one resource type"):
+        regen_iam_condition_keys.measured_resources(reference)
+
+
+def test_a_key_published_on_a_resource_type_is_read_from_that_resources_record():
+    """Current action-level owner keys retain stored reads, including UpdateDelegationRequest."""
+    document = json.loads(OUTPUT.read_text())
+    rows = {entry["action"]: entry for entry in document["fromResource"]}
+    assert set(rows) == {f"iam:{name}" for name in (
+        "AcceptDelegationRequest", "AssociateDelegationRequest", "GetDelegationRequest",
+        "RejectDelegationRequest", "SendDelegationToken", "UpdateDelegationRequest")}
+    for entry in rows.values():
+        assert entry["key"] == "iam:DelegationRequestOwner"
+        assert entry["type"] == "delegation-request"
+        assert entry["member"] == "OwnerId"
+        assert entry["arn"] == "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"
+    unread = {(e["action"], e["key"]) for e in document["notRead"]}
+    assert not [pair for pair in unread if pair[1] == "iam:DelegationRequestOwner"]
+    assert ("iam:ListDelegationRequests", "iam:DelegationRequestOwner") in {
+        (e["action"], e["key"]) for e in document["read"]}
+
+
+def test_a_measured_entry_is_refused_without_a_link_or_a_member_botocore_holds(monkeypatch):
+    """MEASURED is admitted on AWS's own word: the evidence links to itself and botocore's record of the
+    type holds the member it names, as a string."""
+    reference = delegation_owner_reference()
+    measured = regen_iam_condition_keys.measured_resources(reference)
+    assert measured, "the reference publishes the key on a resource type"
+
+    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
+                        ("OwnerId", "a sentence with no link to AWS"))
+    with pytest.raises(ValueError, match="no link to the evidence"):
+        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+
+    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
+                        ("OwnedBy", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
+    with pytest.raises(ValueError, match="which botocore's delegation-request record does not hold"):
+        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+
+    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
+                        ("Permissions", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
+    with pytest.raises(ValueError, match="not a string member"):
+        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)

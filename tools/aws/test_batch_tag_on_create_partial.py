@@ -47,6 +47,9 @@ def test_reference_comparison_leaves_excluded_batch_creates_outside_coverage():
 
 
 def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypatch, tmp_path):
+    # The full Batch integration now reads member-scoped tagging. An explicitly limited addition must still
+    # preserve its declared subset, without requiring evidence for operations it deliberately excludes.
+    monkeypatch.setitem(r.PARTIAL_NAMESPACES, "batch", ["CreateSchedulingPolicy"])
     vendored = json.loads((Path(__file__).resolve().parents[2]
                           / "src/main/resources/aws/iam-tag-on-create.json").read_text())
     original = {name: value for name, value in vendored["operations"].items()

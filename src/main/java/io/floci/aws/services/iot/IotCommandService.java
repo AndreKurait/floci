@@ -108,7 +108,7 @@ public class IotCommandService {
             Instant now = clock.instant();
             IotCommand command = new IotCommand();
             command.setCommandId(commandId);
-            command.setCommandArn(regionResolver.buildArn("iot", region, "command/" + commandId));
+            command.setCommandArn(regionResolver.buildArn("iot", region, IotResourceType.COMMAND.resource(commandId)));
             command.setNamespace(namespace);
             command.setDisplayName(displayName);
             command.setDescription(description);
@@ -232,7 +232,7 @@ public class IotCommandService {
             if (command.isDeprecated() || command.getDeletesAt() != null) {
                 throw invalid("The command " + command.getCommandId() + " has been deprecated.");
             }
-            requireTarget(targetArn, accountId, region);
+            requireTarget(targetArn, accountId, region, regionResolver.partitionForRegion(region));
             if (isStatic(command) && request.hasNonNull("parameters")) {
                 throw invalid("The parameters option is unsupported for commands with static payloads.");
             }
@@ -352,26 +352,27 @@ public class IotCommandService {
     }
 
     private static String commandId(String commandArn) {
-        if (!AwsArnUtils.isArn(commandArn) || !AwsArnUtils.parse(commandArn).resource().startsWith("command/")) {
+        if (!AwsArnUtils.isArn(commandArn) || !AwsArnUtils.parse(commandArn).resource().startsWith(IotResourceType.COMMAND.prefix())) {
             throw invalid("Invalid commandArn: " + commandArn);
         }
-        return AwsArnUtils.parse(commandArn).resource().substring("command/".length());
+        return AwsArnUtils.parse(commandArn).resource().substring(IotResourceType.COMMAND.prefix().length());
     }
 
     private static boolean isStatic(IotCommand command) {
         return command.getDefinition().has("payload") && !command.getDefinition().has("payloadTemplate");
     }
 
-    /** A target is a thing, registered or not, or an MQTT client id of the caller's account and region. */
-    private static void requireTarget(String targetArn, String accountId, String region) {
+    /** A target is a thing, registered or not, or a client of the caller's account, Region and partition. */
+    private static void requireTarget(String targetArn, String accountId, String region, String partition) {
         if (!AwsArnUtils.isArn(targetArn)) {
             throw unsupportedTarget(targetArn);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
-        if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())) {
+        if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())
+                || !partition.equals(arn.partition())) {
             throw unsupportedTarget(targetArn);
         }
-        if (!namesTarget(arn.resource(), "thing/") && !namesTarget(arn.resource(), "client/")) {
+        if (!namesTarget(arn.resource(), IotResourceType.THING.prefix()) && !namesTarget(arn.resource(), IotResourceType.CLIENT.prefix())) {
             throw unsupportedTarget(targetArn);
         }
     }

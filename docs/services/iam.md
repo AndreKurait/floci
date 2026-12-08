@@ -4365,10 +4365,13 @@ floci populates:
   `"ArnEquals": {"iam:DelegationRequestOwner": "${aws:PrincipalArn}"}` so that "you allow users to
   manage only delegation requests that they own".
 
-  The Service Reference gives the key neither to `CreateDelegationRequest`, whose request does not
-  exist yet while it is authorized, nor to `GetHumanReadableSummary`, so a policy conditioning
-  either on it matches nothing. A request still unclaimed records no owner until it is, so a
-  conditioned allow does not match it and a conditioned deny does not apply. The owner is answered
+  The current Service Reference gives the key neither to `CreateDelegationRequest` nor to
+  `GetHumanReadableSummary`, so the canonical table carries no entries for those actions.
+  Floci retains their previously supported stored-owner lookup so existing conditional denies
+  do not silently lose their effect when the reference changes. A summary of an owned request
+  therefore retains its owner context. A create names no existing request, and a request still
+  unclaimed records no owner, so neither supplies a value: a conditioned allow does not match
+  and a conditioned deny does not apply. The owner is answered
   to the account that owns the request and to no other, the line the service itself draws when it
   reads one request by id.
 

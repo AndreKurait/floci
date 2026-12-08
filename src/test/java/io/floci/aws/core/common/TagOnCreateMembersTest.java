@@ -18,11 +18,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,7 +45,7 @@ class TagOnCreateMembersTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
-    void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() {
+    void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() throws Exception {
         TagOnCreateMembers.Table table = TagOnCreateMembers.table();
         assertFalse(table.entries().isEmpty());
         for (String operation : table.entries().keySet()) {
@@ -51,7 +53,12 @@ class TagOnCreateMembersTest {
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
-        assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
+        Set<String> partial;
+        try (InputStream input = getClass().getClassLoader().getResourceAsStream(TagOnCreateMembers.RESOURCE_NAME)) {
+            partial = MAPPER.readTree(input).path("partialNamespaces").propertyStream()
+                    .map(Map.Entry::getKey).collect(Collectors.toSet());
+        }
+        assertTrue(table.notCovered().stream().filter(table.namespaces()::contains).allMatch(partial::contains));
     }
 
     /**

@@ -30,6 +30,18 @@ import static org.mockito.Mockito.when;
 class TagOnCreateTest {
 
     @Test
+    void capacityReservationDateChangeQuoteChecksTagsOnItsOwnAction() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
+                form("Action=CreateCapacityReservationDateChangeQuote"
+                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
+                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+        assertEquals(List.of("ec2:CreateTags"), tagging.actions());
+    }
+
+    @Test
     void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
         ContainerRequestContext ctx = mock(ContainerRequestContext.class);
         String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
@@ -113,6 +125,19 @@ class TagOnCreateTest {
                     TagOnCreate.requestTagContexts(tagging));
             assertFalse(TagOnCreate.of("controltower:" + operation, json("{\"tags\":{}}")).isPresent());
         }
+    }
+
+    @Test
+    void assumeRoleUsesOnlyConsumedSessionTagsAndRetainsGeneratedAuthorization() {
+        Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
+                + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
+        assertEquals(List.of("sts:TagSession"), tags.actions());
+        assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
+        assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
+                "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
+        assertEquals(Optional.empty(), TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
+                + "&tags.member.1.Key=Project&tags.member.1.Value=unused")));
     }
 
     @Test
@@ -378,6 +403,29 @@ class TagOnCreateTest {
                 "{\"QueueName\":\"q\",\"tags\":{\"env\":\"prod\",\"team\":\"a\"}}")));
         assertEquals(List.of(set(Map.of("env", "prod"))), sets("autoscaling:CreateOrUpdateTags", form(
                 groups.replace("Value=dev", "Value=prod"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbChecksOnlyTheLastValueOfAnExactTagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"Team","Value":"open"},
+                         {"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "open", "team", "open"))), tagging.checked());
+        assertFalse(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbStillChecksDistinctCaseSpellingsOfATagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "protected", "team", "open"))), tagging.checked());
+        assertTrue(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
     }
 
     /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
@@ -694,5 +742,22 @@ class TagOnCreateTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void cloudFrontReadsEveryTagTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "</CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
     }
 }

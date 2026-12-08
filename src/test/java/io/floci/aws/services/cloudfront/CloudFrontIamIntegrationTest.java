@@ -36,8 +36,10 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -601,6 +603,38 @@ class CloudFrontIamIntegrationTest {
                 send(admin, "GET", API + "/tagging?Resource="
                         + URLEncoder.encode(arn, StandardCharsets.UTF_8), null).then().statusCode(200)
                         .body(containsString("<Key>team</Key>"), containsString("<Value>blue</Value>"));
+            }
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag")))
+                        .then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-16BE", "UTF-16LE"})
+    void nonUtf8TaggedCreateCannotBypassTagPermission(String charsetName) throws Exception {
+        String name = "encoded-tag-" + UUID.randomUUID().toString().substring(0, 8);
+        String path = API + "/key-value-store/" + name;
+        String xml = "<CreateKeyValueStoreRequest><Name>" + name + "</Name>"
+                + "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>"
+                + "</CreateKeyValueStoreRequest>";
+        try (SignedIamUsers.User user = user("Deny", "cloudfront:TagResource", "*")) {
+            URI uri = endpoint.resolve(API + "/key-value-store");
+            byte[] bytes = xml.getBytes(Charset.forName(charsetName));
+            Map<String, String> headers = Map.of("content-type", "application/xml; charset=" + charsetName);
+            Response response = given().urlEncodingEnabled(false).headers(headers)
+                    .headers(user.signer("cloudfront").headersFor("POST", uri, headers, bytes))
+                    .body(bytes).post(uri);
+            Response stored = send(admin, "GET", path, null);
+            assertAll(
+                    () -> response.then().statusCode(anyOf(is(400), is(403))),
+                    () -> stored.then().statusCode(404));
+            if (response.statusCode() == 403) {
+                denied(response, "cloudfront:TagResource");
             }
         } finally {
             Response stored = send(admin, "GET", path, null);
