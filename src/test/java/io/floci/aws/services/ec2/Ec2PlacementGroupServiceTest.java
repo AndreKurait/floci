@@ -353,5 +353,11 @@ class Ec2PlacementGroupServiceTest {
             super.deleteAllAtomically(keys);
             writes.incrementAndGet();
         }
+
+        @Override
+        public void applyAtomically(Map<String, Ec2PlacementGroup> entries, Set<String> keys) {
+            super.applyAtomically(entries, keys);
+            writes.incrementAndGet();
+        }
     }
 }

@@ -7,6 +7,9 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -14,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -24,6 +28,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SsmDocumentCfnProvisionerTest {
@@ -36,6 +41,30 @@ class SsmDocumentCfnProvisionerTest {
 
     private final SsmService ssm = mock(SsmService.class);
     private final SsmDocumentCfnProvisioner provisioner = new SsmDocumentCfnProvisioner(ssm);
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '{}', ALWAYS
+            '{"UpdateMethod":null}', ALWAYS
+            '{"UpdateMethod":"Replace"}', ALWAYS
+            '{"UpdateMethod":"NewVersion"}', NEVER
+            '{"UpdateMethod":{"Ref":"Method"}}', CONDITIONAL
+            '{"UpdateMethod":{"Fn::GetStackOutput":{"StackName":"producer","OutputName":"Method"}}}', CONDITIONAL
+            """)
+    void updateMethodPreservesDefaultsLiteralsAndUnresolvedSelectors(String source, CfnReplacement expected) {
+        assertEquals(expected, provisioner.conditionalReplacements(
+                "AWS::SSM::Document", MAPPER.readTree(source)).get("Content"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "[]", "true", "123"})
+    void malformedUpdateMethodRejectsBeforeCallingTheDocumentService(String value) {
+        ObjectNode properties = properties();
+        properties.set("UpdateMethod", MAPPER.readTree(value));
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(NAME), properties, context(NAME)));
+        verifyNoInteractions(ssm);
+    }
 
     @Test
     void failedDefaultSelectionKeepsTheSnapshotUntilRollbackSucceeds() {
