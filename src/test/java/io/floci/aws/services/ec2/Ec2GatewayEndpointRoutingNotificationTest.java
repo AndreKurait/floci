@@ -1,0 +1,82 @@
+package io.floci.aws.services.ec2;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.util.List;
+import java.util.Map;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** A Gateway endpoint is a route-table target, so each change to it reconciles native packet routes. */
+class Ec2GatewayEndpointRoutingNotificationTest {
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
+    @Test
+    void gatewayEndpointLifecycleReconcilesRoutingAndInterfaceEndpointsDoNot() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.199.0.0/16", false).getVpcId();
+        String table = service.describeRouteTables(REGION, List.of(), Map.of()).stream()
+                .filter(candidate -> vpc.equals(candidate.getVpcId())).findFirst().orElseThrow().getRouteTableId();
+
+        service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".sqs", "Interface",
+                List.of(), List.of(), List.of(), null, null, List.of());
+        verify(routing, never()).reconcile();
+
+        String id = service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".s3", "Gateway",
+                List.of(table), List.of(), List.of(), null, null, List.of()).getVpcEndpointId();
+        verify(routing, times(1)).reconcile();
+        service.modifyVpcEndpoint(REGION, id, List.of(), List.of(table), List.of(), List.of(), List.of(),
+                List.of(), null, null, null);
+        verify(routing, times(2)).reconcile();
+        service.deleteVpcEndpoints(REGION, List.of(id));
+        verify(routing, times(3)).reconcile();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Ec2Service service(VpcRoutingManager routing) throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
+        when(config.defaultAccountId()).thenReturn(ACCOUNT);
+        when(config.services()).thenReturn(services);
+        when(services.ec2()).thenReturn(ec2);
+        when(ec2.mock()).thenReturn(true);
+        when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);
+        Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), new Ec2ImageCatalog(),
+                new Ec2InstanceTypeCatalog(), new MemoryFactory());
+        when(routing.enabled()).thenReturn(true);
+        Instance<VpcRoutingManager> managers = mock(Instance.class);
+        when(managers.get()).thenReturn(routing);
+        Field field = Ec2Service.class.getDeclaredField("vpcRoutingManagers");
+        field.setAccessible(true);
+        field.set(service, managers);
+        return service;
+    }
+
+    private static final class MemoryFactory extends StorageFactory {
+        private MemoryFactory() {
+            super(null, null);
+        }
+
+        @Override
+        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                         TypeReference<Map<String, V>> type) {
+            return AccountAwareStorageBackend.inMemory(ACCOUNT);
+        }
+    }
+}

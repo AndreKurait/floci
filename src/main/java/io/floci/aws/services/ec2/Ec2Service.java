@@ -10077,7 +10077,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
+        notifyGatewayEndpointChanged(endpoint);
         return endpoint;
+    }
+
+    /** A Gateway endpoint is a route-table target, so its lifecycle changes native packet routes. */
+    private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
+        if ("Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+            notifyPacketTopologyChanged();
+        }
     }
 
     private static void validateVpcEndpointIpAddressType(String ipAddressType) {
@@ -10138,14 +10146,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // each caller reads the same association list, adds its own id, and the last write
         // wins -- leaving the other caller's waiter polling for an association that was
         // silently dropped.
+        VpcEndpoint modified;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, endpointId))) {
-                return modifyVpcEndpointLocked(region, endpointId,
+                modified = modifyVpcEndpointLocked(region, endpointId,
                         addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
                         addSecurityGroupIds, removeSecurityGroupIds,
                         policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType);
             }
         }
+        notifyGatewayEndpointChanged(modified);
+        return modified;
     }
 
     private VpcEndpoint modifyVpcEndpointLocked(String region, String endpointId,
@@ -10301,6 +10312,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     deleted.add(endpoint);
                 }
             }
+        }
+        if (deleted.stream().anyMatch(endpoint -> "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()))) {
+            notifyPacketTopologyChanged();
         }
         return deleted;
     }
