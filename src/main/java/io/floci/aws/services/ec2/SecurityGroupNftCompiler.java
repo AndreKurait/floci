@@ -577,7 +577,8 @@ public final class SecurityGroupNftCompiler {
         // Gateway endpoint destinations are translated in the caller's namespace the same way.
         for (String address : List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS,
                 EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS,
-                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS)) {
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS)) {
             SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
             for (int port : List.of(80, 443)) {
                 boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,

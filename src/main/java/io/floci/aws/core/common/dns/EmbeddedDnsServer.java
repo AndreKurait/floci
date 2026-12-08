@@ -51,6 +51,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.SequencedSet;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -578,7 +579,35 @@ public class EmbeddedDnsServer {
                 }
             }
         }
+        // Private DNS of an Interface endpoint applies VPC-wide, as on AWS.
+        for (DnsClientVpcSource source : clientVpcSources) {
+            try {
+                if (isInterfaceEndpointName(name, source.interfaceEndpointNames(clientAddress))) {
+                    return EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS;
+                }
+            } catch (RuntimeException failure) {
+                LOG.debugv("Interface endpoint lookup failed for {0}: {1}", name, failure.getMessage());
+                break;
+            }
+        }
         return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+    }
+
+    /** {@code name} is one of {@code privateNames}, or under a {@code *.}-prefixed one by at least one label. */
+    static boolean isInterfaceEndpointName(String name, Set<String> privateNames) {
+        if (name == null || privateNames.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        for (String privateName : privateNames) {
+            if (privateName.startsWith("*.") ? lower.endsWith(privateName.substring(1)) : lower.equals(privateName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -45,4 +45,13 @@ public interface DnsClientVpcSource {
     default Set<String> gatewayEndpointServices(String clientAddress) {
         return Set.of();
     }
+
+    /**
+     * The private DNS names, lower case and possibly {@code *.}-prefixed, of the {@code available} Interface
+     * endpoints with private DNS enabled in the VPC of the live namespace at {@code clientAddress}. Empty
+     * keeps the ordinary routed public API address for those names.
+     */
+    default Set<String> interfaceEndpointNames(String clientAddress) {
+        return Set.of();
+    }
 }

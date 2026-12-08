@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import jakarta.enterprise.inject.Instance;
@@ -13,6 +14,8 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -32,8 +35,8 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         String table = service.describeRouteTables(REGION, List.of(), Map.of()).stream()
                 .filter(candidate -> vpc.equals(candidate.getVpcId())).findFirst().orElseThrow().getRouteTableId();
 
-        service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".sqs", "Interface",
-                List.of(), List.of(), List.of(), null, null, List.of());
+        service.createVpcEndpoint(REGION, vpc, "com.amazonaws.vpce." + REGION + ".vpce-svc-0123456789abcdef0",
+                "Interface", List.of(), List.of(), List.of(), null, null, List.of());
         verify(routing, never()).reconcile();
 
         String id = service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".s3", "Gateway",
@@ -43,6 +46,27 @@ class Ec2GatewayEndpointRoutingNotificationTest {
                 List.of(), null, null, null);
         verify(routing, times(2)).reconcile();
         service.deleteVpcEndpoints(REGION, List.of(id));
+        verify(routing, times(3)).reconcile();
+    }
+
+    @Test
+    void anInterfaceEndpointWithAPrivateNameReconcilesOnCreateModifyAndDelete() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.198.0.0/16", false).getVpcId();
+
+        VpcEndpoint endpoint = service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".inspector-scan",
+                "Interface", List.of(), List.of(), List.of(), true, null, List.of());
+        verify(routing, times(1)).reconcile();
+        assertEquals("inspector-scan." + REGION + ".amazonaws.com", Ec2Service.endpointPrivateDnsName(endpoint));
+        assertTrue(service.endpointDnsEntries(endpoint).stream()
+                .anyMatch(entry -> entry.dnsName().equals(Ec2Service.endpointPrivateDnsName(endpoint))),
+                "The routed name is the private name DnsEntries lists");
+
+        service.modifyVpcEndpoint(REGION, endpoint.getVpcEndpointId(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), null, null, false);
+        verify(routing, times(2)).reconcile();
+        service.deleteVpcEndpoints(REGION, List.of(endpoint.getVpcEndpointId()));
         verify(routing, times(3)).reconcile();
     }
 

@@ -861,6 +861,23 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     /**
+     * The private DNS names of the Interface endpoints that serve every client in this VPC now. Read without the
+     * routing monitor, because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> interfaceEndpointNames(String account, String region, String vpc) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> VpcRouteSelection.interfaceEndpointNames(region, vpc,
+                    ec2.describeVpcEndpoints(region, List.of(), Map.of())));
+        } catch (RuntimeException failure) {
+            LOG.debugv("Interface endpoint names unavailable for {0}: {1}", vpc, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
      * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
      * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
      */
