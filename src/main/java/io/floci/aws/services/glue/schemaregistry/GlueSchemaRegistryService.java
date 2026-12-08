@@ -1,29 +1,27 @@
 package io.floci.aws.services.glue.schemaregistry;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
-import io.floci.aws.services.glue.GlueResourceType;
 import io.floci.aws.services.glue.schemaregistry.model.MetadataInfo;
 import io.floci.aws.services.glue.schemaregistry.model.Registry;
 import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
-import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -72,7 +70,6 @@ public class GlueSchemaRegistryService {
     private final StorageBackend<String, SchemaVersion> versionStore;
     private final StorageBackend<String, Map<String, MetadataInfo>> metadataStore;
     private final RegionResolver regionResolver;
-    private final Clock clock;
 
     private final Map<String, NavigableMap<Long, String>> versionByNumber = new ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> versionByDefinitionHash = new ConcurrentHashMap<>();
@@ -102,21 +99,11 @@ public class GlueSchemaRegistryService {
                               StorageBackend<String, SchemaVersion> versionStore,
                               StorageBackend<String, Map<String, MetadataInfo>> metadataStore,
                               RegionResolver regionResolver) {
-        this(registryStore, schemaStore, versionStore, metadataStore, regionResolver, Clock.systemUTC());
-    }
-
-    GlueSchemaRegistryService(StorageBackend<String, Registry> registryStore,
-                              StorageBackend<String, Schema> schemaStore,
-                              StorageBackend<String, SchemaVersion> versionStore,
-                              StorageBackend<String, Map<String, MetadataInfo>> metadataStore,
-                              RegionResolver regionResolver,
-                              Clock clock) {
         this.registryStore = registryStore;
         this.schemaStore = schemaStore;
         this.versionStore = versionStore;
         this.metadataStore = metadataStore;
         this.regionResolver = regionResolver;
-        this.clock = clock;
     }
 
     @PostConstruct
@@ -132,20 +119,12 @@ public class GlueSchemaRegistryService {
         if (registryStore.get(registryKey(region, name)).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Registry already exists: " + name, 400);
         }
-        Registry registry = newRegistry(name);
+        Registry registry = new Registry(name);
         registry.setDescription(description);
         registry.setTags(tags);
         registry.setRegistryArn(buildRegistryArn(region, name));
         registryStore.put(registryKey(region, name), registry);
         LOG.infov("Created Glue Registry: {0}", name);
-        return registry;
-    }
-
-    private Registry newRegistry(String name) {
-        Registry registry = new Registry(name);
-        Instant now = clock.instant();
-        registry.setCreatedTime(now);
-        registry.setUpdatedTime(now);
         return registry;
     }
 
@@ -175,7 +154,7 @@ public class GlueSchemaRegistryService {
     public Registry updateRegistry(RegistryId registryId, String description, String region) {
         Registry registry = getRegistry(registryId, region);
         registry.setDescription(description);
-        registry.setUpdatedTime(clock.instant());
+        registry.setUpdatedTime(Instant.now());
         registryStore.put(registryKey(region, registry.getRegistryName()), registry);
         return registry;
     }
@@ -219,7 +198,7 @@ public class GlueSchemaRegistryService {
                     "Schema definition is not valid " + dataFormat + ": " + defError, 400);
         }
 
-        Instant now = clock.instant();
+        Instant now = Instant.now();
         Schema schema = new Schema();
         schema.setRegistryName(registry.getRegistryName());
         schema.setRegistryArn(registry.getRegistryArn());
@@ -293,7 +272,7 @@ public class GlueSchemaRegistryService {
             validateCheckpointVersionExists(schema, checkpointVersionNumber);
             schema.setSchemaCheckpoint(checkpointVersionNumber);
         }
-        schema.setUpdatedTime(clock.instant());
+        schema.setUpdatedTime(Instant.now());
         schemaStore.put(schemaKey(schema), schema);
         return schema;
     }
@@ -343,7 +322,7 @@ public class GlueSchemaRegistryService {
                     "Schema is incompatible: " + compat.reason(), 400);
         }
 
-        Instant now = clock.instant();
+        Instant now = Instant.now();
         long nextVersion = schema.getNextSchemaVersion() != null ? schema.getNextSchemaVersion() : 1L;
         SchemaVersion version = new SchemaVersion();
         version.setSchemaVersionId(UUID.randomUUID().toString());
@@ -489,7 +468,7 @@ public class GlueSchemaRegistryService {
         } else {
             schema.setLatestSchemaVersion(byNumber.lastKey());
         }
-        schema.setUpdatedTime(clock.instant());
+        schema.setUpdatedTime(Instant.now());
         schemaStore.put(key, schema);
         return results;
     }
@@ -517,7 +496,7 @@ public class GlueSchemaRegistryService {
 
         Map<String, MetadataInfo> metadata = metadataStore.get(schemaVersionId).orElseGet(LinkedHashMap::new);
         MetadataInfo info = metadata.get(key);
-        Instant now = clock.instant();
+        Instant now = Instant.now();
         if (info == null) {
             info = new MetadataInfo(value, now);
         } else if (value.equals(info.getMetadataValue())) {
@@ -669,14 +648,14 @@ public class GlueSchemaRegistryService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         Map<String, String> tags = null;
-        if (resource.startsWith(GlueResourceType.REGISTRY.prefix())) {
+        if (resource.startsWith("registry/")) {
             tags = AccountAwareStorageBackend.readInAccount(registryStore, parsed.accountId(),
-                            registryKey(parsed.region(), resource.substring(GlueResourceType.REGISTRY.prefix().length())))
+                            registryKey(parsed.region(), resource.substring("registry/".length())))
                     .filter(registry -> arn.equals(registry.getRegistryArn()))
                     .map(Registry::getTags)
                     .orElse(null);
-        } else if (resource.startsWith(GlueResourceType.SCHEMA.prefix())) {
-            String[] names = resource.substring(GlueResourceType.SCHEMA.prefix().length()).split("/", 2);
+        } else if (resource.startsWith("schema/")) {
+            String[] names = resource.substring("schema/".length()).split("/", 2);
             if (names.length == 2) {
                 tags = AccountAwareStorageBackend.readInAccount(schemaStore, parsed.accountId(),
                                 schemaKey(parsed.region(), names[0], names[1]))
@@ -762,7 +741,7 @@ public class GlueSchemaRegistryService {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidInputException", "ResourceArn is required", 400);
         }
-        if (resourceArn.contains(":" + GlueResourceType.REGISTRY.prefix())) {
+        if (resourceArn.contains(":registry/")) {
             String name = parseRegistryNameFromArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Registry not found: " + name, 400);
@@ -775,7 +754,7 @@ public class GlueSchemaRegistryService {
                 @Override public void persist() { registryStore.put(key, r); }
             };
         }
-        if (resourceArn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
+        if (resourceArn.contains(":schema/")) {
             String[] parts = parseSchemaArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Schema not found: " + parts[0] + "/" + parts[1], 400);
@@ -922,11 +901,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String[] parseSchemaArn(String arn) {
-        int idx = arn.indexOf(GlueResourceType.SCHEMA.prefix());
+        int idx = arn.indexOf("schema/");
         if (idx < 0) {
             throw new AwsException("InvalidInputException", "Invalid schema ARN: " + arn, 400);
         }
-        String tail = arn.substring(idx + GlueResourceType.SCHEMA.prefix().length());
+        String tail = arn.substring(idx + "schema/".length());
         int slash = tail.indexOf('/');
         if (slash < 0 || slash == tail.length() - 1) {
             throw new AwsException("InvalidInputException", "Invalid schema ARN: " + arn, 400);
@@ -1058,7 +1037,7 @@ public class GlueSchemaRegistryService {
     }
 
     private Registry autoCreateDefaultRegistry(String region) {
-        Registry registry = newRegistry(DEFAULT_REGISTRY_NAME);
+        Registry registry = new Registry(DEFAULT_REGISTRY_NAME);
         registry.setRegistryArn(buildRegistryArn(region, DEFAULT_REGISTRY_NAME));
         registryStore.put(registryKey(region, DEFAULT_REGISTRY_NAME), registry);
         LOG.infov("Auto-created default Glue Registry");
@@ -1079,11 +1058,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String parseRegistryNameFromArn(String arn) {
-        int slash = arn.indexOf(GlueResourceType.REGISTRY.prefix());
+        int slash = arn.indexOf("registry/");
         if (slash < 0) {
             throw new AwsException("InvalidInputException", "Invalid registry ARN: " + arn, 400);
         }
-        String name = arn.substring(slash + GlueResourceType.REGISTRY.prefix().length());
+        String name = arn.substring(slash + "registry/".length());
         if (name.isBlank()) {
             throw new AwsException("InvalidInputException", "Invalid registry ARN: " + arn, 400);
         }
@@ -1091,11 +1070,11 @@ public class GlueSchemaRegistryService {
     }
 
     private String buildRegistryArn(String region, String name) {
-        return regionResolver.buildArn("glue", region, GlueResourceType.REGISTRY.prefix() + name);
+        return regionResolver.buildArn("glue", region, "registry/" + name);
     }
 
     private String buildSchemaArn(String region, String registryName, String schemaName) {
-        return regionResolver.buildArn("glue", region, GlueResourceType.SCHEMA.prefix() + registryName + "/" + schemaName);
+        return regionResolver.buildArn("glue", region, "schema/" + registryName + "/" + schemaName);
     }
 
     /** A registry's key: registries are Regional, so it holds their Region and name. */
@@ -1177,7 +1156,7 @@ public class GlueSchemaRegistryService {
     /** {@code registry} as a registry of {@code region}, in {@code accountId}, its ARN naming that Region. */
     private Registry copyIn(Registry registry, String region, String accountId) {
         Registry copy = StorageJson.copy(registry);
-        copy.setRegistryArn(regionResolver.buildArn("glue", region, accountId, GlueResourceType.REGISTRY.prefix() + registry.getRegistryName()));
+        copy.setRegistryArn(regionResolver.buildArn("glue", region, accountId, "registry/" + registry.getRegistryName()));
         return copy;
     }
 

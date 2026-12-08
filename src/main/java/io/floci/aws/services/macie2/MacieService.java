@@ -1,6 +1,5 @@
 package io.floci.aws.services.macie2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -11,6 +10,7 @@ import io.floci.aws.services.macie2.model.MacieMember;
 import io.floci.aws.services.macie2.model.MacieState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,7 +22,7 @@ import java.util.Objects;
 
 @ApplicationScoped
 public class MacieService implements Resettable {
-    private static final String MEMBER_PREFIX = MacieResourceType.MEMBER.prefix();
+    private static final String MEMBER_PREFIX = "member/";
 
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;
@@ -121,7 +121,7 @@ public class MacieService implements Resettable {
 
         boolean organizationAdministrator = callerAccountId.equals(callerState.getAdminAccountId());
         String now = Instant.now().toString();
-        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, MacieResourceType.MEMBER.resource(memberAccountId)).toString();
+        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, "member/" + memberAccountId).toString();
         MacieMember member = new MacieMember(
                 memberAccountId,
                 callerAccountId,

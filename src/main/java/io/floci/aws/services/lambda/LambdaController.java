@@ -1,14 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -35,8 +32,12 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.json.JsonWriteFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -51,7 +52,7 @@ import java.util.Objects;
  * All endpoints are under /2015-03-31 matching the AWS Lambda API version.
  */
 @Path("/2015-03-31")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaController {
 
@@ -350,9 +351,9 @@ public class LambdaController {
         }
         try {
             byte[] decoded = Base64.getDecoder().decode(encoded);
-            return objectMapper.writer().with(JsonGenerator.Feature.ESCAPE_NON_ASCII)
+            return objectMapper.writer().with(JsonWriteFeature.ESCAPE_NON_ASCII)
                     .writeValueAsString(objectMapper.readTree(decoded));
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new AwsException("InvalidRequestContentException",
                     "Could not parse the client context: it must be base64-encoded JSON.", 400);
         }
@@ -737,7 +738,7 @@ public class LambdaController {
         if (rc == null) return null;
         Object weights = rc.get("AdditionalVersionWeights");
         if (weights != null && !(weights instanceof Map)) {
-            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object.", 400);
+            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object", 400);
         }
         // A present RoutingConfig without weights is the SDK's spelling of "clear": it skips a nil map.
         Map<String, Object> raw = weights instanceof Map ? (Map<String, Object>) weights : Map.of();
@@ -945,8 +946,7 @@ public class LambdaController {
 
     private String runtimeVersionArn(LambdaFunction fn) {
         String region = regionResolver.regionOf(fn.getFunctionArn());
-        return AwsArnUtils.Arn.of("lambda", region, "",
-                LambdaResourceType.RUNTIME_VERSION.prefix() + runtimeVersionId(fn.getRuntime())).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "", "runtime:" + runtimeVersionId(fn.getRuntime())).toString();
     }
 
     /**

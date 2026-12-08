@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -33,7 +32,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class IamStoredResourceArns implements StoredResourceArns {
 
-    private static final String DELEGATION_REQUEST = IamResourceType.DELEGATION_REQUEST.prefix();
+    private static final String DELEGATION_REQUEST = "delegation-request/";
     private static final String OWNER = "OwnerId";
     private static final String ROOT = ":root";
 
@@ -171,15 +170,15 @@ public class IamStoredResourceArns implements StoredResourceArns {
         IamService iam = iamService.get();
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         Optional<Map<String, String>> tags;
-        if (resource.startsWith(IamResourceType.ROLE.prefix())) {
+        if (resource.startsWith("role/")) {
             tags = iam.findRole(parsed.accountId(), name)
                     .filter(role -> IamService.roleArnMatches(arn, role))
                     .map(IamRole::getTags);
-        } else if (resource.startsWith(IamResourceType.USER.prefix())) {
+        } else if (resource.startsWith("user/")) {
             tags = iam.findUser(parsed.accountId(), name)
                     .filter(user -> namesTheSameResource(parsed, user.getArn()))
                     .map(IamUser::getTags);
-        } else if (resource.startsWith(IamResourceType.SAML_PROVIDER.prefix())) {
+        } else if (resource.startsWith("saml-provider/")) {
             tags = samlProviders.isUnsatisfied() ? Optional.empty() : Optional.of(samlProviders.get().heldTags(arn));
         } else {
             tags = Optional.of(iam.heldTags(arn));

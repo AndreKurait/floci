@@ -1,21 +1,19 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.core.common.StsResourceType;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -82,8 +80,7 @@ public class IamPolicyEvaluator {
         ALLOW_DIRECT_IAM_USER,
         /**
          * An Allow that names the caller only through its account: an account ID, the account's
-         * root ARN, a configured service-principal membership or, in S3, its canonical user ID.
-         * That "delegates authority to
+         * root ARN or, in an S3 bucket policy, its canonical user ID. That "delegates authority to
          * the account" (IAM User Guide, "AWS account principals"), so across accounts it is the
          * owner's half of the grant, while within the account it grants nothing on its own and the
          * caller's identity-based policies have to allow the request.
@@ -105,7 +102,7 @@ public class IamPolicyEvaluator {
      * @param layer     the policy family it sits in
      * @param level     the SCP level, or -1 outside {@link PolicyLayer#SERVICE_CONTROL}
      * @param document  its document's index in that layer's list (SCP: within the level; session and
-     *                  boundary: 0); -1 for {@link PolicyLayer#RESOURCE}, which arrives already decided
+     *                  boundary: 0); -1 for {@link PolicyLayer#RESOURCE}, which the simulator matches separately
      * @param statement its index in the document's {@code Statement} (0 for a single object); -1 for
      *                  {@link PolicyLayer#RESOURCE}
      * @param sid       its {@code Sid}, or null
@@ -115,11 +112,32 @@ public class IamPolicyEvaluator {
 
     /**
      * Why a request was decided as it was. {@code statement} is null for an implicit deny, which no
-     * statement caused.
+     * statement caused. {@code refusal} is what an access denied message names for a refused request,
+     * null for an allowed one.
      */
-    public record DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+    public record DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement, Refusal refusal) {
+
+        public DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+            this(outcome, layer, statement, null);
+        }
+
         public Decision decision() {
             return outcome == Outcome.ALLOW ? Decision.ALLOW : Decision.DENY;
+        }
+    }
+
+    /**
+     * The policy family an access denied message names, and how it refused: by an explicit deny, whose
+     * statement it gives, or by the allow it lacks, when {@code statement} is null.
+     */
+    public record Refusal(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+
+        private static Refusal explicitDeny(DecidingStatement statement) {
+            return new Refusal(Outcome.EXPLICIT_DENY, statement.layer(), statement);
+        }
+
+        private static Refusal noAllow(PolicyLayer layer) {
+            return new Refusal(Outcome.IMPLICIT_DENY, layer, null);
         }
     }
 
@@ -167,16 +185,19 @@ public class IamPolicyEvaluator {
      * What a simulation answers for one action on one resource.
      *
      * @param decision                     the simulated decision
-     * @param matchedStatements            the statements that decided it, in document order
+     * @param matchedStatements            in document order, with identity statements first, then resource statements
      * @param missingContextValues         the context keys it wanted and had no value for
      * @param allowedByOrganizations       whether the organization levels allowed it, or null when
      *                                     the simulation was handed none
      * @param allowedByPermissionsBoundary whether the permissions boundary allowed it, or null when
      *                                     there is no boundary in the simulation
+     * @param decisionDetails              decisions by policy type for a cross-account simulation,
+     *                                     or null when same-account or blocked by the SCP walk
      */
     public record SimulationReport(SimulationDecision decision, List<MatchedStatement> matchedStatements,
                                    List<String> missingContextValues, Boolean allowedByOrganizations,
-                                   Boolean allowedByPermissionsBoundary) {
+                                   Boolean allowedByPermissionsBoundary,
+                                   Map<String, SimulationDecision> decisionDetails) {
     }
 
     private static final Logger LOG = Logger.getLogger(IamPolicyEvaluator.class);
@@ -195,21 +216,11 @@ public class IamPolicyEvaluator {
     private static final Pattern POLICY_VARIABLE = Pattern.compile("\\$\\{\\s*([^,}]+?)\\s*[,}]");
 
     private final ObjectMapper objectMapper;
-    private final ServicePrincipalMemberships servicePrincipalMemberships;
     private final ConcurrentHashMap<String, CachedDocument> cachedDocuments = new ConcurrentHashMap<>();
 
-    public IamPolicyEvaluator(ObjectMapper objectMapper) {
-        this(objectMapper, new ServicePrincipalMemberships());
-    }
-
     @Inject
-    public IamPolicyEvaluator(ObjectMapper objectMapper, ServicePrincipalMemberships servicePrincipalMemberships) {
+    public IamPolicyEvaluator(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
-        this.servicePrincipalMemberships = servicePrincipalMemberships;
-    }
-
-    boolean matchesServicePrincipalMembership(String callerArn, String servicePrincipal) {
-        return servicePrincipalMemberships.contains(callerArn, servicePrincipal);
     }
 
     /**
@@ -227,7 +238,6 @@ public class IamPolicyEvaluator {
                              String action,
                              String resource,
                              Map<String, List<String>> conditionCtx) {
-        conditionCtx = verifiedContext(caller, conditionCtx);
         String principalArn = caller != null ? caller.principalArn() : null;
         ResourcePolicyDecision resourceDecision = evaluateResourcePolicy(
                 resourcePolicies, principalArn, action, resource, conditionCtx);
@@ -286,16 +296,95 @@ public class IamPolicyEvaluator {
             String action,
             String resource,
             Map<String, List<String>> conditionCtx) {
-        Map<String, List<String>> ctx = normalizeConditionContext(verifiedContext(caller, conditionCtx));
+        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
         return decide(simulatedPolicies(caller, loweredAction, resource, ctx), resourcePolicyDecision,
                 accountRelationship, loweredAction, resource, ctx);
     }
 
-    /** The decision over documents parsed and organization levels walked once by the caller. */
+    /** As {@link #explain} for a resource with no policy of its own, as {@link #evaluate} decides it. */
+    public DecisionRecord explain(CallerContext caller, String action, String resource,
+                                  Map<String, List<String>> conditionCtx) {
+        return explain(caller, ResourcePolicyDecision.NEUTRAL, ResourceAccountRelationship.SAME_ACCOUNT, action,
+                resource, conditionCtx);
+    }
+
+    /**
+     * The decision over documents parsed and organization levels walked once by the caller, with what an access
+     * denied message names when it is a refusal.
+     */
     private DecisionRecord decide(SimulatedPolicies policies, ResourcePolicyDecision resourcePolicyDecision,
                                   ResourceAccountRelationship accountRelationship, String loweredAction,
                                   String resource, Map<String, List<String>> ctx) {
+        DecisionRecord decided = decideOutcome(policies, resourcePolicyDecision, accountRelationship, loweredAction,
+                resource, ctx);
+        return decided.outcome() == Outcome.ALLOW ? decided
+                : new DecisionRecord(decided.outcome(), decided.layer(), decided.statement(),
+                        refusal(policies, decided, resourcePolicyDecision, accountRelationship, loweredAction,
+                                resource, ctx));
+    }
+
+    /**
+     * What an access denied message names for a refused request: the first policy family that refuses it, by its
+     * explicit deny or by the allow it lacks, in the order AWS was recorded naming them for
+     * {@code lambda:PassNetworkConnector} (#6699): the organization levels, identity policies, the permissions
+     * boundary, then the session policy. So identity policies with no allow are named before an explicit deny in the
+     * boundary, which the decision itself puts first. A resource policy's explicit deny is named before the rest, and
+     * its missing allow across accounts after them, as S3 names them (S3 User Guide, "Troubleshoot access denied (403
+     * Forbidden) errors").
+     */
+    private Refusal refusal(SimulatedPolicies policies, DecisionRecord decided,
+                            ResourcePolicyDecision resourcePolicyDecision,
+                            ResourceAccountRelationship accountRelationship, String loweredAction, String resource,
+                            Map<String, List<String>> ctx) {
+        ResourcePolicyDecision resolvedDecision = resourcePolicyDecision == null
+                ? ResourcePolicyDecision.NEUTRAL : resourcePolicyDecision;
+        boolean crossAccount = accountRelationship == null
+                || accountRelationship == ResourceAccountRelationship.CROSS_ACCOUNT;
+        if (resolvedDecision == ResourcePolicyDecision.EXPLICIT_DENY) {
+            return Refusal.explicitDeny(resourceStatement());
+        }
+        if (policies.scp().refusal() != null) {
+            return policies.scp().refusal();
+        }
+        DecidingStatement identityDeny = firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), true,
+                loweredAction, resource, ctx);
+        if (identityDeny != null) {
+            return Refusal.explicitDeny(identityDeny);
+        }
+        if (firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false, loweredAction, resource, ctx) == null) {
+            return Refusal.noAllow(PolicyLayer.IDENTITY);
+        }
+        if (policies.boundary() != null) {
+            DecidingStatement boundaryDeny = firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1, policies.boundary(),
+                    true, loweredAction, resource, ctx);
+            if (boundaryDeny != null) {
+                return Refusal.explicitDeny(boundaryDeny);
+            }
+            boolean directSameAccountUserGrant = !crossAccount
+                    && resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+            if (!directSameAccountUserGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
+                    policies.boundary(), false, loweredAction, resource, ctx) == null) {
+                return Refusal.noAllow(PolicyLayer.PERMISSIONS_BOUNDARY);
+            }
+        }
+        if (policies.session() != null) {
+            DecidingStatement sessionDeny = firstMatch(PolicyLayer.SESSION, -1, policies.session(), true,
+                    loweredAction, resource, ctx);
+            if (sessionDeny != null) {
+                return Refusal.explicitDeny(sessionDeny);
+            }
+            if (firstMatch(PolicyLayer.SESSION, -1, policies.session(), false, loweredAction, resource, ctx) == null) {
+                return Refusal.noAllow(PolicyLayer.SESSION);
+            }
+        }
+        // What is left is the decision's own: a resource policy that grants nothing across accounts.
+        return new Refusal(decided.outcome(), decided.layer(), decided.statement());
+    }
+
+    private DecisionRecord decideOutcome(SimulatedPolicies policies, ResourcePolicyDecision resourcePolicyDecision,
+                                         ResourceAccountRelationship accountRelationship, String loweredAction,
+                                         String resource, Map<String, List<String>> ctx) {
         List<CachedDocument> identityDocs = policies.identity();
         List<CachedDocument> sessionDocs = policies.session();
         List<CachedDocument> boundaryDocs = policies.boundary();
@@ -382,30 +471,9 @@ public class IamPolicyEvaluator {
         return new DecisionRecord(Outcome.IMPLICIT_DENY, layer, null);
     }
 
-    /** The resource layer arrives already decided, so it has no statement to point at. */
+    /** Marks a resource policy decision whose statement positions are resolved by the simulator. */
     private static DecidingStatement resourceStatement() {
         return new DecidingStatement(PolicyLayer.RESOURCE, -1, -1, -1, null);
-    }
-
-    /**
-     * True when a service control policy withholds {@code action} from the caller, or any of the
-     * caller's identity, session or boundary policies explicitly denies it. A grant authorizes on
-     * its own, but never past an explicit deny.
-     */
-    public boolean deniesExplicitly(CallerContext caller, String action, String resource,
-                                    Map<String, List<String>> conditionCtx) {
-        Map<String, List<String>> ctx = normalizeConditionContext(verifiedContext(caller, conditionCtx));
-        String loweredAction = lowercase(action);
-        if (!scpWalk(caller.scpLevels(), loweredAction, resource, ctx).allows()) {
-            return true;
-        }
-        List<PolicyStatement> sessionStmts = caller.sessionPolicyDocuments().isEmpty()
-                ? null : parseAll(caller.sessionPolicyDocuments());
-        List<PolicyStatement> boundaryStmts = caller.boundaryPolicyDocument() == null
-                ? null : parseAll(List.of(caller.boundaryPolicyDocument()));
-        return anyExplicitDeny(parseAll(caller.identityPolicies()), loweredAction, resource, ctx)
-                || (sessionStmts != null && anyExplicitDeny(sessionStmts, loweredAction, resource, ctx))
-                || (boundaryStmts != null && anyExplicitDeny(boundaryStmts, loweredAction, resource, ctx));
     }
 
     /**
@@ -435,8 +503,7 @@ public class IamPolicyEvaluator {
     /**
      * Evaluates a resource-based policy standalone for a typed caller. Each principal type in the
      * policy matches only the callers it can name: {@code AWS} an IAM identity, {@code Service} a
-     * service by its exact name or a configured member account, {@code "*"} anyone.
-     * Named apart from the String form so a call
+     * service by its exact name, {@code "*"} anyone. Named apart from the String form so a call
      * passing a literal null caller to that one stays unambiguous.
      */
     public ResourcePolicyDecision evaluateResourcePolicyFor(
@@ -448,19 +515,16 @@ public class IamPolicyEvaluator {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
-        if (principal != null && principal.verifiedIdentityContext() != null) {
-            conditionCtx = principal.verifiedIdentityContext().mergeInto(conditionCtx);
-        }
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
-        if (anyResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx)) {
+        if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
             return ResourcePolicyDecision.EXPLICIT_DENY;
         }
-        if (anyResourceDirectIamUserAllow(stmts, principal, loweredAction, resource, ctx)) {
+        if (anyResourceDirectIamUserAllow(stmts, principal, loweredAction, resource, ctx, null)) {
             return ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
         }
-        return switch (strongestResourceAllow(stmts, principal, loweredAction, resource, ctx)) {
+        return switch (strongestResourceAllow(stmts, principal, loweredAction, resource, ctx, null, false)) {
             case CALLER -> ResourcePolicyDecision.ALLOW;
             case ACCOUNT -> ResourcePolicyDecision.ALLOW_ACCOUNT;
             case NONE -> ResourcePolicyDecision.NEUTRAL;
@@ -547,29 +611,63 @@ public class IamPolicyEvaluator {
                               String action,
                               String resource,
                               Map<String, List<String>> conditionCtx) {
-        Map<String, List<String>> ctx = normalizeConditionContext(verifiedContext(caller, conditionCtx));
+        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
         String loweredAction = lowercase(action);
         SimulatedPolicies policies = simulatedPolicies(caller, loweredAction, resource, ctx);
         // A boundary the simulation applies counts as the principal's own: a Deny's NotPrincipal never
         // spares a principal that has one, as on the enforcement path.
+        RequestPrincipal resourcePrincipal = resourcePolicy == null ? null
+                : new RequestPrincipal(RequestPrincipal.Type.IAM, resourcePolicy.callerArn(), null, null,
+                        policies.boundary() != null);
         ResourcePolicyDecision resourceDecision = resourcePolicy == null
                 ? ResourcePolicyDecision.NEUTRAL
-                : evaluateResourcePolicyFor(List.of(resourcePolicy.document()),
-                        new RequestPrincipal(RequestPrincipal.Type.IAM, resourcePolicy.callerArn(), null, null,
-                                policies.boundary() != null), action, resource, ctx);
+                : evaluateResourcePolicyFor(List.of(resourcePolicy.document()), resourcePrincipal, action, resource, ctx);
         ResourceAccountRelationship relationship = resourcePolicy == null
                 ? ResourceAccountRelationship.SAME_ACCOUNT : resourcePolicy.relationship(resource);
         DecisionRecord record = decide(policies, resourceDecision, relationship, loweredAction, resource, ctx);
         SimulationDecision decision = SimulationDecision.from(record.outcome());
         List<CachedDocument> boundary = policies.boundary();
-        return new SimulationReport(decision,
-                matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx),
-                missingContextValues(policies, resourcePolicy == null
-                        ? List.of() : List.of(parseDocument(resourcePolicy.document())), loweredAction, resource, ctx),
+        SimulationDecision boundaryDecision = boundary == null ? null
+                : simulationPolicyDecision(boundary, loweredAction, resource, ctx);
+        Map<String, SimulationDecision> decisionDetails = null;
+        if (relationship == ResourceAccountRelationship.CROSS_ACCOUNT && policies.scp().allows()) {
+            decisionDetails = crossAccountDecisionDetails(
+                    simulationPolicyDecision(policies.identity(), loweredAction, resource, ctx),
+                    resourceDecision, boundaryDecision);
+        }
+        List<MatchedStatement> matched = new ArrayList<>();
+        if (record.layer() == PolicyLayer.IDENTITY
+                || (record.layer() == PolicyLayer.SERVICE_CONTROL && decision == SimulationDecision.EXPLICIT_DENY)) {
+            matched.addAll(matchedStatements(decision, caller, policies.identity(), loweredAction, resource, ctx));
+        }
+        CachedDocument resourceDoc = resourcePolicy == null ? null : parseDocument(resourcePolicy.document());
+        if (resourceDoc != null) {
+            matched.addAll(matchedResourceStatements(record, resourceDoc, resourcePrincipal, relationship,
+                    boundaryDecision, loweredAction, resource, ctx));
+        }
+        return new SimulationReport(decision, List.copyOf(matched),
+                missingContextValues(policies, resourceDoc == null
+                        ? List.of() : List.of(resourceDoc), loweredAction, resource, ctx),
                 caller.scpLevels() == null
                         ? null : policies.scp().firstDeny() == null && policies.scp().allows(),
-                boundary == null ? null : !anyMatch(boundary, true, loweredAction, resource, ctx)
-                        && anyMatch(boundary, false, loweredAction, resource, ctx));
+                boundaryDecision == null ? null : boundaryDecision == SimulationDecision.ALLOWED,
+                decisionDetails);
+    }
+
+    private static Map<String, SimulationDecision> crossAccountDecisionDetails(
+            SimulationDecision identityDecision, ResourcePolicyDecision resourceDecision,
+            SimulationDecision boundaryDecision) {
+        Map<String, SimulationDecision> details = new LinkedHashMap<>();
+        details.put("IAM Policy", identityDecision);
+        details.put("Resource Policy", switch (resourceDecision) {
+            case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
+            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> SimulationDecision.ALLOWED;
+            case NEUTRAL -> SimulationDecision.IMPLICIT_DENY;
+        });
+        if (boundaryDecision != null) {
+            details.put("Permissions Boundary Policy", boundaryDecision);
+        }
+        return details;
     }
 
     /**
@@ -588,8 +686,8 @@ public class IamPolicyEvaluator {
         // a simulation cannot answer differently from the request it models.
         return new SimulatedPolicies(
                 parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocuments().isEmpty()
-                        ? null : parseEach(caller.sessionPolicyDocuments()),
+                caller.sessionPolicyDocument() == null
+                        ? null : parseEach(List.of(caller.sessionPolicyDocument())),
                 caller.boundaryPolicyDocument() == null
                         ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
                 scpWalk(caller.scpLevels(), action, resource, ctx));
@@ -606,18 +704,30 @@ public class IamPolicyEvaluator {
         return false;
     }
 
+    private SimulationDecision simulationPolicyDecision(List<CachedDocument> documents, String action,
+                                                        String resource, Map<String, List<String>> ctx) {
+        if (anyMatch(documents, true, action, resource, ctx)) {
+            return SimulationDecision.EXPLICIT_DENY;
+        }
+        return anyMatch(documents, false, action, resource, ctx)
+                ? SimulationDecision.ALLOWED : SimulationDecision.IMPLICIT_DENY;
+    }
+
     /**
      * The statements a result reports as having decided this scenario: "a list of the statements in
      * the input policies that determine the result", where "even if multiple statements allow the
      * operation on the resource, if only one statement denies that operation, then the explicit
      * deny overrides any allow. In addition, the deny statement is the only entry included in the
-     * result". So an allow reports every statement that allowed, an explicit deny reports the one
-     * that denied, and an implicit deny reports none, nothing having matched.
+     * result". An allow reports every statement that contributed to the grant. An explicit deny
+     * reports the first matching identity deny, even when an SCP also denies the action, or the
+     * resource deny when the resource policy decided it. An implicit deny reports no identity
+     * statements. Only a cross-account implicit deny lists matching resource grants, and only
+     * in the resource-specific result.
      *
      * <p>Only the identity policies are read here. AWS says of this member that it "doesn't include
      * statements from service control policies (SCPs)" and that "only statements from
-     * identity-based and resource-based policies appear here", so a deny that came from an SCP,
-     * from a session policy or from the permissions boundary leaves the member empty, and the
+     * identity-based and resource-based policies appear here", so an explicit deny from an SCP,
+     * session policy or permissions boundary alone leaves the member empty, and the
      * boundary's own effect is reported by {@code PermissionsBoundaryDecisionDetail} instead, which
      * is what AWS's own same-account example shows for a boundary that allowed the action.
      */
@@ -645,6 +755,34 @@ public class IamPolicyEvaluator {
             }
         }
         return List.copyOf(matched);
+    }
+
+    private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
+            RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
+            String action, String resource, Map<String, List<String>> ctx) {
+        PolicySource source = PolicySource.resource();
+        if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
+            int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
+            if (index < 0) {
+                throw new IllegalStateException("Resource policy denied the simulation without a matching deny statement");
+            }
+            return List.of(new MatchedStatement(source, document.positionOf(index)));
+        }
+        boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
+        boolean implicitDeny = record.outcome() == Outcome.IMPLICIT_DENY;
+        boolean resourceGranted = record.outcome() == Outcome.ALLOW && (crossAccount || record.layer() == PolicyLayer.RESOURCE);
+        if ((implicitDeny && crossAccount) || resourceGranted) {
+            List<Integer> indexes = new ArrayList<>();
+            if (!implicitDeny && boundaryDecision == SimulationDecision.IMPLICIT_DENY) {
+                anyResourceDirectIamUserAllow(document.statements(), principal, action, resource, ctx, indexes);
+            } else {
+                strongestResourceAllow(document.statements(), principal, action, resource, ctx, indexes, crossAccount);
+            }
+            return indexes.stream()
+                    .map(index -> new MatchedStatement(source, document.positionOf(index)))
+                    .toList();
+        }
+        return List.of();
     }
 
     /**
@@ -1172,15 +1310,16 @@ public class IamPolicyEvaluator {
     private ScpWalk scpWalk(List<List<String>> scpLevels, String action, String resource,
                             Map<String, List<String>> ctx) {
         if (scpLevels == null) {
-            return new ScpWalk(null, true);
+            return new ScpWalk(null, true, null);
         }
         boolean allows = true;
+        Refusal refusal = null;
         for (int level = 0; level < scpLevels.size(); level++) {
             ParsedDocuments parsed = parseAllTracked(scpLevels.get(level));
             DecidingStatement deny = firstMatch(PolicyLayer.SERVICE_CONTROL, level, parsed.documents(), true,
                     action, resource, ctx);
             if (deny != null) {
-                return new ScpWalk(deny, false);
+                return new ScpWalk(deny, false, refusal != null ? refusal : Refusal.explicitDeny(deny));
             }
             if (!allows) {
                 continue;
@@ -1189,13 +1328,18 @@ public class IamPolicyEvaluator {
             if (parsed.anyFailed()
                     || (!levelStmts.isEmpty() && !anyExplicitAllow(levelStmts, action, resource, ctx))) {
                 allows = false;
+                refusal = Refusal.noAllow(PolicyLayer.SERVICE_CONTROL);
             }
         }
-        return new ScpWalk(null, allows);
+        return new ScpWalk(null, allows, refusal);
     }
 
-    /** What {@link #scpWalk} found: the first explicit Deny or null, and whether every level passes. */
-    private record ScpWalk(DecidingStatement firstDeny, boolean allows) {
+    /**
+     * What {@link #scpWalk} found: the first explicit Deny or null, whether every level passes, and the first level
+     * that refuses, by its explicit deny or the allow it lacks, which an access denied message names; null when none
+     * does.
+     */
+    private record ScpWalk(DecidingStatement firstDeny, boolean allows, Refusal refusal) {
     }
 
     // -----------------------------------------------------------------------
@@ -1268,29 +1412,36 @@ public class IamPolicyEvaluator {
         return indexOfMatch(stmts, false, action, resource, ctx) >= 0;
     }
 
-    private boolean anyResourceExplicitDeny(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                            String action, String resource, Map<String, List<String>> ctx) {
-        for (PolicyStatement stmt : stmts) {
+    private int firstResourceExplicitDeny(List<PolicyStatement> stmts, RequestPrincipal principal,
+                                         String action, String resource, Map<String, List<String>> ctx) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (stmt.isDeny() && resourceStatementMatch(stmt, principal, action, resource, ctx) != PrincipalMatch.NONE) {
-                return true;
+                return index;
             }
         }
-        return false;
+        return -1;
     }
 
     /** How closely the closest matching Allow names the caller. */
     private PrincipalMatch strongestResourceAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                                  String action, String resource, Map<String, List<String>> ctx) {
+                                                  String action, String resource, Map<String, List<String>> ctx,
+                                                  List<Integer> indexes, boolean includeAccountGrants) {
         PrincipalMatch strongest = PrincipalMatch.NONE;
-        for (PolicyStatement stmt : stmts) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (!stmt.isAllow()) {
                 continue;
             }
             PrincipalMatch match = resourceStatementMatch(stmt, principal, action, resource, ctx);
-            if (match == PrincipalMatch.CALLER) {
+            if (indexes != null && (match == PrincipalMatch.CALLER
+                    || (includeAccountGrants && match == PrincipalMatch.ACCOUNT))) {
+                indexes.add(index);
+            }
+            if (match == PrincipalMatch.CALLER && indexes == null) {
                 return match;
             }
-            if (match == PrincipalMatch.ACCOUNT) {
+            if (match.compareTo(strongest) > 0) {
                 strongest = match;
             }
         }
@@ -1298,13 +1449,18 @@ public class IamPolicyEvaluator {
     }
 
     private boolean anyResourceDirectIamUserAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
-                                                 String action, String resource, Map<String, List<String>> ctx) {
-        for (PolicyStatement stmt : stmts) {
+                                                 String action, String resource, Map<String, List<String>> ctx,
+                                                 List<Integer> indexes) {
+        for (int index = 0; index < stmts.size(); index++) {
+            PolicyStatement stmt = stmts.get(index);
             if (stmt.isAllow() && matchesDirectIamUserStatement(stmt, principal, action, resource, ctx)) {
-                return true;
+                if (indexes == null) {
+                    return true;
+                }
+                indexes.add(index);
             }
         }
-        return false;
+        return indexes != null && !indexes.isEmpty();
     }
 
     private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
@@ -1326,8 +1482,7 @@ public class IamPolicyEvaluator {
             }
             if ("AWS".equalsIgnoreCase(type) || "*".equals(type)) {
                 for (String pattern : patterns) {
-                    if (pattern.equals(principalArn)
-                            || TrustPolicyPrincipalIds.isIdentityId(pattern) && pattern.equals(principal.identityId())) {
+                    if (pattern.equals(principalArn)) {
                         directMatch = true;
                         break;
                     }
@@ -1446,8 +1601,7 @@ public class IamPolicyEvaluator {
      * which policies AWS writes itself rely on (an FIS Deny pausing DynamoDB replication names the
      * replication service that way). Any other {@code AWS} entry names IAM identities only, and a
      * role session matches the role it assumed through that role's own ARN, path included.
-     * {@code Service} names one service exactly, including its configured local member accounts.
-     * {@code {"Service": "*"}} is not a form AWS accepts
+     * {@code Service} names one service exactly; {@code {"Service": "*"}} is not a form AWS accepts
      * and matches nothing. {@code CanonicalUser}, which S3 bucket policies accept, names an account
      * by its S3 canonical user ID, the 64-hex value S3 reports as owner and ACL grantee, and matches
      * the IAM identities of that account as an account principal does. The account ID itself still
@@ -1495,12 +1649,6 @@ public class IamPolicyEvaluator {
                             return PrincipalMatch.CALLER;
                         }
                     }
-                } else if (principal.type() == RequestPrincipal.Type.IAM) {
-                    for (String pattern : patterns) {
-                        if (matchesServicePrincipalMembership(principal.arn(), pattern)) {
-                            strongest = PrincipalMatch.ACCOUNT;
-                        }
-                    }
                 }
             } else if ("CanonicalUser".equalsIgnoreCase(type)) {
                 if (principal.type() == RequestPrincipal.Type.IAM && principal.arn() != null) {
@@ -1523,11 +1671,7 @@ public class IamPolicyEvaluator {
                 : extractRoleArnFromAssumedRole(principalArn);
         PrincipalMatch strongest = PrincipalMatch.NONE;
         for (String pattern : patterns) {
-            if (TrustPolicyPrincipalIds.isIdentityId(pattern)) {
-                if (pattern.equals(principal.identityId())) {
-                    return PrincipalMatch.CALLER;
-                }
-            } else if (pattern.matches("\\d{12}")) {
+            if (pattern.matches("\\d{12}")) {
                 if (pattern.equals(accountId)) {
                     strongest = PrincipalMatch.ACCOUNT;
                 }
@@ -1565,11 +1709,11 @@ public class IamPolicyEvaluator {
             return null;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (parsed.resource().startsWith(StsResourceType.ASSUMED_ROLE.prefix())) {
-            String sessionPath = parsed.resource().substring(StsResourceType.ASSUMED_ROLE.prefix().length());
+        if (parsed.resource().startsWith("assumed-role/")) {
+            String sessionPath = parsed.resource().substring("assumed-role/".length());
             int nextSlash = sessionPath.indexOf('/');
             String roleName = nextSlash > 0 ? sessionPath.substring(0, nextSlash) : sessionPath;
-            return AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(), IamResourceType.ROLE.prefix() + roleName).toString();
+            return AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(), "role/" + roleName).toString();
         }
         return null;
     }
@@ -1618,16 +1762,16 @@ public class IamPolicyEvaluator {
     private static String logGroupResourceAlias(String action, String resource) {
         if (action == null || !switch (action) {
             case "logs:createloggroup", "logs:deleteloggroup", "logs:putretentionpolicy",
-                    "logs:deleteretentionpolicy", "logs:tagloggroup", "logs:createexporttask" -> true;
+                    "logs:deleteretentionpolicy", "logs:tagloggroup" -> true;
             default -> false;
         } || !AwsArnUtils.isArnFor(resource, "logs")) {
             return null;
         }
         String target = AwsArnUtils.parse(resource).resource();
-        if (!target.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
+        if (!target.startsWith("log-group:")) {
             return null;
         }
-        String name = target.substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
+        String name = target.substring("log-group:".length());
         boolean suffixed = name.endsWith(":*");
         if (suffixed) {
             name = name.substring(0, name.length() - 2);
@@ -2226,7 +2370,7 @@ public class IamPolicyEvaluator {
     private List<PolicyStatement> parseStatements(String document) throws Exception {
         JsonNode root = objectMapper.readTree(document);
         JsonNode stmtNode = root.path("Statement");
-        String version = root.path("Version").asText(null);
+        String version = JsonNodes.asText(root.path("Version"), null);
         List<PolicyStatement> result = new ArrayList<>();
         if (stmtNode.isArray()) {
             for (JsonNode s : stmtNode) {
@@ -2247,7 +2391,7 @@ public class IamPolicyEvaluator {
         // sensitive" (IAM User Guide, "AWS JSON policy elements: Effect"), which is the comparison
         // IamPolicyDocuments makes of a document being written, so "allow" states nothing here
         // rather than granting what no write of this package would have stored.
-        String effect = stmt.path("Effect").isTextual() ? stmt.get("Effect").asText() : "";
+        String effect = stmt.path("Effect").isString() ? JsonNodes.asText(stmt.get("Effect")) : "";
         Map<String, List<String>> principals = parsePrincipals(stmt.get("Principal"));
         Map<String, List<String>> notPrincipals = parsePrincipals(stmt.get("NotPrincipal"));
         // Action names are case-insensitive on AWS, so they are lowercased once here instead of
@@ -2267,7 +2411,7 @@ public class IamPolicyEvaluator {
                 notResources.isEmpty()? null : notResources,
                 conditions,
                 version,
-                stmt.path("Sid").isTextual() ? stmt.get("Sid").asText() : null);
+                stmt.path("Sid").isString() ? JsonNodes.asText(stmt.get("Sid")) : null);
     }
 
     /**
@@ -2297,13 +2441,13 @@ public class IamPolicyEvaluator {
             return null;
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
-        if (node.isTextual() || node.isArray()) {
+        if (node.isString() || node.isArray()) {
             List<String> values = patternValues(node);
             if (!values.isEmpty()) {
                 result.put("*", values);
             }
         } else if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
+            node.properties().iterator().forEachRemaining(entry -> {
                 List<String> values = patternValues(entry.getValue());
                 if (!values.isEmpty()) {
                     result.put(entry.getKey(), values);
@@ -2318,12 +2462,12 @@ public class IamPolicyEvaluator {
             return null;
         }
         Map<String, Map<String, List<String>>> result = new LinkedHashMap<>();
-        condNode.fields().forEachRemaining(opEntry -> {
+        condNode.properties().iterator().forEachRemaining(opEntry -> {
             Map<String, List<String>> kvMap = new LinkedHashMap<>();
-            opEntry.getValue().fields().forEachRemaining(kvEntry -> {
+            opEntry.getValue().properties().iterator().forEachRemaining(kvEntry -> {
                 JsonNode value = kvEntry.getValue();
                 kvMap.put(kvEntry.getKey(), value.isBoolean() || value.isNumber()
-                        ? List.of(value.asText()) : conditionValues(value));
+                        ? List.of(JsonNodes.asText(value)) : conditionValues(value));
             });
             result.put(opEntry.getKey(), kvMap);
         });
@@ -2356,12 +2500,12 @@ public class IamPolicyEvaluator {
         if (node == null) {
             return values;
         }
-        if (node.isTextual()) {
-            values.add(node.asText());
+        if (node.isString()) {
+            values.add(JsonNodes.asText(node));
         } else if (node.isArray()) {
             for (JsonNode item : node) {
-                if (item.isTextual()) {
-                    values.add(item.asText());
+                if (item.isString()) {
+                    values.add(JsonNodes.asText(item));
                 }
             }
         }
@@ -2379,19 +2523,13 @@ public class IamPolicyEvaluator {
         if (node == null) {
             return list;
         }
-        if (node.isTextual()) {
-            list.add(node.asText());
+        if (node.isString()) {
+            list.add(JsonNodes.asText(node));
         } else if (node.isArray()) {
             for (JsonNode item : node) {
-                list.add(item.asText());
+                list.add(JsonNodes.asText(item));
             }
         }
         return list;
-    }
-
-    private static Map<String, List<String>> verifiedContext(CallerContext caller,
-                                                             Map<String, List<String>> supplied) {
-        return caller == null || caller.verifiedIdentityContext() == null ? supplied
-                : caller.verifiedIdentityContext().mergeInto(supplied);
     }
 }

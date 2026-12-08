@@ -1,17 +1,14 @@
 package io.floci.aws.services.globalaccelerator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.AcceleratorAttributes;
 import io.floci.aws.services.globalaccelerator.model.EndpointDescription;
@@ -20,9 +17,12 @@ import io.floci.aws.services.globalaccelerator.model.IpSet;
 import io.floci.aws.services.globalaccelerator.model.Listener;
 import io.floci.aws.services.globalaccelerator.model.PortOverride;
 import io.floci.aws.services.globalaccelerator.model.PortRange;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,8 +59,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
     private static final String STATUS_DEPLOYED = "DEPLOYED";
     private static final String HEALTH_STATE_HEALTHY = "HEALTHY";
-    private static final String LISTENER_SEGMENT = GlobalAcceleratorResourceType.LISTENER.prefix();
-    private static final String ENDPOINT_GROUP_SEGMENT = GlobalAcceleratorResourceType.ENDPOINT_GROUP.prefix();
+    private static final String LISTENER_SEGMENT = "/listener/";
+    private static final String ENDPOINT_GROUP_SEGMENT = "/endpoint-group/";
     private static final String DNS_SUFFIX = ".awsglobalaccelerator.com";
     private static final String DUAL_STACK_DNS_SUFFIX = ".dualstack.awsglobalaccelerator.com";
 
@@ -112,7 +112,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
         Accelerator accelerator = new Accelerator();
         accelerator.setAcceleratorArn(regionResolver.buildArn("globalaccelerator", "",
-                GlobalAcceleratorResourceType.ACCELERATOR.prefix() + UUID.randomUUID()));
+                "accelerator/" + UUID.randomUUID()));
         accelerator.setName(name);
         accelerator.setIpAddressType(resolvedIpAddressType);
         accelerator.setEnabled(enabled == null || enabled);
@@ -515,18 +515,18 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         requireAtMost(endpointConfigurations.size(), MAX_ENDPOINT_CONFIGURATIONS, "EndpointConfigurations");
         for (JsonNode configuration : endpointConfigurations) {
             EndpointDescription description = new EndpointDescription();
-            String endpointId = configuration.path("EndpointId").asText(null);
+            String endpointId = JsonNodes.asText(configuration.path("EndpointId"), null);
             if (endpointId == null || endpointId.isBlank()) {
                 throw new AwsException("InvalidArgumentException",
                         "EndpointId is required on every endpoint configuration.", 400);
             }
             description.setEndpointId(endpointId);
             description.setWeight(configuration.has("Weight")
-                    ? requireWeight(configuration.get("Weight").asInt())
+                    ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))
                     : 128);
             description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
-                    ? configuration.get("ClientIPPreservationEnabled").asBoolean()
-                    : endpointId.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix()));
+                    ? JsonNodes.asBoolean(configuration.get("ClientIPPreservationEnabled"), false)
+                    : endpointId.contains(":loadbalancer/app/"));
             description.setHealthState(HEALTH_STATE_HEALTHY);
             descriptions.add(description);
         }

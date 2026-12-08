@@ -1,27 +1,39 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.util.Iterator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.StreamSupport;
 
-/** Evaluates the federated principal and SAML action in a role trust policy. */
+/**
+ * Evaluates the federated principal and SAML action in a role trust policy, and hands each statement's
+ * {@code Condition} to {@link IamPolicyEvaluator#conditionMatches}, the condition engine every other policy is read
+ * with, so a trust policy reads every operator AWS gives (the set operators, {@code ...IfExists}, {@code Null}) as an
+ * identity policy does.
+ */
 @ApplicationScoped
 public class SAMLTrustPolicyEvaluator {
     private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
     private static final String SAML_ACTION = "sts:AssumeRoleWithSAML";
+    /** The prefix of the keys the Service Authorization Reference gives a SAML assertion's claims, {@code saml:aud}. */
+    private static final String SAML_KEY_PREFIX = "saml:";
     private final ObjectMapper mapper;
+    private final IamPolicyEvaluator policyEvaluator;
+
     @Inject
-    public SAMLTrustPolicyEvaluator(ObjectMapper mapper) {
+    public SAMLTrustPolicyEvaluator(ObjectMapper mapper, IamPolicyEvaluator policyEvaluator) {
         this.mapper = mapper;
+        this.policyEvaluator = policyEvaluator;
     }
 
     /**
+     * {@code claims} are the assertion's claims by name, which a policy reads under the
+     * Service Authorization Reference's {@code saml:} keys ({@code saml:aud}, {@code saml:sub}).
      * {@code roleSessionName} is the assertion's {@code RoleSessionName} attribute, which a policy
      * reads as {@code sts:RoleSessionName}, or null when the assertion carries none. {@code roleTags}
      * holds the tags of the role being assumed under the keys the generated table gives its type
@@ -46,37 +58,21 @@ public class SAMLTrustPolicyEvaluator {
     }
 
 
-    public boolean allows(String document, String providerArn, Map<String, List<String>> claims) {
-        return allows(document, providerArn, claims, null, Map.of());
-    }
-
-    public boolean allows(String document, String providerArn, Map<String, List<String>> claims,
-                          String roleSessionName) {
-        return allows(document, providerArn, claims, roleSessionName, Map.of());
-    }
-
-    public boolean allowsAction(String document, String providerArn, Map<String, List<String>> claims,
-                                String roleSessionName, String action) {
-        return allowsAction(document, providerArn, claims, roleSessionName, action, Map.of());
-    }
-
-    public boolean allowsAction(String document, String providerArn, Map<String, List<String>> claims,
-                                String roleSessionName, String action, Map<String, List<String>> roleTags) {
-        return allows(action, document, providerArn, claims, roleSessionName, roleTags);
-    }
-
     private boolean allows(String action, String document, String providerArn,
                            Map<String, List<String>> claims, String roleSessionName,
                            Map<String, List<String>> roleTags) {
         try {
-            JsonNode statements = mapper.readTree(document).path("Statement");
+            JsonNode root = mapper.readTree(document);
+            JsonNode statements = root.path("Statement");
             if (!TrustPolicyStatements.wellFormed(statements)) {
                 return false;
             }
+            Map<String, List<String>> context = context(claims, roleSessionName, roleTags);
+            String version = JsonNodes.asText(root.path("Version"), null);
             if (statements.isArray()) {
                 boolean allowed = false;
                 for (JsonNode statement : statements) {
-                    int result = evaluate(action, statement, providerArn, claims, roleSessionName, roleTags);
+                    int result = evaluate(action, statement, providerArn, context, version);
                     if (result < 0) {
                         return false;
                     }
@@ -86,83 +82,34 @@ public class SAMLTrustPolicyEvaluator {
                 }
                 return allowed;
             }
-            return statements.isObject()
-                    && evaluate(action, statements, providerArn, claims, roleSessionName, roleTags) > 0;
+            return statements.isObject() && evaluate(action, statements, providerArn, context, version) > 0;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private int evaluate(String action, JsonNode statement, String providerArn,
-                         Map<String, List<String>> claims, String roleSessionName,
-                         Map<String, List<String>> roleTags) {
+    private int evaluate(String action, JsonNode statement, String providerArn, Map<String, List<String>> context,
+                         String version) {
         if (!actionApplies(statement, action) || !principal(statement.path("Principal"), providerArn)
-                || !conditionsSatisfied(statement.get("Condition"), claims, roleSessionName, roleTags)) {
+                || !policyEvaluator.conditionMatches(statement.get("Condition"), context, version)) {
             return 0;
         }
         return TrustPolicyStatements.denies(statement) ? -1 : 1;
     }
 
-    private boolean conditionsSatisfied(JsonNode condition, Map<String, List<String>> claims,
-                                        String roleSessionName, Map<String, List<String>> roleTags) {
-        if (condition == null || condition.isNull()) {
-            return true;
+    /**
+     * The request context the trust policy is read with: the keys given in full ({@code roleTags}: the role's tags,
+     * the assertion's request tags and source identity), each claim under its {@code saml:} key, and the session
+     * name as {@code sts:RoleSessionName} where the assertion names one.
+     */
+    private static Map<String, List<String>> context(Map<String, List<String>> claims, String roleSessionName,
+                                                     Map<String, List<String>> roleTags) {
+        Map<String, List<String>> context = new HashMap<>(roleTags);
+        claims.forEach((name, values) -> context.put(SAML_KEY_PREFIX + name, values));
+        if (roleSessionName != null) {
+            context.put(ROLE_SESSION_NAME_KEY, List.of(roleSessionName));
         }
-        if (!condition.isObject()) {
-            return false;
-        }
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.fields();
-        while (operators.hasNext()) {
-            Map.Entry<String, JsonNode> operator = operators.next();
-            if (!operator.getValue().isObject()) {
-                return false;
-            }
-            Iterator<Map.Entry<String, JsonNode>> entries = operator.getValue().fields();
-            while (entries.hasNext()) {
-                Map.Entry<String, JsonNode> entry = entries.next();
-                List<String> actual = TrustPolicyStatements.roleValues(entry.getKey(), roleTags)
-                        .orElseGet(() -> conditionValues(entry.getKey(), claims, roleSessionName));
-                List<String> expected = entry.getValue().isArray()
-                        ? StreamSupport.stream(entry.getValue().spliterator(), false)
-                                .filter(JsonNode::isTextual).map(JsonNode::asText).toList()
-                        : entry.getValue().isTextual() ? List.of(entry.getValue().asText()) : List.of();
-                if (expected.isEmpty() || actual.isEmpty()) {
-                    return false;
-                }
-                if (!operatorMatches(operator.getKey(), actual, expected)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private static List<String> conditionValues(String key, Map<String, List<String>> claims,
-                                                String roleSessionName) {
-        if (ROLE_SESSION_NAME_KEY.equalsIgnoreCase(key)) {
-            return roleSessionName == null ? List.of() : List.of(roleSessionName);
-        }
-        int colon = key.indexOf(':');
-        String claimName = colon < 0 ? key : key.substring(colon + 1);
-        return claims.getOrDefault(key, claims.getOrDefault(claimName, List.of()));
-    }
-
-    private boolean operatorMatches(String operator, List<String> actual, List<String> expected) {
-        if ("StringEquals".equals(operator)) {
-            return actual.stream().anyMatch(value -> expected.contains(value));
-        }
-        if ("StringLike".equals(operator)) {
-            return actual.stream().anyMatch(value -> expected.stream().anyMatch(pattern ->
-                    IamPolicyEvaluator.caseSensitiveGlobMatches(pattern, value)));
-        }
-        if ("StringNotEquals".equals(operator)) {
-            return actual.stream().allMatch(value -> expected.stream().noneMatch(value::equals));
-        }
-        if ("StringNotLike".equals(operator)) {
-            return actual.stream().allMatch(value -> expected.stream().noneMatch(pattern ->
-                    IamPolicyEvaluator.caseSensitiveGlobMatches(pattern, value)));
-        }
-        return false;
+        return context;
     }
 
     private boolean actionApplies(JsonNode statement, String action) {
@@ -175,12 +122,12 @@ public class SAMLTrustPolicyEvaluator {
     }
 
     private boolean action(JsonNode node, String action) {
-        if (node.isTextual()) {
-            return matches(node.asText(), action);
+        if (node.isString()) {
+            return matches(JsonNodes.asText(node), action);
         }
         if (node.isArray()) {
             for (JsonNode value : node) {
-                if (value.isTextual() && matches(value.asText(), action)) {
+                if (value.isString() && matches(JsonNodes.asText(value), action)) {
                     return true;
                 }
             }
@@ -194,15 +141,15 @@ public class SAMLTrustPolicyEvaluator {
     private boolean principal(JsonNode node, String providerArn) {
         JsonNode federated = node.isObject() ? node.get("Federated") : null;
         if (federated == null) {
-            return "*".equals(node.asText());
+            return "*".equals(JsonNodes.asText(node));
         }
-        if (federated.isTextual()) {
-            return "*".equals(federated.asText()) || providerArn.equals(federated.asText());
+        if (federated.isString()) {
+            return "*".equals(JsonNodes.asText(federated)) || providerArn.equals(JsonNodes.asText(federated));
         }
         if (federated.isArray()) {
             for (JsonNode value : federated) {
-                if (value.isTextual()
-                        && ("*".equals(value.asText()) || providerArn.equals(value.asText()))) {
+                if (value.isString()
+                        && ("*".equals(JsonNodes.asText(value)) || providerArn.equals(JsonNodes.asText(value)))) {
                     return true;
                 }
             }

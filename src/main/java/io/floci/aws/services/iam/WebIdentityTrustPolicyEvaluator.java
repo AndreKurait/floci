@@ -1,16 +1,16 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.util.Iterator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.StreamSupport;
 
 /**
  * Evaluates a role's trust policy for {@code sts:AssumeRoleWithWebIdentity}, matching the
@@ -35,10 +35,12 @@ public class WebIdentityTrustPolicyEvaluator {
     private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
 
     private final ObjectMapper objectMapper;
+    private final IamPolicyEvaluator policyEvaluator;
 
     @Inject
-    public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper) {
+    public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper, IamPolicyEvaluator policyEvaluator) {
         this.objectMapper = objectMapper;
+        this.policyEvaluator = policyEvaluator;
     }
 
     /**
@@ -76,49 +78,30 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
 
-    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                          Map<String, List<String>> claims) {
-        return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, null, Map.of());
-    }
-
-    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                          Map<String, List<String>> claims, String roleSessionName) {
-        return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, Map.of());
-    }
-
-    public boolean allowsAction(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                                Map<String, List<String>> claims, String roleSessionName, String action) {
-        return allowsAction(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
-                action, Map.of());
-    }
-
-    public boolean allowsAction(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                                Map<String, List<String>> claims, String roleSessionName, String action,
-                                Map<String, List<String>> roleTags) {
-        return allows(action, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, roleTags);
-    }
-
     private boolean allows(String action, String trustPolicyDocument, String oidcProviderArn,
                            String issuerKeyPrefix, Map<String, List<String>> claims,
                            String roleSessionName, Map<String, List<String>> roleTags) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
-        JsonNode statements;
+        JsonNode root;
         try {
-            statements = objectMapper.readTree(trustPolicyDocument).path("Statement");
-        } catch (JsonProcessingException e) {
+            root = objectMapper.readTree(trustPolicyDocument);
+        } catch (JacksonException e) {
             LOG.warnv("Failed to parse web-identity trust policy: {0}", e.getMessage());
             return false;
         }
+        JsonNode statements = root.path("Statement");
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
+        Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
+        String version = JsonNodes.asText(root.path("Version"), null);
 
         boolean allow = false;
         if (statements.isArray()) {
             for (JsonNode stmt : statements) {
-                switch (evaluate(action, stmt, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, roleTags)) {
+                switch (evaluate(action, stmt, oidcProviderArn, context, version)) {
                     case DENY -> { return false; }
                     case ALLOW -> allow = true;
                     case NO_MATCH -> { }
@@ -127,24 +110,22 @@ public class WebIdentityTrustPolicyEvaluator {
             return allow;
         }
         if (statements.isObject()) {
-            return evaluate(action, statements, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
-                    roleTags) == Match.ALLOW;
+            return evaluate(action, statements, oidcProviderArn, context, version) == Match.ALLOW;
         }
         return false;
     }
 
     private enum Match { ALLOW, DENY, NO_MATCH }
 
-    private Match evaluate(String action, JsonNode stmt, String oidcProviderArn, String issuerKeyPrefix,
-                           Map<String, List<String>> claims, String roleSessionName,
-                           Map<String, List<String>> roleTags) {
+    private Match evaluate(String action, JsonNode stmt, String oidcProviderArn, Map<String, List<String>> context,
+                           String version) {
         if (!actionApplies(stmt, action)) {
             return Match.NO_MATCH;
         }
         if (!matchesFederatedPrincipal(stmt.get("Principal"), oidcProviderArn)) {
             return Match.NO_MATCH;
         }
-        if (!conditionsSatisfied(stmt.get("Condition"), issuerKeyPrefix, claims, roleSessionName, roleTags)) {
+        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, version)) {
             return Match.NO_MATCH;
         }
         return TrustPolicyStatements.denies(stmt) ? Match.DENY : Match.ALLOW;
@@ -168,12 +149,12 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     private boolean matchesAction(JsonNode actionNode, String action) {
-        if (actionNode.isTextual()) {
-            return IamPolicyEvaluator.globMatches(actionNode.asText(), action);
+        if (actionNode.isString()) {
+            return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }
         if (actionNode.isArray()) {
             for (JsonNode entry : actionNode) {
-                if (entry.isTextual() && IamPolicyEvaluator.globMatches(entry.asText(), action)) {
+                if (entry.isString() && IamPolicyEvaluator.globMatches(JsonNodes.asText(entry), action)) {
                     return true;
                 }
             }
@@ -189,8 +170,8 @@ public class WebIdentityTrustPolicyEvaluator {
         if (principalNode == null || oidcProviderArn == null) {
             return false;
         }
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText());
+        if (principalNode.isString()) {
+            return "*".equals(JsonNodes.asText(principalNode));
         }
         if (!principalNode.isObject()) {
             return false;
@@ -199,12 +180,12 @@ public class WebIdentityTrustPolicyEvaluator {
         if (federated == null) {
             return false;
         }
-        if (federated.isTextual()) {
-            return federatedMatches(federated.asText(), oidcProviderArn);
+        if (federated.isString()) {
+            return federatedMatches(JsonNodes.asText(federated), oidcProviderArn);
         }
         if (federated.isArray()) {
             for (JsonNode entry : federated) {
-                if (entry.isTextual() && federatedMatches(entry.asText(), oidcProviderArn)) {
+                if (entry.isString() && federatedMatches(JsonNodes.asText(entry), oidcProviderArn)) {
                     return true;
                 }
             }
@@ -217,108 +198,17 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     /**
-     * Evaluates the condition block. Every operator block and every key within it must be satisfied
-     * (AWS ANDs them). Only the string operators meaningful for OIDC claims are handled; a condition
-     * using anything else does not match, which fails closed.
+     * The request context the trust policy is read with: the keys given in full ({@code roleTags}: the role's tags,
+     * the token's request tags and source identity), each claim under the issuer's key prefix
+     * ({@code <provider-host-and-path>:sub}), and the session name as {@code sts:RoleSessionName}.
      */
-    private boolean conditionsSatisfied(JsonNode conditionNode, String issuerKeyPrefix,
-                                        Map<String, List<String>> claims, String roleSessionName,
-                                        Map<String, List<String>> roleTags) {
-        if (conditionNode == null || conditionNode.isNull()) {
-            // No condition constraints — the federated principal alone is enough.
-            return true;
+    private static Map<String, List<String>> context(String issuerKeyPrefix, Map<String, List<String>> claims,
+                                                     String roleSessionName, Map<String, List<String>> roleTags) {
+        Map<String, List<String>> context = new HashMap<>(roleTags);
+        claims.forEach((name, values) -> context.put(issuerKeyPrefix + ":" + name, values));
+        if (roleSessionName != null) {
+            context.put(ROLE_SESSION_NAME_KEY, List.of(roleSessionName));
         }
-        if (!conditionNode.isObject()) {
-            return false;
-        }
-
-        Iterator<Map.Entry<String, JsonNode>> operators = conditionNode.fields();
-        while (operators.hasNext()) {
-            Map.Entry<String, JsonNode> operatorEntry = operators.next();
-            String operator = operatorEntry.getKey();
-            JsonNode keys = operatorEntry.getValue();
-            if (!keys.isObject()) {
-                return false;
-            }
-            Iterator<Map.Entry<String, JsonNode>> keyIterator = keys.fields();
-            while (keyIterator.hasNext()) {
-                Map.Entry<String, JsonNode> keyEntry = keyIterator.next();
-                if (!keySatisfied(operator, keyEntry.getKey(), keyEntry.getValue(),
-                        issuerKeyPrefix, claims, roleSessionName, roleTags)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private boolean keySatisfied(String operator, String conditionKey, JsonNode expected,
-                                 String issuerKeyPrefix, Map<String, List<String>> claims,
-                                 String roleSessionName, Map<String, List<String>> roleTags) {
-        List<String> actual = ROLE_SESSION_NAME_KEY.equalsIgnoreCase(conditionKey)
-                ? (roleSessionName == null ? List.of() : List.of(roleSessionName))
-                : TrustPolicyStatements.roleValues(conditionKey, roleTags)
-                        .orElseGet(() -> resolveClaim(conditionKey, issuerKeyPrefix, claims));
-        List<String> expectedValues = textValues(expected);
-        if (expectedValues.isEmpty()) {
-            return false;
-        }
-
-        return switch (operator) {
-            case "StringEquals", "ForAnyValue:StringEquals" -> actual.stream().anyMatch(expectedValues::contains);
-            case "ForAllValues:StringEquals" -> actual.stream().allMatch(expectedValues::contains);
-            case "StringNotEquals" -> actual.stream().noneMatch(expectedValues::contains);
-            case "StringLike", "ForAnyValue:StringLike" -> actual.stream().anyMatch(
-                    a -> expectedValues.stream().anyMatch(e -> IamPolicyEvaluator.caseSensitiveGlobMatches(e, a)));
-            case "StringNotLike" -> actual.stream().noneMatch(
-                    a -> expectedValues.stream().anyMatch(e -> IamPolicyEvaluator.caseSensitiveGlobMatches(e, a)));
-            default -> {
-                LOG.debugv("Unsupported web-identity trust policy condition operator: {0}", operator);
-                yield false;
-            }
-        };
-    }
-
-    /**
-     * Resolves a policy condition key such as
-     * {@code oidc.eks.us-east-1.amazonaws.com/id/ABC123:sub} to the token's claim values. The key
-     * prefix is the issuer with its scheme stripped, which is how the AWS console, eksctl, and
-     * Terraform all render it.
-     */
-    private List<String> resolveClaim(String conditionKey, String issuerKeyPrefix,
-                                      Map<String, List<String>> claims) {
-        if (conditionKey == null) {
-            return List.of();
-        }
-        if ("sts:SourceIdentity".equalsIgnoreCase(conditionKey)) {
-            return claims.getOrDefault("sts:SourceIdentity", List.of());
-        }
-        int separator = conditionKey.lastIndexOf(':');
-        if (separator < 0) {
-            return List.of();
-        }
-        String prefix = conditionKey.substring(0, separator);
-        String claimName = conditionKey.substring(separator + 1);
-
-        // The provider prefix must be this token's issuer; a condition pinned to a different
-        // provider must not be satisfied by our claims.
-        if (!prefix.equalsIgnoreCase(issuerKeyPrefix)) {
-            return List.of();
-        }
-        return claims.getOrDefault(claimName.toLowerCase(), List.of());
-    }
-
-    private List<String> textValues(JsonNode node) {
-        if (node.isTextual()) {
-            return List.of(node.asText());
-        }
-        if (node.isArray()) {
-            return StreamSupport
-                    .stream(node.spliterator(), false)
-                    .filter(JsonNode::isTextual)
-                    .map(JsonNode::asText)
-                    .toList();
-        }
-        return List.of();
+        return context;
     }
 }
