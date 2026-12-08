@@ -797,7 +797,7 @@ def test_partial_coverage_keeps_only_qualified_operations_and_round_trips(correc
 
 @pytest.mark.parametrize("partial", [
     [], {"other": ["A"]}, {"svc": []}, {"svc": ["A", "A"]},
-    {"svc": ["A", "B", "C"]}, {"svc": ["A", "B", "C", "D", "E"]},
+    {"svc": ["A", "B", "C"]}, {"svc": ["A", "B", "C", "D", "E", "F"]},
 ])
 def test_partial_coverage_cannot_hide_missing_or_unqualified_operations(partial):
     document = good_document()
@@ -1098,3 +1098,20 @@ def test_the_vendored_file_is_well_formed():
     assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
     assert operations["rds:CreateDataGroup"]["anyResource"] is True
     assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
+
+
+def test_cloudfront_xml_reads_wrapped_tags_and_structured_payload():
+    m = model({"CreateKeyValueStore": "In", "CreateDistributionWithTags": "Payload"}, {
+        "In": structure(Tags="Tags"),
+        "Payload": {"type": "structure", "payload": "Config", "members": {"Config": {"shape": "In"}}},
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    expected = ([{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}], None)
+    assert r.tag_members(m, "CreateKeyValueStore") == expected
+    assert r.tag_members(m, "CreateDistributionWithTags") == expected
+    assert not r.named_otherwise("Tags.Items[Tag]")
+    assert r.named_otherwise("ResourceTags.Items[Tag]")
+    assert r.named_otherwise("Items[Tag]")
