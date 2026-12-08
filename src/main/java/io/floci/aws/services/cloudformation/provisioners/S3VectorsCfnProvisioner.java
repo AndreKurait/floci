@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
@@ -30,7 +31,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:key/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
+                    + KmsResourceType.KEY.prefix() + ".+");
 
     private final S3VectorsService service;
 

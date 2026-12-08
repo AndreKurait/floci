@@ -9,7 +9,11 @@ public enum Ec2ResourceType implements ArnResourcePrefix {
     CAPACITY_RESERVATION("capacity-reservation/"),
     LAUNCH_TEMPLATE("launch-template/"),
     PLACEMENT_GROUP("placement-group/"),
-    PREFIX_LIST("prefix-list/");
+    PREFIX_LIST("prefix-list/"),
+    NETWORK_INTERFACE("network-interface/"),
+    IPAM("ipam/"),
+    IPAM_SCOPE("ipam-scope/"),
+    IPAM_POOL("ipam-pool/");
 
     private final String prefix;
 

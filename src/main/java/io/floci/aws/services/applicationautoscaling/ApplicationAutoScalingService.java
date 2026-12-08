@@ -30,6 +30,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1050,7 +1051,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * LoadBalancer} and {@code TargetGroup} dimension values the metric is published under.
      */
     private static List<Dimension> resourceLabelDimensions(String resourceLabel) {
-        int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/targetgroup/");
+        int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/" + ElbResourceType.TARGET_GROUP.prefix());
         return split <= 0 ? List.of() : List.of(
                 new Dimension("LoadBalancer", resourceLabel.substring(0, split)),
                 new Dimension("TargetGroup", resourceLabel.substring(split + 1)));

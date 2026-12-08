@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
@@ -46,6 +47,7 @@ import io.floci.aws.services.kms.KmsGrantConditions;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsAlias;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaRuntimeManagementService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
@@ -60,6 +62,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3SignatureConditions;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -861,7 +864,8 @@ public class IamConditionContextResolver {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
             String[] resource = arn.resource().split(":", -1);
             if ("states".equals(arn.service()) && resource.length == 3
-                    && "stateMachine".equals(resource[0]) && !resource[1].isBlank() && !resource[2].isBlank()) {
+                    && StepFunctionsResourceType.STATE_MACHINE.typeName().equals(resource[0])
+                    && !resource[1].isBlank() && !resource[2].isBlank()) {
                 return Map.of("states:StateMachineQualifier", List.of(resource[2]));
             }
         } catch (IllegalArgumentException expected) {
@@ -1129,7 +1133,7 @@ public class IamConditionContextResolver {
                         : AwsArnUtils.Arn.global(AwsPartitions.forRegion(region).map(AwsPartition::id)
                                 .orElseGet(() -> RegionResolver.effectivePartition(
                                         config.defaultRegion(), config.partitions().id())), "acm-pca", "",
-                                "template/EndEntityCertificate/V1").toString();
+                                AcmPcaResourceType.TEMPLATE.resource("EndEntityCertificate/V1")).toString();
                 conditions.put("acm-pca:TemplateArn", List.of(value));
             }
         }
@@ -1236,6 +1240,24 @@ public class IamConditionContextResolver {
         }
         return withRequestTags(withMembers, TagOnCreate.ofForm(action, form).filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).orElse(List.of()));
+    }
+
+    /**
+     * The tags a request passes as the keys it carries them as, {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
+     * written as the caller's own policies read a tagged create's: for a trust policy an operation reads itself with
+     * tags that arrive outside the request's members, an assertion's or a token's. Empty for no tags.
+     */
+    public static Map<String, List<String>> requestTagKeys(Map<String, String> tags) {
+        return tags == null || tags.isEmpty() ? Map.of() : TagOnCreate.requestTagContext(tags);
+    }
+
+    /**
+     * The tagging action the generated tag-on-create table gives {@code operation} for the tags its request passes
+     * ({@code sts:TagSession} for an AssumeRole), or null for an operation it gives none.
+     */
+    public static String taggingAction(String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? null : entry.tagging();
     }
 
     /**
@@ -1625,16 +1647,17 @@ public class IamConditionContextResolver {
             return null;
         }
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String endpointPrefix = LambdaResourceType.WEB_ENDPOINT.prefix();
         String endpointArn = RequestResources.of(action, ctx, regionResolver.partitionForRegion(region), region,
                         requestContext.getAccountId(), null, IamActionRegistry.pathLabels("lambda", ctx)).stream()
-                .filter(arn -> arn.contains("/endpoint/")).findFirst().orElse("");
-        int child = endpointArn.lastIndexOf("/endpoint/");
+                .filter(arn -> arn.contains(endpointPrefix)).findFirst().orElse("");
+        int child = endpointArn.lastIndexOf(endpointPrefix);
         if (child < 0) {
             return null;
         }
         try {
             WebFunctionEndpoint endpoint = lambdaWebService.get().getEndpoint(region, endpointArn.substring(0, child),
-                    endpointArn.substring(child + "/endpoint/".length()));
+                    endpointArn.substring(child + endpointPrefix.length()));
             return endpoint == null ? null : endpoint.authType;
         } catch (AwsException expected) {
             // The handler refuses the same names, so the key is only left out, as for a missing endpoint on AWS.
@@ -2347,7 +2370,7 @@ public class IamConditionContextResolver {
         if (cached instanceof Map<?, ?> map) {
             return (Map<String, String>) map;
         }
-        MediaType mediaType = ctx.getMediaType();
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
         byte[] body = bufferEntity(ctx);
         if (body == null || body.length == 0) {
             return Map.of();
@@ -2541,6 +2564,11 @@ public class IamConditionContextResolver {
         return cached instanceof JsonNode node ? node : null;
     }
 
+    private static boolean isLegacyDynamoDbMediaType(ContainerRequestContext ctx) {
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
+        return mediaType != null && mediaType.isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+    }
+
     private DynamoDbConditionKeys.Result dynamoDbKeys(
             String action, JsonNode body, TableDefinition table, ContainerRequestContext ctx) {
         String target = ctx.getHeaderString("X-Amz-Target");
@@ -2550,8 +2578,7 @@ public class IamConditionContextResolver {
                     .filter(match -> "dynamodb".equals(match.descriptor().externalKey()))
                     .filter(match -> match.action().equals(action.substring("dynamodb:".length())))
                     .isPresent()
-                && ctx.getMediaType() != null
-                && ctx.getMediaType().isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+                && isLegacyDynamoDbMediaType(ctx);
         return legacy ? DynamoDbConditionKeys.extractLegacy(action, body, table)
                 : DynamoDbConditionKeys.extract(action, body, table);
     }

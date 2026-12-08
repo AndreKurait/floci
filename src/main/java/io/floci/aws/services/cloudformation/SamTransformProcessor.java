@@ -13,7 +13,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -1063,7 +1062,7 @@ class SamTransformProcessor {
         ObjectNode sub = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
         arr.add(new AwsArnUtils.Arn("${AWS::Partition}", "apigateway", "${AWS::Region}", "lambda",
-                ApiGatewayIntegrationResourceType.PATH.resource("2015-03-31/functions/${" + variable + "}/invocations")).toString());
+                "path/2015-03-31/functions/${" + variable + "}/invocations").toString());
         ObjectNode vars = objectMapper.createObjectNode();
         vars.set(variable, functionArn);
         arr.add(vars);

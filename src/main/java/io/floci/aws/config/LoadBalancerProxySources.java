@@ -1,10 +1,8 @@
 package io.floci.aws.config;
 
-import io.netty.util.NetUtil;
 import io.vertx.core.net.SocketAddress;
 import jakarta.enterprise.context.ApplicationScoped;
 
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.HashMap;
 import java.util.Map;
@@ -18,7 +16,7 @@ public class LoadBalancerProxySources {
 
     public record Destination(String address, int port) {
         public Destination {
-            address = address != null && address.contains(":") ? ipv6(address) : ipv4(address);
+            address = ipv4(address);
             checkedPort(port);
         }
     }
@@ -75,14 +73,10 @@ public class LoadBalancerProxySources {
             throw invalid();
         }
         String[] fields = preface.substring(0, preface.length() - 2).split(" ", -1);
-        if (fields.length != 6 || !"PROXY".equals(fields[0])) {
+        if (fields.length != 6 || !"PROXY".equals(fields[0]) || !"TCP4".equals(fields[1])) {
             throw invalid();
         }
-        boolean tcp6 = "TCP6".equals(fields[1]);
-        if ((!tcp6 && !"TCP4".equals(fields[1])) || tcp6 != fields[3].contains(":")) {
-            throw invalid();
-        }
-        String source = tcp6 ? ipv6(fields[2]) : ipv4(fields[2]);
+        String source = ipv4(fields[2]);
         Destination destination = new Destination(fields[3], port(fields[5]));
         Backend backend = admission.listeners().get(destination);
         if (backend == null || !backend.current().getAsBoolean()) {
@@ -114,13 +108,6 @@ public class LoadBalancerProxySources {
             throw invalid();
         }
         return value;
-    }
-
-    private static String ipv6(String value) {
-        if (value.contains("%") || value.startsWith("[") || !(InetAddress.ofLiteral(value) instanceof Inet6Address address)) {
-            throw invalid();
-        }
-        return NetUtil.toAddressString(address);
     }
 
     private static IllegalArgumentException invalid() {

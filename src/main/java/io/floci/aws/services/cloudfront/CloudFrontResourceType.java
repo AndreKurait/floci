@@ -6,7 +6,11 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum CloudFrontResourceType implements ArnResourcePrefix {
     DISTRIBUTION("distribution/"),
     FUNCTION("function/"),
-    REALTIME_LOG_CONFIG("realtime-log-config/");
+    REALTIME_LOG_CONFIG("realtime-log-config/"),
+    KEY_VALUE_STORE("key-value-store/"),
+    CONNECTION_GROUP("connection-group/"),
+    DISTRIBUTION_TENANT("distribution-tenant/"),
+    STREAMING_DISTRIBUTION("streaming-distribution/");
 
     private final String prefix;
 

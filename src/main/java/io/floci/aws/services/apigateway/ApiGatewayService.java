@@ -3039,7 +3039,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * which both APIs report and CloudFormation's {@code DomainNameArn} returns.
      */
     public static String domainNameArn(String region, String domainName) {
-        return AwsArnUtils.Arn.of("apigateway", region, "", "/domainnames/" + domainName).toString();
+        return AwsArnUtils.Arn.of("apigateway", region, "",
+                ApiGatewayResourceType.DOMAIN_NAME.prefix() + domainName).toString();
     }
 
     /**
@@ -4562,27 +4563,33 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         List<ExplorerResource> resources = new ArrayList<>();
         for (String key : apiStore.keys()) {
             apiStore.get(key).ifPresent(api -> resources.add(explorerResource(key, account,
-                    "/restapis/" + api.getId(), "apigateway:restapis", api.getCreatedDate(), api.getTags())));
+                    ApiGatewayResourceType.REST_API.prefix() + api.getId(),
+                    "apigateway:restapis", api.getCreatedDate(), api.getTags())));
         }
         for (String key : stageStore.keys()) {
             String[] parts = key.split("::", 3);
             if (parts.length == 3) {
                 stageStore.get(key).ifPresent(stage -> resources.add(explorerResource(key, account,
-                        "/restapis/" + parts[1] + "/stages/" + stage.getStageName(), "apigateway:restapis/stages",
+                        ApiGatewayResourceType.REST_API.prefix() + parts[1]
+                                + ApiGatewayResourceType.STAGE.prefix() + stage.getStageName(),
+                        "apigateway:restapis/stages",
                         stage.getCreatedDate(), stage.getTags())));
             }
         }
         for (String key : apiKeyStore.keys()) {
             apiKeyStore.get(key).ifPresent(apiKey -> resources.add(explorerResource(key, account,
-                    "/apikeys/" + apiKey.getId(), "apigateway:apikeys", apiKey.getCreatedDate(), apiKey.getTags())));
+                    ApiGatewayResourceType.API_KEY.prefix() + apiKey.getId(),
+                    "apigateway:apikeys", apiKey.getCreatedDate(), apiKey.getTags())));
         }
         for (String key : usagePlanStore.keys()) {
             usagePlanStore.get(key).ifPresent(plan -> resources.add(explorerResource(key, account,
-                    "/usageplans/" + plan.getId(), "apigateway:usageplans", 0, plan.getTags())));
+                    ApiGatewayResourceType.USAGE_PLAN.prefix() + plan.getId(),
+                    "apigateway:usageplans", 0, plan.getTags())));
         }
         for (String key : domainStore.keys()) {
             domainStore.get(key).ifPresent(domain -> resources.add(explorerResource(key, account,
-                    "/domainnames/" + domain.getDomainName(), "apigateway:domainnames", 0, domain.getTags())));
+                    ApiGatewayResourceType.DOMAIN_NAME.prefix() + domain.getDomainName(),
+                    "apigateway:domainnames", 0, domain.getTags())));
         }
         return resources;
     }

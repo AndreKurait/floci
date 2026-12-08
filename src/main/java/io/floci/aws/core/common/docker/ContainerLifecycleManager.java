@@ -591,7 +591,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
-     * Executes the create, recovering its own container after a transient response loss or a replay conflict.
+     * Executes the create, recovering the container when a replay of it lost the race with its own
+     * earlier attempt.
      *
      * <p>{@link RetryingDockerHttpClient} replays {@code POST /containers/create}, it has a
      * {@code bodyBytes} body, no hijacked input, and no {@code /exec} in its path, so it is
@@ -607,10 +608,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * using monotonic elapsed time. Each lookup retains the transport's own timeout and retries;
      * this budget bounds polling, not an already running lookup.
      *
-     * <p>A read timeout can lose the original response without a transport replay or a name conflict.
-     * Reconcile that uncertain result through the same ownership checks and bounded readbacks.
-     * Recovery never issues another create.
-     *
      * <p>Recovery only fires for a named spec, and only adopts a candidate whose labels and
      * this exact call's {@link #CREATE_ATTEMPT_LABEL} all match. Image and spec labels alone cannot tell
      * this call's own lost-response replay apart from a second, genuinely concurrent
@@ -621,8 +618,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                                               String createAttemptId) {
         try {
             return createCmd.exec().getId();
-        } catch (RuntimeException e) {
-            if (spec.name() == null || !(e instanceof ConflictException || DockerRetry.isTransientIo(e))) {
+        } catch (ConflictException e) {
+            if (spec.name() == null) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -642,7 +639,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     e.addSuppressed(lookupFailure);
                     Optional<String> own = ownContainerNamed(spec.name(), spec, createAttemptId);
                     if (own.isPresent() && !Thread.currentThread().isInterrupted()) {
-                        LOG.infov("Create for {0} lost its response and listing containers failed; "
+                        LOG.infov("Create for {0} hit a name conflict and listing containers failed; "
                                 + "inspecting the name found this call''s container, adopting {1}",
                                 spec.name(), own.get());
                         return own.get();
@@ -654,7 +651,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 }
                 if (existing.isPresent()) {
                     if (matchesSpec(existing.get().getLabels(), spec, createAttemptId)) {
-                        LOG.infov("Create for {0} lost its response; an earlier attempt''s response "
+                        LOG.infov("Create for {0} hit a name conflict; an earlier attempt''s response "
                                 + "was lost but the container exists, adopting {1}",
                                 spec.name(), existing.get().getId());
                         return existing.get().getId();
@@ -812,7 +809,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         } catch (NotFoundException e) {
             return Optional.empty();
         } catch (RuntimeException e) {
-            LOG.warnv("Create for {0} could not be reconciled, and inspecting that name failed: {1}",
+            LOG.warnv("Create for {0} hit a name conflict, and inspecting that name failed: {1}",
                     name, e.getMessage());
             return Optional.empty();
         }
@@ -2278,9 +2275,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Any other daemon publishes them on the named network, so the container is created there and
      * joins it alone. A daemon that cannot be asked is treated as Docker Desktop, and the answer is
      * kept either way, so a container's create and its start always take the same path.
+     * A protected native namespace must start on its declared network.
      */
     private boolean connectsAfterStart(ContainerSpec spec) {
-        return spec.publishesPorts() && isDockerDesktop();
+        if (!spec.publishesPorts()) {
+            return false;
+        }
+        EmulatorConfig.NetworkConfig network = config.network();
+        boolean nativeRouting = network != null && network.vpcRouting() != null && network.vpcRouting().enabled();
+        boolean protectedNamespace = "true".equals(ContainerStorageHelper.labelValue(spec.labels(),
+                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL)) || !spec.linuxOptions().networkSysctls().isEmpty();
+        return !(nativeRouting && protectedNamespace) && isDockerDesktop();
     }
 
     private boolean isDockerDesktop() {

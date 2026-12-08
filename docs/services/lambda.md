@@ -108,7 +108,8 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`).
+configurations (`DeadLetterConfig`). Deleting the whole function removes its asynchronous invocation
+settings for every qualifier, so recreating the same name starts without the deleted function's settings.
 
 ### Deployment package storage
 
@@ -590,7 +591,13 @@ disabled fails with Lambda's error as the resource status reason.
     drain window `Σreserved-inflight + unreserved-inflight` can briefly
     exceed `region-concurrency-limit`.
 
+The local `/_api/{functionName}/{path}` proxy invokes a function with an API Gateway v1 proxy event.
+It reads the response `Content-Type` header without regard to casing, including `content-type`;
+a response body without that header defaults to `application/json`.
+
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
+
+Function and alias URL lookups drop the previous URL ID when an existing URL configuration is deleted or replaced, including when an in-memory stored instance is changed before it is saved. Saving another function keeps its URL lookup intact.
 
 `ListFunctionUrlConfigs` lists the unpublished function's URL and its alias URLs.
 It accepts `MaxItems` from 1 through 50, defaulting to 50, and resumes with `Marker`.
@@ -624,9 +631,9 @@ and was checked against live AWS in `us-east-1` on October 12, 2026 at 19:49 UTC
 `DeleteFunction` honours `Qualifier` — it removes that published version only, leaving `$LATEST`,
 the other versions and the function's aliases in place; without a qualifier the whole function
 goes. Matching the live service, deleting `$LATEST` by qualifier and naming an alias are both
-rejected with `InvalidParameterValueException`, a version an alias points at is a
-`ResourceConflictException`, and a version that does not exist is a silent success rather than
-a 404.
+rejected with `InvalidParameterValueException`. A version referenced by an alias, either as its primary
+version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
+does not exist succeeds silently.
 
 A version referenced as either an alias's primary target or an `AdditionalVersionWeights`
 entry cannot be deleted. Removing that reference allows the same qualified delete request

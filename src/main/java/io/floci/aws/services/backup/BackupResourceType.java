@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum BackupResourceType implements ArnResourcePrefix {
-    BACKUP_PLAN("backup-plan:");
+    BACKUP_PLAN("backup-plan:"),
+    FRAMEWORK("framework:");
 
     private final String prefix;
 
