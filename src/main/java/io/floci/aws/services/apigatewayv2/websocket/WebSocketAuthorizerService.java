@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -183,8 +184,8 @@ public class WebSocketAuthorizerService {
         // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
         // the authorizer names, decided by that role, as for an integration with or without credentialsArn
         String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, stageName);
-        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn,
-                authorizer.getAuthorizerCredentialsArn())) {
+        String credentials = authorizer.getAuthorizerCredentialsArn();
+        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn, credentials)) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
             return AuthorizerResult.error();
         }
@@ -198,16 +199,19 @@ public class WebSocketAuthorizerService {
             if (serviceCallAuthorizer != null || serviceRoleCallAuthorizer != null) {
                 String accountId = regionResolver.getAccountId();
 
-                String credentials = authorizer.getAuthorizerCredentialsArn();
                 Decision decision;
-                if (credentials == null || credentials.isBlank()) {
+                if (credentials == null || credentials.isBlank()
+                        || integrationAuthorizer != null && callerPassthroughWithoutIdentity(credentials)) {
                     String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
                             apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
                     decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                             sourceArn, accountId);
                 } else {
-                    decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                            "lambda:InvokeFunction", functionArn, accountId, regionResolver.getPartition());
+                    // mayInvokeAuthorizer already checked this role and target with a registered session.
+                    decision = integrationAuthorizer != null && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                            ? Decision.ALLOW
+                            : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                                    "lambda:InvokeFunction", functionArn, accountId, regionResolver.getPartition());
                 }
                 if (decision == Decision.DENY) {
                     return AuthorizerResult.error();
@@ -316,6 +320,15 @@ public class WebSocketAuthorizerService {
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
         return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,
                 region, sourceArn, route.accountId());
+    }
+
+    private boolean callerPassthroughWithoutIdentity(String credentials) {
+        if (!AwsArnUtils.isArnFor(credentials, "iam")) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
+        return arn.partition().equals(regionResolver.getPartition()) && arn.region().isEmpty()
+                && "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 
     /**

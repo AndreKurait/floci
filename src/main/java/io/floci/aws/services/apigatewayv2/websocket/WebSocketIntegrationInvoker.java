@@ -499,7 +499,10 @@ public class WebSocketIntegrationInvoker {
                     caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                     action, resource, regionResolver.getPartition());
         }
-        return "*".equals(credentials) ? Decision.ALLOW
+        // Every role backend call also passes mayCallIntegration, which evaluates the registered session.
+        return "*".equals(credentials)
+                || integrationAuthorizer != null && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                ? Decision.ALLOW
                 : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                         action, resource, account, regionResolver.getPartition());
     }
