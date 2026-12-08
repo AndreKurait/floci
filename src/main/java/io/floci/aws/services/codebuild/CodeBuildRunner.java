@@ -22,6 +22,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedBuildspec;
 import io.floci.aws.services.codebuild.model.Build;
@@ -242,11 +243,11 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             if (stopFlag.get()) { finishStopped(build); return; }
 
+            String accountId = AwsArnUtils.parse(build.getArn()).accountId();
             String logGroup = "/aws/codebuild/" + project.getName();
             String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
             // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
             // its log group and stream are put in the project's account explicitly rather than the default one.
-            String accountId = accountOf(project);
 
             String image = build.getEnvironment() != null && build.getEnvironment().getImage() != null
                     ? build.getEnvironment().getImage()
@@ -260,7 +261,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, "log-group:" + logGroup + ":log-stream:" + logStream).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(logStream)).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
@@ -726,6 +727,11 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return tar;
     }
 
+    PhaseResult runPhase(String containerId, String workDir, List<String> env,
+                                 List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
+        return runPhase(containerId, workDir, env, commands, timeoutMinutes, stopFlag, null);
+    }
+
     /**
      * Runs a phase's commands as one exec. Its output goes to {@code phaseLog}, which is completed once whatever way
      * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null
@@ -769,10 +775,10 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             CountDownLatch latch = new CountDownLatch(1);
             OutputTail outputCapture = new OutputTail();
 
-            phaseOutput = streamingDockerClient.execStartCmd(execId).exec(new ResultCallback.Adapter<Frame>() {
+            try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
                 @Override
                 public void onNext(Frame frame) {
-                    if (frame.getPayload() != null) {
+                    if (frame != null && frame.getPayload() != null) {
                         outputCapture.write(frame.getPayload());
                         if (phaseLog != null) {
                             phaseLog.onNext(frame);
@@ -780,31 +786,40 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     }
                 }
                 @Override
-                public void onComplete() { latch.countDown(); }
-                @Override
-                public void onError(Throwable t) { latch.countDown(); }
-            });
-
-            boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
-            if (!completed) {
-                // Its output would otherwise hold a streaming connection for as long as the command runs on.
-                closePhaseOutput(phaseOutput);
-                return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
-            }
-            if (stopFlag.get()) {
-                return PhaseResult.ofStopped();
-            }
-
-            Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-            if (exitCode != null && exitCode != 0) {
-                String output = outputCapture.asString().stripTrailing();
-                String msg = "Exit code " + exitCode;
-                if (!output.isBlank()) {
-                    msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
+                public void onComplete() {
+                    latch.countDown();
                 }
-                return PhaseResult.ofFailure(msg);
+                @Override
+                public void onError(Throwable t) {
+                    if (phaseLog != null) {
+                        phaseLog.onError(t);
+                    }
+                    latch.countDown();
+                }
+            }) {
+                phaseOutput = streamingDockerClient.execStartCmd(execId).exec(callback);
+
+                boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
+                if (!completed) {
+                    return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
+                }
+                if (stopFlag.get()) {
+                    return PhaseResult.ofStopped();
+                }
+
+                Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
+                if (exitCode != null && exitCode != 0) {
+                    String output = outputCapture.asString().stripTrailing();
+                    String msg = "Exit code " + exitCode;
+                    if (!output.isBlank()) {
+                        msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
+                    }
+                    return PhaseResult.ofFailure(msg);
+                }
+                return PhaseResult.ofSuccess();
+            } finally {
+                closePhaseOutput(phaseOutput);
             }
-            return PhaseResult.ofSuccess();
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

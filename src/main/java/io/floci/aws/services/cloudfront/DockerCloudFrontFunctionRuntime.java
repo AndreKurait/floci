@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
@@ -12,16 +9,19 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -77,7 +77,7 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
             requireCurrent(invocation);
             String image = lifecycle.resolveImageForLaunch(
                     builder.resolveImage(config.services().cloudfront().functionRuntimeImage()),
-                    ImagePullBehavior.PREFER_CACHED, null).imageId();
+                    ImagePullPolicy.PREFER_CACHED, null).imageId();
             ContainerSpec spec = spec(image, invocation, snapshot, event);
             requireCurrent(invocation);
             synchronized (monitor) {
@@ -258,7 +258,7 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
         List<String> logs = new ArrayList<>();
         int bytes = 0;
         for (JsonNode line : root.path("logs")) {
-            if (!line.isTextual()) {
+            if (!line.isString()) {
                 throw failed("The local function runtime returned invalid logs.");
             }
             bytes += line.textValue().getBytes(StandardCharsets.UTF_8).length;
@@ -269,12 +269,12 @@ class DockerCloudFrontFunctionRuntime implements CloudFrontFunctionRuntime, Cont
         }
         JsonNode value = root.get("output");
         JsonNode error = root.get("error");
-        if (value == null || error == null || (!value.isNull() && !value.isTextual())
-                || (!error.isNull() && !error.isTextual()) || (value.isNull() == error.isNull())) {
+        if (value == null || error == null || (!value.isNull() && !value.isString())
+                || (!error.isNull() && !error.isString()) || (value.isNull() == error.isNull())) {
             throw failed("The local function runtime returned an invalid outcome.");
         }
-        String result = value.isTextual() ? value.textValue() : null;
-        String failure = error.isTextual() ? error.textValue() : null;
+        String result = value.isString() ? value.textValue() : null;
+        String failure = error.isString() ? error.textValue() : null;
         if ((result != null && result.getBytes(StandardCharsets.UTF_8).length > 40960)
                 || (failure != null && failure.getBytes(StandardCharsets.UTF_8).length > 4096)) {
             throw failed("The local function runtime exceeded its result limit.");

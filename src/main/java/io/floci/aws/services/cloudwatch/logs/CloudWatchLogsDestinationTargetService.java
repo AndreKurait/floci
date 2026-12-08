@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
@@ -17,6 +15,8 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -51,7 +51,7 @@ public class CloudWatchLogsDestinationTargetService {
             byte[] control = Gzip.compress(mapper.writeValueAsBytes(
                     Map.of("messageType", "CONTROL_MESSAGE", "owner", logical.accountId())));
             deliver(destination, logical.accountId(), sourceArn, control, UUID.randomUUID().toString());
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot serialize the destination test message.", failure);
         }
     }

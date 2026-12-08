@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -13,6 +9,10 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.RequestPrincipal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -67,7 +67,7 @@ public class CloudWatchLogsDestinationAccess {
         JsonNode policy;
         try {
             policy = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(document);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw denied("The destination access policy is not valid JSON.");
         }
         if (policy == null || !policy.isObject()
@@ -99,7 +99,7 @@ public class CloudWatchLogsDestinationAccess {
                 if (!conditions.isObject() || conditions.isEmpty()) {
                     throw denied("Destination policy conditions must be nonempty objects.");
                 }
-                Iterator<Map.Entry<String, JsonNode>> operators = conditions.fields();
+                Iterator<Map.Entry<String, JsonNode>> operators = conditions.properties().iterator();
                 while (operators.hasNext()) {
                     Map.Entry<String, JsonNode> entry = operators.next();
                     if (!IamPolicyEvaluator.isSupportedConditionOperator(entry.getKey())) {
@@ -109,7 +109,7 @@ public class CloudWatchLogsDestinationAccess {
                     if (!operator.isObject() || operator.isEmpty()) {
                         throw denied("Destination policy conditions must be nonempty objects.");
                     }
-                    Iterator<Map.Entry<String, JsonNode>> keys = operator.fields();
+                    Iterator<Map.Entry<String, JsonNode>> keys = operator.properties().iterator();
                     while (keys.hasNext()) {
                         Map.Entry<String, JsonNode> condition = keys.next();
                         if (!CONDITION_KEYS.contains(condition.getKey().toLowerCase(Locale.ROOT))) {

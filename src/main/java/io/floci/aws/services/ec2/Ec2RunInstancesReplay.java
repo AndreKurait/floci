@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -10,6 +9,7 @@ import io.floci.aws.services.ec2.model.RunInstancesReplayRecord;
 import io.floci.aws.services.ec2.model.RunInstancesReplayRecord.Allocation;
 import io.floci.aws.services.ec2.model.RunInstancesReplayRecord.Result;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashMap;

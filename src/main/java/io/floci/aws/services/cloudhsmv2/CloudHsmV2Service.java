@@ -773,9 +773,9 @@ public class CloudHsmV2Service {
         if (arn == null) {
             throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
         }
-        if (arn.contains("backup/")) {
+        if (arn.contains(CloudHsmResourceType.BACKUP.prefix())) {
             return arn.substring(arn.lastIndexOf('/') + 1);
-        } else if (arn.contains("cluster/")) {
+        } else if (arn.contains(CloudHsmResourceType.CLUSTER.prefix())) {
             return arn.substring(arn.lastIndexOf('/') + 1);
         }
         if (arn.startsWith("cluster-") || arn.startsWith("backup-")) {

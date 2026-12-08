@@ -98,7 +98,7 @@ public class DataSyncService implements StoredResourceArns {
     public DataSyncAgent createAgent(JsonNode request, String region) {
         String activationKey = requiredText(request, "ActivationKey", "CreateAgent");
         DataSyncAgent agent = new DataSyncAgent();
-        agent.setAgentArn(regionResolver.buildArn("datasync", region, "agent/agent-" + randomResourceId()));
+        agent.setAgentArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.AGENT.resource("agent-" + randomResourceId())));
         agent.setName(JsonNodes.asText(request.path("AgentName"), ""));
         agent.setStatus(AGENT_STATUS_ONLINE);
         agent.setActivationKey(activationKey);
@@ -164,7 +164,7 @@ public class DataSyncService implements StoredResourceArns {
         applyLocationDefaults(type, configuration, region);
 
         DataSyncLocation location = new DataSyncLocation();
-        location.setLocationArn(regionResolver.buildArn("datasync", region, "location/loc-" + randomResourceId()));
+        location.setLocationArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.LOCATION.resource("loc-" + randomResourceId())));
         location.setLocationType(type);
         location.setRegion(region);
         location.setConfiguration(configuration);
@@ -240,7 +240,7 @@ public class DataSyncService implements StoredResourceArns {
         getLocation(destinationArn);
 
         DataSyncTask task = new DataSyncTask();
-        task.setTaskArn(regionResolver.buildArn("datasync", region, "task/task-" + randomResourceId()));
+        task.setTaskArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.TASK.resource("task-" + randomResourceId())));
         task.setName(JsonNodes.asText(request.path("Name"), ""));
         task.setStatus(TASK_STATUS_AVAILABLE);
         String taskMode = requestedTaskMode(request);
@@ -415,7 +415,8 @@ public class DataSyncService implements StoredResourceArns {
                 String fileSystemId = fsxFileSystemId(svmArn);
                 if (!fileSystemId.isEmpty()) {
                     configuration.put("FsxFilesystemArn", AwsArnUtils.Arn.of("fsx", AwsArnUtils.regionOrDefault(svmArn, region),
-                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()), "file-system/" + fileSystemId).toString());
+                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()),
+                            FsxResourceType.FILE_SYSTEM.prefix() + fileSystemId).toString());
                 }
             }
             case HDFS -> {

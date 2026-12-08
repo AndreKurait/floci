@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -95,7 +96,7 @@ public class CloudWatchMetricStreamsService {
             stream.setState(MetricStream.STATE_RUNNING);
         }
         stream.setLastUpdateDate(now);
-        stream.setArn(regionResolver.buildArn("cloudwatch", region, "metric-stream/" + stream.getName()));
+        stream.setArn(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.METRIC_STREAM.resource(stream.getName())));
         streamStore.put(key(region, stream.getName()), stream);
         LOG.debugv("PutMetricStream: {0} in {1}", stream.getName(), region);
         return stream;
@@ -206,7 +207,7 @@ public class CloudWatchMetricStreamsService {
         // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
         // (an alarm named x:metric-stream/y).
         return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
-                .filter(resource -> resource.startsWith("metric-stream/")).isPresent();
+                .filter(resource -> resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix())).isPresent();
     }
 
     /**

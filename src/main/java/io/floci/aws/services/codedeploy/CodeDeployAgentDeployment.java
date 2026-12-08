@@ -1,8 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -17,6 +14,9 @@ import io.floci.aws.services.ec2.model.Instance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -155,27 +155,27 @@ public class CodeDeployAgentDeployment {
             throw unsupported("S3 agent deployments currently select EC2 instances");
         }
         JsonNode s3 = mapper.valueToTree(revision).path("s3Location");
-        if (!s3.isObject() || !s3.path("bucket").isTextual() || s3.path("bucket").asText().isBlank()
-                || !s3.path("key").isTextual() || s3.path("key").asText().isBlank()
-                || !Set.of("zip", "tar", "tgz").contains(s3.path("bundleType").asText(""))) {
+        if (!s3.isObject() || !s3.path("bucket").isString() || s3.path("bucket").asString().isBlank()
+                || !s3.path("key").isString() || s3.path("key").asString().isBlank()
+                || !Set.of("zip", "tar", "tgz").contains(s3.path("bundleType").asString(""))) {
             throw new AwsException("InvalidRevisionException",
                     "An S3 bucket, key and zip, tar or tgz bundle type are required", 400);
         }
         Map<String, Object> source = new LinkedHashMap<>();
-        source.put("Bucket", s3.path("bucket").asText());
-        source.put("Key", s3.path("key").asText());
-        source.put("BundleType", s3.path("bundleType").asText());
+        source.put("Bucket", s3.path("bucket").asString());
+        source.put("Key", s3.path("key").asString());
+        source.put("BundleType", s3.path("bundleType").asString());
         for (String optional : List.of("version", "eTag")) {
             if (s3.hasNonNull(optional)
-                    && (!s3.path(optional).isTextual() || s3.path(optional).asText().isBlank())) {
+                    && (!s3.path(optional).isString() || s3.path(optional).asString().isBlank())) {
                 throw new AwsException("InvalidRevisionException", optional + " must be nonempty text", 400);
             }
         }
         if (s3.hasNonNull("version")) {
-            source.put("Version", s3.path("version").asText());
+            source.put("Version", s3.path("version").asString());
         }
         if (s3.hasNonNull("eTag")) {
-            source.put("ETag", s3.path("eTag").asText());
+            source.put("ETag", s3.path("eTag").asString());
         }
 
         String account = regionResolver.getAccountId();
@@ -233,12 +233,12 @@ public class CodeDeployAgentDeployment {
 
     private static boolean matchesAny(Instance instance, JsonNode filters) {
         for (JsonNode filter : filters) {
-            String type = filter.path("Type").asText("KEY_AND_VALUE");
+            String type = filter.path("Type").asString("KEY_AND_VALUE");
             boolean matched = instance.getTags().stream().anyMatch(tag -> switch (type) {
-                case "KEY_ONLY" -> tag.getKey().equals(filter.path("Key").asText());
-                case "VALUE_ONLY" -> tag.getValue().equals(filter.path("Value").asText());
-                case "KEY_AND_VALUE" -> tag.getKey().equals(filter.path("Key").asText())
-                        && tag.getValue().equals(filter.path("Value").asText());
+                case "KEY_ONLY" -> tag.getKey().equals(filter.path("Key").asString());
+                case "VALUE_ONLY" -> tag.getValue().equals(filter.path("Value").asString());
+                case "KEY_AND_VALUE" -> tag.getKey().equals(filter.path("Key").asString())
+                        && tag.getValue().equals(filter.path("Value").asString());
                 default -> false;
             });
             if (matched) {
@@ -441,9 +441,9 @@ public class CodeDeployAgentDeployment {
             int code = body.path("error_code").asInt(5);
             return Map.of("errorCode", code >= 0 && code < DIAGNOSTIC_CODES.size()
                             ? DIAGNOSTIC_CODES.get(code) : "UnknownError",
-                    "scriptName", body.path("script_name").asText(""),
-                    "message", body.path("message").asText(""), "logTail", body.path("log").asText(""));
-        } catch (JsonProcessingException failure) {
+                    "scriptName", body.path("script_name").asString(""),
+                    "message", body.path("message").asString(""), "logTail", body.path("log").asString(""));
+        } catch (JacksonException failure) {
             return Map.of("errorCode", "UnknownError", "message", payload);
         }
     }

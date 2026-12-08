@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudwatch.insights;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -21,8 +22,8 @@ import java.util.regex.Pattern;
  */
 public record InsightRuleDefinition(List<String> groups, List<String> keys, List<Filter> filters) {
     public static final String SCHEMA = "CloudWatchLogRule/1";
-    private static final ObjectReader JSON = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readerFor(JsonNode.class);
+    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build().readerFor(JsonNode.class);
     private static final Pattern PATH = Pattern.compile(
             "\\$(?:\\.[A-Za-z][A-Za-z0-9]*(?:\\[[0-9]+\\])*)+");
     private static final Pattern COMPONENT = Pattern.compile("\\.([A-Za-z][A-Za-z0-9]*)|\\[([0-9]+)\\]");
@@ -46,7 +47,7 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         JsonNode root;
         try {
             root = JSON.readValue(definition);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw invalid("RuleDefinition must be a JSON object.");
         }
         if (root == null || !root.isObject()) {
@@ -54,14 +55,14 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         }
         JsonNode schema = root.path("Schema");
         if (!schema.isObject() || schema.size() != 2
-                || !"CloudWatchLogRule".equals(schema.path("Name").asText())
+                || !"CloudWatchLogRule".equals(JsonNodes.asText(schema.path("Name")))
                 || !schema.path("Version").isIntegralNumber() || !schema.path("Version").canConvertToInt()
                 || schema.path("Version").intValue() != 1) {
             throw invalid("Schema must name CloudWatchLogRule version 1.");
         }
         fields(root, Set.of("Schema", "LogGroupNames", "LogFormat", "Contribution", "AggregateOn"));
-        if (!"JSON".equals(root.path("LogFormat").asText())
-                || !"Count".equals(root.path("AggregateOn").asText())) {
+        if (!"JSON".equals(JsonNodes.asText(root.path("LogFormat")))
+                || !"Count".equals(JsonNodes.asText(root.path("AggregateOn")))) {
             throw unsupported("Only JSON Count rules are supported.");
         }
         List<String> groups = strings(root.path("LogGroupNames"), "LogGroupNames", 1, Integer.MAX_VALUE);
@@ -90,7 +91,7 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
                     throw invalid("Each filter must be an object.");
                 }
                 fields(filter, Set.of("Match", "StartsWith"));
-                String match = filter.path("Match").isTextual() ? filter.path("Match").textValue() : null;
+                String match = filter.path("Match").isString() ? filter.path("Match").stringValue() : null;
                 path(match);
                 filters.add(new Filter(match, strings(filter.path("StartsWith"), "StartsWith", 1, 10)));
             }
@@ -106,7 +107,7 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         JsonNode event;
         try {
             event = JSON.readValue(message);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // A log message outside the supported JSON grammar does not contribute.
             return List.of();
         }
@@ -152,7 +153,7 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
                 && value.decimalValue().abs().compareTo(BigDecimal.valueOf(1_000_000_000L)) > 0) {
             return null;
         }
-        return value != null && (value.isTextual() || value.isNumber()) ? value.asText() : null;
+        return value != null && (value.isString() || value.isNumber()) ? JsonNodes.asText(value) : null;
     }
 
     private static String truncatedKey(String value) {
@@ -168,7 +169,7 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
     }
 
     private static void fields(JsonNode value, Set<String> supported) {
-        value.fieldNames().forEachRemaining(field -> {
+        value.propertyNames().iterator().forEachRemaining(field -> {
             if (!supported.contains(field)) {
                 throw unsupported("Rule field " + field + " is not supported.");
             }
@@ -181,10 +182,10 @@ public record InsightRuleDefinition(List<String> groups, List<String> keys, List
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
-            if (!item.isTextual()) {
+            if (!item.isString()) {
                 throw invalid(field + " entries must be strings.");
             }
-            values.add(item.textValue());
+            values.add(item.stringValue());
         }
         return List.copyOf(values);
     }

@@ -21,14 +21,17 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
+import io.floci.aws.services.cloudfront.CloudFrontResourceType;
 import io.floci.aws.services.cognito.model.CognitoAuthEvent;
 import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -219,8 +222,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
-    private final Object[] userLocks = newUserLockStripes();
-    private final Object[] poolLocks = newUserLockStripes();
+    private final StripedLocks userLocks = new StripedLocks(USER_LOCK_STRIPES);
+    private final StripedLocks poolLocks = new StripedLocks(USER_LOCK_STRIPES);
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
 
@@ -228,18 +231,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final CognitoAuthFlowHandler authFlowHandler;
     private final CognitoWebAuthn webAuthn;
 
-    private static Object[] newUserLockStripes() {
-        Object[] stripes = new Object[USER_LOCK_STRIPES];
-        for (int i = 0; i < stripes.length; i++) {
-            stripes[i] = new Object();
-        }
-        return stripes;
-    }
-
     private Object userLock(String poolId, String username) {
         UserPool pool = poolStore.get(poolId).orElse(null);
         String key = userKey(poolId, pool == null ? username : signInKey(pool, username));
-        return userLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
+        return userLocks.lockFor(key);
     }
 
     /**
@@ -248,7 +243,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * of these writes store a new copy in place of the instance another write is holding.
      */
     private Object poolLock(String poolId) {
-        return poolLocks[Math.floorMod(poolId.hashCode(), USER_LOCK_STRIPES)];
+        return poolLocks.lockFor(poolId);
     }
 
     @Inject
@@ -471,7 +466,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPool pool = new UserPool();
         pool.setId(id);
         pool.setName(name);
-        pool.setArn(regionResolver.buildArn("cognito-idp", region, "userpool/" + id));
+        pool.setArn(regionResolver.buildArn("cognito-idp", region, CognitoResourceType.USER_POOL.prefix() + id));
         pool.setClientIdOverride(getClientIdOverride(userPoolTags));
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
@@ -1182,11 +1177,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("userpool/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(CognitoResourceType.USER_POOL.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(poolStore, parsed.accountId(),
-                        parsed.resource().substring("userpool/".length()))
+                        parsed.resource().substring(CognitoResourceType.USER_POOL.prefix().length()))
                 .filter(pool -> pool.getArn() == null || arn.equals(pool.getArn()))
                 .map(UserPool::getUserPoolTags)
                 .orElse(Map.of());
@@ -1208,10 +1203,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
         String resource = arn.resource();
-        if (!resource.startsWith("userpool/")) {
+        if (!resource.startsWith(CognitoResourceType.USER_POOL.prefix())) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
-        String poolId = resource.substring("userpool/".length());
+        String poolId = resource.substring(CognitoResourceType.USER_POOL.prefix().length());
         if (poolId.isBlank()) {
             throw new AwsException("InvalidParameterException", "Invalid resource ARN: " + resourceArn, 400);
         }
@@ -2158,7 +2153,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (!"acm".equals(arn.service()) || !CERTIFICATE_REGION.equals(arn.region())
                 || !arn.partition().equals(regionResolver.getPartition())
                 || !arn.accountId().equals(regionResolver.getAccountId())
-                || !arn.resource().startsWith("certificate/")) {
+                || !arn.resource().startsWith(AcmResourceType.CERTIFICATE.prefix())) {
             throw new AwsException("InvalidParameterException", CERTIFICATE_NOT_USABLE, 400);
         }
         Certificate certificate;
@@ -2183,7 +2178,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static String cloudFrontDistributionArn(String partition, UserPoolDomain userPoolDomain) {
         String name = userPoolDomain.getCloudFrontDistribution();
         String id = name.substring(0, name.indexOf('.')).toUpperCase(Locale.ROOT);
-        return AwsArnUtils.Arn.global(partition, "cloudfront", userPoolDomain.getAwsAccountId(), "distribution/" + id).toString();
+        return AwsArnUtils.Arn.global(partition, "cloudfront", userPoolDomain.getAwsAccountId(),
+                CloudFrontResourceType.DISTRIBUTION.prefix() + id).toString();
     }
 
     private String generateDomainVersion() {

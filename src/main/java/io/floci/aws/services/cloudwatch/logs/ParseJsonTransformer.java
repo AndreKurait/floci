@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudwatch.logs.model.LogTransformer;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
@@ -19,13 +20,13 @@ final class ParseJsonTransformer {
     static final int MAX_EVENT_BYTES = 512 * 1024;
     private static final int MAX_EXTRACTED_FIELDS = 200;
     private static final Pattern DESTINATION = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*){0,2}");
-    private static final ObjectMapper MAPPER = new ObjectMapper(JsonFactory.builder()
+    private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder()
                     .maxNestingDepth(64).maxStringLength(MAX_EVENT_BYTES).build())
             .build())
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     private ParseJsonTransformer() {
     }
@@ -40,7 +41,7 @@ final class ParseJsonTransformer {
             throw invalid("Only the parseJSON processor is supported.");
         }
         JsonNode parse = processor.get("parseJSON");
-        parse.fieldNames().forEachRemaining(name -> {
+        parse.propertyNames().forEach(name -> {
             if (!Set.of("source", "destination").contains(name)) {
                 throw invalid("Unsupported parseJSON member: " + name);
             }
@@ -80,7 +81,7 @@ final class ParseJsonTransformer {
                 transformed = root;
             }
             return new Outcome(MAPPER.writeValueAsString(transformed), null);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // Ingestion retains the original event and exposes this bounded error to queries.
             return new Outcome(null, "parseJSON could not parse a JSON object within the supported limits.");
         }

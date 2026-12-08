@@ -1,11 +1,11 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -84,7 +84,7 @@ public class CodeDeployAgentCommands {
         String payload;
         try {
             payload = signer.sign(mapper.writeValueAsString(specification));
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("Invalid deployment specification", failure);
         }
         Session session = new Session(key, group, selected, payload);

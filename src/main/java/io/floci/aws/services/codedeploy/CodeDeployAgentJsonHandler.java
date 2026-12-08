@@ -1,6 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -12,6 +11,7 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 
@@ -104,7 +104,7 @@ public class CodeDeployAgentJsonHandler {
 
     private static String required(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.textValue().isBlank()) {
             throw new AwsException("ValidationException", field + " must be a nonempty string", 400);
         }
         return value.textValue();
