@@ -1029,12 +1029,13 @@ public class SqsService implements Resettable, ResourceProvider {
     public Map<String, String> getQueueAttributes(String queueUrl, List<String> attributeNames, String region) {
         try (Operation operation = resetAdmission.enter()) {
             String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+            Queue queue = queueStore.get(storageKey)
+                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                            "The specified queue does not exist.", 400));
 
             Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
-            // Add computed attributes. The ARN names the queue's owner, which a caller in another account is not.
-            String owner = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
-            attrs.put("QueueArn", regionResolver.buildArn("sqs", region, owner, queue.getQueueName()));
+            // Add computed attributes
+            attrs.put("QueueArn", regionResolver.buildArn("sqs", region, queue.getQueueName()));
             attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
             attrs.put("LastModifiedTimestamp", String.valueOf(queue.getLastModifiedTimestamp().getEpochSecond()));
 

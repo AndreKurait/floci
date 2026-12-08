@@ -25,19 +25,18 @@ public final class LambdaArnUtils {
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_TOTAL_LENGTH = 140;
-    private static final String FUNCTION_NAMESPACE = "(" + LambdaResourceType.FUNCTION.prefix() + ")?";
     /** The NamespacedFunctionName shape used by Lambda's attachment and mapping APIs. */
     public static final Pattern NAMESPACED_FUNCTION_NAME_PATTERN = Pattern.compile(
             "^(arn:(aws[a-zA-Z-]*)?:lambda:)?(?<region>(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
-                    + "(?<account>\\d{12}:)?" + FUNCTION_NAMESPACE + "(?<name>[a-zA-Z0-9-_\\.]+)"
+                    + "(?<account>\\d{12}:)?(function:)?(?<name>[a-zA-Z0-9-_\\.]+)"
                     + "(?::(?<qualifier>\\$LATEST(\\.PUBLISHED)?|[a-zA-Z0-9-_]+))?$");
     private static final Pattern UNQUALIFIED_FUNCTION_NAME_PATTERN = Pattern.compile(
             "^(arn:(aws[a-zA-Z-]*)?:lambda:)?(?<region>(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
-                    + "(?<account>\\d{12}:)?" + FUNCTION_NAMESPACE + "(?<name>[a-zA-Z0-9-_]+)$");
+                    + "(?<account>\\d{12}:)?(function:)?(?<name>[a-zA-Z0-9-_]+)$");
     /** The model's {@code FunctionName} pattern, quoted in the ValidationException a bad name gets. */
     private static final String NAME_REGEX = "(arn:(aws[a-zA-Z-]*)?:lambda:)?"
             + "((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
-            + "(\\d{12}:)?" + FUNCTION_NAMESPACE + "([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
+            + "(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern QUALIFIER_PATTERN = Pattern.compile("\\$LATEST|[a-zA-Z0-9-_]+");
 
@@ -45,14 +44,8 @@ public final class LambdaArnUtils {
 
     /** The pattern AWS validates a durable execution ARN with, and quotes in its ValidationException. */
     public static final Pattern DURABLE_EXECUTION_ARN = Pattern.compile(
-            "arn:([a-zA-Z0-9-]+):lambda:([a-zA-Z0-9-]+):(\\d{12}):" + LambdaResourceType.FUNCTION.prefix() + "([a-zA-Z0-9_-]+):"
-                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)" + LambdaResourceType.DURABLE_EXECUTION.prefix() + "([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
-
-    /** The live Lambda validation pattern, including the AWS-managed layer ARN form. */
-    static final String LAYER_VERSION_ARN_PATTERN =
-            "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:" + LambdaResourceType.LAYER.prefix() + "[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::" + LambdaResourceType.AWS_LAYER.prefix() + "[a-zA-Z0-9-_]+))";
+            "arn:([a-zA-Z0-9-]+):lambda:([a-zA-Z0-9-]+):(\\d{12}):function:([a-zA-Z0-9_-]+):"
+                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)/durable-execution/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
 
     private LambdaArnUtils() {}
 
@@ -197,7 +190,7 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        if (input.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
+        if (input.contains(":function:")) {
             return parsePartialArn(input);
         }
         return parseNameWithOptionalQualifier(input);

@@ -51,14 +51,6 @@ public class GlueJsonHandler {
     private final ObjectMapper mapper;
     private final GlueCustomEntityService customEntities;
 
-    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
-                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
-                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
-                           ObjectMapper mapper) {
-        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
-                mapper, glueService.customEntities());
-    }
-
     @Inject
     public GlueJsonHandler(GlueService glueService,
                            GlueJobRunService jobRunService,

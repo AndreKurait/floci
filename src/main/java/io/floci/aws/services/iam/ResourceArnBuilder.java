@@ -10,7 +10,6 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -37,7 +36,6 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.eks.EksController;
 import io.floci.aws.services.eks.EksResourceType;
 import io.floci.aws.services.eks.EksService;
-import io.floci.aws.services.iot.IotResourceType;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -50,7 +48,6 @@ import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.neptune.NeptuneSnapshotResources;
 import io.floci.aws.services.pipes.PipesResourceType;
 import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
-import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.s3.S3ControlArnUtils;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.scheduler.SchedulerResourceType;
@@ -446,15 +443,14 @@ public class ResourceArnBuilder {
         if ("iot".equals(credentialScope) && "iot:DeleteJob".equals(operation)) {
             String jobId = ctx.getUriInfo().getPathParameters().getFirst("jobId");
             return List.of(jobId == null ? "*"
-                    : AwsArnUtils.Arn.of("iot", region, accountId, IotResourceType.JOB.prefix() + jobId).toString());
+                    : AwsArnUtils.Arn.of("iot", region, accountId, "job/" + jobId).toString());
         }
         if ("cloudfront".equals(credentialScope) && operation != null && Set.of("cloudfront:GetFieldLevelEncryption",
                 "cloudfront:GetFieldLevelEncryptionConfig", "cloudfront:GetFieldLevelEncryptionProfile",
                 "cloudfront:GetFieldLevelEncryptionProfileConfig").contains(operation)) {
             String id = ctx.getUriInfo().getPathParameters().getFirst("Id");
             String type = operation.startsWith("cloudfront:GetFieldLevelEncryptionProfile")
-                    ? CloudFrontResourceType.FIELD_LEVEL_ENCRYPTION_PROFILE.prefix()
-                    : CloudFrontResourceType.FIELD_LEVEL_ENCRYPTION_CONFIG.prefix();
+                    ? "field-level-encryption-profile/" : "field-level-encryption-config/";
             return id == null ? List.of("*")
                     : List.of(AwsArnUtils.Arn.global(partition, "cloudfront", accountId, type + id).toString());
         }
@@ -463,7 +459,7 @@ public class ResourceArnBuilder {
             String id = ctx.getUriInfo().getPathParameters().getFirst("Id");
             return List.of(id == null || id.isBlank() ? "*"
                     : AwsArnUtils.Arn.global(partition, "cloudfront", accountId,
-                            CloudFrontResourceType.ORIGIN_ACCESS_CONTROL.prefix() + id).toString());
+                            "origin-access-control/" + id).toString());
         }
         if ("backup".equals(credentialScope) && BackupFrameworkResources.matches(operation, ctx, readJsonBody(ctx))) {
             return BackupFrameworkResources.arns(operation, ctx, readJsonBody(ctx), partition, region, accountId,
@@ -542,8 +538,7 @@ public class ResourceArnBuilder {
             case "sns"            -> List.of(buildSnsArn(ctx, region, accountId));
             // ListTables authorizes the regional collection, regardless of request-body selectors.
             case "dynamodb"       -> "dynamodb:ListTables".equals(operation)
-                    ? List.of(new AwsArnUtils.Arn(partition, "dynamodb", region, accountId,
-                            DynamoDbResourceType.TABLE.prefix() + "*").toString())
+                    ? List.of(new AwsArnUtils.Arn(partition, "dynamodb", region, accountId, "table/*").toString())
                     : buildDynamoDbArns(ctx, region, accountId);
             case "kinesis"        -> List.of(buildKinesisArn(ctx, region, accountId));
             case "ssm"            -> buildSsmResources(operation, ctx, region, accountId, partition);
@@ -672,10 +667,10 @@ public class ResourceArnBuilder {
         if (id == null) {
             return "*";
         }
-        if (id.startsWith(("/" + Route53ResourceType.DELEGATION_SET.prefix()))) {
-            id = id.substring(1 + Route53ResourceType.DELEGATION_SET.prefix().length());
+        if (id.startsWith("/delegationset/")) {
+            id = id.substring(15);
         }
-        return AwsArnUtils.Arn.global(partition, "route53", "", Route53ResourceType.DELEGATION_SET.prefix() + id).toString();
+        return AwsArnUtils.Arn.global(partition, "route53", "", "delegationset/" + id).toString();
     }
 
     private String buildResourceGroupArn(ContainerRequestContext ctx, String region, String accountId) {
@@ -744,7 +739,7 @@ public class ResourceArnBuilder {
         }
         String name = body.path("logGroupName").asText();
         String resource = CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + (stream
-                ? ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(body.path("logStreamName").asText())
+                ? ":log-stream:" + body.path("logStreamName").asText()
                 : "logs:CreateExportTask".equals(action) ? "" : ":*");
         return List.of(new AwsArnUtils.Arn(partition, "logs", region, accountId, resource).toString());
     }
@@ -1147,7 +1142,7 @@ public class ResourceArnBuilder {
                 + (suffix == null || suffix.isBlank() ? "" : "_" + suffix);
         String path = ServiceLinkedRoles.PATH + ServicePrincipals.canonical(serviceName) + "/";
         return List.of(AwsArnUtils.Arn.global(partition, "iam", accountId,
-                IamResourceType.ROLE.resource(path, roleName)).toString());
+                "role" + path + roleName).toString());
     }
 
     /**
@@ -1170,7 +1165,7 @@ public class ResourceArnBuilder {
         }
         String pathAndName = taskId.substring("task".length(), uuidSeparator);
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                IamResourceType.ROLE.resource(pathAndName, "")).toString());
+                "role" + pathAndName).toString());
     }
 
     /**
@@ -1234,7 +1229,7 @@ public class ResourceArnBuilder {
             return List.of("*");
         }
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                IamResourceType.ACCESS_REPORT.prefix() + entityPath).toString());
+                "access-report/" + entityPath).toString());
     }
 
     /** A request's Path as it appears in an ARN: slash-delimited, defaulting to a bare slash. */
@@ -1704,10 +1699,10 @@ public class ResourceArnBuilder {
         if (cluster == null) {
             cluster = segmentAfterPrefix(path, "/clusters/");
         }
-        String streamCluster = segmentAfterPrefix(path, DsqlResourceType.STREAM.prefix());
+        String streamCluster = segmentAfterPrefix(path, "/stream/");
         if (streamCluster != null) {
-            String stream = segmentAfterPrefix(path, DsqlResourceType.STREAM.prefix() + streamCluster + "/");
-            cluster = stream == null ? streamCluster : streamCluster + DsqlResourceType.STREAM.prefix() + stream;
+            String stream = segmentAfterPrefix(path, "/stream/" + streamCluster + "/");
+            cluster = stream == null ? streamCluster : streamCluster + "/stream/" + stream;
         }
         if (cluster != null) {
             return new AwsArnUtils.Arn(partition, "dsql", region, accountId, DsqlResourceType.CLUSTER.resource(cluster)).toString();
@@ -1810,7 +1805,7 @@ public class ResourceArnBuilder {
             case "clusters" -> eksClusterRouteArn(name, segments, ctx.getMethod(), region, accountId);
             case "cluster-registrations" -> eksClusterArn(name, region, accountId);
             case "eks-anywhere-subscriptions" ->
-                    AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.ANYWHERE_SUBSCRIPTION.resource(name)).toString();
+                    AwsArnUtils.Arn.of("eks", region, accountId, "eks-anywhere-subscription/" + name).toString();
             default -> "*";
         };
     }
@@ -1954,14 +1949,13 @@ public class ResourceArnBuilder {
             segments.removeFirst();
         }
         if (segments.size() >= 2 && ("revisions".equals(segments.get(0)) || "endpoints".equals(segments.get(0)))) {
-            LambdaResourceType child = "revisions".equals(segments.get(0))
-                    ? LambdaResourceType.WEB_REVISION : LambdaResourceType.WEB_ENDPOINT;
+            String child = "revisions".equals(segments.get(0)) ? "revision" : "endpoint";
             String id = String.join("/", segments.subList(1, segments.size()));
-            if (AwsArnUtils.looksLikeArn(id) && id.contains(child.prefix())) {
+            if (AwsArnUtils.looksLikeArn(id) && id.contains("/" + child + "/")) {
                 // A revision or endpoint ARN ends in its id: arn:...:web-function/<name>/revision/<id>.
                 id = id.substring(id.lastIndexOf('/') + 1);
             }
-            return functionArn + child.resource(id);
+            return functionArn + "/" + child + "/" + id;
         }
         return functionArn;
     }
@@ -2265,7 +2259,7 @@ public class ResourceArnBuilder {
                 }
             }
         }
-        return AwsArnUtils.Arn.of("kinesis", region, accountId, KinesisResourceType.STREAM.resource("*")).toString();
+        return AwsArnUtils.Arn.of("kinesis", region, accountId, "stream/*").toString();
     }
 
     // ── Secrets Manager ──────────────────────────────────────────────────────────
@@ -2385,7 +2379,7 @@ public class ResourceArnBuilder {
         if ("ResumeSession".equals(action) || "TerminateSession".equals(action)) {
             String sessionId = json == null ? "" : json.path("SessionId").asText("");
             return List.of(sessionId.isEmpty() ? "*"
-                    : new AwsArnUtils.Arn(partition, "ssm", region, accountId, SsmResourceType.SESSION.prefix() + sessionId).toString());
+                    : new AwsArnUtils.Arn(partition, "ssm", region, accountId, "session/" + sessionId).toString());
         }
         if (!"StartSession".equals(action)) {
             return null;
@@ -2425,7 +2419,7 @@ public class ResourceArnBuilder {
             return List.of("*");
         }
         return List.of(new AwsArnUtils.Arn(partition, "ssm", region, accountId,
-                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + name.asText()).toString());
+                "resource-data-sync/" + name.asText()).toString());
     }
 
     private String buildSsmArn(ContainerRequestContext ctx, String region, String accountId) {
@@ -2445,12 +2439,12 @@ public class ResourceArnBuilder {
                     if (AwsArnUtils.isArnFor(name, "ssm")) {
                         return name;
                     }
-                    String paramResource = SsmResourceType.PARAMETER.prefix() + (name.startsWith("/") ? name.substring(1) : name);
+                    String paramResource = name.startsWith("/") ? "parameter" + name : "parameter/" + name;
                     return AwsArnUtils.Arn.of("ssm", region, accountId, paramResource).toString();
                 }
             }
         }
-        return AwsArnUtils.Arn.of("ssm", region, accountId, SsmResourceType.PARAMETER.prefix() + "*").toString();
+        return AwsArnUtils.Arn.of("ssm", region, accountId, "parameter/*").toString();
     }
 
     // ── KMS ──────────────────────────────────────────────────────────────────────
@@ -2537,7 +2531,7 @@ public class ResourceArnBuilder {
         if (AwsArnUtils.isArnFor(keyIdOrAliasOrArn, "kms")) {
             return keyIdOrAliasOrArn;
         }
-        if (keyIdOrAliasOrArn.startsWith(KmsResourceType.ALIAS.prefix()) || keyIdOrAliasOrArn.contains(":" + KmsResourceType.ALIAS.prefix())) {
+        if (keyIdOrAliasOrArn.startsWith(KmsResourceType.ALIAS.prefix()) || keyIdOrAliasOrArn.contains(":alias/")) {
             return keyWildcard(region, accountId, partition);
         }
         return new AwsArnUtils.Arn(partition, "kms", region, accountId,
@@ -2735,7 +2729,7 @@ public class ResourceArnBuilder {
 
     /** Every key the account holds in the region, the pattern a permissive policy still matches. */
     private static String keyWildcard(String region, String accountId, String partition) {
-        return new AwsArnUtils.Arn(partition, "kms", region, accountId, KmsResourceType.KEY.resource("*")).toString();
+        return new AwsArnUtils.Arn(partition, "kms", region, accountId, "key/*").toString();
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -2762,7 +2756,7 @@ public class ResourceArnBuilder {
             return null;
         }
         try {
-            JsonNode node = RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), objectMapper);
+            JsonNode node = RequestBodyReader.readTree(body, ctx.getMediaType(), objectMapper);
             ctx.setProperty("floci.bufferedJsonBody", node);
             return node;
         } catch (Exception e) {

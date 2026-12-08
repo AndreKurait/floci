@@ -24,8 +24,8 @@ final class Route53TestDnsAnswer {
 
     static String validate(String hostedZoneId, String recordName, String recordType, String resolverIp,
                            String subnetIp, String subnetMask) {
-        String id = hostedZoneId != null && hostedZoneId.startsWith(("/" + Route53ResourceType.HOSTED_ZONE.prefix()))
-                ? hostedZoneId.substring(1 + Route53ResourceType.HOSTED_ZONE.prefix().length()) : hostedZoneId;
+        String id = hostedZoneId != null && hostedZoneId.startsWith("/hostedzone/")
+                ? hostedZoneId.substring(12) : hostedZoneId;
         requireText(id, 32, "HostedZoneId");
         requireText(recordName, 1024, "RecordName");
         if (recordType == null || !RECORD_TYPES.contains(recordType)) {
@@ -88,8 +88,8 @@ final class Route53TestDnsAnswer {
             AliasTarget alias = record.getAliasTarget();
             if (alias != null) {
                 String targetZone = alias.getHostedZoneId();
-                if (targetZone != null && targetZone.startsWith(("/" + Route53ResourceType.HOSTED_ZONE.prefix()))) {
-                    targetZone = targetZone.substring(1 + Route53ResourceType.HOSTED_ZONE.prefix().length());
+                if (targetZone != null && targetZone.startsWith("/hostedzone/")) {
+                    targetZone = targetZone.substring(12);
                 }
                 if (!zone.getId().equals(targetZone) || alias.getDnsName() == null
                         || !("A".equals(type) || "AAAA".equals(type))) {

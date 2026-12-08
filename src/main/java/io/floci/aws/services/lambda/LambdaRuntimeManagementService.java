@@ -19,8 +19,7 @@ public class LambdaRuntimeManagementService {
     private static final Set<String> MODES = Set.of("Auto", "FunctionUpdate", "Manual");
     private static final Pattern RUNTIME_ARN = Pattern.compile(
             "arn:(aws[a-zA-Z-]*):lambda:" // partition-literal: exact public RuntimeVersionArn validation shape.
-                    + "(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::"
-                    + LambdaResourceType.RUNTIME_VERSION.prefix() + ".+");
+                    + "(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+");
 
     private final LambdaFunctionStore functions;
     private final LambdaAliasStore aliases;

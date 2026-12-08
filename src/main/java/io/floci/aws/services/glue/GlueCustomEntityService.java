@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -13,7 +12,6 @@ import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.CustomEntityType;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -21,7 +19,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -32,30 +29,18 @@ public class GlueCustomEntityService {
     private final AccountAwareStorageBackend<CustomEntityType> store;
     private final RegionResolver regions;
     private final ObjectMapper mapper;
-    private final ResourceGroupsTaggingService tagging;
     private final SignedMarkers markers = new SignedMarkers();
 
-    public GlueCustomEntityService(StorageFactory storageFactory, RegionResolver regions, ObjectMapper mapper) {
-        this(storageFactory, regions, mapper, null);
-    }
-
     @Inject
-    public GlueCustomEntityService(StorageFactory storageFactory, RegionResolver regions, ObjectMapper mapper,
-                                   ResourceGroupsTaggingService tagging) {
-        this(storageFactory.create("glue", "custom_entity_types.json", new TypeReference<>() {}), regions, mapper, tagging);
+    public GlueCustomEntityService(StorageFactory storageFactory, RegionResolver regions, ObjectMapper mapper) {
+        this(storageFactory.create("glue", "custom_entity_types.json", new TypeReference<>() {}), regions, mapper);
     }
 
     GlueCustomEntityService(AccountAwareStorageBackend<CustomEntityType> store,
                             RegionResolver regions, ObjectMapper mapper) {
-        this(store, regions, mapper, null);
-    }
-
-    GlueCustomEntityService(AccountAwareStorageBackend<CustomEntityType> store,
-                            RegionResolver regions, ObjectMapper mapper, ResourceGroupsTaggingService tagging) {
         this.store = store;
         this.regions = regions;
         this.mapper = mapper;
-        this.tagging = tagging;
     }
 
     public synchronized Map<String, Object> create(JsonNode request, String region) {
@@ -71,20 +56,8 @@ public class GlueCustomEntityService {
             throw new AwsException("AlreadyExistsException",
                     "A Custom Entity Type with the same name exist in this account", 400);
         }
-        CustomEntityType pattern = new CustomEntityType(name, expression, words, tagging == null ? tags : Map.of());
-        if (tagging == null) {
-            store.putAllAtomicallyForAccount(account, Map.of(key, pattern));
-        } else {
-            String arn = arn(region, name);
-            Map<String, String> previousTags = tagging.storedTags(account, region, arn);
-            tagging.replaceResourceTags(arn, tags, region);
-            try {
-                store.putAllAtomicallyForAccount(account, Map.of(key, pattern));
-            } catch (RuntimeException failure) {
-                rollback(failure, () -> tagging.replaceResourceTags(arn, previousTags, region));
-                throw failure;
-            }
-        }
+        CustomEntityType pattern = new CustomEntityType(name, expression, words, tags);
+        store.putAllAtomicallyForAccount(account, Map.of(key, pattern));
         return Map.of("Name", name);
     }
 
@@ -98,16 +71,8 @@ public class GlueCustomEntityService {
         requireObject(request);
         String name = patternString(request.get("Name"), "Name");
         String account = regions.getAccountId();
-        CustomEntityType definition = get(account, region, name);
+        get(account, region, name);
         store.deleteAllAtomicallyForAccounts(Map.of(account, Set.of(key(region, name))));
-        if (tagging != null) {
-            try {
-                tagging.replaceResourceTags(arn(region, name), Map.of(), region);
-            } catch (RuntimeException failure) {
-                rollback(failure, () -> store.putAllAtomicallyForAccount(account, Map.of(key(region, name), definition)));
-                throw failure;
-            }
-        }
         return Map.of("Name", name);
     }
 
@@ -152,7 +117,8 @@ public class GlueCustomEntityService {
         String account = regions.getAccountId();
         List<CustomEntityType> all = store.scanForAccount(account, key -> key.startsWith(region + "/"))
                 .stream()
-                .filter(pattern -> filter.isEmpty() || tagsFor(pattern, region).entrySet().containsAll(filter.entrySet()))
+                .filter(pattern -> filter.entrySet().stream()
+                        .allMatch(tag -> tag.getValue().equals(pattern.tags().get(tag.getKey()))))
                 .toList();
         String scope;
         try {
@@ -169,88 +135,6 @@ public class GlueCustomEntityService {
             response.put("NextToken", page.nextToken());
         }
         return response;
-    }
-
-    private static void rollback(RuntimeException failure, Runnable restorePreviousState) {
-        try {
-            restorePreviousState.run();
-        } catch (RuntimeException rollbackFailure) {
-            failure.addSuppressed(rollbackFailure);
-        }
-    }
-
-    static boolean ownsArn(String arn) {
-        return AwsArnUtils.isArnFor(arn, "glue")
-                && AwsArnUtils.parse(arn).resource().startsWith(GlueResourceType.CUSTOM_ENTITY_TYPE.prefix());
-    }
-
-    synchronized void tagResource(String arn, Map<String, String> tags, String region) {
-        CustomEntityType definition = requireTaggable(arn, region);
-        Map<String, String> current = tagsFor(definition, region);
-        if (tagging == null) {
-            Map<String, String> updated = new LinkedHashMap<>(current);
-            updated.putAll(tags);
-            store.putAllAtomicallyForAccount(regions.getAccountId(), Map.of(key(region, definition.name()),
-                    new CustomEntityType(definition.name(), definition.regexString(), definition.contextWords(), updated)));
-        } else {
-            tagging.tagResources(List.of(arn), tags, region);
-        }
-    }
-
-    synchronized void untagResource(String arn, List<String> keys, String region) {
-        CustomEntityType definition = requireTaggable(arn, region);
-        Map<String, String> current = tagsFor(definition, region);
-        if (tagging == null) {
-            Map<String, String> updated = new LinkedHashMap<>(current);
-            keys.forEach(updated::remove);
-            store.putAllAtomicallyForAccount(regions.getAccountId(), Map.of(key(region, definition.name()),
-                    new CustomEntityType(definition.name(), definition.regexString(), definition.contextWords(), updated)));
-        } else {
-            tagging.untagResources(List.of(arn), keys, region);
-        }
-    }
-
-    synchronized Map<String, String> getTags(String arn, String region) {
-        return tagsFor(requireTaggable(arn, region), region);
-    }
-
-    private CustomEntityType requireTaggable(String arn, String region) {
-        if (!ownsArn(arn)) {
-            throw new AwsException("EntityNotFoundException", "No custom entity type with ARN " + arn + ".", 400);
-        }
-        String name = AwsArnUtils.parse(arn).resource().substring(GlueResourceType.CUSTOM_ENTITY_TYPE.prefix().length());
-        if (!arn.equals(arn(region, name))) {
-            throw new AwsException("EntityNotFoundException", "No custom entity type with ARN " + arn + ".", 400);
-        }
-        return get(regions.getAccountId(), region, name);
-    }
-
-    private String arn(String region, String name) {
-        return regions.buildArn("glue", region, GlueResourceType.CUSTOM_ENTITY_TYPE.resource(name));
-    }
-
-    /** Moves legacy inline tags once; subsequent writes and restart behavior use the shared tag store. */
-    private Map<String, String> tagsFor(CustomEntityType definition, String region) {
-        if (tagging == null) {
-            return definition.tags();
-        }
-        String arn = arn(region, definition.name());
-        if (definition.tags().isEmpty()) {
-            return tagging.getTagsForResource(region, arn);
-        }
-        String account = regions.getAccountId();
-        Map<String, String> previous = tagging.storedTags(account, region, arn);
-        Map<String, String> migrated = new LinkedHashMap<>(definition.tags());
-        migrated.putAll(previous);
-        tagging.replaceResourceTags(arn, migrated, region);
-        try {
-            store.putAllAtomicallyForAccount(account, Map.of(key(region, definition.name()),
-                    new CustomEntityType(definition.name(), definition.regexString(), definition.contextWords())));
-        } catch (RuntimeException failure) {
-            rollback(failure, () -> tagging.replaceResourceTags(arn, previous, region));
-            throw failure;
-        }
-        return migrated;
     }
 
     private CustomEntityType get(String account, String region, String name) {

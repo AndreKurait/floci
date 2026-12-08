@@ -6,8 +6,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum MemoryDbResourceType implements ArnResourcePrefix {
     ACL("acl/"),
     USER("user/"),
-    PARAMETER_GROUP("parametergroup/"),
-    CLUSTER("cluster/");
+    PARAMETER_GROUP("parametergroup/");
 
     private final String prefix;
 

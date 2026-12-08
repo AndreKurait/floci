@@ -4,7 +4,6 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum NeptuneResourceType implements ArnResourcePrefix {
-    DB_INSTANCE("db:"),
     CLUSTER("cluster:");
 
     private final String prefix;

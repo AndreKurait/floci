@@ -26,7 +26,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -66,7 +65,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
     private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
     private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
-    private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
+    private static final String ASSOCIATION_PREFIX = "association/";
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
     private static final String ECS_AL2023_ARM64_RECOMMENDED =
@@ -79,7 +78,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final Set<String> DESCRIBE_PARAMETERS_FILTER_KEYS =
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
-    private static final String DEFAULT_SSM_KEY_ID = KmsResourceType.ALIAS.resource("aws/ssm");
+    private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
@@ -370,7 +369,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         String effectiveType = type;
         if (effectiveType == null) {
             // Type is not needed on an overwrite: the parameter keeps the type it has.
-            effectiveType = existing != null && existing.getType() != null ? existing.getType() : "String";
+            effectiveType = existing != null ? existing.getType() : "String";
         }
         Parameter parameter = new Parameter(name, value, effectiveType);
         parameter.setVersion(version);
@@ -454,7 +453,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     /** AWS's form is {@code parameter/<name>} whether or not the name starts with a slash. */
     public static String parameterResource(String name) {
-        return SsmResourceType.PARAMETER.typeName() + (name.startsWith("/") ? name : "/" + name);
+        return "parameter" + (name.startsWith("/") ? name : "/" + name);
     }
 
     /** Reads on behalf of ECS task secrets, CodeBuild and CloudFormation ssm-secure, which decrypt and may pass an ARN. */
@@ -1550,10 +1549,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             return resourceId;
         }
-        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith(SsmResourceType.PARAMETER.typeName())) {
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith("parameter")) {
             return resourceId;
         }
-        String name = arn.resource().substring(SsmResourceType.PARAMETER.typeName().length());
+        String name = arn.resource().substring("parameter".length());
         if (name.isEmpty() || name.startsWith("/") || !arn.partition().equals(partition)
                 || !arn.region().equals(region) || !arn.accountId().equals(accountId)) {
             return resourceId;
@@ -1566,15 +1565,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
-                if ("ssm".equals(arn.service()) && arn.resource().startsWith(SsmResourceType.PARAMETER.typeName())) {
+                if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
                     if (parameterRead && (!arn.resource().startsWith(SsmResourceType.PARAMETER.prefix())
-                            || arn.resource().startsWith(SsmResourceType.PARAMETER.typeName() + SECRET_REFERENCE_PREFIX)
+                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
                             || !arn.accountId().equals(regionResolver.getAccountId())
                             || !arn.region().equals(region)
                             || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
                         return nameOrArn;
                     }
-                    String name = arn.resource().substring(SsmResourceType.PARAMETER.typeName().length());
+                    String name = arn.resource().substring("parameter".length());
                     int separator = name.lastIndexOf(':');
                     String baseName = separator > 0 ? name.substring(0, separator) : name;
                     if (baseName.startsWith("/") && !baseName.startsWith("//")
@@ -2300,7 +2299,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private String settingArn(String settingId, String region) {
         // Setting ids begin with "/", so concatenation yields .../servicesetting/ssm/...
-        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), SsmResourceType.SERVICE_SETTING.resource(settingId)).toString();
+        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), "servicesetting" + settingId).toString();
     }
 
     private static String regionKey(String region, String name) {
@@ -2389,7 +2388,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if ("document".equals(type) && BuiltinSessionDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
-        if (!SsmResourceType.PARAMETER.typeName().equals(type)) {
+        if (!"parameter".equals(type)) {
             return Optional.empty();
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,

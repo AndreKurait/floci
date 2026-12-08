@@ -887,7 +887,7 @@ public class KmsService implements ResourceProvider {
         KmsKey key = resolveKey(keyId, region);
         Map<String, Object> result = new HashMap<>();
         boolean managedS3 = AWS_KEY_MANAGER.equals(key.getKeyManager())
-                && aliasStore.get(region + "::" + KmsResourceType.ALIAS.resource("aws/s3"))
+                && aliasStore.get(region + "::alias/aws/s3")
                         .map(alias -> key.getKeyId().equals(alias.getTargetKeyId())).orElse(false);
         result.put("Policy", managedS3 ? buildS3ManagedKeyPolicy(region) : key.getPolicy());
         result.put("PolicyName", "default");
@@ -1700,7 +1700,7 @@ public class KmsService implements ResourceProvider {
                 key.setArn(regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
-                key.setPolicy(KmsResourceType.ALIAS.resource("aws/s3").equals(def.aliasName())
+                key.setPolicy("alias/aws/s3".equals(def.aliasName())
                         ? buildS3ManagedKeyPolicy(region) : buildDefaultKeyPolicy());
                 // AWS rotates its own keys yearly and the customer cannot turn that off, so
                 // GetKeyRotationStatus reports true for every AWS managed key.
@@ -2817,7 +2817,7 @@ public class KmsService implements ResourceProvider {
         }
         String id = keyIdOrArn;
         // Alias arn
-        if (id.contains(":" + KmsResourceType.ALIAS.prefix())) {
+        if (id.contains(":alias/")) {
             // A KMS alias ARN's name follows its fifth ':' and may itself contain ':'. Anything
             // else carrying ":alias/" keeps the old reading and finds no alias of that name.
             String aliasName = AwsArnUtils.isArnFor(id, "kms") ? AwsArnUtils.parse(id).resource()

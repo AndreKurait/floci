@@ -4,10 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum SageMakerResourceType implements ArnResourcePrefix {
-    ENDPOINT("endpoint/"),
-    MODEL("model/"),
-    ENDPOINT_CONFIG("endpoint-config/"),
-    TRAINING_JOB("training-job/");
+    ENDPOINT("endpoint/");
 
     private final String prefix;
 

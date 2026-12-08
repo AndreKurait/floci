@@ -558,11 +558,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private final String seededDeployerAccessKeyId;
     private IamBootstrapPrincipals bootstrapPrincipals;
     private final String seededAccountAlias;
-    /**
-     * The UUID {@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
-     * issuer on, or null to mint one.
-     */
-    private final String outboundFederationIssuerId;
     /** Guards case-insensitive IAM name uniqueness checks and their corresponding writes. */
     private final Object resourceNameLock = new Object();
     // Undo handles retain their ownership keys; completed attempts leave no permanent history.
@@ -668,7 +663,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             config.services().iam().seedDeployerPrincipal(),
             config.services().iam().seedDeployerAccessKeyId(),
             config.services().iam().accountAlias().orElse(null),
-            config.services().iam().outboundFederationIssuerId().orElse(null),
             PartnerPermissionBoundaries.load(config.services().iam().partnerPermissionBoundariesPath())
                     .documentsByArn(),
             clock
@@ -809,8 +803,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation,
-                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
-                null, Map.of(),
+                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias, Map.of(),
                 Clock.systemUTC());
     }
 
@@ -844,15 +837,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 passwordPolicies, loginProfiles, oidcProviders, serviceLinkedRoleDeletions, orgRootFeatures,
                 credentialReports, virtualMfaDevices, serverCertificates, signingCertificates, sshPublicKeys,
                 serviceCredentials, accountProperties, stsPreferences, outboundFederation,
-                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias,
-                null, Map.of(),
+                regionResolver, seedDeployerPrincipal, DEFAULT_DEPLOYER_ACCESS_KEY_ID, seededAccountAlias, Map.of(),
                 clock);
     }
 
     /**
      * The same with the permissions boundaries registered for a delegation partner, which no
-     * account holds and no caller can create, and with the issuer UUID configured for the default
-     * account. Every other constructor takes neither.
+     * account holds and no caller can create. Every other constructor registers none.
      */
     IamService(StorageBackend<String, IamUser> users,
                StorageBackend<String, IamGroup> groups,
@@ -880,7 +871,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                boolean seedDeployerPrincipal,
                String seededDeployerAccessKeyId,
                String seededAccountAlias,
-               String outboundFederationIssuerId,
                Map<String, String> partnerPermissionBoundaries,
                Clock clock) {
         this.users = users;
@@ -909,10 +899,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         this.seedDeployerPrincipal = seedDeployerPrincipal;
         this.seededDeployerAccessKeyId = seededDeployerAccessKeyId;
         this.seededAccountAlias = seededAccountAlias;
-        // A declared-but-empty setting means the same as no setting, which is how a compose file
-        // spells "not fixed" once it lists the variable so a stack can override it.
-        this.outboundFederationIssuerId = outboundFederationIssuerId == null
-                || outboundFederationIssuerId.isBlank() ? null : outboundFederationIssuerId;
         this.partnerPermissionBoundaries = Map.copyOf(partnerPermissionBoundaries);
         this.clock = clock;
     }
@@ -930,10 +916,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (bootstrapPrincipals != null) {
             bootstrapPrincipals.seed();
         }
-        validateConfiguredOutboundFederationIssuer();
-        reportIgnoredOutboundFederationIssuer(outboundFederation.get(OUTBOUND_FEDERATION_KEY)
-                .map(OutboundWebIdentityFederation::getIssuerIdentifier)
-                .orElse(null));
     }
 
     private Map<String, IamPolicy> awsManagedPolicies(String partition) {
@@ -1001,36 +983,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             LOG.debugv("Configured IAM account alias {0} ignored; {1} is already stored",
                     seededAccountAlias, stored.get());
         }
-    }
-
-    /**
-     * Refuses an issuer UUID configured outside the form IAM mints, at startup rather than on the
-     * enable that would have used it. The form is not cosmetic: the discovery routes resolve an
-     * issuer back to its account by that UUID, so a setting outside it fixes an issuer no route
-     * answers for.
-     */
-    private void validateConfiguredOutboundFederationIssuer() {
-        if (outboundFederationIssuerId != null
-                && !ISSUER_ID.matcher(outboundFederationIssuerId).matches()) {
-            throw new IllegalArgumentException("floci.services.iam.outbound-federation-issuer-id must be "
-                    + "a lowercase UUID, the form IAM mints for an issuer: " + outboundFederationIssuerId);
-        }
-    }
-
-    /**
-     * Reports {@code storedIssuer} overriding the configured one. An issuer is minted once and
-     * outlives a disable, so once the default account has one the setting cannot take hold, and
-     * both places that find an issuer already stored reach this: the start, where nothing else says
-     * the configured one went unused, and the enable re-enabling a disabled feature. Outside a
-     * request the store reads the default account, which is the one the setting names.
-     */
-    private void reportIgnoredOutboundFederationIssuer(String storedIssuer) {
-        if (!configuredIssuerApplies() || storedIssuer == null
-                || storedIssuer.startsWith("https://" + outboundFederationIssuerId + ".")) {
-            return;
-        }
-        LOG.debugv("Configured outbound web identity issuer {0} ignored; {1} is already stored",
-                outboundFederationIssuerId, storedIssuer);
     }
 
     private void seedDefaultDeployerPrincipal() {
@@ -1785,7 +1737,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     && requested.region().equals(stored.region())
                     && requested.resource().equals(stored.resource());
         }
-        String expectedResource = IamResourceType.ROLE.resource(normalizePath(role.getPath()), role.getRoleName());
+        String expectedResource = "role" + normalizePath(role.getPath()) + role.getRoleName();
         return requested.region().isEmpty() && requested.resource().equals(expectedResource);
     }
 
@@ -3473,42 +3425,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .filter(profile -> nameOrArn.equals(profile.getArn()));
     }
 
-    /**
-     * The tags IAM holds on the customer managed policy, instance profile, OpenID Connect provider, server certificate
-     * or virtual MFA device the ARN names, read in place in the ARN's account, a pre-multi-account entry of the default
-     * account included, so reading them leaves the store as it is; an instance profile or a server certificate, stored
-     * by its name, only when its ARN, path included, is the one named. Empty for any other resource, or one IAM does
-     * not hold.
-     */
-    public Map<String, String> heldTags(String arn) {
-        if (!AwsArnUtils.isArn(arn)) {
-            return Map.of();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = parsed.accountId();
-        String resource = parsed.resource();
-        String name = resource.substring(resource.lastIndexOf('/') + 1);
-        Optional<Map<String, String>> tags;
-        if (resource.startsWith(IamResourceType.POLICY.prefix())) {
-            tags = AccountAwareStorageBackend.readInAccount(policies, account, arn).map(IamPolicy::getTags);
-        } else if (resource.startsWith(IamResourceType.INSTANCE_PROFILE.prefix())) {
-            tags = AccountAwareStorageBackend.readInAccount(instanceProfiles, account, name)
-                    .filter(profile -> arn.equals(profile.getArn())).map(InstanceProfile::getTags);
-        } else if (resource.startsWith(IamResourceType.OIDC_PROVIDER.prefix())) {
-            tags = AccountAwareStorageBackend.readInAccount(oidcProviders, account, arn)
-                    .map(OpenIDConnectProvider::getTags);
-        } else if (resource.startsWith(IamResourceType.SERVER_CERTIFICATE.prefix())) {
-            tags = AccountAwareStorageBackend.readInAccount(serverCertificates, account, name)
-                    .filter(certificate -> arn.equals(certificate.getArn())).map(ServerCertificate::getTags);
-        } else if (resource.startsWith(IamResourceType.MFA.prefix())) {
-            tags = AccountAwareStorageBackend.readInAccount(virtualMfaDevices, account, arn)
-                    .map(VirtualMfaDevice::getTags);
-        } else {
-            tags = Optional.empty();
-        }
-        return tags.map(Map::copyOf).orElse(Map.of());
-    }
-
     public Optional<InstanceProfile> findInstanceProfile(String accountId, String profileName) {
         if (instanceProfiles instanceof AccountAwareStorageBackend<InstanceProfile> aware) {
             return aware.getForAccount(accountId, profileName);
@@ -4218,8 +4134,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (state == null) {
                 state = new OutboundWebIdentityFederation();
                 state.setIssuerIdentifier(mintIssuerIdentifier());
-            } else {
-                reportIgnoredOutboundFederationIssuer(state.getIssuerIdentifier());
             }
             state.setEnabled(true);
             outboundFederation.put(OUTBOUND_FEDERATION_KEY, state);
@@ -4317,42 +4231,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * {@code tokens.sts.global.<dual-stack suffix>}, which the API Reference shows as
      * {@code https://<uuid>.tokens.sts.global.api.aws}. The suffix comes from the request's
      * partition rather than the literal, since {@code api.aws} is only the commercial one.
-     *
-     * <p>The UUID is the configured one for the default account, because a stack has to name the
-     * issuer, and the key set route keyed by it, to a relying party before that party has seen a
-     * token. Any other account still gets a UUID of its own: the discovery routes resolve an issuer
-     * back to its account by that UUID alone (see {@link #findOutboundWebIdentityIssuer}), so two
-     * accounts sharing one would have their tokens verified against the wrong account's keys.
      */
     private String mintIssuerIdentifier() {
         String suffix = AwsPartitions.find(regionResolver.getPartition())
                 .map(AwsPartition::dualStackDnsSuffix)
                 .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
-        String issuerId = configuredIssuerApplies()
-                ? outboundFederationIssuerId
-                : UUID.randomUUID().toString();
-        return "https://" + issuerId + ".tokens.sts.global." + suffix;
-    }
-
-    /**
-     * Whether this request's account is the one the configured issuer UUID is meant for: the setting
-     * fixes the default account's issuer, since an account that is not the default one has to keep an
-     * issuer of its own for the routes to resolve it back.
-     */
-    private boolean configuredIssuerApplies() {
-        return outboundFederationIssuerId != null
-                && regionResolver.getDefaultAccountId().equals(federationAccount());
-    }
-
-    /**
-     * The account whose federation state this request reads: the store's own, which is the
-     * request's account or, outside a request, the default one. A store that namespaces no accounts
-     * holds a single account, which is read as the default one.
-     */
-    private String federationAccount() {
-        return outboundFederation instanceof AccountAwareStorageBackend<?> aware
-                ? aware.accountId()
-                : regionResolver.getDefaultAccountId();
+        return "https://" + UUID.randomUUID() + ".tokens.sts.global." + suffix;
     }
 
     // Server certificates
@@ -4971,7 +4855,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         String pathAndName = deletionTaskId.substring("task".length(), deletionTaskId.lastIndexOf('/'));
-        return Optional.of(regionResolver.buildGlobalArn("iam", IamResourceType.ROLE.resource(pathAndName, "")));
+        return Optional.of(regionResolver.buildGlobalArn("iam", "role" + pathAndName));
     }
 
     // Service-specific credentials
@@ -6006,7 +5890,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                         && (instance.accountId() + ":aws:ec2-instance:" + session.getEc2InstanceId())
                         .equals(session.getAssumedRoleId())
                         && AwsArnUtils.Arn.global(instance.partition(), "iam", instance.accountId(),
-                        IamResourceType.ROLE.prefix() + "aws:ec2-instance").toString().equals(session.getRoleArn());
+                        "role/aws:ec2-instance").toString().equals(session.getRoleArn());
             } catch (IllegalArgumentException invalidIdentity) {
                 LOG.debug("Refusing an invalid EC2 instance-identity credential record");
                 return false;
@@ -7754,7 +7638,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * the caller of this method.
      */
     public Optional<CallerArns> simulationPrincipalKeys(String principalArn) {
-        if (principalArn == null || !principalArn.contains(":" + IamResourceType.USER.prefix())) {
+        if (principalArn == null || !principalArn.contains(":user/")) {
             return Optional.empty();
         }
         // The simulator requires callers to supply tag context explicitly, even for a tagged user.
@@ -8122,7 +8006,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("InvalidInput",
                     "Invalid ARN provided in the request: " + principalArn, 400);
         }
-        if (principalArn.contains(":" + IamResourceType.USER.prefix())) {
+        if (principalArn.contains(":user/")) {
             String userName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
             NamedPolicies held = namedUserPolicies(principalArn, exclusions, withAccountGrants);
             if (held == null) {
@@ -8131,7 +8015,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return CallerContext.named(held.documents(), held.sources(),
                     resolveUserBoundaryDocument(principalArn, exclusions));
         }
-        if (principalArn.contains(":" + IamResourceType.ROLE.prefix())) {
+        if (principalArn.contains(":role/")) {
             String roleName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
             NamedPolicies held = namedRolePolicies(principalArn, exclusions);
             if (held == null) {
@@ -8479,8 +8363,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         return Optional.of(PASSWORD_SELF_SERVICE_GRANT.formatted(
-                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("${aws:username}")),
-                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("*/${aws:username}"))));
+                regionResolver.buildGlobalArn("iam", accountId, "user/${aws:username}"),
+                regionResolver.buildGlobalArn("iam", accountId, "user/*/${aws:username}")));
     }
 
     /**

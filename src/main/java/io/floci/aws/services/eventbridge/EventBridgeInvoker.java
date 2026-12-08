@@ -15,10 +15,8 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StoredResourceArns;
-import io.floci.aws.services.batch.BatchResourceType;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
-import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
@@ -29,14 +27,12 @@ import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Target;
-import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -283,7 +279,7 @@ public class EventBridgeInvoker {
         }
 
         try {
-            if (arn.contains(":lambda:") || arn.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
+            if (arn.contains(":lambda:") || arn.contains(":function:")) {
                 lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
             } else if (arn.contains(":sqs:")) {
@@ -296,7 +292,7 @@ public class EventBridgeInvoker {
                 String topicRegion = extractRegionFromArn(arn, region);
                 snsService.publish(arn, null, payload, "EventBridge", topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
-            } else if (arn.contains(":batch:") && arn.contains((":" + BatchResourceType.JOB_QUEUE.prefix()))) {
+            } else if (arn.contains(":batch:") && arn.contains(":job-queue/")) {
                 if (batchService == null || target.getBatchParameters() == null) {
                     LOG.warnv("EventBridge Batch target missing Batch service or parameters: {0}", arn);
                     return;
@@ -311,7 +307,7 @@ public class EventBridgeInvoker {
                         targetRegion
                 );
                 LOG.debugv("EventBridge delivered to Batch: {0}", arn);
-            } else if (arn.contains(":ecs:") && arn.contains((":" + EcsResourceType.CLUSTER.prefix()))) {
+            } else if (arn.contains(":ecs:") && arn.contains(":cluster/")) {
                 if (ecsService == null || target.getEcsParameters() == null) {
                     LOG.warnv("EventBridge ECS target missing ECS service or EcsParameters: {0}", arn);
                     return;
@@ -322,7 +318,7 @@ public class EventBridgeInvoker {
                         || target.getInputTransformer() != null;
                 deliverToEcsRunTask(target, payload, inputOverridden, targetRegion);
                 LOG.debugv("EventBridge delivered to ECS RunTask: {0}", arn);
-            } else if (arn.contains(":firehose:") && arn.contains((":" + FirehoseResourceType.DELIVERY_STREAM.prefix()))) {
+            } else if (arn.contains(":firehose:") && arn.contains(":deliverystream/")) {
                 if (firehoseService == null) {
                     LOG.warnv("EventBridge Firehose target missing Firehose service: {0}", arn);
                     return;
@@ -370,9 +366,9 @@ public class EventBridgeInvoker {
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
-            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeV2ResourceType.EVENT_BUS.prefix()))) {
+            } else if (arn.contains(":events:") && arn.contains(":event-busv2/")) {
                 forwardToEventBusV2(arn, ruleArn, eventJson);
-            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.EVENT_BUS.prefix()))) {
+            } else if (arn.contains(":events:") && arn.contains(":event-bus/")) {
                 if (eventBridgeService == null) {
                     LOG.warnv("EventBridge event-bus target missing EventBridge service: {0}", arn);
                     return;
@@ -449,7 +445,7 @@ public class EventBridgeInvoker {
                         BUS_TO_BUS_DEPTH.set(depth);
                     }
                 }
-            } else if (arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.API_DESTINATION.prefix()))) {
+            } else if (arn.contains(":events:") && arn.contains(":api-destination/")) {
                 deliverToApiDestination(target, payload, region);
             } else if (arn.contains(":appsync:")) {
                 if (appSyncTargetInvoker == null) {

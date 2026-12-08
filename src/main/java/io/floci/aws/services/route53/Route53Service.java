@@ -151,7 +151,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         }
         HostedZone source = null;
         if (hostedZoneId != null) {
-            String zoneId = hostedZoneId.startsWith(("/" + Route53ResourceType.HOSTED_ZONE.prefix())) ? hostedZoneId.substring(1 + Route53ResourceType.HOSTED_ZONE.prefix().length()) : hostedZoneId;
+            String zoneId = hostedZoneId.startsWith("/hostedzone/") ? hostedZoneId.substring(12) : hostedZoneId;
             if (zoneId.isEmpty() || zoneId.length() > 32) {
                 throw new AwsException("InvalidInput", "HostedZoneId must contain between 1 and 32 characters.", 400);
             }
@@ -256,7 +256,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     private static String delegationSetId(String id) {
-        String cleanId = id == null ? "" : id.startsWith(("/" + Route53ResourceType.DELEGATION_SET.prefix())) ? id.substring(1 + Route53ResourceType.DELEGATION_SET.prefix().length()) : id;
+        String cleanId = id == null ? "" : id.startsWith("/delegationset/") ? id.substring(15) : id;
         if (cleanId.isEmpty() || cleanId.length() > 32) {
             throw new AwsException("InvalidInput", "DelegationSetId must contain between 1 and 32 characters.", 400);
         }
@@ -351,7 +351,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         }
         zoneStore.delete(id);
         recordStore.delete(id);
-        tagStore.delete(Route53ResourceType.HOSTED_ZONE.prefix() + id);
+        tagStore.delete("hostedzone/" + id);
         vpcAuthorizationStore.delete(id);
         zoneNameCounts(zone.isPrivateZone()).computeIfPresent(normalizeName(zone.getName()).toLowerCase(),
                 (k, v) -> v > 1 ? v - 1 : null);
@@ -786,27 +786,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         tagStore.put(key, tags);
     }
 
-    /**
-     * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
-     * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
-     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
-     * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
-     * source, a type the tag operations already take, has its tags read here once this service holds one.
-     */
-    public Map<String, String> heldTags(String type, String id, String accountId) {
-        boolean held = switch (type) {
-            case "hostedzone" -> AccountAwareStorageBackend.readInAccount(zoneStore, accountId, id).isPresent();
-            case "healthcheck" -> AccountAwareStorageBackend.readInAccount(healthCheckStore, accountId, id).isPresent();
-            default -> false;
-        };
-        if (!held) {
-            return Map.of();
-        }
-        return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
-                .<Map<String, String>>map(LinkedHashMap::new)
-                .orElse(Map.of());
-    }
-
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     public List<String> getNameServers() {
@@ -1073,8 +1052,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (("A".equals(record.getType()) || "AAAA".equals(record.getType())) && alias != null
                 && alias.getDnsName() != null && !alias.getDnsName().isBlank()) {
             String zoneId = alias.getHostedZoneId();
-            if (zoneId != null && zoneId.startsWith(("/" + Route53ResourceType.HOSTED_ZONE.prefix()))) {
-                zoneId = zoneId.substring((1 + Route53ResourceType.HOSTED_ZONE.prefix().length()));
+            if (zoneId != null && zoneId.startsWith("/hostedzone/")) {
+                zoneId = zoneId.substring("/hostedzone/".length());
             }
             return new PublicAlias(normalizeRecordName(alias.getDnsName()), zoneId);
         }

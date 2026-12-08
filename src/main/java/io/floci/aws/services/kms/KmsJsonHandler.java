@@ -94,7 +94,7 @@ public class KmsJsonHandler {
         if (KEY_ID_OPERATIONS.contains(action)) {
             validateKeyIdMember(request, "KeyId");
             String keyId = request.path("KeyId").asText();
-            if (KEY_ONLY_OPERATIONS.contains(action) && (keyId.startsWith(KmsResourceType.ALIAS.prefix()) || keyId.contains(":" + KmsResourceType.ALIAS.prefix()))) {
+            if (KEY_ONLY_OPERATIONS.contains(action) && (keyId.startsWith(KmsResourceType.ALIAS.prefix()) || keyId.contains(":alias/"))) {
                 throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
             }
         } else if ("ReEncrypt".equals(action)) {

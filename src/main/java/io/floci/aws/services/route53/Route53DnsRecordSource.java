@@ -155,7 +155,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             // flattened to the target's A records.
             for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), "CNAME")) {
                 Optional<DnsAnswer> target = record.getAliasTarget() != null ? Optional.empty()
-                        : resolveCnameTarget(record, new HashSet<>(), 0, origin, listenerAddress);
+                        : resolveCnameTarget(record, new HashSet<>(), 0, origin);
                 if (target.isEmpty()) {
                     return Optional.of(DnsAnswer.refused());
                 }
@@ -403,7 +403,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         // 2. CNAME records
         for (ResourceRecordSet rrs : recordSets) {
             if ("CNAME".equalsIgnoreCase(rrs.getType())) {
-                Optional<DnsAnswer> target = resolveCnameTarget(rrs, visited, depth, origin, null);
+                Optional<DnsAnswer> target = resolveCnameTarget(rrs, visited, depth, origin);
                 if (target.isPresent()) {
                     return target.orElseThrow();
                 }
@@ -415,7 +415,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
 
     /** The A records a CNAME's target resolves to, or empty when the record names no target. */
     private Optional<DnsAnswer> resolveCnameTarget(ResourceRecordSet rrs, Set<String> visited, int depth,
-                                                   ClientVpc origin, String listenerAddress) {
+                                                   ClientVpc origin) {
         if (rrs.getRecords() == null || rrs.getRecords().isEmpty()) {
             return Optional.empty();
         }
@@ -446,8 +446,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (embeddedDnsServer != null) {
             OWNED_TARGET_HOPS.set(hops + 1);
             try {
-                owned = listenerAddress == null ? embeddedDnsServer.resolveOwnedName(cleanTarget, 1, origin)
-                        : embeddedDnsServer.resolveOwnedName(cleanTarget, 1, listenerAddress, origin);
+                owned = embeddedDnsServer.resolveOwnedName(cleanTarget, 1, origin);
             } finally {
                 OWNED_TARGET_HOPS.set(hops);
             }

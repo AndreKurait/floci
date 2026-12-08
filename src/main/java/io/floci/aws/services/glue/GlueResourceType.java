@@ -4,10 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum GlueResourceType implements ArnResourcePrefix {
-    CATALOG("catalog/"),
     CONNECTION("connection/"),
     CRAWLER("crawler/"),
-    CUSTOM_ENTITY_TYPE("customEntityType/"),
     DATA_QUALITY_RULESET("dataQualityRuleset/"),
     DATABASE("database/"),
     JOB("job/"),

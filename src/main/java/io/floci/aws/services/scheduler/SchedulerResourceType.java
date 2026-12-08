@@ -5,8 +5,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** ARN resource prefixes owned by this service. */
 public enum SchedulerResourceType implements ArnResourcePrefix {
     SCHEDULE("schedule/"),
-    SCHEDULE_GROUP("schedule-group/"),
-    AWS_SDK_TARGET("aws-sdk:");
+    SCHEDULE_GROUP("schedule-group/");
 
     private final String prefix;
 

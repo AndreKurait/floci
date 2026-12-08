@@ -4,10 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource and identifier prefixes owned by this service. */
 public enum EmrResourceType implements ArnResourcePrefix {
-    CLUSTER("cluster/"),
-    SESSION("/session/"),
-    NOTEBOOK_EXECUTION("notebook-execution/"),
-    STUDIO("studio/");
+    CLUSTER("cluster/");
 
     private final String prefix;
 

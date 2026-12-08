@@ -3,7 +3,6 @@ package io.floci.aws.services.lambda;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -18,66 +17,49 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-/**
- * Lambda recursion config endpoints.
- *
- * PutFunctionRecursionConfig: PUT /2024-08-31/functions/{FunctionName}/recursion-config
- * GetFunctionRecursionConfig: GET /2024-08-31/functions/{FunctionName}/recursion-config
- *
- * {@code Allow} lifts the bound {@link LambdaInvocationChain} puts on a chain of asynchronous
- * invocations; {@code Terminate}, the default, keeps it.
- */
 @Path("/2024-08-31/functions/{functionName}/recursion-config")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaRecursionConfigController {
-
-    private static final String RECURSIVE_LOOP = "RecursiveLoop";
 
     private final LambdaService lambdaService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public LambdaRecursionConfigController(LambdaService lambdaService,
-                                           RegionResolver regionResolver,
-                                           ObjectMapper objectMapper) {
+    public LambdaRecursionConfigController(LambdaService lambdaService, RegionResolver regionResolver,
+                                          ObjectMapper objectMapper) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
 
-    @PUT
-    public Response putFunctionRecursionConfig(@Context HttpHeaders headers,
-                                               @PathParam("functionName") String functionName,
-                                               String body) {
-        String region = regionResolver.resolveRegion(headers);
-        String recursiveLoop = recursiveLoopOf(body);
-        return response(lambdaService.putFunctionRecursionConfig(region, functionName, recursiveLoop));
-    }
-
     @GET
     public Response getFunctionRecursionConfig(@Context HttpHeaders headers,
-                                               @PathParam("functionName") String functionName) {
-        String region = regionResolver.resolveRegion(headers);
-        return response(lambdaService.getFunctionRecursionConfig(region, functionName));
+                                              @PathParam("functionName") String functionName) {
+        String value = lambdaService.getFunctionRecursionConfig(
+                regionResolver.resolveRegion(headers), functionName);
+        return Response.ok(objectMapper.createObjectNode().put("RecursiveLoop", value)).build();
     }
 
-    private String recursiveLoopOf(String body) {
+    @PUT
+    public Response putFunctionRecursionConfig(@Context HttpHeaders headers,
+                                              @PathParam("functionName") String functionName, String body) {
         JsonNode request;
         try {
-            request = objectMapper.readTree(body == null ? "" : body);
+            request = body == null ? null : objectMapper.readTree(body);
         } catch (JsonProcessingException e) {
-            throw new AwsException("InvalidRequestContentException",
-                    "Could not parse request body into json: " + e.getOriginalMessage(), 400);
+            throw new AwsException("SerializationException", "Invalid JSON request body", 400);
         }
-        JsonNode value = request == null ? null : request.get(RECURSIVE_LOOP);
-        return value == null || value.isNull() ? null : value.asText();
-    }
-
-    private Response response(String recursiveLoop) {
-        ObjectNode root = objectMapper.createObjectNode();
-        root.put(RECURSIVE_LOOP, recursiveLoop);
-        return Response.ok(root).build();
+        if (request == null || !request.isObject()) {
+            throw new AwsException("SerializationException", "Expected a JSON object", 400);
+        }
+        JsonNode recursiveLoop = request.get("RecursiveLoop");
+        if (recursiveLoop != null && !recursiveLoop.isNull() && !recursiveLoop.isTextual()) {
+            throw new AwsException("SerializationException", "RecursiveLoop must be a string", 400);
+        }
+        String value = lambdaService.putFunctionRecursionConfig(regionResolver.resolveRegion(headers),
+                functionName, recursiveLoop == null || recursiveLoop.isNull() ? null : recursiveLoop.textValue());
+        return Response.ok(objectMapper.createObjectNode().put("RecursiveLoop", value)).build();
     }
 }

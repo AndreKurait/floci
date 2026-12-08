@@ -19,7 +19,6 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
-import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -706,7 +705,7 @@ public class NeptuneService {
                 snapshotTags.putAll(tags);
             }
             NeptuneClusterSnapshot snapshot = new NeptuneClusterSnapshot(id,
-                    regionResolver.buildArn("rds", currentRegion(), RdsResourceType.DB_CLUSTER_SNAPSHOT.prefix() + id),
+                    regionResolver.buildArn("rds", currentRegion(), "cluster-snapshot:" + id),
                     source.getDbClusterIdentifier(), source.getDbClusterArn(), source.getEngineVersion(),
                     source.isIamDatabaseAuthenticationEnabled(), source.getCreatedAt(), Instant.now(),
                     snapshotSettings(source, source.isDeletionProtection()), snapshotTags, mock, archive);
@@ -938,7 +937,7 @@ public class NeptuneService {
                 instance.setEndpoint(cluster.getEndpoint());
                 instance.setPort(cluster.getPort());
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
-                instance.setDbInstanceArn(regionResolver.buildArn("neptune", region, NeptuneResourceType.DB_INSTANCE.resource(id)));
+                instance.setDbInstanceArn(regionResolver.buildArn("neptune", region, "db:" + id));
                 instance.setDbiResourceId("db-" + UUID.randomUUID().toString()
                         .replace("-", "").substring(0, 24).toUpperCase());
                 instance.setCreatedAt(Instant.now());

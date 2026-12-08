@@ -8,7 +8,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsGrantConditions;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -49,7 +48,7 @@ public class S3KmsEncryption {
     }
 
     Material generate(String bucket, String object, String keyId, String region) {
-        String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
+        String selected = keyId == null || keyId.isBlank() ? "alias/aws/s3" : keyId;
         String owner = keyOwner(selected, region);
         String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
         Map<String, String> context = Map.of("aws:s3:arn",

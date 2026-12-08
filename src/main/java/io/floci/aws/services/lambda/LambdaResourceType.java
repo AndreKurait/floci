@@ -8,15 +8,9 @@ public enum LambdaResourceType implements ArnResourcePrefix {
     MICROVM_IMAGE("microvm-image:"),
     NETWORK_CONNECTOR("network-connector:"),
     WEB_FUNCTION("web-function/"),
-    WEB_REVISION("/revision/"),
-    WEB_ENDPOINT("/endpoint/"),
     CODE_SIGNING_CONFIG("code-signing-config:"),
     EVENT_SOURCE_MAPPING("event-source-mapping:"),
-    LAYER("layer:"),
-    AWS_LAYER("awslayer:"),
-    RUNTIME_VERSION("runtime:"),
-    DURABLE_EXECUTION("/durable-execution/"),
-    LEGACY_MICROVM("microvm:");
+    LAYER("layer:");
 
     private final String prefix;
 

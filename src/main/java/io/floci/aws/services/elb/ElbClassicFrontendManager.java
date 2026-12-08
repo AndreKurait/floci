@@ -590,9 +590,6 @@ public class ElbClassicFrontendManager implements ContainerTeardown {
     private record PendingCleanup(String key, Frontend frontend) {}
 
     private void release(Frontend frontend) {
-        if (frontend.helper() != null) {
-            routing.prepareNamespaceRemoval(frontend.helper());
-        }
         if (frontend.proxy() != null) {
             lifecycle.stopAndRemoveStrict(frontend.proxy(), null, 1);
         }
