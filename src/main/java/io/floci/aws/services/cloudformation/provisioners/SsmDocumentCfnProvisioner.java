@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
@@ -21,7 +23,7 @@ import java.util.Set;
 @ApplicationScoped
 public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociSsmDocumentUpdate";
     private static final String NAME_DECLARED = CfnRollback.USES_ATTR_PREFIX + "SsmDocumentNameDeclared";
     private static final Set<String> DOCUMENT_TYPES = Set.of(
@@ -43,7 +45,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
-        CfnReplacement replacement = switch (properties.path("UpdateMethod").asText("Replace")) {
+        CfnReplacement replacement = switch (JsonNodes.asText(properties.path("UpdateMethod"), "Replace")) {
             case "Replace" -> CfnReplacement.ALWAYS;
             case "NewVersion" -> CfnReplacement.NEVER;
             default -> CfnReplacement.CONDITIONAL;
@@ -65,7 +67,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
         if (!DOCUMENT_TYPES.contains(type)) {
             throw validation("DocumentType must be a supported SSM document type.");
         }
-        String method = resolved.path("UpdateMethod").asText("Replace");
+        String method = JsonNodes.asText(resolved.path("UpdateMethod"), "Replace");
         if (!Set.of("Replace", "NewVersion").contains(method)) {
             throw validation("UpdateMethod must be Replace or NewVersion.");
         }

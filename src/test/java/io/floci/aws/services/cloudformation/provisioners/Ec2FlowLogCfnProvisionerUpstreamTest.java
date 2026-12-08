@@ -99,7 +99,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
     void flowLogSetsPhysicalIdAndIdAttribute() {
         when(flowLogs.createFlowLog(eq("us-east-1"), eq("vpc-123"), eq("VPC"), eq("ALL"),
                 eq("cloud-watch-logs"), eq("arn:aws:logs:us-east-1:000000000000:log-group:flows"), isNull(),
-                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60)))
+                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -120,12 +120,12 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
     @Test
     void omittedAggregationIntervalDefaultsToTenMinutes() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0def"));
 
         provisioner.provision(resource(), mapper.createObjectNode().put("ResourceId", "vpc-9"), ctx());
 
-        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 600);
+        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 600, null, null, null);
     }
 
     @Test
@@ -143,7 +143,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
         // A second flow log here outlives the stack: delete only knows the id recorded last.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
         assertEquals("fl-0abc", r.getPhysicalId());
         assertEquals("fl-0abc", r.getAttributes().get("Id"));
     }
@@ -163,7 +163,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
                 mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -180,7 +180,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
                         .put("DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/new-role"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -239,7 +239,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
                 mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -259,7 +259,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -306,7 +306,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
         StackResource r = resource();
         r.setPhysicalId("fl-gone");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-new"));
 
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
@@ -317,7 +317,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
     @Test
     void createTagsTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0abc"));
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "core");
@@ -337,7 +337,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
         // Tags are the one property an update changes in place, so the log is kept, not replaced.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
         // Only the key the previous template owned goes; AWS keeps one added through EC2.
         verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("old", "gone"));
         verify(ec2).createTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("team", "core"));
@@ -406,7 +406,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
 
     @Test
     void createRecordsTheTagKeysItWrote() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
@@ -435,7 +435,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -446,12 +446,12 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
     void aFailedTagWriteDeletesTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0abc"));
         doThrow(new AwsException("InternalError", "tag store down", 500))
                 .when(ec2).createTags(anyString(), any(), any());
@@ -510,7 +510,7 @@ class Ec2FlowLogCfnProvisionerUpstreamTest {
         r.setPhysicalId("fl-gone");
         r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-new"));
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), updateCtx("fl-gone"));
         assertEquals("fl-new", r.getPhysicalId());

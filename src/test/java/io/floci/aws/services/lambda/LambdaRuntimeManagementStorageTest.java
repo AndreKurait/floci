@@ -366,5 +366,16 @@ class LambdaRuntimeManagementStorageTest {
             }
             super.deleteAllAtomically(keys);
         }
+
+        @Override
+        public void applyAtomically(Map<String, LambdaRuntimeManagementConfig> entries, Set<String> keys) {
+            if (failPut && !entries.isEmpty()) {
+                throw new IllegalStateException("injected setting write failure");
+            }
+            if (failDelete && !keys.isEmpty()) {
+                throw new IllegalStateException("injected setting delete failure");
+            }
+            super.applyAtomically(entries, keys);
+        }
     }
 }

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -96,6 +97,29 @@ class CognitoIdentityTokensTest {
         assertThrows(AwsException.class, () -> tokens.verify(encode(header) + "." + parts[1] + "." + parts[2]));
         assertTrue(tokens.recognizes(tampered));
         assertFalse(tokens.recognizes("opaque-unrelated-token"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"sts.amazonaws.com\"]", "[\"sts.amazonaws.com\", \"client\"]",
+            "{\"client\":\"sts.amazonaws.com\"}", "null"})
+    void unrelatedOidcAudienceShapesDoNotBreakCognitoTokenRouting(String audience) throws Exception {
+        ObjectNode header = mapper.createObjectNode().put("kid", "oidc-key");
+        ObjectNode claims = mapper.createObjectNode().put("iss", "https://oidc.example.test").put("sub", "subject");
+        claims.set("aud", mapper.readTree(audience));
+
+        assertFalse(tokens.recognizes(encode(header) + "." + encode(claims) + ".signature"));
+    }
+
+    @Test
+    void cognitoLookingTokensWithArrayAudiencesStillRequireATrustedSigningKey() throws Exception {
+        ObjectNode header = mapper.createObjectNode().put("kid", "cognito-untrusted");
+        ObjectNode claims = mapper.createObjectNode().put("iss", "https://oidc.example.test").put("sub", "subject");
+        claims.putArray("aud").add("sts.amazonaws.com");
+        String token = encode(header) + "." + encode(claims) + ".signature";
+
+        assertTrue(tokens.recognizes(token));
+        AwsException error = assertThrows(AwsException.class, () -> tokens.verify(token));
+        assertEquals("InvalidIdentityToken", error.getErrorCode());
     }
 
     @Test

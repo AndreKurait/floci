@@ -454,14 +454,45 @@ def test_iam_s_tagging_operations_take_their_request_tags_from_the_tag_on_create
         assert tag_on_create["iam:Untag" + resource]["tagKeys"] == [{"member": "TagKeys[]"}]
 
 
+def delegation_owner_reference(action_level=False):
+    """Both AWS reference layouts for the same stored delegation owner."""
+    key = "iam:DelegationRequestOwner"
+    return {"Resources": [{"Name": "delegation-request",
+                           "ARNFormats": ["arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"],
+                           "ConditionKeys": [] if action_level else [key]}],
+            "Actions": [{"Name": "CreateDelegationRequest", "Resources": [{"Name": "delegation-request"}],
+                         "ActionConditionKeys": [key] if action_level else []}],
+            "ConditionKeys": [{"Name": key, "Types": ["ARN"]}]}
+
+
+@pytest.mark.parametrize("action_level", [False, True])
+def test_resource_owner_is_read_from_the_record_in_both_reference_layouts(action_level):
+    reference = delegation_owner_reference(action_level)
+    measured = regen_iam_condition_keys.measured_resources(reference)
+    regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+    pairs, types = action_keys(reference)
+    read, targets, resources, tags, unread = classify(pairs, types, MODEL, measured=measured)
+    assert read == targets == tags == unread == []
+    assert resources == [{"action": "iam:CreateDelegationRequest", "key": "iam:DelegationRequestOwner",
+                          "type": "delegation-request", "member": "OwnerId",
+                          "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}]
+
+
+def test_action_level_owner_refuses_an_ambiguous_resource_type():
+    reference = delegation_owner_reference(True)
+    reference["Resources"].append({"Name": "another-request", "ARNFormats": ["arn:other"]})
+    reference["Actions"][0]["Resources"].append({"Name": "another-request"})
+    with pytest.raises(ValueError, match="more than one resource type"):
+        regen_iam_condition_keys.measured_resources(reference)
+
+
 def test_a_key_published_on_a_resource_type_is_read_from_that_resources_record():
-    """The seven delegation actions the reference gives the key through delegation-request read it from the
-    stored request, at the member MEASURED names, rather than being left unread."""
+    """Current action-level owner keys retain stored reads, including UpdateDelegationRequest."""
     document = json.loads(OUTPUT.read_text())
     rows = {entry["action"]: entry for entry in document["fromResource"]}
     assert set(rows) == {f"iam:{name}" for name in (
-        "AcceptDelegationRequest", "AssociateDelegationRequest", "CreateDelegationRequest",
-        "GetDelegationRequest", "GetHumanReadableSummary", "RejectDelegationRequest", "SendDelegationToken")}
+        "AcceptDelegationRequest", "AssociateDelegationRequest", "GetDelegationRequest",
+        "RejectDelegationRequest", "SendDelegationToken", "UpdateDelegationRequest")}
     for entry in rows.values():
         assert entry["key"] == "iam:DelegationRequestOwner"
         assert entry["type"] == "delegation-request"
@@ -476,7 +507,7 @@ def test_a_key_published_on_a_resource_type_is_read_from_that_resources_record()
 def test_a_measured_entry_is_refused_without_a_link_or_a_member_botocore_holds(monkeypatch):
     """MEASURED is admitted on AWS's own word: the evidence links to itself and botocore's record of the
     type holds the member it names, as a string."""
-    reference = reference_from_document(json.loads(OUTPUT.read_text()))
+    reference = delegation_owner_reference()
     measured = regen_iam_condition_keys.measured_resources(reference)
     assert measured, "the reference publishes the key on a resource type"
 

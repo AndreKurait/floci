@@ -68,11 +68,7 @@ class ContainerReachableEndpointTest {
     void explicitDnsUsesTheSelectedWorkloadNetworkInsteadOfAnAmbiguousDockerHostname() {
         ContainerDetector detector = mock(ContainerDetector.class);
         CurrentContainerNetworkResolver networks = mock(CurrentContainerNetworkResolver.class);
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.lambda()).thenReturn(lambda);
-        when(lambda.dockerHostOverride()).thenReturn(Optional.of("multi-homed-floci"));
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("multi-homed-floci"));
         when(detector.isRunningInContainer()).thenReturn(true);
         when(networks.resolveContainerIp()).thenReturn(Optional.of("172.29.71.2"));
         DockerHostResolver resolver = new DockerHostResolver(config, detector, networks);

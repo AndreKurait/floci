@@ -464,38 +464,47 @@ class LogsSubscriptionFilterCfnProvisionerTest {
 
         @Override
         public void putAllAtomically(Map<String, SubscriptionFilter> entries) {
-            assertTrue(Thread.holdsLock(monitor), "native metric/subscription quota monitor is held");
-            Fault failure = putFailure;
-            putFailure = null;
-            if (failure == Fault.BEFORE) {
-                throw new IllegalStateException("controlled atomic write refusal");
-            }
-            super.putAllAtomically(entries);
-            atomicPuts++;
-            mutations.add("put");
-            if (failure == Fault.UNINSPECTABLE) {
-                failReads = true;
-            }
-            if (failure != null) {
-                throw new IllegalStateException("controlled post-write refusal");
-            }
+            applyAtomically(entries, Set.of());
         }
 
         @Override
         public void deleteAllAtomically(Set<String> keys) {
-            assertTrue(Thread.holdsLock(monitor));
-            Fault failure = deleteFault;
-            deleteFault = null;
-            if (deleteFailure || failure == Fault.BEFORE) {
+            applyAtomically(Map.of(), keys);
+        }
+
+        @Override
+        public void applyAtomically(Map<String, SubscriptionFilter> entries, Set<String> keys) {
+            assertTrue(Thread.holdsLock(monitor), "native metric/subscription quota monitor is held");
+            Fault writeFailure = entries.isEmpty() ? null : putFailure;
+            Fault removalFailure = keys.isEmpty() ? null : deleteFault;
+            if (!entries.isEmpty()) {
+                putFailure = null;
+            }
+            if (!keys.isEmpty()) {
+                deleteFault = null;
+            }
+            if (writeFailure == Fault.BEFORE) {
+                throw new IllegalStateException("controlled atomic write refusal");
+            }
+            if ((!keys.isEmpty() && deleteFailure) || removalFailure == Fault.BEFORE) {
                 deleteFailure = false;
                 throw new IllegalStateException("controlled delete refusal");
             }
-            super.deleteAllAtomically(keys);
-            mutations.add("delete");
-            if (failure == Fault.UNINSPECTABLE) {
+            super.applyAtomically(entries, keys);
+            if (!entries.isEmpty()) {
+                atomicPuts++;
+                mutations.add("put");
+            }
+            if (!keys.isEmpty()) {
+                mutations.add("delete");
+            }
+            if (writeFailure == Fault.UNINSPECTABLE || removalFailure == Fault.UNINSPECTABLE) {
                 failReads = true;
             }
-            if (failure != null) {
+            if (writeFailure != null) {
+                throw new IllegalStateException("controlled post-write refusal");
+            }
+            if (removalFailure != null) {
                 throw new IllegalStateException("controlled post-delete refusal");
             }
         }

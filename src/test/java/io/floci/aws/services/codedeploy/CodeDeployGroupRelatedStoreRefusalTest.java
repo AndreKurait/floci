@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.ssm.SsmCommandService;
+import io.floci.aws.testing.StorageTestBackends;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -39,7 +40,7 @@ class CodeDeployGroupRelatedStoreRefusalTest {
             "delete,tags,delete,false", "delete,tags,delete,true",
             "delete,agent-successes,delete,false", "delete,agent-successes,delete,true"})
     void refusedWriteKeepsPriorDiskState(String operation, String store, String method,
-                                        boolean afterWrite, @TempDir Path directory) {
+                                        boolean afterWrite, @TempDir Path directory, @TempDir Path recoveredDirectory) {
         RefusingStorage original = storage(directory);
         try {
             CodeDeployService service = service(original);
@@ -69,8 +70,8 @@ class CodeDeployGroupRelatedStoreRefusalTest {
             assertFalse(original.refuse.get(), "The requested backing-store refusal must execute");
             assertPriorState(service);
             assertEquals(revision, original.history().get(historyKey).orElseThrow());
-            // Open the disk snapshot before original shutdown can flush its in-memory state.
-            RefusingStorage recovered = storage(directory);
+            // Copy committed files before original shutdown can flush its in-memory state.
+            RefusingStorage recovered = storage(StorageTestBackends.copySnapshot(directory, recoveredDirectory));
             try {
                 assertPriorState(service(recovered));
                 assertEquals(revision, recovered.history().get(historyKey).orElseThrow());

@@ -182,8 +182,11 @@ final class TagOnCreate {
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
-                byType.forEach((type, tags) -> add(sets, type, tags));
-                otherSpellings.addAll(anySpellingInBody(body, member));
+                // MemoryDB's JSON handlers replace exact duplicate keys on one resource. Case-distinct
+                // keys remain separate; multi-resource readers such as Auto Scaling still check every value.
+                boolean includeReplaced = !operation.startsWith("memorydb:");
+                byType.forEach((type, tags) -> sets.addAll(setsOf(type, tags, includeReplaced)));
+                otherSpellings.addAll(anySpellingInBody(body, member, includeReplaced));
             }
         }
         // A set already in one the handler reads, of the same resource type, adds nothing to check.
@@ -392,7 +395,8 @@ final class TagOnCreate {
      * spelling, and for a tag specification each resource type; an object gives two, its elements read as tags
      * and its members read as a map.
      */
-    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member) {
+    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member,
+                                                boolean includeReplaced) {
         List<TagSet> found = new ArrayList<>();
         body.properties().forEach(top -> {
             if (!top.getKey().equalsIgnoreCase(member.steps().getFirst().name())) {
@@ -402,7 +406,7 @@ final class TagOnCreate {
             Map<String, Map<String, String>> asMap = new LinkedHashMap<>();
             anySpelling(top.getValue(), member, 0, null, asTags, asMap);
             for (Map<String, Map<String, String>> byType : List.of(asTags, asMap)) {
-                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags)));
+                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags, includeReplaced)));
             }
         });
         return found;
@@ -474,11 +478,15 @@ final class TagOnCreate {
 
     /** The sets {@code tags} gives the resources of {@code type}: its own, and each of the values it replaced. */
     private static List<TagSet> setsOf(String type, Map<String, String> tags) {
+        return setsOf(type, tags, true);
+    }
+
+    private static List<TagSet> setsOf(String type, Map<String, String> tags, boolean includeReplaced) {
         List<TagSet> sets = new ArrayList<>();
         if (!tags.isEmpty()) {
             sets.add(new TagSet(type, Collections.unmodifiableMap(tags)));
         }
-        if (tags instanceof ReadTags read) {
+        if (includeReplaced && tags instanceof ReadTags read) {
             read.replaced().forEach(replaced -> sets.add(new TagSet(type, Collections.unmodifiableMap(replaced))));
         }
         return sets;

@@ -190,8 +190,12 @@ class S3ServerAccessLoggingSdkTest {
             if ("EventTime".equals(format)) {
                 assertEquals(Instant.from(LOG_TIME.parse(row.field(3))).truncatedTo(ChronoUnit.DAYS), timestamp);
             } else {
-                assertFalse(timestamp.isBefore(before));
-                assertFalse(timestamp.isAfter(after));
+                assertFalse(timestamp.isBefore(before),
+                        "Delivered key " + row.objectKey + " timestamp " + timestamp + " predates request bound " + before
+                                + "; clock=" + clock.getClass().getName());
+                assertFalse(timestamp.isAfter(after),
+                        "Delivered key " + row.objectKey + " timestamp " + timestamp + " exceeds delivery bound " + after
+                                + "; clock=" + clock.getClass().getName());
             }
         }
     }

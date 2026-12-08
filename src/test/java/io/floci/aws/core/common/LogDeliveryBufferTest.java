@@ -1,14 +1,20 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LogDeliveryBufferTest {
 
@@ -66,4 +72,34 @@ class LogDeliveryBufferTest {
 
         assertEquals(List.of(), written);
     }
+
+    @Test
+    void aSlowLogCannotBackdateRecordsDeliveredForAnotherLog() {
+        TestTime time = TestTime.create();
+        AtomicReference<LogDeliveryBuffer<String, String>> delivery = new AtomicReference<>();
+        AtomicReference<String> firstLog = new AtomicReference<>();
+        Map<String, Instant> deliveredAt = new HashMap<>();
+        Map<String, List<String>> deliveredRecords = new HashMap<>();
+        LogDeliveryBuffer<String, String> logs = new LogDeliveryBuffer<>("delivery-time", false, 60,
+                time.clock(), 10, log -> log, (log, records, now) -> {
+                    deliveredAt.put(log, now);
+                    deliveredRecords.put(log, List.copyOf(records));
+                    if (firstLog.compareAndSet(null, log)) {
+                        // Another request lands while the first bucket's writer is busy. The second
+                        // bucket must be timestamped when it is drained, after that request arrived.
+                        time.advance(Duration.ofMinutes(1));
+                        delivery.get().record("a".equals(log) ? "b" : "a", "new-request");
+                    }
+                });
+        delivery.set(logs);
+        logs.record("a", "old-a");
+        logs.record("b", "old-b");
+
+        logs.deliver();
+
+        String secondLog = "a".equals(firstLog.get()) ? "b" : "a";
+        assertTrue(deliveredRecords.get(secondLog).contains("new-request"));
+        assertEquals(time.now(), deliveredAt.get(secondLog), "delivery cannot predate a record in its batch");
+    }
+
 }

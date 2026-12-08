@@ -332,6 +332,29 @@ class TagOnCreateTest {
                 groups.replace("Value=dev", "Value=prod"))));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbChecksOnlyTheLastValueOfAnExactTagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"Team","Value":"open"},
+                         {"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "open", "team", "open"))), tagging.checked());
+        assertFalse(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
+    void memoryDbStillChecksDistinctCaseSpellingsOfATagKey(String action) {
+        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
+                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"team","Value":"open"}]}
+                """)).orElseThrow();
+        assertEquals(List.of(set(Map.of("Team", "protected", "team", "open"))), tagging.checked());
+        assertTrue(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
+                .anyMatch(values -> values.contains("protected")));
+    }
+
     /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
     @Test
     void autoScalingTagsAreReadAsItsHandlerReadsThem() {

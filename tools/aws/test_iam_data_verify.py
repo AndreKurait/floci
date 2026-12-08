@@ -182,7 +182,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(13, len(expected))
+        self.assertEqual(17, len(expected))
         self.assertIn("cloudtrail-s3-data-events-verify", expected)
         self.assertIn("documented-routes-verify", expected)
         self.assertEqual(expected, actual)
@@ -211,7 +211,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(13, len(calls))
+        self.assertEqual(17, len(calls))
         self.assertIn("cloudtrail-s3-data-events-verify", calls)
         self.assertIn("documented-routes-verify", calls)
         self.assertIn("the service namespace list, see its message above", result.stdout)

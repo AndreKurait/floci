@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-08",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -327,23 +327,29 @@
     },
     "AWS::DynamoDB::Table.AttributeDefinitions": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/AttributeDefinition"
+      "member": "AWS::DynamoDB::Table/AttributeDefinition",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table.GlobalSecondaryIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/GlobalSecondaryIndex"
+      "member": "AWS::DynamoDB::Table/GlobalSecondaryIndex",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.LocalSecondaryIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/LocalSecondaryIndex"
+      "member": "AWS::DynamoDB::Table/LocalSecondaryIndex",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.Tags": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/Tag"
+      "member": "AWS::DynamoDB::Table/Tag",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.VectorIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/VectorIndex"
+      "member": "AWS::DynamoDB::Table/VectorIndex",
+      "minItems": 1,
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/AttributeDefinition": {
       "type": "structure",
@@ -375,7 +381,8 @@
     },
     "AWS::DynamoDB::Table/Csv.HeaderList": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/GlobalSecondaryIndex": {
       "type": "structure",
@@ -396,7 +403,8 @@
     },
     "AWS::DynamoDB::Table/GlobalSecondaryIndex.KeySchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/KeySchema"
+      "member": "AWS::DynamoDB::Table/KeySchema",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/ImportSourceSpecification": {
       "type": "structure",
@@ -453,7 +461,8 @@
     },
     "AWS::DynamoDB::Table/LocalSecondaryIndex.KeySchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/KeySchema"
+      "member": "AWS::DynamoDB::Table/KeySchema",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/OnDemandThroughput": {
       "type": "structure",
@@ -478,7 +487,8 @@
     },
     "AWS::DynamoDB::Table/Projection.NonKeyAttributes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table/ProvisionedThroughput": {
       "type": "structure",
@@ -546,7 +556,8 @@
     },
     "AWS::DynamoDB::Table/StreamSpecification.Tags": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/Tag"
+      "member": "AWS::DynamoDB::Table/Tag",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/Tag": {
       "type": "structure",
@@ -598,7 +609,9 @@
     },
     "AWS::DynamoDB::Table/VectorIndex.SearchSchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/SearchSchemaElement"
+      "member": "AWS::DynamoDB::Table/SearchSchemaElement",
+      "minItems": 1,
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/WarmThroughput": {
       "type": "structure",
@@ -622,6 +635,7 @@
         "MetadataOptions": "AWS::EC2::Instance/MetadataOptions",
         "InstanceId": "String",
         "CpuOptions": "AWS::EC2::Instance.CpuOptions",
+        "AvailabilityZoneId": "String",
         "AvailabilityZone": "String",
         "PrivateDnsNameOptions": "AWS::EC2::Instance/PrivateDnsNameOptions",
         "HostId": "String",
@@ -657,8 +671,7 @@
         "KeyName": "String",
         "RamdiskId": "String",
         "SourceDestCheck": "Boolean",
-        "CreditSpecification": "AWS::EC2::Instance.CreditSpecification",
-        "AvailabilityZoneId": "String"
+        "CreditSpecification": "AWS::EC2::Instance.CreditSpecification"
       }
     },
     "AWS::EC2::Instance.BlockDeviceMappings": {
@@ -776,10 +789,10 @@
         "VolumeType": "String",
         "KmsKeyId": "String",
         "Encrypted": "Boolean",
+        "Throughput": "Integer",
         "Iops": "Integer",
         "VolumeSize": "Integer",
-        "DeleteOnTermination": "Boolean",
-        "Throughput": "Integer"
+        "DeleteOnTermination": "Boolean"
       }
     },
     "AWS::EC2::Instance/ElasticGpuSpecification": {
@@ -4065,23 +4078,28 @@
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.LoadBalancerAttributes": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.SecurityGroups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.SubnetMappings": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/SubnetMapping"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/SubnetMapping",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.Subnets": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.Tags": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/Tag"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/Tag",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute": {
       "type": "structure",
@@ -4153,19 +4171,23 @@
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.LoadBalancerArns": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.Tags": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/Tag"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/Tag",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.TargetGroupAttributes": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.Targets": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup/Matcher": {
       "type": "structure",
@@ -5298,7 +5320,10 @@
     },
     "AWS::SSM::PatchBaseline.ApprovedPatches": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.ApprovedPatches[]"
+      "member": "AWS::SSM::PatchBaseline.ApprovedPatches[]",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.ApprovedPatches[]": {
       "type": "string",
@@ -5324,7 +5349,8 @@
     },
     "AWS::SSM::PatchBaseline.PatchGroups": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.PatchGroups[]"
+      "member": "AWS::SSM::PatchBaseline.PatchGroups[]",
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.PatchGroups[]": {
       "type": "string",
@@ -5333,7 +5359,10 @@
     },
     "AWS::SSM::PatchBaseline.RejectedPatches": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.RejectedPatches[]"
+      "member": "AWS::SSM::PatchBaseline.RejectedPatches[]",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.RejectedPatches[]": {
       "type": "string",
@@ -5342,11 +5371,17 @@
     },
     "AWS::SSM::PatchBaseline.Sources": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchSource"
+      "member": "AWS::SSM::PatchBaseline/PatchSource",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.Tags": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/Tag"
+      "member": "AWS::SSM::PatchBaseline/Tag",
+      "minItems": 0,
+      "maxItems": 1000,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchFilter": {
       "type": "structure",
@@ -5357,7 +5392,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchFilter.Values": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchFilter.Values[]"
+      "member": "AWS::SSM::PatchBaseline/PatchFilter.Values[]",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchFilter.Values[]": {
       "type": "string",
@@ -5372,7 +5410,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchFilterGroup.PatchFilters": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchFilter"
+      "member": "AWS::SSM::PatchBaseline/PatchFilter",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchSource": {
       "type": "structure",
@@ -5393,7 +5434,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchSource.Products": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchSource.Products[]"
+      "member": "AWS::SSM::PatchBaseline/PatchSource.Products[]",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchSource.Products[]": {
       "type": "string",
@@ -5423,7 +5467,10 @@
     },
     "AWS::SSM::PatchBaseline/RuleGroup.PatchRules": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/Rule"
+      "member": "AWS::SSM::PatchBaseline/Rule",
+      "minItems": 0,
+      "maxItems": 10,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/Tag": {
       "type": "structure",
@@ -5515,7 +5562,8 @@
     },
     "AWS::SSM::ResourceDataSync/AwsOrganizationsSource.OrganizationalUnits": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SSM::ResourceDataSync/S3Destination": {
       "type": "structure",
@@ -5572,7 +5620,8 @@
     },
     "AWS::SSM::ResourceDataSync/SyncSource.SourceRegions": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SSM::ResourceDataSync/SyncSource.SourceType": {
       "type": "string",

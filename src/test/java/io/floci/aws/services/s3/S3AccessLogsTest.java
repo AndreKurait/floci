@@ -3,10 +3,12 @@ package io.floci.aws.services.s3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.s3.S3AccessLogTarget.KeyFormat;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -38,6 +40,33 @@ class S3AccessLogsTest {
     @BeforeEach
     void targetIsTheOwnersBucket() {
         when(s3Service.ownsBucket("logs")).thenReturn(true);
+    }
+
+    @Test
+    void theInjectedConstructorUsesTheApplicationClockForDeliveryKeys() throws Exception {
+        Constructor<?> constructor = List.of(S3AccessLogs.class.getConstructors()).stream()
+                .filter(candidate -> candidate.isAnnotationPresent(Inject.class)).findFirst().orElseThrow();
+        Object[] arguments = new Object[constructor.getParameterCount()];
+        for (int i = 0; i < arguments.length; i++) {
+            Class<?> type = constructor.getParameterTypes()[i];
+            if (type == S3Service.class) {
+                arguments[i] = s3Service;
+            } else if (type == EmulatorConfig.class) {
+                arguments[i] = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+            } else if (type == Clock.class) {
+                arguments[i] = Clock.fixed(NOW, ZoneOffset.UTC);
+            } else {
+                throw new IllegalStateException("Unexpected logging constructor dependency: " + type);
+            }
+        }
+        S3AccessLogs injected = (S3AccessLogs) constructor.newInstance(arguments);
+        injected.record(log(KeyFormat.SIMPLE), record("REST.PUT.OBJECT", NOW));
+
+        injected.deliver();
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(s3Service).putObject(eq("logs"), key.capture(), any(byte[].class), eq("text/plain"), eq(Map.of()));
+        assertTrue(key.getValue().matches("s3-access/2026-12-06-10-20-30" + UNIQUE), key.getValue());
     }
 
     @Test

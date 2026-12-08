@@ -102,8 +102,11 @@ public class AppConfigHostedVersionCfnProvisioner implements CfnResourceProvisio
         if (value == null || value.isNull()) {
             return null;
         }
+        if (!value.isIntegralNumber() && !value.isTextual()) {
+            throw new AwsException("ValidationError", TYPE + " requires an integer " + name + ".", 400);
+        }
         String text = value.asText();
-        if ((!value.isIntegralNumber() && !value.isTextual()) || !text.matches("-?\\d+")) {
+        if (!text.matches("-?\\d+")) {
             throw new AwsException("ValidationError", TYPE + " requires an integer " + name + ".", 400);
         }
         BigInteger number = new BigInteger(text);

@@ -13,6 +13,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -199,11 +200,11 @@ class ApiGatewayStackAccessLogTest {
         private boolean reject;
 
         @Override
-        public void putAllAtomically(Map<String, JsonNode> stages) {
+        public void apply(StorageBatch<String, JsonNode> batch) {
             if (reject) {
                 throw new IllegalStateException("stage store unavailable");
             }
-            super.putAllAtomically(stages);
+            super.apply(batch);
         }
     }
 }

@@ -974,7 +974,9 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     and cold-start retries. Cleanup is enabled by default. Each distinct Docker listing or removal
     failure warns once; repeated failures log at DEBUG until cleanup recovers.
 
-!!! note "Bounding warm containers"
+### Bounding warm containers
+
+!!! note
     After an invocation the container stays warm so the next call skips the cold start, and is
     reaped only after `container-idle-timeout-seconds` of inactivity. Each function keeps up to
     `warm-pool-max-per-function` idle containers across its versions within its account and region,

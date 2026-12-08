@@ -91,6 +91,7 @@ nav:
     - AWS Partitions: configuration/partitions.md
     - Storage Modes: configuration/storage.md
     - TLS / HTTPS: configuration/tls.md
+    - TLS Certificate Bundles: tls-certificate-bundles.md
     - Initialization Hooks: configuration/initialization-hooks.md
     - Advanced:
       - application.yml Reference: configuration/advanced/application-yml.md
@@ -119,6 +120,7 @@ nav:
     - Kinesis Video Streams: services/kinesisvideo.md
     - Secrets Manager: services/secrets-manager.md
     - CloudFormation: services/cloudformation.md
+    - CloudFormation Wait Handles: cloudformation-wait-handles.md
     - Cloud Control API: services/cloudcontrol.md
     - Step Functions: services/step-functions.md
     - SWF: services/swf.md
