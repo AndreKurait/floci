@@ -1,7 +1,5 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -18,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -166,11 +166,11 @@ class AcmEventsTest {
     @Test
     void anImportAndAReimportAreAnnouncedAsAvailable() throws Exception {
         CertificateGenerator.GeneratedCertificate first =
-                localCa.issueServerCertificate("imported.example.com", List.of(), KeyAlgorithm.RSA_2048, null);
+                localCa.issueServerCertificate("imported.example.com", List.of(), KeyAlgorithm.RSA_2048.toCore(), null);
         Certificate imported = acm.importCertificate(first.certificatePem(), first.privateKeyPem(), localCa.caPem(),
                 null, Map.of(), REGION);
         CertificateGenerator.GeneratedCertificate second =
-                localCa.issueServerCertificate("imported.example.com", List.of(), KeyAlgorithm.RSA_2048, null);
+                localCa.issueServerCertificate("imported.example.com", List.of(), KeyAlgorithm.RSA_2048.toCore(), null);
         acm.importCertificate(second.certificatePem(), second.privateKeyPem(), localCa.caPem(), imported.getArn(),
                 null, REGION);
 
@@ -240,7 +240,7 @@ class AcmEventsTest {
     @Test
     void anImportedCertificateGetsOneApproachingExpirationNoticeADay() throws Exception {
         CertificateGenerator.GeneratedCertificate material =
-                localCa.issueServerCertificate("expiring.example.com", List.of(), KeyAlgorithm.RSA_2048, null);
+                localCa.issueServerCertificate("expiring.example.com", List.of(), KeyAlgorithm.RSA_2048.toCore(), null);
         Certificate imported = acm.importCertificate(material.certificatePem(), material.privateKeyPem(),
                 localCa.caPem(), null, Map.of(), REGION);
         AcmExpiryScheduler scheduler = scheduler();

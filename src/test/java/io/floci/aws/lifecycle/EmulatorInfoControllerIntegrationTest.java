@@ -167,7 +167,7 @@ class EmulatorInfoControllerIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset"})
+    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset", "/_floci/state/nuke", "/_localstack/state/nuke"})
     void stateReset_returnsOkOnAllPaths(String path) {
         given()
             .when().post(path)

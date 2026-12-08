@@ -70,6 +70,12 @@ class TlsCertificateHostnameTest {
     // ==================== Custom Hostname Tests ====================
 
     @Test
+    void tlsDisabledDoesNotRequireProxyProtocol() {
+        System.setProperty("floci.tls.enabled", "false");
+        assertNull(new TlsConfigSource().getValue("quarkus.http.proxy.use-proxy-protocol"));
+    }
+
+    @Test
     void testFlociHostnameIncludedInCertificateSans() throws Exception {
         // Arrange
         System.setProperty("floci.hostname", "floci");
@@ -78,7 +84,9 @@ class TlsCertificateHostnameTest {
         System.setProperty("floci.storage.persistent-path", tempDir.toString());
 
         // Act
-        new TlsConfigSource();
+        TlsConfigSource source = new TlsConfigSource();
+        assertEquals("true", source.getValue("quarkus.http.proxy.use-proxy-protocol"));
+        assertEquals("127.0.0.1", source.getValue("quarkus.http.host"));
 
         // Assert
         Path certFile = tempDir.resolve("tls/floci-server.crt");
@@ -336,7 +344,10 @@ class TlsCertificateHostnameTest {
         new TlsConfigSource();
 
         Path certFile = tempDir.resolve("tls/floci-server.crt");
-        Files.setLastModifiedTime(certFile, FileTime.from(Instant.EPOCH));
+        // A regenerated certificate would carry the time of its rewrite, so the existing one is
+        // dated a minute back instead of waiting for the clock to move past it.
+        Files.setLastModifiedTime(certFile,
+                FileTime.fromMillis(Files.getLastModifiedTime(certFile).toMillis() - 60_000));
         long initialModifiedTime = Files.getLastModifiedTime(certFile).toMillis();
         String initialMetadata = Files.readString(tempDir.resolve("tls/floci-server.metadata.json"));
 
@@ -371,10 +382,14 @@ class TlsCertificateHostnameTest {
         assertEquals(-1, leaf.getBasicConstraints(), "server leaf must not be a CA");
         assertEquals(List.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), leaf.getExtendedKeyUsage());
 
-        assertEquals(tlsDir.resolve("floci-server.crt").toAbsolutePath().toString(),
-                source.getValue("quarkus.tls.key-store.pem.0.cert"));
-        assertEquals(tlsDir.resolve("floci-server.key").toAbsolutePath().toString(),
-                source.getValue("quarkus.tls.key-store.pem.0.key"));
+        assertEquals(tlsDir.resolve(TlsCertificateBundle.FILE_NAME).toAbsolutePath().toString(),
+                source.getValue("quarkus.tls.key-store.p12.path"));
+        assertEquals(TlsCertificateBundle.PASSWORD, source.getValue("quarkus.tls.key-store.p12.password"));
+        assertEquals("true", source.getValue("quarkus.tls.key-store.sni"));
+        assertNull(source.getValue("quarkus.tls.key-store.pem.0.cert"), "do not configure conflicting key stores");
+        assertNull(source.getValue("quarkus.tls.key-store.pem.0.key"), "do not configure conflicting key stores");
+        assertEquals(PosixFilePermissions.fromString("rw-------"),
+                Files.getPosixFilePermissions(tlsDir.resolve(TlsCertificateBundle.FILE_NAME)));
         assertNull(source.getValue("quarkus.http.ssl.certificate.files"), "legacy key no longer published");
         assertNull(source.getValue("quarkus.http.ssl.certificate.key-files"), "legacy key no longer published");
         assertEquals(PosixFilePermissions.fromString("rw-------"),

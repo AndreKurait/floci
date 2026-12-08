@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -20,6 +19,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 
@@ -32,7 +33,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class HttpApiSourceIpEventTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private ApiGatewayExecuteController controller;
     private HttpHeaders headers;
     private UriInfo uriInfo;
@@ -77,7 +78,7 @@ class HttpApiSourceIpEventTest {
                 "GET", "/echo", "GET /echo", "api", "us-east-1", "test",
                 headers, uriInfo, new byte[0], "request"));
 
-        assertEquals(sourceIp, event.at("/requestContext/http/sourceIp").asText());
+        assertEquals(sourceIp, event.at("/requestContext/http/sourceIp").asString());
         verify(request, never()).remoteAddress();
     }
 
@@ -89,7 +90,7 @@ class HttpApiSourceIpEventTest {
         JsonNode event = controller.buildRequestAuthorizerEventV1(
                 "GET", "/echo", "api", "test", "us-east-1", headers, uriInfo, null);
 
-        assertEquals(sourceIp, event.at("/requestContext/identity/sourceIp").asText());
+        assertEquals(sourceIp, event.at("/requestContext/identity/sourceIp").asString());
         verify(request, never()).remoteAddress();
     }
 
@@ -101,7 +102,7 @@ class HttpApiSourceIpEventTest {
         JsonNode event = controller.buildRequestAuthorizerEventV2(
                 "GET", "/echo", "GET /echo", "api", "test", "us-east-1", headers, uriInfo, null);
 
-        assertEquals(sourceIp, event.at("/requestContext/http/sourceIp").asText());
+        assertEquals(sourceIp, event.at("/requestContext/http/sourceIp").asString());
         verify(request, never()).remoteAddress();
     }
 }

@@ -1,7 +1,11 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -73,7 +77,7 @@ class HttpApiAuthorizerPolicyTest {
         when(lambda.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "backend"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = mapper.readTree((byte[]) invocation.getArgument(2));
-                    assertEquals(7, event.at("/requestContext/authorizer/lambda/tenant/id").asInt());
+                    assertEquals(7, JsonNodes.asInt(event.at("/requestContext/authorizer/lambda/tenant/id"), 0));
                     return result("{\"statusCode\":200,\"body\":\"allowed\"}");
                 });
     }
@@ -217,7 +221,7 @@ class HttpApiAuthorizerPolicyTest {
         routeContext.routeToHttpApi("us-east-1");
         return new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", "000000000000"), mapper, null, null, null, null, null,
-                routeContext, null, null, null, null, new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)), null, new HttpProxyInvoker());
+                routeContext, null, null, null, null, new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)), mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
     }
 
     private InvokeResult result(String payload) {

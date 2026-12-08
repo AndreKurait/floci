@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -26,6 +26,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -230,7 +231,7 @@ class WebSocketIntegrationPermissionIntegrationTest {
             return decision;
         }).when(callerAuthorizer).authorize(eq(key.accessKeyId()), eq(OWNER), any(), any(), eq(fixture.arn()), any());
         doAnswer(call -> {
-            invoked.add(new ObjectMapper().readTree((byte[]) call.getArgument(2)).path("requestContext").path("eventType").asText());
+            invoked.add(JacksonConfig.jsonMapper().readTree((byte[]) call.getArgument(2)).path("requestContext").path("eventType").asString());
             return new InvokeResult(200, null, "{\"statusCode\":200}".getBytes(StandardCharsets.UTF_8), null, "lifetime");
         }).when(lambda).invokeTarget(eq(REGION), eq(fixture.arn()), any(byte[].class), eq(InvocationType.RequestResponse));
         String path = "/ws/" + fixture.apiId() + "/prod";

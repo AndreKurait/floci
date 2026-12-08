@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -19,6 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -85,9 +85,9 @@ class ServiceRoleCallAuthorizerSessionTest {
             when(scps.get()).thenReturn(scp);
             when(scp.effectiveScpLevels(ACCOUNT)).thenReturn(List.of(List.of(
                     scenario.equals("scp-deny") ? ALLOW.replace("Allow", "Deny") : ALLOW)));
-            IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+            IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
             ServiceRoleCallAuthorizer authorizer = new ServiceRoleCallAuthorizer(config, iam,
-                    new AssumeRolePolicyEvaluator(new ObjectMapper(), evaluator), evaluator, providers, scps, clock);
+                    new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scps, clock);
             assertEquals(scenario.equals("allow") ? Decision.ALLOW : Decision.DENY,
                     authorizer.authorizeWithoutSourceContext("codedeploy", role.getArn(), ACTION, RESOURCE,
                             ACCOUNT, "aws"));

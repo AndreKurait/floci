@@ -1,7 +1,6 @@
 package io.floci.aws.services.amazonmq;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -30,6 +29,9 @@ import software.amazon.awssdk.services.mq.model.ListConfigurationRevisionsRespon
 import software.amazon.awssdk.services.mq.model.ListConfigurationsResponse;
 import software.amazon.awssdk.services.mq.model.MqException;
 import software.amazon.awssdk.services.mq.model.UpdateConfigurationResponse;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -59,7 +61,7 @@ class AmazonMqConfigurationSdkIntegrationTest {
     private static final Logger LOG = Logger.getLogger(AmazonMqConfigurationSdkIntegrationTest.class);
     private static final String ACCOUNT = "591100001201";
     private static final String VERSION = "3.13";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private final List<Reservation> reservations = new ArrayList<>();
     private MqClient client;
@@ -356,10 +358,10 @@ class AmazonMqConfigurationSdkIntegrationTest {
             return;
         }
         if (reservation.response == null && reservation.rawCreate != null
-                && reservation.rawCreate.path("arn").asText().contains(":kafka:")) {
+                && reservation.rawCreate.path("arn").asString().contains(":kafka:")) {
             reservation.response = CreateConfigurationResponse.builder()
-                    .arn(reservation.rawCreate.path("arn").asText())
-                    .name(reservation.rawCreate.path("name").asText()).build();
+                    .arn(reservation.rawCreate.path("arn").asString())
+                    .name(reservation.rawCreate.path("name").asString()).build();
         }
         if (reservation.response == null && reservation.uncertain) {
             List<Configuration> candidates = configurations().stream()
@@ -410,8 +412,8 @@ class AmazonMqConfigurationSdkIntegrationTest {
         assertEquals(reservation.name, described.jsonPath().getString("name"));
         try {
             assertEquals(creationTime, JSON.readTree(described.asByteArray()).get("creationTime"));
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new IllegalStateException("Cannot decode configuration metadata", failure);
         }
         LOG.infov("MQ_UNEXPECTED_MSK_OWNERSHIP arn={0} body={1}", arn, described.asString());
         Response deleted = given().header("Authorization", scope).delete("/v1/configurations/{arn}", arn);

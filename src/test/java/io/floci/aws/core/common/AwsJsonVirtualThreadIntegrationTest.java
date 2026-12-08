@@ -1,8 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.sqs.SqsService;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +10,9 @@ import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -79,7 +79,7 @@ class AwsJsonVirtualThreadIntegrationTest {
         Map<String, Scope> observed = new ConcurrentHashMap<>();
         Map<Scope, String> queues = new LinkedHashMap<>();
         List<CompletableFuture<HttpResponse<byte[]>>> polls = new ArrayList<>();
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         try (HttpClient client = HttpClient.newHttpClient()) {
             try {
                 for (Scope scope : SCOPES) {
@@ -130,7 +130,7 @@ class AwsJsonVirtualThreadIntegrationTest {
                         assertEquals("InvalidParameterValue", xml(invalid).getString("ErrorResponse.Error.Code"));
                     } else {
                         assertEquals("InvalidParameterValue",
-                                responseTree(invalid, protocol, cbor).path("__type").asText());
+                                responseTree(invalid, protocol, cbor).path("__type").asString());
                     }
                     HttpResponse<String> regions = response(post(client, SCOPES.getFirst(), "ec2",
                             "application/x-www-form-urlencoded", null,
@@ -141,7 +141,7 @@ class AwsJsonVirtualThreadIntegrationTest {
                             HttpRequest.newBuilder(endpoint.resolve("health")).GET().build(),
                             HttpResponse.BodyHandlers.ofString()));
                     assertEquals(200, health.statusCode());
-                    assertEquals("community", mapper.readTree(health.body()).path("edition").asText());
+                    assertEquals("community", mapper.readTree(health.body()).path("edition").asString());
                     for (CompletableFuture<HttpResponse<byte[]>> poll : polls) {
                         assertFalse(poll.isDone(), "Normal responses must finish before SQS polls are released");
                     }
@@ -160,7 +160,7 @@ class AwsJsonVirtualThreadIntegrationTest {
                         } else {
                             JsonNode messages = responseTree(delivered, protocol, cbor).path("Messages");
                             assertEquals(1, messages.size());
-                            assertEquals(expected, messages.path(0).path("Body").asText());
+                            assertEquals(expected, messages.path(0).path("Body").asString());
                         }
                     }
                 }

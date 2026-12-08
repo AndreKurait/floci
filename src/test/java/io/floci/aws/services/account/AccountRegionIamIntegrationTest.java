@@ -1,8 +1,7 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
@@ -28,6 +27,8 @@ import software.amazon.awssdk.services.account.AccountClient;
 import software.amazon.awssdk.services.account.model.AccountException;
 import software.amazon.awssdk.services.account.model.ListRegionsRequest;
 import software.amazon.awssdk.services.account.model.ListRegionsResponse;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -51,7 +52,7 @@ class AccountRegionIamIntegrationTest {
     private static final Logger LOG = Logger.getLogger(AccountRegionIamIntegrationTest.class);
     private static final String TARGET = "ap-southeast-7";
     private static final String BODY = "{\"RegionName\":\"" + TARGET + "\"}";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     @TestHTTPResource("/")
     URI endpoint;
     @Inject
@@ -259,15 +260,15 @@ class AccountRegionIamIntegrationTest {
             HttpResponse<String> westBefore = signed(user.signer("account").inRegion("us-west-2"),
                     "/getRegionOptStatus", BODY, Map.of());
             assertEquals(200, westBefore.statusCode(), westBefore.body());
-            assertEquals("DISABLED", JSON.readTree(westBefore.body()).path("RegionOptStatus").asText());
+            assertEquals("DISABLED", JSON.readTree(westBefore.body()).path("RegionOptStatus").asString());
             assertEquals(200, signed(user.signer("account").inRegion("us-east-1"),
                     "/enableRegion", BODY, Map.of()).statusCode());
             assertEquals("ENABLED", settle());
             HttpResponse<String> westAfter = signed(user.signer("account").inRegion("us-west-2"),
                     "/getRegionOptStatus", BODY, Map.of());
             assertEquals(200, westAfter.statusCode(), westAfter.body());
-            assertEquals(TARGET, JSON.readTree(westAfter.body()).path("RegionName").asText());
-            assertEquals("ENABLED", JSON.readTree(westAfter.body()).path("RegionOptStatus").asText());
+            assertEquals(TARGET, JSON.readTree(westAfter.body()).path("RegionName").asString());
+            assertEquals("ENABLED", JSON.readTree(westAfter.body()).path("RegionOptStatus").asString());
         }
     }
 
@@ -284,7 +285,7 @@ class AccountRegionIamIntegrationTest {
                     Map<String, AccountRegionTransition> before = snapshot();
                     HttpResponse<String> refused = scopedRequest(user.signer("s3"), path, body, query);
                     assertEquals(403, refused.statusCode(), refused.body());
-                    assertEquals("InvalidSignatureException", JSON.readTree(refused.body()).path("__type").asText());
+                    assertEquals("InvalidSignatureException", JSON.readTree(refused.body()).path("__type").asString());
                     assertTrue(refused.body().contains("Credential should be scoped to correct service: 'account'"));
                     assertEquals(before, snapshot());
                     HttpResponse<String> accepted = scopedRequest(user.signer("account"), path, body, query);
@@ -294,8 +295,8 @@ class AccountRegionIamIntegrationTest {
                         assertFalse(JSON.readTree(accepted.body()).has("NextToken"));
                         assertEquals(before, snapshot());
                     } else if (operation.equals("getRegionOptStatus")) {
-                        assertEquals(TARGET, JSON.readTree(accepted.body()).path("RegionName").asText());
-                        assertEquals("DISABLED", JSON.readTree(accepted.body()).path("RegionOptStatus").asText());
+                        assertEquals(TARGET, JSON.readTree(accepted.body()).path("RegionName").asString());
+                        assertEquals("DISABLED", JSON.readTree(accepted.body()).path("RegionOptStatus").asString());
                         assertEquals(before, snapshot());
                     } else {
                         assertEquals("", accepted.body());

@@ -1,25 +1,27 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegion;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -69,7 +71,7 @@ class AccountRegionServiceTest {
                 .thenReturn((AccountAwareStorageBackend) store);
         when(factory.create(eq("account"), eq("account-alternate-contacts.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) AccountAwareStorageBackend.inMemory(OWNER));
-        service = new AccountRegionService(factory, new AccountService(factory, organizations), regions, clock);
+        service = new AccountRegionService(factory, new AccountService(factory, organizations, mock(SnsService.class), clock), regions, clock);
     }
 
     @Test
@@ -333,6 +335,18 @@ class AccountRegionServiceTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch resettingStarted = new CountDownLatch(1);
         InMemoryStorage<String, AccountRegionTransition> blocking = new InMemoryStorage<>() {
+            @Override
+            public void apply(StorageBatch<String, AccountRegionTransition> batch) {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+                super.apply(batch);
+            }
+
             @Override
             public void putAllAtomically(Map<String, AccountRegionTransition> entries) {
                 entered.countDown();

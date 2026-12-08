@@ -4,8 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.core.common.ServiceProtocol;
+import io.floci.aws.core.common.SignedServiceRoute;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
+import jakarta.ws.rs.HttpMethod;
+import jakarta.ws.rs.Path;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -22,6 +25,7 @@ import java.lang.reflect.Method;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -53,10 +57,22 @@ class AmazonMqConfigurationRoutingTest {
         IamActionRegistry registry = new IamActionRegistry();
         assertEquals("mq:" + operation, registry.resolveMatchedRoute("mq", matched));
         assertNull(registry.resolveMatchedRoute("kafka", matched));
-        ContainerRequestContext context = context("/_amazonmq-config/v1/configurations/" + ID, "mq");
+        Path route = method.getAnnotation(Path.class);
+        String requestPath = AmazonMqConfigurationController.class.getAnnotation(Path.class).value()
+                + (route == null ? "" : route.value());
+        requestPath = requestPath.replace("{configurationId}", ID).replace("{configurationRevision}", "999");
+        ContainerRequestContext context = context(requestPath, "mq");
+        String verb = Arrays.stream(method.getAnnotations())
+                .map(annotation -> annotation.annotationType().getAnnotation(HttpMethod.class))
+                .filter(Objects::nonNull).findFirst().orElseThrow().value();
+        when(context.getMethod()).thenReturn(verb);
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        parameters.putSingle("configurationId", ID);
-        parameters.putSingle("configurationRevision", "999");
+        if (route != null && route.value().contains("{configurationId}")) {
+            parameters.putSingle("configurationId", ID);
+        }
+        if (route != null && route.value().contains("{configurationRevision}")) {
+            parameters.putSingle("configurationRevision", "999");
+        }
         when(context.getUriInfo().getPathParameters()).thenReturn(parameters);
         String expected = operation.equals("CreateConfiguration") || operation.equals("ListConfigurations") ? "*"
                 : "arn:aws-cn:mq:cn-north-1:111122223333:configuration:" + ID;
@@ -124,6 +140,13 @@ class AmazonMqConfigurationRoutingTest {
         ContainerRequestContext context = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);
         when(context.getUriInfo()).thenReturn(uri);
+        when(context.getMethod()).thenReturn("GET");
+        when(context.getHeaders()).thenReturn(new MultivaluedHashMap<>());
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        if (path.startsWith(AmazonMqConfigurationRouteFilter.INTERNAL_PREFIX)) {
+            when(context.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY))
+                    .thenReturn(AmazonMqConfigurationRouteFilter.INTERNAL_PREFIX);
+        }
         when(uri.getPath()).thenReturn(path);
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost" + path));
         when(uri.getRequestUriBuilder()).thenReturn(UriBuilder.fromUri("http://localhost" + path));

@@ -1,9 +1,13 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
@@ -64,7 +68,7 @@ class ApiGatewayExecuteControllerTest {
         return new ApiGatewayExecuteController(
                 null, null, null, null,
                 regionResolver, objectMapper, null,
-                null, null, null, null, routeContext, null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, routeContext, null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
     }
 
     @ParameterizedTest
@@ -495,7 +499,7 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
 
         Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
@@ -527,7 +531,7 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
 
         controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
@@ -562,7 +566,7 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
 
         controller.dispatch("GET", "restapi1", "prod", "hello", headers, null, null);
 
@@ -784,7 +788,7 @@ class ApiGatewayExecuteControllerTest {
         assertEquals("review", event.path("stageVariables").path("environment").asString());
         assertTrue(event.path("requestContext").path("resourceId").isNull());
         assertTrue(event.path("requestContext").path("requestTime").isString());
-        assertTrue(event.path("requestContext").path("requestTimeEpoch").asLong() > 0);
+        assertTrue(JsonNodes.asLong(event.path("requestContext").path("requestTimeEpoch"), 0L) > 0);
         assertTrue(event.path("requestContext").path("routeKey").isMissingNode());
         assertTrue(event.path("requestContext").path("time").isMissingNode());
         assertTrue(event.path("requestContext").path("timeEpoch").isMissingNode());
@@ -839,7 +843,7 @@ class ApiGatewayExecuteControllerTest {
         assertTrue(time.matches("\\d{2}/[A-Z][a-z]{2}/\\d{4}:\\d{2}:\\d{2}:\\d{2} \\+0000"), time);
         long timeMillis = ZonedDateTime.parse(time, ApiGatewayExecuteController.GATEWAY_REQUEST_TIME)
                 .toInstant().toEpochMilli();
-        long timeEpoch = ctx.path("timeEpoch").asLong();
+        long timeEpoch = JsonNodes.asLong(ctx.path("timeEpoch"), 0L);
         assertTrue(timeEpoch >= timeMillis && timeEpoch - timeMillis < 2000, time + " vs " + timeEpoch);
     }
 

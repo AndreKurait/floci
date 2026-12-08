@@ -14,12 +14,17 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteLoadBalancerRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.AliasTarget;
+import software.amazon.awssdk.services.route53.model.Change;
 import software.amazon.awssdk.services.route53.model.ChangeAction;
 import software.amazon.awssdk.services.route53.model.DeleteHostedZoneRequest;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
+import java.net.DatagramPacket;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -44,16 +49,33 @@ class ElbV2AliasDnsIntegrationTest {
     Vertx vertx;
 
     @ParameterizedTest
-    @CsvSource({"internal,A,1,127.0.0.1,false", "internet-facing,A,1,127.0.0.1,false",
-            "internal,AAAA,28,127.0.0.1,false", "internet-facing,AAAA,28,127.0.0.1,false",
-            "internal,A,1,127.0.0.2,false", "internet-facing,A,1,127.0.0.2,false",
-            "internal,AAAA,28,127.0.0.2,false", "internet-facing,AAAA,28,127.0.0.2,false",
-            "internal,A,1,127.0.0.1,true", "internet-facing,A,1,127.0.0.1,true",
-            "internal,AAAA,28,127.0.0.1,true", "internet-facing,AAAA,28,127.0.0.1,true",
-            "internal,A,1,127.0.0.2,true", "internet-facing,A,1,127.0.0.2,true",
-            "internal,AAAA,28,127.0.0.2,true", "internet-facing,AAAA,28,127.0.0.2,true"})
+    @CsvSource({"internal,A,1,127.0.0.1,false,false",
+            "internet-facing,A,1,127.0.0.1,false,false",
+            "internal,AAAA,28,127.0.0.1,false,false",
+            "internet-facing,AAAA,28,127.0.0.1,false,false",
+            "internal,A,1,127.0.0.2,false,false",
+            "internet-facing,A,1,127.0.0.2,false,false",
+            "internal,AAAA,28,127.0.0.2,false,false",
+            "internet-facing,AAAA,28,127.0.0.2,false,false",
+            "internal,A,1,127.0.0.1,true,false",
+            "internet-facing,A,1,127.0.0.1,true,false",
+            "internal,AAAA,28,127.0.0.1,true,false",
+            "internet-facing,AAAA,28,127.0.0.1,true,false",
+            "internal,A,1,127.0.0.2,true,false",
+            "internet-facing,A,1,127.0.0.2,true,false",
+            "internal,AAAA,28,127.0.0.2,true,false",
+            "internet-facing,AAAA,28,127.0.0.2,true,false",
+            "internal,A,1,127.0.0.1,false,true",
+            "internet-facing,A,1,127.0.0.1,false,true",
+            "internal,AAAA,28,127.0.0.1,false,true",
+            "internet-facing,AAAA,28,127.0.0.1,false,true",
+            "internal,A,1,127.0.0.2,false,true",
+            "internet-facing,A,1,127.0.0.2,false,true",
+            "internal,AAAA,28,127.0.0.2,false,true",
+            "internet-facing,AAAA,28,127.0.0.2,false,true"})
     void publicAliasValidatesItsTargetAcrossAccounts(
-            String scheme, String type, int queryType, String listenerAddress, boolean evaluateTargetHealth)
+            String scheme, String type, int queryType, String listenerAddress, boolean evaluateTargetHealth,
+            boolean weighted)
             throws Exception {
         assumeTrue("127.0.0.1".equals(listenerAddress) || OS.current() == OS.LINUX,
                 "binding " + listenerAddress + " needs Linux, which routes all of 127/8 locally");
@@ -70,6 +92,7 @@ class ElbV2AliasDnsIntegrationTest {
             String zone = null;
             String arn = null;
             ResourceRecordSet installed = null;
+            ResourceRecordSet cname = null;
             DatagramSocket listener = null;
             try {
                 Optional<String> advertisedResolver = dns.getServerIp();
@@ -90,20 +113,31 @@ class ElbV2AliasDnsIntegrationTest {
                         .noneMatch(lb -> lb.loadBalancerArn().equals(target.loadBalancerArn())));
                 zone = route53.createHostedZone(r -> r.name(name).callerReference(UUID.randomUUID().toString()))
                         .hostedZone().id();
-                installed = alias(name, type, target.dnsName(), target.canonicalHostedZoneId(), evaluateTargetHealth);
+                installed = alias(name, type, target.dnsName(), target.canonicalHostedZoneId(), evaluateTargetHealth, weighted);
                 change(route53, zone, ChangeAction.CREATE, installed);
                 assertValidTarget(query(listener, name, queryType), queryType, listenerAddress);
+                if (queryType == 1) {
+                    cname = ResourceRecordSet.builder().name("cname." + name).type("CNAME").ttl(15L)
+                            .resourceRecords(record -> record.value(name + ".")).build();
+                    change(route53, zone, ChangeAction.CREATE, cname);
+                    byte[] chained = query(listener, cname.name(), 1);
+                    assertEquals(0, rcode(chained));
+                    assertArrayEquals(InetAddress.getByName(listenerAddress).getAddress(),
+                            Arrays.copyOfRange(chained, chained.length - 4, chained.length));
+                    assertEquals(15, ByteBuffer.wrap(chained)
+                            .getInt(DnsTestQuery.query(cname.name(), 1, 1234).length + 6));
+                }
 
                 installed = alias(name, type, "dualstack." + target.dnsName().toUpperCase(Locale.ROOT),
-                        target.canonicalHostedZoneId(), evaluateTargetHealth);
+                        target.canonicalHostedZoneId(), evaluateTargetHealth, weighted);
                 change(route53, zone, ChangeAction.UPSERT, installed);
                 assertValidTarget(query(listener, name.toUpperCase(Locale.ROOT) + ".", queryType),
                         queryType, listenerAddress);
 
-                installed = alias(name, type, target.dnsName(), "WRONG", evaluateTargetHealth);
+                installed = alias(name, type, target.dnsName(), "WRONG", evaluateTargetHealth, weighted);
                 change(route53, zone, ChangeAction.UPSERT, installed);
                 assertEquals(5, rcode(query(listener, name, queryType)));
-                installed = alias(name, type, target.dnsName(), target.canonicalHostedZoneId(), evaluateTargetHealth);
+                installed = alias(name, type, target.dnsName(), target.canonicalHostedZoneId(), evaluateTargetHealth, weighted);
                 change(route53, zone, ChangeAction.UPSERT, installed);
                 assertValidTarget(query(listener, name, queryType), queryType, listenerAddress);
 
@@ -121,6 +155,9 @@ class ElbV2AliasDnsIntegrationTest {
                 if (listener != null) {
                     listener.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
                 }
+                if (cname != null) {
+                    change(route53, zone, ChangeAction.DELETE, cname);
+                }
                 if (installed != null) {
                     change(route53, zone, ChangeAction.DELETE, installed);
                 }
@@ -137,6 +174,42 @@ class ElbV2AliasDnsIntegrationTest {
             }
         }
     }
+
+    private static ResourceRecordSet alias(String name, String type, String target, String zone,
+                                           boolean evaluateTargetHealth, boolean weighted) {
+        ResourceRecordSet record = alias(name, type, target, zone, evaluateTargetHealth);
+        return weighted ? record.toBuilder().setIdentifier("primary").weight(1L).build() : record;
+    }
+
+    private static ResourceRecordSet alias(String name, String type, String target, String zone,
+                                           boolean evaluateTargetHealth) {
+        return ResourceRecordSet.builder().name(name).type(type).aliasTarget(AliasTarget.builder()
+                .dnsName(target + ".").hostedZoneId(zone).evaluateTargetHealth(evaluateTargetHealth).build()).build();
+    }
+
+    private static void change(Route53Client client, String zone, ChangeAction action, ResourceRecordSet record) {
+        client.changeResourceRecordSets(r -> r.hostedZoneId(zone).changeBatch(b -> b.changes(
+                Change.builder().action(action).resourceRecordSet(record).build())));
+    }
+
+    private static byte[] query(DatagramSocket listener, String name, int type) throws Exception {
+        byte[] request = DnsTestQuery.query(name, type, 1234);
+        // Vert.x and the JDK both name their UDP socket DatagramSocket.
+        try (java.net.DatagramSocket client = new java.net.DatagramSocket(
+                0, InetAddress.getByName("127.0.0.1"))) {
+            client.connect(InetAddress.getByName(listener.localAddress().host()), listener.localAddress().port());
+            client.setSoTimeout(5000);
+            client.send(new DatagramPacket(request, request.length));
+            DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
+            client.receive(reply);
+            return Arrays.copyOf(reply.getData(), reply.getLength());
+        }
+    }
+
+    private static int rcode(byte[] answer) {
+        return ByteBuffer.wrap(answer).getShort(2) & 15;
+    }
+
 
     private static void assertValidTarget(byte[] answer, int type, String listenerAddress) {
         ByteBuffer packet = ByteBuffer.wrap(answer);

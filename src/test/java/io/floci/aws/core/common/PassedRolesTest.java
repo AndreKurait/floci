@@ -1152,7 +1152,7 @@ class PassedRolesTest {
         PassedRoles.Lookups lookup = mock(PassedRoles.Lookups.class);
         when(lookup.importedHttpApiRoles(document)).thenReturn(
                 List.of(ROLES + "teams/import", "arn:aws:iam::*:user/*"));
-        String envelope = new ObjectMapper().writeValueAsString(Map.of("body", document));
+        String envelope = JacksonConfig.jsonMapper().writeValueAsString(Map.of("body", document));
         for (String body : List.of(document, envelope)) {
             for (String path : List.of("/v2/apis", "/v2/apis/api/")) {
                 ContainerRequestContext request = rest(path, body);
@@ -1175,7 +1175,7 @@ class PassedRolesTest {
             when(request.getEntityStream()).thenAnswer(
                     invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
 
-            assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+            assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
             verify(request, never()).getMediaType();
             assertEquals(body, new String(IamConditionContextResolver.bufferEntity(request), StandardCharsets.UTF_8));
         }
@@ -1188,7 +1188,7 @@ class PassedRolesTest {
         when(request.getEntityStream()).thenAnswer(
                 invocation -> new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
 
-        assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
     }
 
     private static ContainerRequestContext rest(String path, String body) {

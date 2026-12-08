@@ -1,8 +1,7 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -31,6 +30,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -58,7 +59,7 @@ class HttpAuthorizerPermissionTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         when(config.services()).thenReturn(services);
@@ -192,7 +193,7 @@ class HttpAuthorizerPermissionTest {
     @ValueSource(strings = {"1.0", "2.0"})
     void responseParsingFailureRetainsOriginalCause(String version) throws Exception {
         policy = grant();
-        mapper = spy(new ObjectMapper());
+        mapper = spy(JacksonConfig.jsonMapper());
         byte[] invalidPayload = "invalid response".getBytes(StandardCharsets.UTF_8);
         RuntimeException cause = new IllegalStateException("decoder cause");
         RuntimeException failure = new IllegalStateException("response decode failed", cause);
@@ -201,7 +202,7 @@ class HttpAuthorizerPermissionTest {
                 eq("arn:aws:lambda:us-west-2:444455556666:function:authorizer:live"),
                 any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, invalidPayload, null, "request"));
-        List<LogRecord> records = LogCapture.capture(ApiGatewayExecuteController.class, () -> {
+        List<LogRecord> records = LogCapture.captureFromThisThread(ApiGatewayExecuteController.class, () -> {
             try (Response response = controller(version, "2.0".equals(version))
                     .handleGet(headers, uri, "api", "test", "items")) {
                 assertEquals(500, response.getStatus());
@@ -222,7 +223,7 @@ class HttpAuthorizerPermissionTest {
     }
 
     private List<LogRecord> captureFailure() {
-        return LogCapture.capture(ApiGatewayExecuteController.class, () -> {
+        return LogCapture.captureFromThisThread(ApiGatewayExecuteController.class, () -> {
             try (Response response = controller("2.0", false).handleGet(headers, uri, "api", "test", "items")) {
                 assertEquals(500, response.getStatus());
                 assertTrue(response.getEntity().toString().contains("Internal Server Error"));

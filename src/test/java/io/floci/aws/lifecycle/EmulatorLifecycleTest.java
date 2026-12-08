@@ -11,6 +11,8 @@ import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
 import io.floci.aws.services.appsync.graphql.AppSyncSchemaStartupHook;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsExportLifecycleHook;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsExportService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricKeyIndexStartupHook;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
@@ -23,6 +25,8 @@ import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpcNetworksStartupHook;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.EcsStartupHook;
@@ -151,6 +155,7 @@ class EmulatorLifecycleTest {
             "DynamoDB Streams poller",
             "Kinesis poller",
             "Redshift zero-ETL consumer",
+            "Logs export worker",
             "storage flush",
             "container teardown: beginShutdown",
             "container teardown: beginTeardown",
@@ -177,6 +182,9 @@ class EmulatorLifecycleTest {
 
     @Mock private StorageFactory storageFactory;
     @Mock private ServiceRegistry serviceRegistry;
+    @Mock private CloudWatchLogsExportService logsExportService;
+    private CloudWatchLogsExportLifecycleHook logsExportHook;
+    private Ec2VpcNetworksStartupHook vpcNetworksHook;
     @Mock private EmulatorConfig config;
     @Mock private EmulatorConfig.StorageConfig storageConfig;
     @Mock private EmulatorConfig.ServicesConfig servicesConfig;
@@ -223,6 +231,7 @@ class EmulatorLifecycleTest {
     @Mock private DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     @Mock private PipesService pipesService;
     @Mock private Ec2MetadataServer ec2MetadataServer;
+    @Mock private Ec2Service ec2Service;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     @Mock private InitLifecycleState initLifecycleState;
     @Mock private PersistentPathValidator persistentPathValidator;
@@ -348,6 +357,8 @@ class EmulatorLifecycleTest {
         rdsIntegrationLoaderHook = new RdsIntegrationLoaderStartupHook(rdsIntegrationLoader);
         rdsIntegrationReplicatorHook = new RdsIntegrationReplicatorStartupHook(rdsIntegrationReplicator);
         cloudWatchMetricKeyIndexHook = new CloudWatchMetricKeyIndexStartupHook(cloudWatchMetricsService);
+        logsExportHook = new CloudWatchLogsExportLifecycleHook(logsExportService);
+        vpcNetworksHook = new Ec2VpcNetworksStartupHook(config, ec2Service);
         iamOrphanedSessionsHook = new IamOrphanedSessionsStartupHook(iamService);
         appSyncSchemaHook = new AppSyncSchemaStartupHook(schemaCreationWorker);
         stepFunctionsHook = new StepFunctionsStartupHook(stepFunctionsService);
@@ -375,6 +386,32 @@ class EmulatorLifecycleTest {
                 persistentPathValidator);
         Mockito.lenient().when(containerTeardowns.iterator())
                 .thenReturn(Collections.emptyIterator());
+    }
+
+    @Test
+    void recoversExportsAndVpcPlansAfterStorageBeforeOtherRecovery() {
+        stubStorageConfig();
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(ec2ServiceConfig.mock()).thenReturn(false);
+        when(ec2MetadataServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+        emulatorLifecycle.onStart(new StartupEvent());
+        InOrder order = Mockito.inOrder(storageFactory, cloudWatchMetricsService, logsExportService, ec2Service, iamService);
+        order.verify(storageFactory).loadAll();
+        order.verify(cloudWatchMetricsService).buildMetricKeyIndex();
+        order.verify(logsExportService).recoverAfterRestart();
+        order.verify(ec2Service).restoreVpcNetworks();
+        order.verify(iamService).sweepOrphanedLambdaExecutionRoleSessions();
+        verify(logsExportService).recoverAfterRestart();
+        verify(ec2Service).restoreVpcNetworks();
+    }
+
+    @Test
+    void stopsExportsBeforeStorageFlushAndFinalShutdown() {
+        emulatorLifecycle.onStop(new ShutdownEvent());
+        InOrder order = Mockito.inOrder(logsExportService, storageFactory);
+        order.verify(logsExportService).shutdown();
+        order.verify(storageFactory).flushAll();
+        order.verify(storageFactory).shutdownAll();
     }
 
     @Test
@@ -417,7 +454,7 @@ class EmulatorLifecycleTest {
 
     /** The shutdown hooks of the services that register one, in the order they stop today. */
     private List<ShutdownHook> allShutdownHooks() {
-        return List.of(dynamodbStreamsPollerHook, kinesisPollerHook, redshiftZeroEtlHook, rdsHook,
+        return List.of(dynamodbStreamsPollerHook, kinesisPollerHook, redshiftZeroEtlHook, logsExportHook, rdsHook,
                 ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook, elastiCacheProxyManager, rdsProxyManager, memoryDbProxyManager, neptuneProxyManager,
                 elastiCacheContainerManager, elastiCacheMemcachedContainerManager, rdsContainerManager,
                 memoryDbContainerManager, docDbContainerManager, neptuneContainerManager, rabbitMqManager,
@@ -447,6 +484,7 @@ class EmulatorLifecycleTest {
         Mockito.lenient().doAnswer(record(calls, "DynamoDB Streams poller")).when(dynamodbStreamsPoller).shutdown();
         Mockito.lenient().doAnswer(record(calls, "Kinesis poller")).when(kinesisPoller).shutdown();
         Mockito.lenient().doAnswer(record(calls, "Redshift zero-ETL consumer")).when(redshiftZeroEtlConsumer).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "Logs export worker")).when(logsExportService).shutdown();
         Mockito.lenient().doAnswer(record(calls, "storage flush")).when(storageFactory).flushAll();
         Mockito.lenient().doAnswer(record(calls, "container teardown: beginShutdown")).when(teardown).beginShutdown();
         Mockito.lenient().doAnswer(record(calls, "container teardown: beginTeardown")).when(teardown).beginTeardown();
@@ -595,7 +633,7 @@ class EmulatorLifecycleTest {
 
     /** The hooks that repair the loaded state, right after the storage load. */
     private List<StartupHook> stateRecoveryStartupHooks() {
-        return List.of(cloudWatchMetricKeyIndexHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
+        return List.of(cloudWatchMetricKeyIndexHook, logsExportHook, vpcNetworksHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
                 durableExecutionHook, s3VersionHistoryHook);
     }
 
@@ -886,6 +924,24 @@ class EmulatorLifecycleTest {
         inOrder.verify(iamService).sweepOrphanedLambdaExecutionRoleSessions();
         inOrder.verify(iamService).sweepOrphanedEc2InstanceSessions();
         inOrder.verify(rdsService).restorePersistedRuntime();
+        verify(ec2Service, never()).restoreVpcNetworks();
+    }
+
+    @Test
+    void restoresNativeVpcPlansAfterStorageAndBeforeLoadBalancersAndTasks() {
+        stubStorageConfig();
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(elbv2ServiceConfig.enabled()).thenReturn(true);
+        when(ecsServiceConfig.enabled()).thenReturn(true);
+        when(ec2MetadataServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+
+        emulatorLifecycle.onStart(new StartupEvent());
+
+        InOrder order = Mockito.inOrder(storageFactory, ec2Service, elbV2Service, ecsService);
+        order.verify(storageFactory).loadAll();
+        order.verify(ec2Service).restoreVpcNetworks();
+        order.verify(elbV2Service).restorePersistedRuntime();
+        order.verify(ecsService).restorePersistedRuntime();
     }
 
     @Test

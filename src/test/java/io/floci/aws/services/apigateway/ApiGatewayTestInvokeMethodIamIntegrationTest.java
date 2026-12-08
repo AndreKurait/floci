@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.services.apigateway.model.TestInvokeMethodRequest;
 import software.amazon.awssdk.services.apigateway.model.TestInvokeMethodResponse;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -82,9 +83,9 @@ class ApiGatewayTestInvokeMethodIamIntegrationTest {
                         () -> reader.testInvokeMethod(request)).statusCode());
                 policy(rootAuth, user, statement("Allow", "apigateway:POST", resourceArn));
                 TestInvokeMethodResponse success = reader.testInvokeMethod(request);
-                JsonNode body = new ObjectMapper().readTree(success.body());
+                JsonNode body = JacksonConfig.jsonMapper().readTree(success.body());
                 assertEquals(200, success.status());
-                assertEquals(account, body.path("owner").asText());
+                assertEquals(account, body.path("owner").asString());
                 assertEquals(true, body.path("executed").asBoolean());
                 assertEquals(404, assertThrows(ApiGatewayException.class,
                         () -> other.testInvokeMethod(request)).statusCode());

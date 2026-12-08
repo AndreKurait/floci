@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
@@ -38,6 +36,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -139,16 +139,13 @@ class IamEnforcementFilterUpstreamTest {
     }
 
     private IamEnforcementFilter newFilter(CurrentVertxRequest currentVertxRequest, CloudTrailService cloudTrail) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider =
-                mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
+        when(iamService.effectiveScpLevels(anyString())).thenReturn(null);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
                 requestContext, conditionContextResolver,
                 cloudTrail,
                 currentVertxRequest,
-                catalog, scpProvider, sessionAccountLookup);
+                catalog, sessionAccountLookup);
     }
 
     private IamEnforcementFilter newFilter(ResourceInfo resourceInfo) {
@@ -156,15 +153,13 @@ class IamEnforcementFilterUpstreamTest {
     }
 
     private IamEnforcementFilter newFilter(ResourceInfo resourceInfo, Clock clock) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
+        when(iamService.effectiveScpLevels(anyString())).thenReturn(null);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, null, null, clock, resourceInfo);
+                catalog, sessionAccountLookup, null, null, clock, resourceInfo);
     }
 
     @ParameterizedTest
@@ -1666,15 +1661,13 @@ class IamEnforcementFilterUpstreamTest {
     }
 
     private IamEnforcementFilter newFilterWithRealEvaluator(Instance<S3Service> s3ServiceProvider) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
+        when(iamService.effectiveScpLevels(anyString())).thenReturn(null);
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, null, s3ServiceProvider);
+                catalog, sessionAccountLookup, null, s3ServiceProvider);
     }
 
     private void stubSignedS3Request(ContainerRequestContext containerRequest, String action, String resource,
@@ -1856,16 +1849,14 @@ class IamEnforcementFilterUpstreamTest {
      * real, so the SCP deny-ceiling is exercised in-process rather than mocked away.
      */
     private IamEnforcementFilter newFilterWithScp(ScpProvider scp) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(true);
-        when(scpProvider.get()).thenReturn(scp);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call ->
+                scp.effectiveScpLevels(call.getArgument(0)));
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup);
+                catalog, sessionAccountLookup);
     }
 
     @Test
@@ -2512,8 +2503,8 @@ class IamEnforcementFilterUpstreamTest {
         if (entity instanceof AwsErrorResponse error) {
             // Serialized as the response writer serializes it.
             try {
-                return new ObjectMapper().writeValueAsString(error);
-            } catch (JsonProcessingException e) {
+                return JacksonConfig.jsonMapper().writeValueAsString(error);
+            } catch (JacksonException e) {
                 throw new AssertionError(e);
             }
         }
@@ -2721,16 +2712,12 @@ class IamEnforcementFilterUpstreamTest {
                 mock(Instance.class);
         when(providers.isUnsatisfied()).thenReturn(false);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider =
-                mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
                 requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, providers);
+                catalog, sessionAccountLookup, providers);
     }
 
     /** The record of a stubbed decision: a refusal is the identity policies' missing allow, as most are. */

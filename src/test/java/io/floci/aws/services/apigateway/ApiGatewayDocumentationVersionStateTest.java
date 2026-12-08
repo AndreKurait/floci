@@ -1,10 +1,9 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
@@ -13,6 +12,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -37,10 +38,45 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ApiGatewayDocumentationVersionStateTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "131719232937";
     private static final String REGION = "us-east-1";
     private static final String FILE = ApiGatewayStageDocumentationStore.FILE;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void accountScopedStageReadsKeepLegacyRowsAndDetachedTags(boolean legacy) {
+        InMemoryStorage<String, JsonNode> rows = new InMemoryStorage<>();
+        ApiGatewayStageDocumentationStore store = new ApiGatewayStageDocumentationStore(
+                new InMemoryStorageFactory(ACCOUNT).withStore(FILE, rows));
+        String key = REGION + "::api::live";
+        Stage owned = new Stage();
+        owned.setStageName("live");
+        owned.getTags().put("owner", ACCOUNT);
+        store.put(key, owned);
+        if (legacy) {
+            rows.put(key, rows.get(ACCOUNT + "/" + key).orElseThrow().deepCopy());
+            rows.delete(ACCOUNT + "/" + key);
+        }
+        String otherAccount = "222233334444";
+        Stage other = new Stage();
+        other.setStageName("live");
+        other.getTags().put("owner", otherAccount);
+        rows.put(otherAccount + "/" + key, JSON.valueToTree(other));
+        Set<String> keys = Set.copyOf(rows.keys());
+        JsonNode ownedRow = rows.get(legacy ? key : ACCOUNT + "/" + key).orElseThrow().deepCopy();
+        JsonNode otherRow = rows.get(otherAccount + "/" + key).orElseThrow().deepCopy();
+
+        Stage read = store.getForAccount(ACCOUNT, key).orElseThrow();
+        assertEquals(ACCOUNT, read.getTags().get("owner"));
+        read.getTags().put("owner", "changed alias");
+        assertEquals(ACCOUNT, store.getForAccount(ACCOUNT, key).orElseThrow().getTags().get("owner"));
+        assertEquals(otherAccount, store.getForAccount(otherAccount, key).orElseThrow().getTags().get("owner"));
+        assertTrue(store.getForAccount("555566667777", key).isEmpty());
+        assertEquals(keys, rows.keys());
+        assertEquals(ownedRow, rows.get(legacy ? key : ACCOUNT + "/" + key).orElseThrow());
+        assertEquals(otherRow, rows.get(otherAccount + "/" + key).orElseThrow());
+    }
 
     @Test
     void detachedStageReadsDoNotMutateRowsAndInternalSnapshotsNeverBecomeStages() throws Exception {

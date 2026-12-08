@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -60,7 +60,7 @@ class CallerTimeConditionTest {
         when(scpInstance.get()).thenReturn(scps);
         clock = mock(Clock.class);
         when(clock.instant()).thenAnswer(ignored -> now.get());
-        authorizer = new CallerCallAuthorizer(config, iam, new IamPolicyEvaluator(new ObjectMapper()),
+        authorizer = new CallerCallAuthorizer(config, iam, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, scpInstance, clock);
     }
 

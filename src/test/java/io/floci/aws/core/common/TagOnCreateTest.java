@@ -36,7 +36,7 @@ class TagOnCreateTest {
         assertTrue(tagging.requestTags());
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(tagging));
-        assertEquals("ec2:CreateTags", tagging.action());
+        assertEquals(List.of("ec2:CreateTags"), tagging.actions());
     }
 
     @Test
@@ -59,7 +59,7 @@ class TagOnCreateTest {
         Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
                 + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
                 + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
-        assertEquals("sts:TagSession", tags.action());
+        assertEquals(List.of("sts:TagSession"), tags.actions());
         assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
         assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
                 "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
@@ -627,5 +627,22 @@ class TagOnCreateTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void cloudFrontReadsEveryTagTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "<Tag><Value>ignored</Value></Tag></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
     }
 }

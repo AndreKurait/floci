@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class SmithyRpcV2JsonFallbackIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureContentTypes() {
@@ -38,12 +38,12 @@ class SmithyRpcV2JsonFallbackIntegrationTest {
                  "CertificateAuthorityConfiguration": {"KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA",
                      "Subject": {"CommonName": "rpcv2-fallback.invalid"}}}
                 """);
-        String arn = created.path("CertificateAuthorityArn").asText();
+        String arn = created.path("CertificateAuthorityArn").asString();
         assertTrue(arn.startsWith("arn:aws:acm-pca:"), arn);
 
         byte[] described = callBytes("ACMPrivateCA", "DescribeCertificateAuthority",
                 "{\"CertificateAuthorityArn\": \"" + arn + "\"}");
-        assertEquals(arn, CBOR_MAPPER.readTree(described).path("CertificateAuthority").path("Arn").asText());
+        assertEquals(arn, CBOR_MAPPER.readTree(described).path("CertificateAuthority").path("Arn").asString());
         assertEquals(1, tagOf(described, "CreatedAt"), "CreatedAt is not a CBOR timestamp (tag 1)");
 
         assertTrue(call("ACMPrivateCA", "ListCertificateAuthorities", "{}")
@@ -137,7 +137,7 @@ class SmithyRpcV2JsonFallbackIntegrationTest {
             .statusCode(404)
             .contentType("application/cbor")
             .extract().asByteArray();
-        assertEquals("UnknownOperationException", CBOR_MAPPER.readTree(response).path("__type").asText());
+        assertEquals("UnknownOperationException", CBOR_MAPPER.readTree(response).path("__type").asString());
     }
 
     private static JsonNode call(String service, String operation, String json) throws Exception {
@@ -161,9 +161,9 @@ class SmithyRpcV2JsonFallbackIntegrationTest {
 
     /** The CBOR tag of the first value of {@code member} at any depth; -1 for none. */
     private static int tagOf(byte[] body, String member) throws Exception {
-        try (CBORParser parser = (CBORParser) CBOR_MAPPER.getFactory().createParser(body)) {
+        try (CBORParser parser = (CBORParser) CBOR_MAPPER.createParser(body)) {
             for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
-                if (token == JsonToken.FIELD_NAME && member.equals(parser.currentName())) {
+                if (token == JsonToken.PROPERTY_NAME && member.equals(parser.currentName())) {
                     parser.nextToken();
                     return parser.getCurrentTag();
                 }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
@@ -17,6 +16,8 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AccountRegionUnknownPartitionIamIntegrationTest {
     private static final Logger LOG = Logger.getLogger(AccountRegionUnknownPartitionIamIntegrationTest.class);
     private static final String UNKNOWN = "local-account-region";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     @TestHTTPResource("/")
     URI endpoint;
     @Inject
@@ -87,7 +88,7 @@ class AccountRegionUnknownPartitionIamIntegrationTest {
         int expected = method.equals("enableRegion") || method.equals("disableRegion") ? 400 : 200;
         assertEquals(expected, response.statusCode(), response.body());
         if (expected == 400) {
-            assertEquals("ValidationException", JSON.readTree(response.body()).path("__type").asText());
+            assertEquals("ValidationException", JSON.readTree(response.body()).path("__type").asString());
         } else if (method.equals("getRegionOptStatus")) {
             assertEquals(JSON.readTree("{\"RegionName\":\"cn-north-1\",\"RegionOptStatus\":\"ENABLED_BY_DEFAULT\"}"),
                     JSON.readTree(response.body()));
