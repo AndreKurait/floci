@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
@@ -557,6 +559,72 @@ public class EmbeddedDnsServer {
         return getServerIp();
     }
 
+    /**
+     * A same-region S3 or DynamoDB name answers its Gateway endpoint destination when an endpoint for that
+     * service serves the caller's subnet, and the routed public API address otherwise.
+     */
+    private String routedApiAddress(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        String service = gatewayEndpointService(name, origin.region());
+        if (service != null) {
+            for (DnsClientVpcSource source : clientVpcSources) {
+                try {
+                    if (source.gatewayEndpointServices(clientAddress).contains(service)) {
+                        return "s3".equals(service) ? EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS
+                                : EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
+                    }
+                } catch (RuntimeException failure) {
+                    LOG.debugv("Gateway endpoint lookup failed for {0}: {1}", name, failure.getMessage());
+                    break;
+                }
+            }
+        }
+        return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+    }
+
+    /**
+     * {@code s3} or {@code dynamodb} for a name AWS serves through that service's Gateway endpoint in
+     * {@code region}, or null. S3 Control, website and FIPS names and DynamoDB Streams are not among them.
+     */
+    static String gatewayEndpointService(String name, String region) {
+        if (name == null || region == null) {
+            return null;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        for (String suffix : TlsConfigSource.awsEndpointSuffixes()) {
+            if (!lower.endsWith("." + suffix)) {
+                continue;
+            }
+            List<String> labels = List.of(lower.substring(0, lower.length() - suffix.length() - 1).split("\\.", -1));
+            int last = labels.size() - 1;
+            if (labels.equals(List.of("dynamodb", region))) {
+                return "dynamodb";
+            }
+            if (last >= 1 && region.equals(labels.get(last))) {
+                String service = labels.get(last - 1);
+                if ("dualstack".equals(service) && last >= 2) {
+                    service = labels.get(last - 2);
+                }
+                if ("s3".equals(service) || "s3-accesspoint".equals(service)) {
+                    return "s3";
+                }
+            }
+            // The legacy dash-region form.
+            if (("s3-" + region).equals(labels.get(last))) {
+                return "s3";
+            }
+        }
+        // The global name (s3.amazonaws.com and its buckets), which is the endpoint of the region it signs for.
+        Optional<AwsPartition.GlobalEndpoint> global = AwsPartitions.forRegionOrCommercial(region).globalEndpoint("s3");
+        if (global.isPresent() && region.equals(global.get().signingRegion())
+                && DomainNames.isWithin(lower, global.get().hostname())) {
+            return "s3";
+        }
+        return null;
+    }
+
     private static boolean isAwsEndpointName(String name) {
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         return TlsConfigSource.awsEndpointSuffixes().stream().anyMatch(suffix -> DomainNames.isWithin(lower, suffix));
@@ -788,7 +856,7 @@ public class EmbeddedDnsServer {
         boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean authoritative = hasAuthoritativeSuffix(name);
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
-                routedApi ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : myIp, type);
+                routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
             // Spoofing stands in for public resolution. A private zone associated with the querying
             // VPC answers ahead of public resolution on AWS, including for an AWS endpoint name (how a

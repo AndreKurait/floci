@@ -151,6 +151,9 @@ public interface EmulatorConfig {
     interface VpcRoutingConfig {
         String PUBLIC_AWS_API_ADDRESS = "192.0.2.1";
         String PUBLIC_ALB_HTTPS_ADDRESS = "192.0.2.2";
+        /** S3 and DynamoDB names, for a subnet whose route table a gateway endpoint for that service lists. */
+        String GATEWAY_S3_ADDRESS = "192.0.2.3";
+        String GATEWAY_DYNAMODB_ADDRESS = "192.0.2.4";
 
         @WithDefault("false")
         boolean enabled();

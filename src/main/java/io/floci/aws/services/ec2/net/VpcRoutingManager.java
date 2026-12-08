@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -40,6 +41,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -68,6 +70,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final ContainerLifecycleManager lifecycle;
     private final ObjectMapper mapper;
     private final VpcAwsApiBridge awsApi;
+    private final ContainerReachableEndpoint reachable;
     private final Map<String, Endpoint> endpoints = new LinkedHashMap<>();
     private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, NatRuntime> nats = new LinkedHashMap<>();
@@ -90,6 +93,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         this.lifecycle = lifecycle;
         this.mapper = mapper;
         this.awsApi = new VpcAwsApiBridge(config, docker, containers, lifecycle, mapper, endpoint, publicSources);
+        this.reachable = endpoint;
     }
 
     VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
@@ -163,6 +167,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
                 }
                 endpoint.publicAddress = previous.publicAddress;
+                endpoint.gatewayDevice = previous.gatewayDevice;
             }
             endpoints.put(key, endpoint);
             run(helper, VpcRoutingCommands.endpointGuard());
@@ -754,6 +759,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 denied.add(destination.address());
             }
         }
+        List<VpcRoutingCommands.GatewayApi> gateway = List.of();
         if (awsApi.enabled()) {
             for (String apiAddress : awsApi.destinations()) {
                 int previous = hops.size();
@@ -767,6 +773,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
                 if (hops.size() == previous) {
                     denied.add(apiAddress);
+                }
+            }
+            gateway = gatewayApi(endpoint, topology);
+            for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
+                String address = VpcRouteSelection.gatewayAddress(service);
+                if (gateway.stream().noneMatch(route -> route.address().equals(address))) {
+                    denied.add(address);
                 }
             }
         }
@@ -818,7 +831,89 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (nativeAddress != null) {
             script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
         }
+        if (endpoint.gatewayDevice != null) {
+            script += VpcRoutingCommands.gatewayApi(identity.logicalAddress(), identity.transportAddress(),
+                    endpoint.gatewayDevice, gateway);
+        }
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
+    }
+
+    /**
+     * The Gateway endpoint services serving an ENI's subnet now. Read without the routing monitor,
+     * because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> gatewayEndpointServices(String account, String region, String vpc, String eni) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> {
+                NetworkInterface current = ec2.describeNetworkInterfaces(account, region, List.of(eni), Map.of())
+                        .networkInterfaces().getFirst();
+                return vpc.equals(current.getVpcId()) ? VpcRouteSelection.gatewayServices(region, vpc,
+                        current.getSubnetId(), ec2.describeRouteTables(region, List.of(), Map.of()),
+                        ec2.describeVpcEndpoints(region, List.of(), Map.of())) : Set.<String>of();
+            });
+        } catch (RuntimeException failure) {
+            LOG.debugv("Gateway endpoint services unavailable for {0}: {1}", eni, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
+     * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
+     */
+    private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
+                endpoint.subnet, topology.tables, topology.vpcEndpoints);
+        String transport = identity.transportAddress();
+        if (services.isEmpty() || transport == null || transport.contains(":")
+                || transport.equals(identity.logicalAddress())) {
+            return List.of();
+        }
+        EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
+        String upstream = routing.publicAwsApiUpstreamHost().map(VpcRouteSelection::ipv4).orElse(null);
+        String emulator = emulatorBackend();
+        String httpAddress = upstream != null ? upstream : emulator;
+        int httpPort = upstream != null ? routing.publicAwsApiUpstreamHttpPort()
+                : reachable == null ? 0 : reachable.port();
+        String httpsAddress = routing.publicAwsApiNativeHttps() ? emulator : httpAddress;
+        int httpsPort = routing.publicAwsApiNativeHttps() ? config.tls().awsHttpsPort()
+                : upstream != null ? routing.publicAwsApiUpstreamHttpsPort() : httpPort;
+        List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
+                .getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> transport.equals(network.getIpAddress())).toList();
+        Map<String, Network.ContainerNetworkConfig> members = attachments.size() != 1 ? null
+                : docker.inspectNetworkCmd().withNetworkId(attachments.getFirst().getNetworkID()).exec()
+                        .getContainers();
+        for (String backend : new String[]{httpAddress, httpsAddress}) {
+            if (backend == null || backend.equals(transport) || members == null || members.values().stream()
+                    .map(Network.ContainerNetworkConfig::getIpv4Address)
+                    .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
+                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}'s"
+                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
+                return List.of();
+            }
+        }
+        if (endpoint.gatewayDevice == null) {
+            endpoint.gatewayDevice = deviceFor(endpoint.helper, transport);
+        }
+        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
+                VpcRouteSelection.gatewayAddress(service), httpAddress, httpPort, httpsAddress, httpsPort)).toList();
+    }
+
+    /** The emulator listener the public API bridge forwards to, when it is a literal IPv4 address. */
+    private String emulatorBackend() {
+        if (reachable == null) {
+            return null;
+        }
+        try {
+            return VpcRouteSelection.ipv4(URI.create(reachable.baseUrl(false)).getHost());
+        } catch (IllegalArgumentException notLiteral) {
+            return null;
+        }
     }
 
     private VpcRoutingCommands.NativeApi nativePublicApi(Endpoint endpoint) {
@@ -944,7 +1039,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private Topology topology(String region) {
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
                 ec2.describeNatGateways(region, List.of(), Map.of()),
-                ec2.describeInternetGateways(region, List.of(), Map.of()));
+                ec2.describeInternetGateways(region, List.of(), Map.of()),
+                ec2.describeVpcEndpoints(region, List.of(), Map.of()));
     }
 
     private Cidr4 vpcCidr(String account, String region, String vpc) {
@@ -1182,7 +1278,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways) {}
+    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
+                            List<VpcEndpoint> vpcEndpoints) {}
 
     private record EndpointPolicy(Endpoint endpoint, String script) {}
 
@@ -1198,6 +1295,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         final List<String> resolvers;
         String applied;
         NativePublicAddress publicAddress;
+        /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */
+        String gatewayDevice;
 
         Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
                  String privateDevice, List<String> resolvers) {

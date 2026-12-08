@@ -181,6 +181,17 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         return Optional.of(type == 1 ? DnsAnswer.records(List.of(connection.address()), 5) : DnsAnswer.noData());
     }
 
+    @Override
+    public Set<String> gatewayEndpointServices(String clientAddress) {
+        DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);
+        ProtectedEndpoint current = origin == null ? null : endpoints.get(origin.eniId());
+        if (current == null || current.dnsOrigin() != origin || vpcRouting == null || vpcRouting.isUnsatisfied()) {
+            return Set.of();
+        }
+        ClientVpc vpc = origin.vpc();
+        return vpcRouting.get().gatewayEndpointServices(vpc.accountId(), vpc.region(), vpc.vpcId(), origin.eniId());
+    }
+
     void startDnsOriginObserver(@Observes StartupEvent event) {
         if (enabled()) {
             dnsOriginObserver.start();

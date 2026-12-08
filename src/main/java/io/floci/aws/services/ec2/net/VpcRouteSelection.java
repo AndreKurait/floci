@@ -1,18 +1,25 @@
 package io.floci.aws.services.ec2.net;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 
 /** Selects a native subnet route before any local packet path is admitted. */
 public final class VpcRouteSelection {
+    /** The services AWS offers as Gateway endpoints, in a fixed order. */
+    static final List<String> GATEWAY_SERVICES = List.of("s3", "dynamodb");
+
     private VpcRouteSelection() {}
 
     public record Entry(Cidr4 destination, Route route) {}
@@ -34,6 +41,10 @@ public final class VpcRouteSelection {
     }
 
     static List<Route> subnetRoutes(String vpc, String subnet, List<RouteTable> tables) {
+        return effectiveTables(vpc, subnet, tables).stream().flatMap(table -> table.getRoutes().stream()).toList();
+    }
+
+    private static List<RouteTable> effectiveTables(String vpc, String subnet, List<RouteTable> tables) {
         List<RouteTable> owned = tables.stream().filter(table -> vpc.equals(table.getVpcId())).toList();
         List<RouteTable> explicit = owned.stream().filter(table -> table.getAssociations().stream()
                 .anyMatch(association -> !association.isMain() && subnet.equals(association.getSubnetId())
@@ -46,7 +57,37 @@ public final class VpcRouteSelection {
         if (selected.size() > 1) {
             throw new IllegalStateException("Subnet has ambiguous native route-table associations: " + subnet);
         }
-        return selected.stream().flatMap(table -> table.getRoutes().stream()).toList();
+        return selected;
+    }
+
+    /**
+     * The Gateway endpoint services (s3, dynamodb) this subnet reaches: an available Gateway endpoint in its
+     * VPC for {@code com.amazonaws.<region>.<service>} lists the subnet's effective route table, the explicit
+     * association or else the VPC's main table. The caller supplies only one account's endpoints.
+     */
+    public static Set<String> gatewayServices(String region, String vpc, String subnet, List<RouteTable> tables,
+                                              List<VpcEndpoint> endpoints) {
+        List<RouteTable> selected = effectiveTables(vpc, subnet, tables);
+        String table = selected.isEmpty() ? null : selected.getFirst().getRouteTableId();
+        Set<String> services = new TreeSet<>();
+        for (VpcEndpoint endpoint : table == null ? List.<VpcEndpoint>of() : endpoints) {
+            if ("Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) && "available".equals(endpoint.getState())
+                    && vpc.equals(endpoint.getVpcId()) && endpoint.getRouteTableIds() != null
+                    && endpoint.getRouteTableIds().contains(table)) {
+                GATEWAY_SERVICES.stream().filter(service -> ("com.amazonaws." + region + "." + service)
+                        .equals(endpoint.getServiceName())).forEach(services::add);
+            }
+        }
+        return Set.copyOf(services);
+    }
+
+    /** The routed destination a VPC client's DNS answers for a Gateway endpoint service's names. */
+    static String gatewayAddress(String service) {
+        return switch (service) {
+            case "s3" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS;
+            case "dynamodb" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
+            default -> throw new IllegalArgumentException("Not a Gateway endpoint service: " + service);
+        };
     }
 
     public static Optional<Route> to(String address, List<Entry> entries) {
