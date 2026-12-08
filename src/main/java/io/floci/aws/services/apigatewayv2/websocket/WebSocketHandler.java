@@ -61,6 +61,7 @@ public class WebSocketHandler {
 
     private static final Logger LOG = Logger.getLogger(WebSocketHandler.class);
     private static final String VERIFIED_CALLER = WebSocketHandler.class.getName() + ".caller";
+    private static final String CALLER_IDENTITY_REQUIRED = WebSocketHandler.class.getName() + ".callerRequired";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final WebSocketConnectionManager connectionManager;
@@ -284,6 +285,11 @@ public class WebSocketHandler {
             return;
         }
 
+        boolean callerRequired = verified.identity() != null || connectRoute != null
+                && "AWS_IAM".equalsIgnoreCase(connectRoute.getAuthorizationType())
+                && config.services().iam().enforcementEnabled();
+        ctx.put(CALLER_IDENTITY_REQUIRED, callerRequired);
+
         if (connectRoute != null && connectRoute.getTarget() != null) {
             // Check if the $connect route has a Lambda REQUEST authorizer configured
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
@@ -382,10 +388,9 @@ public class WebSocketHandler {
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return integrationInvoker.invoke(region, apiId, stageName, "$connect",
-                    finalIntegration, eventJson,
-                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap(),
-                    ctx.<CallerIdentity>get(VERIFIED_CALLER));
+            return invokeRouteIntegration(region, apiId, stageName, "$connect", finalIntegration, eventJson,
+                    finalStageVariables, ctx.get(VERIFIED_CALLER),
+                    !Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED)));
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
@@ -433,6 +438,7 @@ public class WebSocketHandler {
                     connectionId, apiId, stageName, region,
                     connectedAt, connectedAt, sourceIp, userAgent);
             connectionInfo.callerIdentity(ctx.get(VERIFIED_CALLER));
+            connectionInfo.callerIdentityRequired(!Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED)));
             connectionManager.register(connectionId, connectionInfo, ws);
 
             LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
@@ -660,11 +666,15 @@ public class WebSocketHandler {
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
         vertx.executeBlocking(() -> {
-            return integrationInvoker.invoke(region, apiId, stageName, finalRoute.getRouteKey(),
-                    finalIntegration, eventJson,
-                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap(),
-                    connectionInfo == null ? null : connectionInfo.callerIdentity());
+            return invokeRouteIntegration(region, apiId, stageName, finalRoute.getRouteKey(), finalIntegration,
+                    eventJson, finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                    connectionInfo == null || connectionInfo.callerIdentityRequired());
         }).onSuccess(result -> {
+            if (result.functionError() != null
+                    && (result.body() == null || finalRoute.getRouteResponseSelectionExpression() == null)) {
+                sendIntegrationError(ws, finalConnectionId);
+                return;
+            }
             // Route response handling (Requirements 5.1–5.3)
             if (finalRoute.getRouteResponseSelectionExpression() != null && result.body() != null) {
                 try {
@@ -686,12 +696,27 @@ public class WebSocketHandler {
         }).onFailure(e -> {
             LOG.warnv(e, "Integration invocation failed for route {0} on connection {1}: {2}",
                     finalRoute.getRouteKey(), finalConnectionId, e.getMessage());
-            String requestId = UUID.randomUUID().toString();
-            String errorFrame = String.format(
-                    "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                    finalConnectionId, requestId);
-            safeWriteTextMessage(ws, errorFrame, finalConnectionId);
+            sendIntegrationError(ws, finalConnectionId);
         });
+    }
+
+    private WebSocketIntegrationInvoker.IntegrationResult invokeRouteIntegration(String region, String apiId,
+            String stageName, String routeKey, Integration integration, String eventJson,
+            Map<String, String> stageVariables, CallerIdentity caller, boolean callerRequired) {
+        if (callerRequired || caller != null) {
+            return integrationInvoker.invoke(region, apiId, stageName, routeKey, integration, eventJson,
+                    stageVariables, Collections.emptyMap(), Collections.emptyMap(), caller);
+        }
+        return integrationInvoker.invoke(region, apiId, stageName, routeKey, integration, eventJson,
+                stageVariables, Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    private void sendIntegrationError(ServerWebSocket ws, String connectionId) {
+        String requestId = UUID.randomUUID().toString();
+        String errorFrame = String.format(
+                "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
+                connectionId, requestId);
+        safeWriteTextMessage(ws, errorFrame, connectionId);
     }
 
     /**
@@ -760,10 +785,9 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, apiId, stageName, "$disconnect",
-                        finalIntegration, eventJson,
-                        finalStageVariables, Collections.emptyMap(), Collections.emptyMap(),
-                        connectionInfo == null ? null : connectionInfo.callerIdentity());
+                invokeRouteIntegration(region, apiId, stageName, "$disconnect", finalIntegration, eventJson,
+                        finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                        connectionInfo == null || connectionInfo.callerIdentityRequired());
                 return null;
             }).onComplete(ar -> {
                 if (ar.failed()) {

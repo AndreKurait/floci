@@ -87,7 +87,7 @@ public class WebSocketIntegrationInvoker {
     private final StoredResourceArns sqsResources;
 
     private record InvocationContext(String apiRegion, String apiId, String stageName, CallerIdentity caller,
-                                     String uri, String credentials) {
+                                     boolean callerIdentityRequired, String uri, String credentials) {
     }
 
     public WebSocketIntegrationInvoker(LambdaService lambdaService,
@@ -286,14 +286,14 @@ public class WebSocketIntegrationInvoker {
                                     Map<String, String> stageVariables, Map<String, String> requestTemplates,
                                     Map<String, String> responseTemplates) {
         return invoke(region, null, null, routeKey, integration, eventJson, stageVariables,
-                requestTemplates, responseTemplates, null);
+                requestTemplates, responseTemplates, null, false);
     }
 
     public IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
                                     Integration integration, String eventJson, Map<String, String> stageVariables,
                                     Map<String, String> requestTemplates, Map<String, String> responseTemplates) {
         return invoke(region, apiId, stageName, routeKey, integration, eventJson, stageVariables,
-                requestTemplates, responseTemplates, null);
+                requestTemplates, responseTemplates, null, false);
     }
 
     public IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
@@ -301,7 +301,16 @@ public class WebSocketIntegrationInvoker {
                                     Map<String, String> stageVariables,
                                     Map<String, String> requestTemplates,
                                     Map<String, String> responseTemplates, CallerIdentity caller) {
-        InvocationContext invocation = new InvocationContext(region, apiId, stageName, caller,
+        return invoke(region, apiId, stageName, routeKey, integration, eventJson, stageVariables,
+                requestTemplates, responseTemplates, caller, true);
+    }
+
+    private IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
+                                    Integration integration, String eventJson,
+                                    Map<String, String> stageVariables, Map<String, String> requestTemplates,
+                                    Map<String, String> responseTemplates, CallerIdentity caller,
+                                    boolean callerIdentityRequired) {
+        InvocationContext invocation = new InvocationContext(region, apiId, stageName, caller, callerIdentityRequired,
                 substituteStageVariables(integration.getIntegrationUri(), stageVariables),
                 substituteStageVariables(integration.getCredentialsArn(), stageVariables));
         String integrationType = integration.getIntegrationType();
@@ -316,7 +325,9 @@ public class WebSocketIntegrationInvoker {
             if (functionName != null && !functionName.isEmpty()) {
                 String functionArn = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
                         region, regionResolver.getAccountId());
-                String sourceArn = routeSourceArn(eventJson, region, routeKey, invocation);
+                String sourceRegion = integrationAuthorizer == null ? region
+                        : LambdaArnUtils.invokeRegion(functionName, region);
+                String sourceArn = routeSourceArn(eventJson, sourceRegion, routeKey, invocation);
                 String credentials = invocation.credentials();
                 if (legacyDecision(credentials, "lambda:InvokeFunction", functionArn, sourceArn, invocation)
                         == Decision.DENY) {
@@ -495,6 +506,9 @@ public class WebSocketIntegrationInvoker {
         }
         if (passesCallerThrough(credentials)) {
             CallerIdentity caller = invocation.caller();
+            if (!invocation.callerIdentityRequired() && integrationAuthorizer != null) {
+                return serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account);
+            }
             return callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
                     caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                     action, resource, regionResolver.getPartition());
@@ -512,7 +526,7 @@ public class WebSocketIntegrationInvoker {
         if (integrationAuthorizer == null) {
             return true;
         }
-        if (passesCallerThrough(credentials) && (invocation.caller() != null || callerCallAuthorizer != null)) {
+        if (passesCallerThrough(credentials) && invocation.callerIdentityRequired()) {
             return integrationAuthorizer.mayCall(credentials, action, resource, region, sourceArn, account);
         }
         return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, action, resource, region, sourceArn, account);
@@ -529,6 +543,10 @@ public class WebSocketIntegrationInvoker {
         String sourceArn = routeSourceArn(eventJson, region, routeKey, invocation);
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);
+        if (integrationAuthorizer.enforcementEnabled()
+                && !AwsArnUtils.parse(functionArn).partition().equals(regionResolver.getPartition())) {
+            throw new AwsException("AccessDeniedException", "API Gateway cannot invoke a function in another partition", 403);
+        }
         String credentials = invocation.credentials();
         if (!mayCallIntegration(credentials, "lambda:InvokeFunction", functionArn, region, sourceArn, account, invocation)) {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
@@ -538,12 +556,13 @@ public class WebSocketIntegrationInvoker {
 
     /**
      * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
-     * resource matches it as {@code aws:SourceArn}. Connection metadata fixes its API Region, owner and stage;
-     * the older event-only invocation uses the event context and the call's Region.
+     * resource matches it as {@code aws:SourceArn}. Connection metadata fixes the API, owner and stage. The caller
+     * supplies the source Region: Lambda's function Region, or the API's Region for SQS. The older event-only
+     * invocation reads the API and stage from the event.
      */
     private String routeSourceArn(String eventJson, String region, String routeKey, InvocationContext invocation) {
         if (invocation.apiId() != null && invocation.stageName() != null) {
-            return AwsArnUtils.Arn.of("execute-api", invocation.apiRegion(), regionResolver.getAccountId(),
+            return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
                     invocation.apiId() + "/" + invocation.stageName() + "/" + routeKey).toString();
         }
         JsonNode context;
