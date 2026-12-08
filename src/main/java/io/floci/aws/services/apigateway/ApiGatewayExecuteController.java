@@ -1002,8 +1002,9 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path,
-                iamIdentity)) {
+        LambdaIntegrationAuthorization authorization = apiGatewayMayInvoke(integration, stage, functionName,
+                region, apiId, stageName, httpMethod, path, iamIdentity);
+        if (!authorization.allowed()) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -1012,8 +1013,8 @@ public class ApiGatewayExecuteController {
                 resource.getId(), stageName, stage, headers, uriInfo, body, requestId,
                 authorizerResult.principalId(), authorizerResult.context(), resolvedApiKey, iamIdentity);
 
-        functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-        Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
+        functionName = authorization.functionArn();
+        Response permissionError = lambdaIntegrationPermission(scope, authorization, functionName, httpMethod, path,
                 headers, uriInfo, body);
         if (permissionError != null) {
             return permissionError;
@@ -1044,15 +1045,14 @@ public class ApiGatewayExecuteController {
                 scope.region(), regionResolver.getAccountId());
     }
 
-    private Response lambdaIntegrationPermission(GatewayResponseScope scope, Integration integration,
+    private Response lambdaIntegrationPermission(GatewayResponseScope scope, LambdaIntegrationAuthorization authorization,
                                                   String functionArn, String httpMethod, String path,
                                                   HttpHeaders headers, UriInfo uriInfo, byte[] body) {
         if (integrationAuthorizer != null && serviceCallAuthorizer == null
                 && serviceRoleCallAuthorizer == null && callerCallAuthorizer == null) {
             return null;
         }
-        String credentials = StageVariables.substitute(integration.getCredentials(),
-                scope.stage() == null ? null : scope.stage().getVariables());
+        String credentials = authorization.credentials();
         Decision decision;
         if (credentials != null && !credentials.isBlank()) {
             if ("*".equals(credentials)) {
@@ -1072,8 +1072,11 @@ public class ApiGatewayExecuteController {
                         caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                         "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
             } else {
-                decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                        "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(), regionResolver.getPartition());
+                // Reuse only the decision for the captured credentials and the exact target invoked below.
+                decision = authorization.sharedRoleDecision() ? Decision.ALLOW
+                        : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                                "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(),
+                                regionResolver.getPartition());
             }
         } else {
             // Lambda's API Gateway guide uses the function's region in a cross-region source ARN.
@@ -1977,34 +1980,34 @@ public class ApiGatewayExecuteController {
      * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
      * from the stage; one without is decided by the function policy alone.
      */
-    private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
-                                        String apiId, String stageName, String httpMethod, String requestPath,
+    private LambdaIntegrationAuthorization apiGatewayMayInvoke(Integration integration, Stage stage,
+                                        String functionName, String apiRegion, String apiId, String stageName,
+                                        String httpMethod, String requestPath,
                                         ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
-        if (integrationAuthorizer == null || "*".equals(StageVariables.substitute(integration.getCredentials(),
-                stage == null ? null : stage.getVariables()))) {
-            return true;
-        }
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                stage == null ? null : stage.getVariables());
         String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        String credentials = StageVariables.substitute(integration.getCredentials(),
-                stage == null ? null : stage.getVariables());
-        // The caller-passthrough value means the caller's own identity, and a request carries an identity only
-        // once one was authenticated: an AWS_IAM method with a verified signature. On any other method nothing
-        // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
-        // is. The WebSocket plane, which has no caller at all, decides the same way.
-        // The retained caller policy gate also authenticates signed passthrough on NONE methods.
-        // Keep that path as caller passthrough here; lambdaIntegrationPermission still verifies the
-        // signature and enforces the caller, resource, boundary, session and SCP policies before invocation.
-        return iamIdentity != null
+        if (integrationAuthorizer == null || "*".equals(credentials)) {
+            return new LambdaIntegrationAuthorization(credentials, functionArn, true, false);
+        }
+        // Signed caller passthrough retains its independent identity, resource, boundary, session and SCP gate.
+        boolean allowed = iamIdentity != null
                 || (callerCallAuthorizer != null && callerCredentialsPassthrough(credentials))
                 ? integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
                         sourceArn, source.accountId())
                 : integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
                         functionArn, source.region(), sourceArn, source.accountId());
+        boolean sharedRoleDecision = allowed && credentials != null && !credentials.isBlank()
+                && !callerCredentialsPassthrough(credentials) && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials);
+        return new LambdaIntegrationAuthorization(credentials, functionArn, allowed, sharedRoleDecision);
     }
+
+    private record LambdaIntegrationAuthorization(String credentials, String functionArn, boolean allowed,
+                                                   boolean sharedRoleDecision) {}
 
     /**
      * Extracts function name from integration URI like
@@ -2504,13 +2507,14 @@ public class ApiGatewayExecuteController {
                     throw new AwsException("InvalidParameterValueException",
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
-                if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
-                        httpMethod, path, iamIdentity)) {
+                LambdaIntegrationAuthorization authorization = apiGatewayMayInvoke(integration, scope.stage(),
+                        functionName, region, scope.apiId(), stageName, httpMethod, path, iamIdentity);
+                if (!authorization.allowed()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
                 }
-                functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-                Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
+                functionName = authorization.functionArn();
+                Response permissionError = lambdaIntegrationPermission(scope, authorization, functionName, httpMethod, path,
                         headers, uriInfo, body);
                 if (permissionError != null) {
                     return permissionError;
