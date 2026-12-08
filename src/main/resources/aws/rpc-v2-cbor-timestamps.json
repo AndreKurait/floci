@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_rpcv2_cbor_timestamps.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.44.9 (installed package)"
   },
   "services": {
     "ACMPrivateCA": [

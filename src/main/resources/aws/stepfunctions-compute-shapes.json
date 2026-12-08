@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_stepfunctions_compute_shapes.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.44.9 (installed package)"
   },
   "services": {
     "ec2": {
@@ -288,10 +288,6 @@
               "shape": "String",
               "locationName": "availabilityZone"
             },
-            "MultiAvailabilityZoneConfiguration": {
-              "shape": "MultiAvailabilityZoneVolumeConfiguration",
-              "locationName": "multiAvailabilityZoneConfiguration"
-            },
             "Encrypted": {
               "shape": "Boolean",
               "locationName": "encrypted"
@@ -341,14 +337,6 @@
             "EbsCardIndex": {
               "shape": "Integer",
               "locationName": "ebsCardIndex"
-            },
-            "MultiAvailabilityZoneConfiguration": {
-              "shape": "MultiAvailabilityZoneVolumeConfiguration",
-              "locationName": "multiAvailabilityZoneConfiguration"
-            },
-            "TrimState": {
-              "shape": "TrimState",
-              "locationName": "trimState"
             }
           }
         },
@@ -1392,14 +1380,6 @@
             "InterfaceType": {
               "shape": "SecondaryInterfaceType",
               "locationName": "interfaceType"
-            },
-            "Ipv6Addresses": {
-              "shape": "InstanceSecondaryInterfaceIpv6AddressList",
-              "locationName": "ipv6AddressSet"
-            },
-            "VlanMode": {
-              "shape": "SecondaryInterfaceVlanMode",
-              "locationName": "vlanMode"
             }
           }
         },
@@ -1429,41 +1409,6 @@
             "NetworkCardIndex": {
               "shape": "Integer",
               "locationName": "networkCardIndex"
-            },
-            "EnaQueueCount": {
-              "shape": "Integer",
-              "locationName": "enaQueueCount"
-            }
-          }
-        },
-        "InstanceSecondaryInterfaceIpv6Address": {
-          "type": "structure",
-          "members": {
-            "Ipv6Address": {
-              "shape": "String",
-              "locationName": "ipv6Address"
-            }
-          }
-        },
-        "InstanceSecondaryInterfaceIpv6AddressList": {
-          "type": "list",
-          "member": {
-            "shape": "InstanceSecondaryInterfaceIpv6Address",
-            "locationName": "item"
-          }
-        },
-        "InstanceSecondaryInterfaceIpv6AddressListRequest": {
-          "type": "list",
-          "member": {
-            "shape": "InstanceSecondaryInterfaceIpv6AddressRequest",
-            "locationName": "item"
-          }
-        },
-        "InstanceSecondaryInterfaceIpv6AddressRequest": {
-          "type": "structure",
-          "members": {
-            "Ipv6Address": {
-              "shape": "String"
             }
           }
         },
@@ -1531,13 +1476,6 @@
             "PrivateIpAddressCount": {
               "shape": "Integer"
             },
-            "Ipv6Addresses": {
-              "shape": "InstanceSecondaryInterfaceIpv6AddressListRequest",
-              "locationName": "Ipv6Address"
-            },
-            "Ipv6AddressCount": {
-              "shape": "Integer"
-            },
             "SecondarySubnetId": {
               "shape": "SecondarySubnetId"
             },
@@ -1546,12 +1484,6 @@
             },
             "NetworkCardIndex": {
               "shape": "Integer"
-            },
-            "EnaQueueCount": {
-              "shape": "Integer"
-            },
-            "VlanMode": {
-              "shape": "SecondaryInterfaceVlanMode"
             }
           }
         },
@@ -1715,23 +1647,6 @@
           }
         },
         "MonitoringState": {
-          "type": "string"
-        },
-        "MultiAvailabilityZoneVolumeConfiguration": {
-          "type": "structure",
-          "members": {
-            "ConfigurationType": {
-              "shape": "MultiAzConfigurationType",
-              "locationName": "configurationType"
-            },
-            "StandbyAvailabilityZones": {
-              "shape": "StandbyVolumeAvailabilityZoneList",
-              "locationName": "standbyAvailabilityZoneSet",
-              "queryName": "StandbyAvailabilityZone"
-            }
-          }
-        },
-        "MultiAzConfigurationType": {
           "type": "string"
         },
         "NestedVirtualizationSpecification": {
@@ -2120,9 +2035,6 @@
         "SecondaryInterfaceType": {
           "type": "string"
         },
-        "SecondaryInterfaceVlanMode": {
-          "type": "string"
-        },
         "SecondaryNetworkId": {
           "type": "string"
         },
@@ -2178,26 +2090,6 @@
             }
           }
         },
-        "StandbyVolumeAvailabilityZone": {
-          "type": "structure",
-          "members": {
-            "AvailabilityZone": {
-              "shape": "SupplementaryAvailabilityZoneName",
-              "locationName": "availabilityZone"
-            },
-            "AvailabilityZoneId": {
-              "shape": "SupplementaryAvailabilityZoneId",
-              "locationName": "availabilityZoneId"
-            }
-          }
-        },
-        "StandbyVolumeAvailabilityZoneList": {
-          "type": "list",
-          "member": {
-            "shape": "StandbyVolumeAvailabilityZone",
-            "locationName": "item"
-          }
-        },
         "StateReason": {
           "type": "structure",
           "members": {
@@ -2215,12 +2107,6 @@
           "type": "string"
         },
         "SubnetId": {
-          "type": "string"
-        },
-        "SupplementaryAvailabilityZoneId": {
-          "type": "string"
-        },
-        "SupplementaryAvailabilityZoneName": {
           "type": "string"
         },
         "Tag": {
@@ -2296,9 +2182,6 @@
               "locationName": "instancesSet"
             }
           }
-        },
-        "TrimState": {
-          "type": "string"
         },
         "ValueStringList": {
           "type": "list",

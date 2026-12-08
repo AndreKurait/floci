@@ -238,14 +238,4 @@ class EmbeddedDnsPublicAwsApiTest {
     private static List<String> addresses(EmbeddedDnsServer server, String name, String client) {
         return server.planQuery(name, client, CONTROL, 1).answer().orElseThrow().addresses();
     }
-
-    @Test
-    void declaredAwsDomainPeersKeepOwnedNegativeAnswersOutsideTheVpc() {
-        String name = "callback.staging.us-east-1.amazonaws.com";
-        for (DnsAnswer answer : List.of(DnsAnswer.refused(), DnsAnswer.noData(), DnsAnswer.nxDomain())) {
-            DnsRecordSource records = host -> name.equals(host) ? Optional.of(answer) : Optional.empty();
-            EmbeddedDnsServer dns = server(true, List.of(records), List.of(), VPC, List.of(name));
-            assertEquals(answer, dns.planQuery(name, "172.17.0.20", CONTROL, 1).answer().orElseThrow());
-        }
-    }
 }

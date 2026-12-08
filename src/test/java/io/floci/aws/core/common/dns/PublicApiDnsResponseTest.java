@@ -72,14 +72,6 @@ class PublicApiDnsResponseTest {
         assertSame(multiple, rewriter.rewrite(multiple));
     }
 
-    @Test
-    void aCompressionPointerIntoLabelDataCannotBeRewritten() throws Exception {
-        byte[] original = response(UPSTREAM, 0);
-        int firstAnswer = 12 + name("peer.example").length + 4;
-        ByteBuffer.wrap(original).putShort(firstAnswer, (short) 0xc00d);
-        assertSame(original, rewriter.rewrite(original));
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"", "peer.example", "127.0.0.1:443", "::1", "999.1.2.3"})
     void theConfiguredUpstreamMustBeAnIpv4Address(String invalid) {

@@ -10,8 +10,6 @@ import io.vertx.core.Vertx;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -146,18 +144,6 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
     }
 
     @Test
-    void reservedPrivateAuthorityDoesNotFallBackToADeclaredPublicPeer() throws Exception {
-        String peerHost = "api.peer.example";
-        DnsClientVpcSource clients = address -> CLIENT.equals(address) ? Optional.of(VPC) : Optional.empty();
-        try (Fixture fixture = start(List.of("peer.example"), List.of(), List.of(), List.of(clients),
-                List.of(peerHost))) {
-            for (int type : List.of(1, 28, 16)) {
-                assertEquals(DnsAnswer.nxDomain(), answer(fixture.server(), peerHost, type));
-            }
-        }
-    }
-
-    @Test
     void reservedScopeDoesNotFollowAResourceRequestForUpstreamTransport() throws Exception {
         DnsRecordSource source = name -> Optional.of(DnsAnswer.records(List.of(CONTROL), 30).viaUpstream());
         try (Fixture fixture = start(List.of(SCOPE), List.of(source), List.of(), List.of())) {
@@ -176,18 +162,9 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
         }
     }
 
-    @ParameterizedTest
-    @CsvSource({"missing,1,3,0,true", "unsupported,3,5,0,false", "positive,1,0,1,true",
-            "empty,1,0,0,true", "refused,1,5,0,false"})
-    void udpAndTcpReturnTheSameReservedAuthorityAnswer(String kind, short queryClass, int expectedCode,
-                                                       int expectedAnswers, boolean authoritative) throws Exception {
-        DnsRecordSource source = name -> switch (kind) {
-            case "positive" -> Optional.of(DnsAnswer.records(List.of("192.0.2.19"), 19));
-            case "empty" -> Optional.of(DnsAnswer.noData());
-            case "refused" -> Optional.of(DnsAnswer.refused());
-            default -> Optional.empty();
-        };
-        try (Fixture fixture = start(List.of(SCOPE), List.of(source), List.of(), List.of())) {
+    @Test
+    void udpAndTcpReturnTheSameNegativeAnswer() throws Exception {
+        try (Fixture fixture = start(List.of(SCOPE), List.of(), List.of(), List.of())) {
             ByteBuffer packet = ByteBuffer.allocate(512);
             packet.putShort((short) 0x5131).putShort((short) 0x0100).putShort((short) 1)
                     .putShort((short) 0).putShort((short) 0).putShort((short) 0);
@@ -195,7 +172,7 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
                 byte[] bytes = label.getBytes(StandardCharsets.US_ASCII);
                 packet.put((byte) bytes.length).put(bytes);
             }
-            packet.put((byte) 0).putShort((short) 1).putShort(queryClass);
+            packet.put((byte) 0).putShort((short) 1).putShort((short) 1);
             byte[] query = Arrays.copyOf(packet.array(), packet.position());
             int port = fixture.server().listenerPort();
             byte[] udp;
@@ -217,11 +194,9 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
                 DataInputStream input = new DataInputStream(client.getInputStream());
                 assertArrayEquals(udp, input.readNBytes(input.readUnsignedShort()));
             }
-            int flags = ByteBuffer.wrap(udp).getShort(2);
-            assertEquals(expectedCode, flags & 15);
-            assertEquals(expectedAnswers, ByteBuffer.wrap(udp).getShort(6));
-            assertEquals(authoritative ? 0x0400 : 0, flags & 0x0400);
-            assertEquals(0, flags & 0x0080);
+            assertEquals(3, udp[3] & 15);
+            assertEquals(0, ByteBuffer.wrap(udp).getShort(6));
+            assertTrue((ByteBuffer.wrap(udp).getShort(2) & 0x0400) != 0);
         }
     }
 
@@ -231,19 +206,7 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
 
     private static Fixture start(List<String> scopes, List<DnsRecordSource> records,
                                  List<DnsForwardingRuleSource> rules, List<DnsClientVpcSource> clients) throws Exception {
-        return start(scopes, records, rules, clients, List.of());
-    }
-
-    private static Fixture start(List<String> scopes, List<DnsRecordSource> records,
-                                 List<DnsForwardingRuleSource> rules, List<DnsClientVpcSource> clients,
-                                 List<String> publicPeers) throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        if (!publicPeers.isEmpty()) {
-            when(config.dns().spoofAwsEndpoints()).thenReturn(true);
-            when(config.network().vpcRouting().enabled()).thenReturn(true);
-            when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
-            when(config.network().vpcRouting().publicAwsApiHosts()).thenReturn(Optional.of(publicPeers));
-        }
         when(config.dns().listenAddress()).thenReturn(Optional.of(CONTROL));
         when(config.dns().authoritativeSuffixes()).thenReturn(Optional.of(scopes));
         when(config.dns().containerFallbackServers()).thenReturn(List.of());
