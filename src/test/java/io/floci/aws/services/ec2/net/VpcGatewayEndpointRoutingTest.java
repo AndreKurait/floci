@@ -268,6 +268,119 @@ class VpcGatewayEndpointRoutingTest {
         assertTrue(compile(local).contains("ct original ip daddr 192.0.2.4 ct original proto-dst 80 counter drop"));
     }
 
+    @Test
+    void anInterfaceEndpointWithPrivateDnsAdmitsItsDestinationToEverySubnetOfItsVpc() {
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(inspectorScan()));
+
+        register();
+
+        String installed = latest();
+        assertTrue(installed.contains("ip -4 route replace 192.0.2.5/32 dev eth0 src " + LOGICAL + " proto 187"));
+        for (int port : List.of(80, 443)) {
+            assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr 192.0.2.5 tcp dport "
+                    + port + " dnat to " + BACKEND + ":4566"));
+            assertTrue(installed.contains("insert rule inet floci_vpc_routes egress meta l4proto tcp ct direction"
+                    + " original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst " + port
+                    + " ip daddr " + BACKEND + " tcp dport 4566 counter accept"));
+        }
+        assertFalse(installed.contains("egress ip daddr 192.0.2.5 counter drop"));
+        assertTrue(installed.contains("egress ip daddr 192.0.2.1 counter drop"),
+                "An interface endpoint must not open the rest of the public API");
+        assertTrue(installed.contains("egress ip daddr 192.0.2.3 counter drop"));
+        assertEquals(Set.of("inspector-scan.us-east-1.amazonaws.com"),
+                manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
+        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc-other"));
+    }
+
+    @Test
+    void disablingPrivateDnsOrDeletingTheInterfaceEndpointRevokesItOnTheNextReconciliation() {
+        VpcEndpoint endpoint = inspectorScan();
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(endpoint));
+        register();
+        assertTrue(latest().contains("ip daddr 192.0.2.5 tcp dport 443 dnat to " + BACKEND + ":4566"));
+
+        endpoint.setPrivateDnsEnabled(false);
+        manager.reconcile();
+        assertInterfaceRevoked(latest());
+        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
+
+        endpoint.setPrivateDnsEnabled(true);
+        manager.reconcile();
+        assertTrue(latest().contains("ip daddr 192.0.2.5 tcp dport 443 dnat to " + BACKEND + ":4566"));
+
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of());
+        manager.reconcile();
+        assertInterfaceRevoked(latest());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"disabled", "pending", "deleted", "vpc", "gateway", "endpoint-service", "region"})
+    void otherInterfaceEndpointsDoNotAdmitTheInterfaceDestination(String variant) {
+        VpcEndpoint endpoint = inspectorScan();
+        switch (variant) {
+            case "disabled" -> endpoint.setPrivateDnsEnabled(false);
+            case "pending" -> endpoint.setState("pendingAcceptance");
+            case "deleted" -> endpoint.setState("deleted");
+            case "vpc" -> endpoint.setVpcId("vpc-other");
+            case "gateway" -> endpoint.setVpcEndpointType("Gateway");
+            case "endpoint-service" -> endpoint.setServiceName("com.amazonaws.vpce." + REGION
+                    + ".vpce-svc-0123456789abcdef0");
+            default -> endpoint.setServiceName("com.amazonaws.us-west-2.inspector-scan");
+        }
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(endpoint));
+
+        register();
+
+        assertTrue(latest().contains("egress ip daddr 192.0.2.5 counter drop"));
+        assertFalse(latest().contains("ip daddr 192.0.2.5 tcp dport"));
+        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
+    }
+
+    @Test
+    void interfaceEndpointNamesAreTheirPrivateDnsNames() {
+        VpcEndpoint ecr = inspectorScan();
+        ecr.setServiceName("com.amazonaws." + REGION + ".ecr.dkr");
+        VpcEndpoint logs = inspectorScan();
+        logs.setServiceName("com.amazonaws." + REGION + ".logs");
+        VpcEndpoint dynamodb = inspectorScan();
+        dynamodb.setServiceName("com.amazonaws." + REGION + ".dynamodb");
+
+        assertEquals(Set.of("*.dkr.ecr.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com",
+                "inspector-scan.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpointNames(REGION, "vpc",
+                List.of(ecr, logs, dynamodb, inspectorScan())), "DynamoDB has no interface private name");
+    }
+
+    @Test
+    void securityGroupsJudgeTranslatedInterfaceTrafficByItsOriginalDestination() {
+        SecurityGroup open = new SecurityGroup();
+        open.getIpPermissionsEgress().add(egress("0.0.0.0/0"));
+        SecurityGroup local = new SecurityGroup();
+        local.getIpPermissionsEgress().add(egress("10.0.0.0/16"));
+        String original = "ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 443";
+
+        assertTrue(compile(open).contains(original + " counter accept"));
+        assertTrue(compile(local).contains(original + " counter drop"));
+    }
+
+    private void assertInterfaceRevoked(String installed) {
+        assertTrue(installed.contains("egress ip daddr 192.0.2.5 counter drop"));
+        assertTrue(installed.contains("ip -4 route del 192.0.2.5/32 proto 187"));
+        assertFalse(installed.contains("dnat to " + BACKEND));
+    }
+
+    /** An inspector-scan Interface endpoint in another subnet of the caller's VPC. */
+    private static VpcEndpoint inspectorScan() {
+        VpcEndpoint endpoint = new VpcEndpoint();
+        endpoint.setVpcEndpointId("vpce-interface");
+        endpoint.setVpcId("vpc");
+        endpoint.setServiceName("com.amazonaws." + REGION + ".inspector-scan");
+        endpoint.setVpcEndpointType("Interface");
+        endpoint.setRegion(REGION);
+        endpoint.setPrivateDnsEnabled(true);
+        endpoint.setSubnetIds(new ArrayList<>(List.of("subnet-endpoint")));
+        return endpoint;
+    }
+
     private void assertRevoked(String installed) {
         assertTrue(installed.contains("egress ip daddr 192.0.2.3 counter drop"));
         assertTrue(installed.contains("ip -4 route del 192.0.2.3/32 proto 187"));
