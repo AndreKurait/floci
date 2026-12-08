@@ -72,7 +72,7 @@ public class AppConfigResourceArns implements StoredResourceArns {
                         profile(application, variables));
                 case "deployment" -> variables.containsKey("DeploymentNumber")
                         ? AppConfigResourceType.DEPLOYMENT.resource(application, environment(application, variables),
-                                variables.get("DeploymentNumber")) : null;
+                                deploymentNumber(variables.get("DeploymentNumber"))) : null;
                 default -> null;
             };
             return Optional.ofNullable(resource).map(value -> regions.buildArn("appconfig", region, value));
@@ -101,6 +101,15 @@ public class AppConfigResourceArns implements StoredResourceArns {
             throw new AwsException("ResourceNotFoundException", "Environment not named", 404);
         }
         return appConfig.resolveEnvironment(application, identifier).getId();
+    }
+
+    private static String deploymentNumber(String value) {
+        try {
+            return Integer.toString(Integer.parseInt(value));
+        } catch (NumberFormatException ignored) {
+            // Keep an invalid path unresolved so the controller's integer binding still rejects it.
+            return value;
+        }
     }
 
     private String profile(String application, Map<String, String> variables) {
