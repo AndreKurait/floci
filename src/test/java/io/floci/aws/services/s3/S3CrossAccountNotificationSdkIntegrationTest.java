@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.AwsTestClients;
@@ -25,6 +24,8 @@ import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -44,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(S3IamEnforcementProfile.class)
 class S3CrossAccountNotificationSdkIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final List<Executable> cleanup = new ArrayList<>();
 
     @Inject S3Service service;
@@ -104,7 +105,7 @@ class S3CrossAccountNotificationSdkIntegrationTest {
         owner.putBucketNotificationConfiguration(request -> request.bucket(bucket)
                 .notificationConfiguration(configuration -> configuration.topicConfigurations(destination ->
                         destination.id("bucket-owner").topicArn(topic).eventsWithStrings("s3:ObjectCreated:Put"))));
-        assertEquals("s3:TestEvent", nextEvent(sqs, queue).path("Event").asText());
+        assertEquals("s3:TestEvent", nextEvent(sqs, queue).path("Event").asString());
         owner.putObject(request -> request.bucket(bucket).key("owner.json"), RequestBody.fromString("owner"));
         assertEvent(nextEvent(sqs, queue), bucket, "owner.json", bucketRegion);
 
@@ -157,12 +158,12 @@ class S3CrossAccountNotificationSdkIntegrationTest {
     private static void assertEvent(JsonNode message, String bucket, String key, String region) {
         assertEquals(1, message.path("Records").size());
         JsonNode event = message.path("Records").get(0);
-        assertEquals("ObjectCreated:Put", event.path("eventName").asText());
-        assertEquals(region, event.path("awsRegion").asText());
-        assertEquals(bucket, event.path("s3").path("bucket").path("name").asText());
-        assertEquals("bucket-owner", event.path("s3").path("configurationId").asText());
+        assertEquals("ObjectCreated:Put", event.path("eventName").asString());
+        assertEquals(region, event.path("awsRegion").asString());
+        assertEquals(bucket, event.path("s3").path("bucket").path("name").asString());
+        assertEquals("bucket-owner", event.path("s3").path("configurationId").asString());
         assertEquals(key, URLDecoder.decode(
-                event.path("s3").path("object").path("key").asText(), StandardCharsets.UTF_8));
+                event.path("s3").path("object").path("key").asString(), StandardCharsets.UTF_8));
     }
 
     private static JsonNode nextEvent(SqsClient sqs, String queue) throws Exception {

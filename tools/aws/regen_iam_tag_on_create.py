@@ -149,9 +149,9 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
-    "appsync", "aps", "athena", "autoscaling", "backup", "bcm-data-exports", "bcm-pricing-calculator", "bedrock",
-    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
+    "access-analyzer", "acm", "acm-pca", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
+    "appsync", "aps", "athena", "autoscaling", "backup", "batch", "bcm-data-exports", "bcm-pricing-calculator", "bedrock",
+    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
     "codebuild", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp", "comprehend",
     "config", "connect", "controltower", "cur", "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr",
     "ecs", "eks", "elasticache", "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -165,6 +165,16 @@ NAMESPACES = (
     "verifiedpermissions", "wafv2", "xray",
 )
 
+# An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
+PARTIAL_NAMESPACES = {
+    "appconfig": [
+        "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
+        "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
+        "StartExperimentRun", "TagResource", "UntagResource",
+    ],
+    "batch": ["CreateSchedulingPolicy"],
+}
+
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
@@ -172,9 +182,9 @@ NOT_COVERED = {
                        "each key name and value for the ChangeSetTags property\"; the Catalog API's access control "
                        "page says the tags go to the change set the request creates, which no vendored source reads "
                        "yet",
-    "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
+    "batch": "only CreateSchedulingPolicy is read; CreateComputeEnvironment is checked as batch:TagResource "
+             "or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
-    "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
     "s3": "authorized by route; S3 checks s3:PutObjectTagging for an object it creates with tags itself",
     "servicecatalog": "its operations that tag are AppRegistry's, whose REST routes no rule maps yet",
@@ -418,8 +428,9 @@ def _protocols(model: dict) -> set[str]:
 
 
 def readable(model: dict) -> bool:
-    """Whether the model's requests come as form parameters or a JSON or CBOR body."""
-    return bool(READ_PROTOCOLS & _protocols(model))
+    """Whether the model uses a supported form, JSON, CBOR, or CloudFront XML body."""
+    return bool(READ_PROTOCOLS & _protocols(model)) or (
+        "rest-xml" in _protocols(model) and model["metadata"].get("endpointPrefix") == "cloudfront")
 
 
 def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
@@ -438,6 +449,11 @@ def _collection(model: dict, shape_name: str) -> dict | None:
     """How a shape holds tags, as the vendored path's last step and a tag structure's key and value
     names: a map of strings, or a list of tag structures. None for any other shape."""
     shape = model["shapes"][shape_name]
+    if shape["type"] == "structure" and set(shape.get("members", {})) == {"Items"}:
+        member = shape["members"]["Items"]
+        nested = _collection(model, member["shape"])
+        if nested is not None:
+            return {**nested, "step": "." + serialized_name("Items", member, model) + nested["step"]}
     if shape["type"] == "map":
         key = model["shapes"][shape["key"]["shape"]]
         value = model["shapes"][shape["value"]["shape"]]
@@ -462,7 +478,11 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         return [], UNREADABLE_PROTOCOL
     root = model["shapes"][spec["input"]["shape"]]
     if root.get("payload") is not None:
-        return [], OPAQUE_PAYLOAD
+        payload = root["members"][root["payload"]]
+        shape = model["shapes"][payload["shape"]]
+        if "rest-xml" not in _protocols(model) or shape["type"] != "structure":
+            return [], OPAQUE_PAYLOAD
+        root = shape
     found = []
     for name, member in root.get("members", {}).items():
         if member.get("location") not in BODY_LOCATIONS or not names_tags(name):
@@ -567,7 +587,12 @@ def _steps(path: str) -> list[str]:
 
 def named_otherwise(path: str) -> bool:
     """Whether a step of the tag member at `path` goes by a name other than a bare tag name (`ResourceTags`)."""
-    return any(not BARE_TAG_STEP_RE.match(step) for step in _steps(path))
+    steps = _steps(path)
+    # CloudFront's bare Tags collection wraps its list in Items; that structural step
+    # does not name another resource's tags. Other wrappers still need a source.
+    return any(not BARE_TAG_STEP_RE.match(step)
+               and not (index == 1 and step == "Items" and BARE_TAG_STEP_RE.match(steps[0]))
+               for index, step in enumerate(steps))
 
 
 def speaks_query(model: dict) -> bool:
@@ -640,6 +665,11 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
             head["tagging"] = either
             head["anyTagging"] = True
     return {**head, "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
+
+
+def in_partial_scope(operation: str, partial: dict[str, list[str]]) -> bool:
+    namespace, name = operation.split(":", 1)
+    return namespace not in partial or name in partial[namespace]
 
 
 def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
@@ -772,7 +802,9 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     SDK clients of each of those namespaces."""
     upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data),
                                     rest_scopes(data))
-    covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
+    covered = {operation: value for operation, value in upstream.items()
+               if namespace_of(operation) in NAMESPACES and in_partial_scope(operation, partial)}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
@@ -847,6 +879,7 @@ def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[st
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream, covered, namespaces = covered_operations(documents, data)
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
     _check_overrides(covered)
     keyed = request_tag_key_problems(documents, covered)
     if keyed:
@@ -871,7 +904,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
             "reference": provenance,
@@ -886,6 +919,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "resourceArns": resource_arns(documents, typed),
         "operations": operations,
     }
+    if partial:
+        document["partialNamespaces"] = partial
+    return document
 
 
 def stale_namespaces(document: dict) -> list[str]:
@@ -913,6 +949,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "partialNamespaces" in document:
+        lines.append(f'  "partialNamespaces": {json.dumps(document["partialNamespaces"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -938,6 +976,20 @@ def validate(document: dict) -> list[str]:
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
+    partial = document.get("partialNamespaces", {})
+    if not isinstance(partial, dict):
+        problems.append("partialNamespaces must be an object")
+        partial = {}
+    for namespace, names in partial.items():
+        if (namespace not in namespaces or not isinstance(names, list) or not names
+                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in names)
+                or len(set(names)) != len(names)):
+            problems.append(f"partialNamespaces has invalid operation names for {namespace!r}")
+            continue
+        permitted = {namespace + ":" + name for name in names}
+        present = {operation for operation in operations if namespace_of(operation) == namespace}
+        if permitted != present:
+            problems.append(f"partialNamespaces does not exactly match the operations read for {namespace}")
     arns = document.get("resourceArns", {})
     if not isinstance(arns, dict) or not all(
             namespace in namespaces and isinstance(types, dict) and types and all(
@@ -1126,7 +1178,9 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
         elif not set(actual["clients"]) <= set(vendored["namespaces"][namespace_of(operation)]):
             untrue.append(f"AWS lists {operation} for {actual['clients']}, which the file does not read")
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) in vendored["namespaces"]
+                   and in_partial_scope(operation, vendored.get("partialNamespaces", {}))
+                   and operation not in vendored["operations"])
     return untrue, added
 
 

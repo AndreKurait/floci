@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
-import io.floci.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 
 import java.util.Map;
 import java.util.Optional;
@@ -63,6 +64,14 @@ public final class ParkingStore<V> extends InMemoryStorage<String, V> {
             park();
         }
         super.putAllAtomically(entries);
+    }
+
+    @Override
+    public void apply(StorageBatch<String, V> batch) {
+        if (parkNextWrite.getAndSet(false)) {
+            park();
+        }
+        super.apply(batch);
     }
 
     private void park() {

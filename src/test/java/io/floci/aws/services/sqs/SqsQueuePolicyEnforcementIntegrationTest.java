@@ -25,11 +25,13 @@ import software.amazon.awssdk.services.sqs.model.SqsException;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -59,6 +61,51 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
+
+    @Test
+    void queueUrlLookupRequiresTheOwnersArnAndHonorsExplicitDeny() {
+        SqsTestQueue queue = queue();
+        queue.addPermission("url-scoped", OTHER, "GetQueueUrl");
+        String ownerOnly = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        ownerRequest(user(OTHER, ownerOnly), queue).statusCode(200).body(containsString(queue.url()));
+        String callerOnly = ownerOnly.replace(OWNER, OTHER);
+        ownerRequest(user(OTHER, callerOnly), queue).statusCode(403);
+        String denied = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"sqs:GetQueueUrl","Resource":"*"},
+                 {"Effect":"Deny","Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        ownerRequest(user(OTHER, denied), queue).statusCode(403);
+    }
+
+    @Test
+    void anEmptyOwnerUsesTheCallersQueueAndStillEnforcesItsPolicy() {
+        SqsTestQueue queue = queue();
+        String scoped = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        String allowed = user(OWNER, scoped);
+        String denied = user(OWNER, scoped.replace("\"Allow\"", "\"Deny\""));
+        ownerRequest(allowed, queue, "").statusCode(200).body(containsString(queue.url()));
+        jsonOwnerRequest(allowed, queue, "").statusCode(200).body("QueueUrl", is(queue.url()));
+        ownerRequest(denied, queue, "").statusCode(403);
+        jsonOwnerRequest(denied, queue, "").statusCode(400).body("__type", is("AccessDeniedException"));
+    }
+
+    @Test
+    void aMalformedOwnerNeverFallsBackToAnExistingCallersQueue() {
+        SqsTestQueue queue = queue();
+        String allowed = user(OWNER, READ_ONLY);
+        ownerRequest(allowed, queue, "not-an-account").statusCode(400)
+                .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
+        jsonOwnerRequest(allowed, queue, "not-an-account").statusCode(400)
+                .body("__type", is("QueueDoesNotExist"));
+    }
+
 
     @Test
     void anotherAccountNeedsTheQueueToGrantIt() {
@@ -235,10 +282,21 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     }
 
     private ValidatableResponse ownerRequest(String accessKey, SqsTestQueue queue) {
+        return ownerRequest(accessKey, queue, OWNER);
+    }
+
+    private ValidatableResponse ownerRequest(String accessKey, SqsTestQueue queue, String owner) {
         return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "GetQueueUrl").formParam("Version", "2012-11-05")
-                .formParam("QueueName", queueName(queue)).formParam("QueueOwnerAWSAccountId", OWNER)
+                .formParam("QueueName", queueName(queue)).formParam("QueueOwnerAWSAccountId", owner)
+                .post("/").then();
+    }
+
+    private ValidatableResponse jsonOwnerRequest(String accessKey, SqsTestQueue queue, String owner) {
+        return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+                .header("X-Amz-Target", "AmazonSQS.GetQueueUrl").contentType("application/x-amz-json-1.0")
+                .body(Map.of("QueueName", queueName(queue), "QueueOwnerAWSAccountId", owner))
                 .post("/").then();
     }
 

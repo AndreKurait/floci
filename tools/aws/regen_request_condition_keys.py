@@ -36,6 +36,8 @@ it. Two readings say which, and where:
     nothing.
   - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`.
 
+- `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
+
 The table comes from two sources:
 
 - AWS's Service Reference for each namespace, which gives each action's condition keys, for the action and
@@ -192,6 +194,10 @@ def vendored_service(namespace: str) -> dict:
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
+# Account's key names the target Region, while its API member is RegionName.
+# Preserve this supported mapping alongside the generic same-name resolver.
+SERVICES["account"] = {"model": "account", "request": {"account:TargetRegion": "RegionName"},
+                       "stored": (), "not_in_request": {}}
 NO_SERVICE = {"request": {}, "stored": ()}
 
 # The namespaces whose requests are also read by name, with the SDK clients each is read from: every namespace the

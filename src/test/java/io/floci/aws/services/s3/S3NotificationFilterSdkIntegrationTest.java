@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.function.Executable;
@@ -20,6 +19,8 @@ import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -39,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class S3NotificationFilterSdkIntegrationTest {
     private static final AtomicLong ACCOUNTS = new AtomicLong(830033340000L);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
@@ -99,7 +100,7 @@ class S3NotificationFilterSdkIntegrationTest {
                         .topicConfigurations().getFirst().filter().key().filterRules();
                 assertEquals(List.of(example.prefix(), example.suffix()),
                         roundTrip.stream().map(FilterRule::value).toList());
-                assertEquals("s3:TestEvent", nextEvent(sqs, queue).path("Event").asText());
+                assertEquals("s3:TestEvent", nextEvent(sqs, queue).path("Event").asString());
 
                 s3.putObject(request -> request.bucket(name).key(example.rejected()), RequestBody.fromString("wrong prefix"));
                 s3.putObject(request -> request.bucket(name).key(example.accepted() + "-wrong"),
@@ -107,12 +108,12 @@ class S3NotificationFilterSdkIntegrationTest {
                 PutObjectResponse uploaded = s3.putObject(request -> request.bucket(name).key(example.accepted()),
                         RequestBody.fromString("matching object"));
                 JsonNode event = nextEvent(sqs, queue).path("Records").get(0);
-                assertEquals("ObjectCreated:Put", event.path("eventName").asText());
-                assertEquals("encoded-filter", event.path("s3").path("configurationId").asText());
+                assertEquals("ObjectCreated:Put", event.path("eventName").asString());
+                assertEquals("encoded-filter", event.path("s3").path("configurationId").asString());
                 assertEquals(example.accepted(), URLDecoder.decode(
-                        event.path("s3").path("object").path("key").asText(), StandardCharsets.UTF_8));
+                        event.path("s3").path("object").path("key").asString(), StandardCharsets.UTF_8));
                 assertEquals(uploaded.eTag().replace("\"", ""),
-                        event.path("s3").path("object").path("eTag").asText());
+                        event.path("s3").path("object").path("eTag").asString());
                 // S3 hands an event to the topic, and the topic to the queue, on the upload's own request:
                 // what the rejected keys produced was in the queue before their uploads answered.
                 assertTrue(sqs.receiveMessage(request -> request.queueUrl(queue).waitTimeSeconds(0))

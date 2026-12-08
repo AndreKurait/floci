@@ -2,10 +2,14 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.TableBucket;
-import io.floci.aws.testing.InMemoryStorageFactory;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,13 +21,20 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 class S3TablesMetricsServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
-    private final S3TablesService service = new S3TablesService(new InMemoryStorageFactory(ACCOUNT),
-            new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
+    private S3TablesService service;
+
+    @BeforeEach
+    void setUp() {
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.<TableBucket>create(anyString(), anyString(), any(TypeReference.class)))
+                .thenReturn(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT));
+        service = new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
+    }
 
     @Test
     void togglesOneConfigurationWithAStableWholeBucketId() {

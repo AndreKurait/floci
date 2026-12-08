@@ -1,7 +1,6 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -27,6 +26,8 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.SqsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -44,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SnsSqsConfirmationSdkIntegrationTest {
     private static final String TOPIC_OWNER = "861122223333";
     private static final String QUEUE_OWNER = "864455556666";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String EVENT = "{\"kind\":\"inventory\"}";
 
     @TestHTTPResource("/")
@@ -83,10 +84,10 @@ class SnsSqsConfirmationSdkIntegrationTest {
 
             Message message = recipient.receiveMessage(request -> request.queueUrl(queue)).messages().getFirst();
             JsonNode confirmation = JSON.readTree(message.body());
-            assertEquals("SubscriptionConfirmation", confirmation.path("Type").asText());
-            assertEquals(topic, confirmation.path("TopicArn").asText());
+            assertEquals("SubscriptionConfirmation", confirmation.path("Type").asString());
+            assertEquals(topic, confirmation.path("TopicArn").asString());
             assertTrue(confirmation.hasNonNull("Signature"));
-            String token = confirmation.path("Token").asText();
+            String token = confirmation.path("Token").asString();
             assertFalse(token.isBlank());
             recipient.deleteMessage(request -> request.queueUrl(queue).receiptHandle(message.receiptHandle()));
             owner.publish(request -> request.topicArn(topic).message(EVENT));
@@ -159,11 +160,11 @@ class SnsSqsConfirmationSdkIntegrationTest {
             assertEquals("pending confirmation", pending);
             Message message = recipient.receiveMessage(request -> request.queueUrl(queue)).messages().getFirst();
             JsonNode confirmation = JSON.readTree(message.body());
-            String token = confirmation.path("Token").asText();
+            String token = confirmation.path("Token").asString();
             String actual = owner.listSubscriptionsByTopic(request -> request.topicArn(topic))
                     .subscriptions().getFirst().subscriptionArn();
             if ("query-get".equals(protocol)) {
-                URI link = URI.create(confirmation.path("SubscribeURL").asText());
+                URI link = URI.create(confirmation.path("SubscribeURL").asString());
                 given().baseUri(endpoint.toString()).queryParam("Action", "ConfirmSubscription")
                         .queryParam("TopicArn", topic).queryParam("Token", "wrong")
                         .get("/").then().statusCode(403);

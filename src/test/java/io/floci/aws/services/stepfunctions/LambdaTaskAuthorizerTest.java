@@ -76,6 +76,8 @@ class LambdaTaskAuthorizerTest {
         iamService = mock(IamService.class);
         functionPolicies = mock(ResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call -> scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(call.getArgument(0)) : null);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))
                 .thenReturn(List.of(new ResourcePolicy(null, FUNCTION_ACCOUNT)));
         when(functionPolicies.getResourcePolicies("lambda", OWN_FUNCTION))
@@ -90,7 +92,7 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider);
+                iamService, evaluator, providers);
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }

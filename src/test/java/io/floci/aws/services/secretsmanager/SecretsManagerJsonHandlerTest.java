@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -30,6 +31,11 @@ class SecretsManagerJsonHandlerTest {
 
     private SecretsManagerService service;
     private SecretsManagerJsonHandler handler;
+
+    @AfterEach
+    void shutdownRotationExecutor() {
+        service.shutdown();
+    }
 
     @BeforeEach
     void setUp() {

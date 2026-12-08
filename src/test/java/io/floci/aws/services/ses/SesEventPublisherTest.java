@@ -133,7 +133,7 @@ class SesEventPublisherTest {
         // Regression pin: SesEventPublisher.publishEventBridge must always set the
         // "Resources" key on the PutEvents entry, even when sourceArn is null. Omitting
         // the key causes EventBridgeService.matchesPattern to NPE on
-        // `((ArrayNode) entry.get("Resources")).elements()` for any rule with a
+        // `((ArrayNode) entry.get("Resources")).iterator()` for any rule with a
         // "resources" pattern filter — the exception is caught and the rule silently
         // turns into a no-match plus log noise. An empty ArrayNode matches AWS's
         // behavior (the resources field is always present, sometimes empty).

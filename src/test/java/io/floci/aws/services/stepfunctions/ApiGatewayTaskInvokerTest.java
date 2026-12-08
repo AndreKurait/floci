@@ -90,11 +90,13 @@ class ApiGatewayTaskInvokerTest {
     @BeforeEach
     void setup() throws Exception {
         when(proxy.localApiEndpoint(any())).thenAnswer(call -> call.getArgument(0));
+        when(iam.effectiveScpLevels(anyString())).thenAnswer(call -> scps.isResolvable()
+                ? scps.get().effectiveScpLevels(call.getArgument(0)) : null);
         IamPolicyEvaluator policies = new IamPolicyEvaluator(mapper);
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, policies);
         Instance<ResourcePolicyProvider> resourcePolicies = mock(Instance.class);
         when(resourcePolicies.isUnsatisfied()).thenReturn(true);
-        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies);
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener, proxy);

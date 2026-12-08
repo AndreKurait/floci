@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.testing.LockWaits;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -110,6 +113,8 @@ class SecretsManagerEventPublisherResetTest {
             assertEquals(1, pending.size());
 
             Future<?> reset = resets.submit(() -> controller().reset());
+            LockWaits.awaitWaitingIn(SecretsManagerEventPublisher.class, "beforeReset");
+            assertFalse(reset.isDone(), "reset must wait for active target deliveries before wiping storage");
             await("reset to discard the queued delivery").atMost(5, TimeUnit.SECONDS).until(pending::isEmpty);
             verify(storage, never()).clearAll();
             release.countDown();
@@ -224,6 +229,41 @@ class SecretsManagerEventPublisherResetTest {
                 ? List.of(Resettable.class.cast(publisher)).iterator() : List.<Resettable>of().iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null,
+                new Ec2NativePeerDependencies("[]"), null);
+    }
+
+
+    @Test
+    void aResetGivesUpOnAStuckDeliveryExactlyWhenTheDrainTimeoutEnds() throws Exception {
+        long timeout = TimeUnit.SECONDS.toNanos(30);
+        // Readings of the monotonic source: the start, one nanosecond short of the timeout, the timeout.
+        Deque<Long> readings = new ArrayDeque<>(List.of(0L, timeout - 1, timeout));
+        AtomicInteger reads = new AtomicInteger();
+        ExecutorService workers = Executors.newSingleThreadExecutor();
+        publisher = new SecretsManagerEventPublisher(trails, events, new AccountResolver(ACCOUNT), mapper, workers,
+                () -> {
+                    reads.incrementAndGet();
+                    return readings.removeFirst();
+                });
+        CountDownLatch active = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            active.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS), "the stuck delivery must be released by the test");
+            return null;
+        }).when(events).publishServiceEvent(anyString(), anyString(), anyString(), anyString(), anyString());
+        try {
+            write("stuck-delivery");
+            assertTrue(active.await(5, TimeUnit.SECONDS));
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> publisher.beforeReset());
+
+            assertEquals("Secrets Manager event deliveries did not drain before reset", refused.getMessage());
+            // One nanosecond short of the timeout the reset was still waiting; at the timeout it gave up.
+            assertEquals(3, reads.get());
+        } finally {
+            release.countDown();
+        }
     }
 }

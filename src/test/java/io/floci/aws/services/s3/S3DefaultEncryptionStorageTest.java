@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -20,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -204,6 +205,6 @@ class S3DefaultEncryptionStorageTest {
         S3KmsEncryption encryption = new S3KmsEncryption(new KmsService(factory, regions),
                 mock(IamEnforcementFilter.class), new RequestContext(), regions, mock(IamService.class));
         return new S3Service(factory, config, null, null, null, null, null,
-                regions, new ObjectMapper(), null, encryption);
+                regions, JacksonConfig.jsonMapper(), null, encryption);
     }
 }

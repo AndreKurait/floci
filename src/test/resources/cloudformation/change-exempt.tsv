@@ -1,3 +1,6 @@
+
+
+
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
@@ -14,8 +17,10 @@ AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Application	update not yet on the engine's changes (#6606)
+AWS::AppConfig::Deployment	compares persisted resolved properties; starts and polls a replacement deployment with rollback cleanup
 AWS::AppConfig::DeploymentStrategy	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Environment	update not yet on the engine's changes (#6606)
+AWS::AppConfig::HostedConfigurationVersion	compares persisted resolved properties; changed content creates a version with replacement cleanup
 AWS::AppSync::GraphQLSchema	wholesale request builder: the whole property node goes to the service
 AWS::ApplicationAutoScaling::ScalableTarget	update not yet on the engine's changes (#6606)
 AWS::ApplicationAutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
@@ -32,8 +37,8 @@ AWS::CDK::Metadata	update not yet on the engine's changes (#6606)
 AWS::CertificateManager::Certificate	update not yet on the engine's changes (#6606)
 AWS::CloudFormation::CustomResource	update not yet on the engine's changes (#6606)
 AWS::CloudFormation::StackSet	update not yet on the engine's changes (#6606)
-AWS::CloudFormation::WaitCondition	AWS supports no update to it; an update compares the prior Handle and waits again only on a new one
-AWS::CloudFormation::WaitConditionHandle	has no properties, so an update never changes it
+AWS::CloudFormation::WaitCondition	S3 updates retain unchanged settings and reject changes; HTTP updates wait on a new handle and retain rollback state
+AWS::CloudFormation::WaitConditionHandle	existing handles retain their transport and signals; the provider owns S3 buckets and HTTP handle tokens
 AWS::CloudFront::CachePolicy	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ConnectionGroup	update not yet on the engine's changes (#6606)
 AWS::CloudFront::Distribution	update not yet on the engine's changes (#6606)
@@ -45,7 +50,9 @@ AWS::CloudFront::OriginRequestPolicy	update not yet on the engine's changes (#66
 AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
+AWS::CloudWatch::InsightRule	compares the prior ARN and reconciles owned rule state and tags with a rollback snapshot
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
+AWS::CodeDeploy::DeploymentGroup	compares application/name identity and reconciles declared and dropped native fields with rollback snapshots
 AWS::CodePipeline::CustomActionType	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Pipeline	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Webhook	wholesale request builder: the whole property node goes to the service
@@ -58,6 +65,7 @@ AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
 AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
+AWS::EC2::DHCPOptions	compares native DHCP configuration; reconciles tags and records replacement cleanup locally
 AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)
@@ -70,7 +78,10 @@ AWS::EC2::SecurityGroupIngress	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetNetworkAclAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::VPC	update not yet on the engine's changes (#6606)
+AWS::EC2::VPCDHCPOptionsAssociation	reconciles the VPC association directly and snapshots the prior options for rollback
 AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
+AWS::EC2::VPCEndpointService	updates the native service specification and owned tags using the prior physical id
+AWS::EC2::VPCEndpointServicePermissions	replaces the allowed-principal set; a changed ServiceId revokes the prior service permissions
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
@@ -79,6 +90,7 @@ AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
 AWS::ElastiCache::ServerlessCache	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::ElasticLoadBalancing::LoadBalancer	compares scheme and prior property presence; reconciles native configuration and snapshots rollback state
 AWS::ElasticLoadBalancingV2::Listener	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerCertificate	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerRule	update not yet on the engine's changes (#6606)
@@ -115,6 +127,7 @@ AWS::Lambda::WebFunctionEndpoint	wholesale request builder: the whole property n
 AWS::Lambda::WebFunctionRevision	wholesale request builder: the whole property node goes to the service
 AWS::Logs::LogStream	update not yet on the engine's changes (#6606)
 AWS::Logs::MetricFilter	update not yet on the engine's changes (#6606)
+AWS::Logs::SubscriptionFilter	compares group/name identity and tracks owned mutations; replacement deletes the old filter before creation
 AWS::Organizations::Account	update not yet on the engine's changes (#6606)
 AWS::Organizations::Organization	update not yet on the engine's changes (#6606)
 AWS::Organizations::OrganizationalUnit	update not yet on the engine's changes (#6606)
@@ -143,12 +156,17 @@ AWS::SES::EmailIdentity	prior entity found by reusesPriorEntity; moves to the en
 AWS::SES::ReceiptRule	update not yet on the engine's changes (#6606)
 AWS::SNS::TopicPolicy	update not yet on the engine's changes (#6606)
 AWS::SQS::QueuePolicy	update not yet on the engine's changes (#6606)
+AWS::SSM::Association	compares native association identity; applies a version-checked update and snapshots prior configuration
+AWS::SSM::Document	compares native name/type/content and UpdateMethod; selects replacement or a new default version locally
+AWS::SSM::PatchBaseline	compares native operating system; replaces request fields and reconciles owned tags, groups and default registration
+AWS::SSM::ResourceDataSync	compares persisted create-only inputs; rejects changed inputs under an existing name and owns replacement cleanup
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PrivateDnsNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PublicDnsNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::Service	update not yet on the engine's changes (#6606)
 AWS::Signer::SigningProfile	update not yet on the engine's changes (#6606)
+AWS::StepFunctions::Activity	compares the native activity name; reconciles tags in place or creates a replacement with cleanup
 AWS::StepFunctions::StateMachine	update not yet on the engine's changes (#6606)
 AWS::Transfer::Server	update not yet on the engine's changes (#6606)
 AWS::Transfer::User	update not yet on the engine's changes (#6606)

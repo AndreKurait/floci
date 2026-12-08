@@ -1,8 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -20,6 +18,9 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncItem;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncSource;
 import software.amazon.awssdk.services.ssm.model.SsmException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SsmSourceSyncValidationIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final AtomicLong ACCOUNTS = new AtomicLong(873033350000L);
     private static final String SOURCE = "SyncFromSource";
 
@@ -72,7 +73,7 @@ class SsmSourceSyncValidationIntegrationTest {
             assertEquals(200, response.statusCode());
             JsonNode row = Stream.of(wire.path("ResourceDataSyncItems").get(0),
                             wire.path("ResourceDataSyncItems").get(1))
-                    .filter(item -> "source".equals(item.path("SyncName").asText())).findFirst().orElseThrow();
+                    .filter(item -> "source".equals(item.path("SyncName").asString())).findFirst().orElseThrow();
             assertTrue(row.path("SyncSource").get("IncludeFutureRegions").isBoolean());
             assertFalse(row.path("SyncSource").get("IncludeFutureRegions").asBoolean());
             assertFalse(row.has("LastStatus"));
@@ -127,7 +128,7 @@ class SsmSourceSyncValidationIntegrationTest {
             JsonNode wire = MAPPER.readTree(response.asString());
             List<ResourceDataSyncItem> actual = fixture.items();
             assertEquals(400, response.statusCode(), wire.toString());
-            assertTrue(wire.path("__type").asText().endsWith(error), wire.toString());
+            assertTrue(wire.path("__type").asString().endsWith(error), wire.toString());
             assertNotNull(wire.get("message"));
             assertEquals(before, actual);
         }

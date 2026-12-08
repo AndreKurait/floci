@@ -36,6 +36,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
+import org.mockito.MockMakers;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
@@ -70,6 +72,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -1200,6 +1203,61 @@ class RdsContainerManagerTest {
                         DatabaseEngine.POSTGRES));
 
         assertTrue(failure.getMessage().contains("has no active container"));
+    }
+
+    @Test
+    void postgresStartupInitializesDatabaseFunctionsAfterIamReadiness() {
+        String containerId = "postgres-startup";
+        DockerClient docker = databaseDockerClient(containerId);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = postgresStartupManager(docker, lifecycle, containerId);
+
+        RdsContainerHandle handle = manager.start("pg-merge", "vol-pg-merge", DatabaseEngine.POSTGRES,
+                "postgres:16-alpine", "admin", "password", "appdb");
+
+        try {
+            ArgumentCaptor<String[]> commands = ArgumentCaptor.forClass(String[].class);
+            verify(docker.execCreateCmd(containerId), times(3)).withCmd(commands.capture());
+            List<String[]> calls = commands.getAllValues();
+            assertTrue(List.of(calls.get(0)).contains("psql"));
+            assertTrue(calls.get(1)[calls.get(1).length - 1].contains("rds_iam"));
+            assertEquals(List.of("sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", "admin"),
+                    List.of(calls.get(2)));
+            assertEquals("admin", manager.postgresSuperuser(containerId, "admin"));
+        } finally {
+            manager.stop(handle);
+        }
+    }
+
+    @Test
+    void postgresIamFailureAbortsStartupBeforeDatabaseFunctions() {
+        String containerId = "postgres-failed-startup";
+        DockerClient docker = databaseDockerClient(containerId);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = postgresStartupManager(docker, lifecycle, containerId);
+        IllegalStateException refused = new IllegalStateException("IAM initialization refused");
+
+        try (MockedStatic<PostgresIamReadiness> readiness = mockStatic(PostgresIamReadiness.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE))) {
+            readiness.when(() -> PostgresIamReadiness.await(eq(docker), eq(containerId), any(String[].class)))
+                    .thenThrow(refused);
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> manager.start("pg-failed-merge", "vol-pg-failed-merge", DatabaseEngine.POSTGRES,
+                            "postgres:16-alpine", "admin", "password", "appdb"));
+            assertSame(refused, failure);
+            verify(docker.execCreateCmd(containerId), times(1)).withCmd(any(String[].class));
+            assertNull(manager.getActiveHandle("pg-failed-merge"));
+        }
+    }
+
+    private RdsContainerManager postgresStartupManager(DockerClient docker, ContainerLifecycleManager lifecycle,
+                                                       String containerId) {
+        stubStarts(lifecycle, new ContainerLifecycleManager.ContainerInfo(containerId,
+                Map.of(5432, new ContainerLifecycleManager.EndpointInfo("postgres", 5432))));
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        when(docker.copyArchiveToContainerCmd(containerId))
+                .thenReturn(mock(CopyArchiveToContainerCmd.class, RETURNS_SELF));
+        return daemonlessCapableManager(lifecycle);
     }
 
     private RdsContainerManager daemonlessCapableManager(ContainerLifecycleManager lifecycleManager) {

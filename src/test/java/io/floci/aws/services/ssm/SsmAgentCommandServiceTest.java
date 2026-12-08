@@ -1,10 +1,7 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
@@ -13,6 +10,9 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Map;
@@ -171,7 +171,7 @@ class SsmAgentCommandServiceTest {
                 """);
         reply(command, "{\"documentStatus\":\"Success\"}");
         Instant ended = invocation(command).getExecutionEndDateTime();
-        ObjectMapper storageMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper storageMapper = JacksonConfig.jsonMapper();
         CommandInvocation restored = storageMapper.readValue(storageMapper.writeValueAsBytes(invocation(command)),
                 CommandInvocation.class);
         assertTrue(restored.isAgentTerminalResponse());

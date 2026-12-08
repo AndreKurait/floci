@@ -13,8 +13,11 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.lang3.RandomStringUtils;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
@@ -39,16 +42,28 @@ class SecretsManagerServiceTest {
     private static final String REGION = "us-east-1";
 
     private SecretsManagerService service;
+    private final List<SecretsManagerService> ownedServices = new ArrayList<>();
+
+    private SecretsManagerService track(SecretsManagerService owned) {
+        ownedServices.add(owned);
+        return owned;
+    }
+
+    @AfterEach
+    void shutdownServices() {
+        assertAll(ownedServices.stream().map(owned -> (Executable) owned::shutdown));
+    }
+
 
     @BeforeEach
     void setUp() {
-        service = new SecretsManagerService(new InMemoryStorage<>(), 30);
+        service = track(new SecretsManagerService(new InMemoryStorage<>(), 30));
     }
 
     @Test
     void storedTagsUseExactIndexedArnWithoutScanningOrReadingValues() {
         InMemoryStorage<String, Secret> storage = Mockito.spy(new InMemoryStorage<>());
-        SecretsManagerService indexed = new SecretsManagerService(storage, 30);
+        SecretsManagerService indexed = track(new SecretsManagerService(storage, 30));
         Secret secret = indexed.createSecret("path/name-ABCDEF", "value", null, null, null,
                 List.of(new Secret.Tag("Access", "allowed")), REGION);
         Mockito.clearInvocations(storage);
@@ -423,10 +438,10 @@ class SecretsManagerServiceTest {
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class), Mockito.any()))
                 .thenReturn(successResult);
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         
@@ -454,10 +469,10 @@ class SecretsManagerServiceTest {
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class), Mockito.any()))
                 .thenReturn(successResult);
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -488,10 +503,10 @@ class SecretsManagerServiceTest {
     @Test
     void rotateServiceManagedSecretNeedsNoLambdaArn() {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         // The secret RDS manages: rotated by RDS itself, so it carries no rotation Lambda.
         svc.createSecret("rds!db-1234", "value", null, null, null, null, "rds", REGION);
@@ -557,7 +572,7 @@ class SecretsManagerServiceTest {
         // and a same-named default-account secret must be left alone.
         AccountAwareStorageBackend<Secret> accountAware =
                 AccountAwareStorageBackend.inMemory("000000000000");
-        SecretsManagerService svc = new SecretsManagerService(accountAware, 30);
+        SecretsManagerService svc = track(new SecretsManagerService(accountAware, 30));
 
         Secret otherAccount = new Secret();
         otherAccount.setName("rds!db-1234");
@@ -585,7 +600,7 @@ class SecretsManagerServiceTest {
     void findArnByNameReadsOnlyTheNamedAccount() {
         AccountAwareStorageBackend<Secret> accountAware =
                 AccountAwareStorageBackend.inMemory("000000000000");
-        SecretsManagerService svc = new SecretsManagerService(accountAware, 30);
+        SecretsManagerService svc = track(new SecretsManagerService(accountAware, 30));
         Secret otherAccount = new Secret();
         otherAccount.setName("app/core");
         otherAccount.setArn("arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core-AbCdEf");
@@ -614,7 +629,7 @@ class SecretsManagerServiceTest {
     void findArnPrefersTheCallersAccountToTheOneTheArnNamesAsTheOperationsDo() {
         AccountAwareStorageBackend<Secret> accountAware =
                 AccountAwareStorageBackend.inMemory("000000000000");
-        SecretsManagerService svc = new SecretsManagerService(accountAware, 30);
+        SecretsManagerService svc = track(new SecretsManagerService(accountAware, 30));
         Secret otherAccount = new Secret();
         otherAccount.setName("app/core");
         otherAccount.setArn("arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core-AbCdEf");
@@ -636,7 +651,7 @@ class SecretsManagerServiceTest {
     void anArnResolvesToTheSecretTheOperationsReadItAsTheCallersBeforeTheOneItsAccountHolds() {
         AccountAwareStorageBackend<Secret> accountAware =
                 AccountAwareStorageBackend.inMemory("000000000000");
-        SecretsManagerService svc = new SecretsManagerService(accountAware, 30);
+        SecretsManagerService svc = track(new SecretsManagerService(accountAware, 30));
         Secret otherAccount = new Secret();
         otherAccount.setName("app/core");
         otherAccount.setArn("arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core-AbCdEf");
@@ -687,8 +702,8 @@ class SecretsManagerServiceTest {
     @Test
     void findArnByNameReadsALegacyEntryOnlyForTheDefaultAccount() {
         InMemoryStorage<String, Secret> raw = new InMemoryStorage<>();
-        SecretsManagerService svc = new SecretsManagerService(
-                new AccountAwareStorageBackend<>(raw, null, "000000000000"), 30);
+        SecretsManagerService svc = track(new SecretsManagerService(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), 30));
         Secret legacy = new Secret();
         legacy.setName("app/legacy");
         legacy.setArn("arn:aws:secretsmanager:" + REGION + ":000000000000:secret:app/legacy-AbCdEf");
@@ -1145,10 +1160,10 @@ class SecretsManagerServiceTest {
                 .thenReturn(successResult)
                 .thenReturn(errorResult);
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -1170,10 +1185,10 @@ class SecretsManagerServiceTest {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
         String lambdaArn = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1201,6 +1216,7 @@ class SecretsManagerServiceTest {
         try {
             svc.rotateSecret("my-secret", ROTATION_TOKEN, lambdaArn, null, true, REGION);
             await("AWSCURRENT to contain the rotated value").atMost(Duration.ofSeconds(2))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .untilAsserted(() -> assertEquals("new-rotated-value",
                             svc.getSecretValue("my-secret", null, "AWSCURRENT", REGION).getSecretString()));
         } finally {
@@ -1213,10 +1229,10 @@ class SecretsManagerServiceTest {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
         String lambdaArn = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1235,10 +1251,10 @@ class SecretsManagerServiceTest {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
         String lambdaArn = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
-        SecretsManagerService svc = new SecretsManagerService(
+        SecretsManagerService svc = track(new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, JacksonConfig.jsonMapper());
+                mockLambda, JacksonConfig.jsonMapper()));
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1463,8 +1479,8 @@ class SecretsManagerServiceTest {
      * LambdaService.
      */
     private SecretsManagerService serviceWithKms(KmsService kms) {
-        return new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms);
+        return track(new SecretsManagerService(new InMemoryStorage<>(), 30,
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms));
     }
 
     private static KmsKey kmsKey(boolean enabled, String state) {

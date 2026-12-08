@@ -43,9 +43,10 @@ or an instance profile's as a role's. A create the generated tag-on-create table
 (iam-tag-on-create.json) acts on a resource that does not exist yet, whose request tags that table handles, and stays
 notRead. Unsupported targets
 are recorded in notRead with a reason. The request tag keys, aws:RequestTag/${TagKey} and aws:TagKeys, are not in this
-file: the tag-on-create table gives them for IAM's tagging operations as for its creates, the tags a TagRole adds and
-the keys an UntagRole removes. --verify checks action/key coverage against the live reference; --check re-derives the
-stored targets from pinned botocore.
+file's classified pairs: the tag-on-create table gives them for creates; this file's requestTags section carries
+those of IAM's tagging-only operations, the tags a TagRole adds and the keys an UntagRole removes. --verify checks
+both action/key coverage and tagging-only request-tag coverage against the live reference; --check re-derives stored
+targets and request-tag member shapes from pinned botocore.
 """
 from __future__ import annotations
 
@@ -78,6 +79,21 @@ READ_TYPES = {"String", "ARN"}
 MEMBER_TYPES = {"String": {"string", "integer"}, "ARN": {"string"}, "Numeric": {"integer", "long"}}
 # The global resource tag key, and IAM's own.
 RESOURCE_TAG_KEYS = {"aws:ResourceTag/${TagKey}", "iam:ResourceTag/${TagKey}"}
+REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
+RESOURCE_TAG_EXCEPTIONS = {
+    "iam:PassRole": "AWS warns that ResourceTag conditions with PassRole do not have reliable results",
+}
+
+NOT_IN_REQUEST = {
+    "iam:AccountPropertyNamespaces": "the value is the namespaces of the properties read or written",
+    "iam:FIDO-FIPS-140-2-certification": "the value comes from the FIDO Alliance Metadata Service",
+    "iam:FIDO-FIPS-140-3-certification": "the value comes from the FIDO Alliance Metadata Service",
+    "iam:FIDO-certification": "the value comes from the FIDO Alliance Metadata Service",
+    "iam:RegisterSecurityKey": "the value is the MFA device's registration state",
+    "iam:RoleTemplateARN": "the value is the role template a service acquires the role from",
+    "iam:ServiceSpecificCredentialServiceName": "the value is the named credential's service",
+}
+
 
 # MEASURED: the member of a resource's record a key's value is read from, where neither botocore nor the
 # Service Reference says it.
@@ -276,7 +292,9 @@ def classify(pairs, types, model, resource_types=None, measured=None, tagged=Non
         members = model["shapes"][operation["input"]["shape"]].get("members", {}) \
             if operation and "input" in operation else {}
         member = next((m for m in sorted(members) if m.lower() == local.lower()), None)
-        if operation is None:
+        if key in RESOURCE_TAG_KEYS and action in RESOURCE_TAG_EXCEPTIONS:
+            reason = RESOURCE_TAG_EXCEPTIONS[action]
+        elif operation is None:
             reason = "no SDK operation of this name"
         elif member is None and (key in entities or key in RESOURCE_TAG_KEYS):
             target = entity_target(action, key, resource_types, entities, targets)
@@ -308,7 +326,7 @@ def classify(pairs, types, model, resource_types=None, measured=None, tagged=Non
                                   "member": MEASURED[key][0], "arn": arn})
             continue
         elif member is None:
-            reason = "no member named after the key"
+            reason = NOT_IN_REQUEST.get(key, "no member named after the key")
         elif not set(types.get(key, [])) <= READ_TYPES:
             reason = "the key's type is " + ", ".join(types.get(key) or ["not given"])
         elif model["shapes"][members[member]["shape"]]["type"] != "string":
@@ -367,6 +385,50 @@ def require_named_listed(pairs, named):
         raise ValueError(f"the vendored pages give request members to pairs the reference does not list: {stale}")
 
 
+def request_tag_entry(action, key, model):
+    """Find the unique tag structure list or string list in the operation's input shape."""
+    operation = model["operations"].get(action.removeprefix("iam:"))
+    members = model["shapes"][operation["input"]["shape"]].get("members", {}) \
+        if operation and "input" in operation else {}
+    candidates = []
+    for name, member in sorted(members.items()):
+        shape = model["shapes"][member["shape"]]
+        if shape["type"] != "list":
+            continue
+        item = model["shapes"][shape["member"]["shape"]]
+        entry = {"action": action, "key": key, "member": member.get("locationName", name)}
+        if item["type"] == "string" and key == "aws:TagKeys":
+            candidates.append(entry)
+        elif item["type"] == "structure" and key in REQUEST_TAG_KEYS:
+            fields = item.get("members", {})
+            keys = [n for n in fields if n.lower() in {"key", "tagkey"}]
+            values = [n for n in fields if n.lower() in {"value", "tagvalue"}]
+            if len(keys) == len(values) == 1 and all(
+                    model["shapes"][fields[n]["shape"]]["type"] == "string" for n in keys + values):
+                candidates.append({**entry, "keyMember": fields[keys[0]].get("locationName", keys[0]),
+                                   "valueMember": fields[values[0]].get("locationName", values[0])})
+    if len(candidates) != 1:
+        raise ValueError(f"{action}: expected one request tag list for {key}, found {len(candidates)}")
+    return candidates[0]
+
+
+def request_tag_context(reference, model):
+    """The request tag lists of the tagging-only actions the reference lists whose operation pinned botocore models; an
+    action it does not model yet (the reference ahead of the pin) has no request Floci receives, as its pairs' "no SDK
+    operation of this name" says."""
+    return [request_tag_entry("iam:" + action["Name"], key, model)
+            for action in sorted(reference["Actions"], key=lambda a: a["Name"])
+            if action.get("Annotations", {}).get("Properties", {}).get("IsTaggingOnly") is True
+            and action["Name"] in model["operations"]
+            for key in sorted(set(action.get("ActionConditionKeys", [])) & REQUEST_TAG_KEYS)]
+
+
+def validate_request_tags(entries, model):
+    pairs = [(entry["action"], entry["key"]) for entry in entries]
+    if len(pairs) != len(set(pairs)) or entries != [request_tag_entry(action, key, model)
+                                                  for action, key in sorted(pairs)]:
+        raise ValueError("IAM request tag members differ from pinned botocore")
+
 def pairs_of(document):
     return sorted((e["action"], e["key"])
                   for e in document["read"] + document["fromTarget"] + document["fromResource"]
@@ -378,7 +440,7 @@ def render(document):
     for key in ("source", "botocore", "types"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     for section, tail in (("read", ","), ("fromTarget", ","), ("fromResource", ","), ("fromResourceTags", ","),
-                          ("fromMapKeys", ","), ("notRead", "")):
+                          ("fromMapKeys", ","), ("notRead", ","), ("requestTags", "")):
         entries = document[section]
         lines.append(f'  "{section}": [')
         lines += [f"    {json.dumps(e)}{',' if i < len(entries) - 1 else ''}" for i, e in enumerate(entries)]
@@ -414,6 +476,7 @@ def main(argv=None):
                                                            document["fromResource"], document["fromResourceTags"],
                                                            document["notRead"]):
             raise ValueError("IAM condition key members differ from pinned botocore and the generated tables")
+        validate_request_tags(document["requestTags"], model)
         return 0
     try:
         if args.source:
@@ -457,6 +520,8 @@ def main(argv=None):
                 document["read"], document["fromTarget"], document["fromResource"], document["fromResourceTags"],
                 document["notRead"]):
             raise ValueError("IAM condition key targets differ from AWS Service Reference")
+        if request_tag_context(reference, model) != document["requestTags"]:
+            raise ValueError("IAM tag condition keys differ from AWS Service Reference")
         return 0
     named, entities = load_key_members()
     require_named_listed(pairs, named)
@@ -469,7 +534,8 @@ def main(argv=None):
         tagged, creates, named, entities, targets)
     OUTPUT.write_text(render({"source": URL, "botocore": provenance, "types": types,
                               "read": read, "fromTarget": from_target, "fromResource": from_resource,
-                              "fromResourceTags": from_resource_tags, "fromMapKeys": map_keys, "notRead": not_read}))
+                              "fromResourceTags": from_resource_tags, "fromMapKeys": map_keys, "notRead": not_read,
+                              "requestTags": request_tag_context(reference, model)}))
     return 0
 
 

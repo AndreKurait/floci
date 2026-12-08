@@ -15,6 +15,7 @@ import java.time.temporal.ChronoUnit;
 import static io.floci.aws.services.ses.SesJobWaits.awaitExportJob;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;

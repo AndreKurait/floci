@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +69,7 @@ class SecretsManagerManagedSecretRestoreTest {
             loser.thread.start();
             assertMonitorBlocked(loser.thread, Duration.ofSeconds(5),
                     "The competing operation must wait for the name's pending write");
+            assertTrue(loser.awaitBlocked(), "The competing operation must wait for the name's pending write");
         } finally {
             storage.released.countDown();
             winner.awaitSuccess();
@@ -178,6 +181,11 @@ class SecretsManagerManagedSecretRestoreTest {
                 }
             });
             thread.setDaemon(true);
+        }
+
+        boolean awaitBlocked() {
+            return ThreadStates.awaitState(thread, EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED),
+                    Duration.ofSeconds(5), thread.getName()) == Thread.State.BLOCKED;
         }
 
         void awaitSuccess() throws InterruptedException {
