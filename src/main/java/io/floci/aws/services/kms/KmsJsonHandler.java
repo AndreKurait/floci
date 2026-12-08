@@ -260,7 +260,8 @@ public class KmsJsonHandler {
         request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("TagKey")), JsonNodes.asText(t.path("TagValue"))));
         rejectUnknownReservedTags(tags,"TagException");
         String origin = JsonNodes.asText(request.path("Origin"), null);
-        boolean multiRegion = JsonNodes.asBoolean(request.path("MultiRegion"), false);
+        boolean multiRegion = JsonBooleanCoercion.fromJson(request.path("MultiRegion"),
+                "DECIMAL_VALUE cannot be converted to Boolean");
         KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));

@@ -165,7 +165,7 @@ class NamedRequestConditionKeysIntegrationTest {
     @Test
     void aKmsMultiRegionFlagIsReadAsTheDeserializerReadsIt() {
         UserCredentials user = deniedWhen("kms:CreateKey", "{\"Bool\":{\"kms:MultiRegion\":\"true\"}}");
-        json("kms", "TrentService.CreateKey", user.accessKeyId(), "{\"MultiRegion\":\"yes\"}").statusCode(400)
+        json("kms", "TrentService.CreateKey", user.accessKeyId(), "{\"MultiRegion\":\"yes\"}").statusCode(403)
                 .body(containsString("AccessDenied"));
         String keyId = json("kms", "TrentService.CreateKey", user.accessKeyId(), "{\"MultiRegion\":\"no\"}")
                 .statusCode(200).extract().jsonPath().getString("KeyMetadata.KeyId");
