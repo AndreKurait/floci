@@ -401,6 +401,12 @@ public class Ec2ContainerManager {
                 List.of(), nativePeerDependencies.dependencies()), helperId, prefixLists);
     }
 
+    /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
+    Optional<Instance> instanceRegisteredAt(String address) {
+        return metadataServer == null || address == null ? Optional.empty()
+                : metadataServer.registeredContainer(address);
+    }
+
     @Inject
     public Ec2ContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
@@ -1527,6 +1533,10 @@ public class Ec2ContainerManager {
 
         /** The instance stopped (its state stored), so it no longer runs in its namespace. */
         void namespaceGone(Instance instance);
+
+        /** The instance's container is about to restart (a reboot): its namespace goes, and a new one comes up. */
+        default void namespaceRestarting(Instance instance) {
+        }
     }
 
     void setNamespaceListener(NamespaceListener namespaceListener) {
@@ -1542,6 +1552,18 @@ public class Ec2ContainerManager {
             listener.namespaceReady(instance, mayHoldRoutes);
         } catch (Exception e) {
             LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkRestarting(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceRestarting(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
         }
     }
 
@@ -3795,6 +3817,7 @@ public class Ec2ContainerManager {
                 return;
             }
             flociStoppedContainers.add(containerId);
+            networkRestarting(instance);
             try {
                 dockerClient.restartContainerCmd(containerId).exec();
                 guestReboots.forget(instance);
