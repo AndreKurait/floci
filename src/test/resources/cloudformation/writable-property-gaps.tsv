@@ -106,12 +106,14 @@ AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warnin
 AWS::BedrockAgentCore::Memory	NamespaceKeys	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	StreamDeliveryResources	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CapacityProviderConfiguration	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and ignored
 AWS::BedrockAgentCore::Runtime	FilesystemConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	HooksConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	LifecycleConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	PlatformVersion	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	RequestHeaderConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	ResourceConfigurations	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and ignored
 AWS::CertificateManager::Certificate	CertificateAuthorityArn	accepted and ignored
 AWS::CertificateManager::Certificate	CertificateUsage	accepted and ignored
 AWS::CertificateManager::Certificate	DomainValidationOptions	accepted and ignored, as the AcmCfnProvisioner javadoc records
@@ -143,6 +145,7 @@ AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
 AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
+AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
 AWS::DSQL::Cluster	MetricGroups	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
@@ -173,13 +176,12 @@ AWS::EC2::FlowLog	DestinationOptions	accepted and ignored
 AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
+AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
 AWS::EC2::Instance	EbsOptimized	accepted and ignored
-AWS::EC2::Instance	ElasticGpuSpecifications	accepted and ignored
-AWS::EC2::Instance	ElasticInferenceAccelerators	accepted and ignored
 AWS::EC2::Instance	EnclaveOptions	accepted and ignored
 AWS::EC2::Instance	HibernationOptions	accepted and ignored
 AWS::EC2::Instance	HostId	accepted and ignored
