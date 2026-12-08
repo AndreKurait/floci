@@ -67,7 +67,7 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
                            String accountId) {
-        if (!config.services().iam().enforcementEnabled()) {
+        if (!enforcementEnabled()) {
             return true;
         }
         if (credentials == null || credentials.isBlank()) {
@@ -95,6 +95,11 @@ public class ApiGatewayIntegrationAuthorizer {
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
         return refusal.isEmpty();
+    }
+
+    /** Whether backend IAM policy evaluation is enabled for this emulator. */
+    public boolean enforcementEnabled() {
+        return config.services().iam().enforcementEnabled();
     }
 
     /** Whether role calls already evaluate a registered, subsequently revoked execution-role session. */

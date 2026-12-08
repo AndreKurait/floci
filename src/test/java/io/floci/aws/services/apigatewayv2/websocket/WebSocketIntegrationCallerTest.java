@@ -13,6 +13,7 @@ import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.CallerIdentity
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
@@ -238,6 +239,29 @@ class WebSocketIntegrationCallerTest {
         verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unsignedInvocationUsesTheFunctionPolicyWithoutBorrowingACaller(boolean allowed) {
+        when(direct.authorize(any(), any(), any(), any(), any()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        int status = invoker.invoke("us-east-1", "api", "prod", routeKey, integration, "{}",
+                Map.of(), Map.of(), Map.of()).statusCode();
+        assertEquals(allowed ? 200 : 500, status);
+        verify(direct, atLeastOnce()).authorize("apigateway", "lambda:InvokeFunction", FUNCTION,
+                "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/$connect", OWNER);
+        verifyNoInteractions(iam);
+        verify(lambda, times(allowed ? 1 : 0)).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(), any());
+    }
+
+    @Test
+    void unsignedInvocationCannotCrossPartitionsEvenWithAResourceGrant() {
+        integration.setIntegrationUri("arn:aws-cn:lambda:cn-north-1:" + OWNER + ":function:backend:live");
+        when(direct.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
+        assertThrows(AwsException.class, () -> invoker.invoke("us-east-1", "api", "prod", routeKey,
+                integration, "{}", Map.of(), Map.of(), Map.of()));
+        verifyNoInteractions(lambda, iam);
+    }
+
     @Test
     void connectionIdentityIsPrivateAndCannotBeDeserializedFromPayload() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -246,6 +270,13 @@ class WebSocketIntegrationCallerTest {
         assertFalse(mapper.writeValueAsString(connection).contains(KEY));
         assertNull(mapper.readValue("{\"callerIdentity\":{\"accessKey\":\"forged\"}}", ConnectionInfo.class)
                 .callerIdentity());
+        connection.callerIdentityRequired(false);
+        String json = mapper.writeValueAsString(connection);
+        assertFalse(json.contains("callerIdentityRequired"));
+        assertTrue(mapper.readValue(json, ConnectionInfo.class).callerIdentityRequired(),
+                "A restored connection cannot silently become unsigned");
+        assertTrue(mapper.readValue("{\"callerIdentityRequired\":false}", ConnectionInfo.class)
+                .callerIdentityRequired(), "Payloads cannot choose the unsigned authorization path");
     }
 
     @AfterEach
