@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -18,6 +17,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 /** {@code AWS::S3::Bucket} and {@code AWS::S3::BucketPolicy}. */
 class S3CfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String NO_DUAL_STACK_REGION = "eu-isoe-west-1";
 
@@ -57,7 +58,7 @@ class S3CfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
@@ -87,34 +88,6 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
-    }
-
-    @Test
-    void loggingDefaultsToTheSourceBucketAndEscapesThePrefix() {
-        provisionBucket("""
-                {"BucketName":"source","LoggingConfiguration":{"LogFilePrefix":"logs/&<",
-                  "TargetObjectKeyFormat":{"PartitionedPrefix":{}}}}
-                """);
-        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
-        verify(s3).putBucketLogging(eq("source"), xml.capture());
-        assertEquals("source", XmlParser.extractFirst(xml.getValue(), "TargetBucket", null));
-        assertEquals("logs/&<", XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
-        assertEquals("EventTime", XmlParser.extractFirst(xml.getValue(), "PartitionDateSource", null));
-    }
-
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            {"TargetObjectKeyFormat":{"SimplePrefix":{},"PartitionedPrefix":{}}} | Only one
-            {"TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"Other"}}} | PartitionDateSource
-            {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
-            {"DestinationBucketName":[]} | expected type: String
-            """)
-    void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
-        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(
-                "{\"BucketName\":\"source\",\"LoggingConfiguration\":" + logging + "}"));
-        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
-        verify(s3, never()).createBucket(anyString(), anyString());
-        verify(s3, never()).putBucketLogging(anyString(), anyString());
     }
 
     @ParameterizedTest

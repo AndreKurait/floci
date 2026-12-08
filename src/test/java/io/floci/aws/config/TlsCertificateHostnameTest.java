@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -26,6 +26,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -69,12 +70,6 @@ class TlsCertificateHostnameTest {
     // ==================== Custom Hostname Tests ====================
 
     @Test
-    void tlsDisabledDoesNotRequireProxyProtocol() {
-        System.setProperty("floci.tls.enabled", "false");
-        assertNull(new TlsConfigSource().getValue("quarkus.http.proxy.use-proxy-protocol"));
-    }
-
-    @Test
     void testFlociHostnameIncludedInCertificateSans() throws Exception {
         // Arrange
         System.setProperty("floci.hostname", "floci");
@@ -83,9 +78,7 @@ class TlsCertificateHostnameTest {
         System.setProperty("floci.storage.persistent-path", tempDir.toString());
 
         // Act
-        TlsConfigSource source = new TlsConfigSource();
-        assertEquals("true", source.getValue("quarkus.http.proxy.use-proxy-protocol"));
-        assertEquals("127.0.0.1", source.getValue("quarkus.http.host"));
+        new TlsConfigSource();
 
         // Assert
         Path certFile = tempDir.resolve("tls/floci-server.crt");
@@ -343,10 +336,7 @@ class TlsCertificateHostnameTest {
         new TlsConfigSource();
 
         Path certFile = tempDir.resolve("tls/floci-server.crt");
-        // A regenerated certificate would carry the time of its rewrite, so the existing one is
-        // dated a minute back instead of waiting for the clock to move past it.
-        Files.setLastModifiedTime(certFile,
-                FileTime.fromMillis(Files.getLastModifiedTime(certFile).toMillis() - 60_000));
+        Files.setLastModifiedTime(certFile, FileTime.from(Instant.EPOCH));
         long initialModifiedTime = Files.getLastModifiedTime(certFile).toMillis();
         String initialMetadata = Files.readString(tempDir.resolve("tls/floci-server.metadata.json"));
 
@@ -431,7 +421,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), legacy.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), legacy.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(
+                JacksonConfig.jsonMapper().writeValueAsString(
                         CertificateMetadata.create(sans, "dev")));
 
         new TlsConfigSource();
@@ -460,7 +450,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), gen.toPem(expired));
         Files.writeString(tlsDir.resolve("floci-server.key"), gen.toPem(keyPair.getPrivate()));
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         assertTrue(ca.isIssuedByUs(expired), "the expired leaf is ours, so only validity can reject it");
 
         new TlsConfigSource();

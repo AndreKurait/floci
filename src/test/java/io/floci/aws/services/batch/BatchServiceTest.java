@@ -1,14 +1,9 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.batch.model.BatchComputeEnvironment;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
@@ -16,15 +11,13 @@ import io.floci.aws.services.batch.model.BatchJobQueue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
 import io.floci.aws.services.batch.model.BatchStatus;
-import io.floci.aws.testing.TestTime;
-import jakarta.enterprise.inject.Instance;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.lang.reflect.Field;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -33,7 +26,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -42,7 +34,6 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,77 +52,7 @@ class BatchServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final TestTime time = TestTime.create();
-    private final TimelineJobs jobs = new TimelineJobs(time, true);
-
-    @Test
-    void submitByNameKeepsTheRevisionResolvedForAuthorization() throws Exception {
-        InMemoryStorage<String, BatchJob> store = new InMemoryStorage<>();
-        BatchService service = immediateService(store);
-        Instance<BatchJobDefinitionSelections> selections = mock(
-                Instance.class);
-        when(selections.get()).thenReturn(new BatchJobDefinitionSelections());
-        Field field = BatchService.class.getDeclaredField("jobDefinitionSelections");
-        field.setAccessible(true);
-        field.set(service, selections);
-        String queue = createTaggedQueue(service, "revision-queue", Map.of());
-        JsonNode definition = json("""
-                {"jobDefinitionName":"authorized-definition","type":"container",
-                 "containerProperties":{"image":"job:latest"}}
-                """);
-        String authorized = service.registerJobDefinition(definition, REGION).path("jobDefinitionArn").asText();
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service);
-        assertEquals(Optional.of(authorized), lookup.findByMembers("job-definition-revision",
-                List.of("authorized-definition"), REGION));
-        String newer = service.registerJobDefinition(definition, REGION).path("jobDefinitionArn").asText();
-        assertFalse(authorized.equals(newer));
-        assertEquals(Optional.of(authorized), lookup.findByMembers("job-definition-revision",
-                List.of("authorized-definition"), REGION));
-
-        String jobId = service.submitJob(json("""
-                {"jobName":"authorized-job","jobQueue":"%s","jobDefinition":"authorized-definition"}
-                """.formatted(queue)), REGION).path("jobId").asText();
-        assertEquals(authorized, store.get(jobId).orElseThrow().getJobDefinition());
-    }
-
-    @Test
-    void storedTagNullValueUsesCanonicalIamEmptyRepresentation() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<>());
-        Map<String, String> nullable = new LinkedHashMap<>();
-        nullable.put("nullable", null);
-        String control = createTaggedQueue(service, "json-empty", Map.of("nullable", ""));
-        String target = createTaggedQueue(service, "java-null", Map.of("kept", "value"));
-        service.tagResource(target, nullable);
-
-        Map<String, String> stored = service.storedTags(target);
-        assertEquals(service.listTagsForResource(control).get("nullable"), stored.get("nullable"));
-        assertEquals("value", stored.get("kept"));
-        assertNull(service.listTagsForResource(target).get("nullable"));
-        assertThrows(UnsupportedOperationException.class, () -> stored.put("new", "value"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {
-            "arn:aws:batch:us-west-2:000000000000:job/scoped-job",
-            "arn:aws:batch:us-east-1:111122223333:job/scoped-job",
-            "arn:aws-cn:batch:us-east-1:000000000000:job/scoped-job",
-            "arn:aws:ecs:us-east-1:000000000000:job/scoped-job"
-    })
-    void jobTagLookupRequiresTheWholeStoredArn(String foreignArn) {
-        InMemoryStorage<String, BatchJob> store = new InMemoryStorage<>();
-        BatchJob job = storedJob("scoped-job", BatchStatus.SUCCEEDED);
-        job.setTags(Map.of("owner", "local"));
-        store.put(job.getJobId(), job);
-        BatchService service = immediateService(store);
-
-        assertEquals(Map.of("owner", "local"), service.storedTags(job.getJobArn()));
-        assertTrue(service.storedTags(foreignArn).isEmpty());
-        assertThrows(AwsException.class, () -> service.listTagsForResource(foreignArn));
-        assertThrows(AwsException.class, () -> service.tagResource(foreignArn, Map.of("owner", "changed")));
-        assertThrows(AwsException.class, () -> service.untagResource(foreignArn, List.of("owner")));
-        assertEquals(Map.of("owner", "local"), service.listTagsForResource(job.getJobArn()));
-    }
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aJobRunsInTheFirstSubnetOfTheFirstComputeEnvironmentOfItsQueueThatNamesAny() throws Exception {
@@ -141,24 +62,24 @@ class BatchServiceTest {
         BatchService service = dockerService(runner);
         String unmanaged = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"unmanaged-ce","type":"UNMANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String fargate = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"fargate-ce","type":"MANAGED",
                  "computeResources":{"type":"FARGATE","maxvCpus":4,"subnets":["subnet-a","subnet-b"],
                   "securityGroupIds":["sg-1"]}}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {"jobQueueName":"vpc-queue","priority":1,"computeEnvironmentOrder":[
                   {"order":2,"computeEnvironment":"%s"},{"order":1,"computeEnvironment":"%s"}]}
-                """.formatted(fargate, unmanaged)), REGION).path("jobQueueArn").asText();
+                """.formatted(fargate, unmanaged)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {"jobDefinitionName":"vpc-job","type":"container",
                  "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"vpc-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertNotNull(waitForJobStatus(service, jobId, "SUCCEEDED"));
         verify(runner).run(any(BatchJob.class), eq(1), eq("subnet-a"));
@@ -173,14 +94,14 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"timeout-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"timeout-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {
                   "jobDefinitionName":"timeout-job",
@@ -188,7 +109,7 @@ class BatchServiceTest {
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"},
                   "retryStrategy":{"attempts":3}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {
@@ -197,72 +118,13 @@ class BatchServiceTest {
                   "jobDefinition":"%s",
                   "timeout":{"attemptDurationSeconds":60}
                 }
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "FAILED");
         assertNotNull(job);
-        assertEquals("Job timed out", job.path("statusReason").asText());
+        assertEquals("Job timed out", job.path("statusReason").asString());
         assertEquals(1, job.path("attempts").size());
         verify(runner, times(1)).run(any(BatchJob.class), anyInt(), nullable(String.class));
-    }
-
-    @Test
-    void aJobMovesOneStateEveryTenMillisecondsAndARetryStartsOverFromPending() throws Exception {
-        List<Instant> runs = new CopyOnWriteArrayList<>();
-        BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class))).thenAnswer(invocation -> {
-            runs.add(time.now());
-            return runs.size() == 1
-                    ? new BatchRunResult(1, "first failed", "log-1", 1L, 2L, false)
-                    : new BatchRunResult(0, null, "log-2", 3L, 4L, false);
-        });
-        BatchService service = service("docker", new InMemoryStorage<String, BatchJob>(), runner,
-                new TimelineJobs(time, false));
-        String queueArn = arrayReadyQueue(service);
-        String definitionArn = service.registerJobDefinition(json("""
-                {
-                  "jobDefinitionName":"paced-job",
-                  "type":"container",
-                  "containerProperties":{"image":"job:latest"},
-                  "retryStrategy":{"attempts":2}
-                }
-                """), REGION).path("jobDefinitionArn").asText();
-        Instant submitted = time.now();
-
-        String jobId = service.submitJob(json("""
-                {"jobName":"paced","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
-
-        time.awaitSleepers(1);
-        assertEquals("PENDING", describedJob(service, jobId).path("status").asText());
-        assertEquals(submitted.toEpochMilli(), describedJob(service, jobId).path("createdAt").asLong());
-        assertStaysThenBecomes(service, jobId, "PENDING", "RUNNABLE");
-        assertStaysThenBecomes(service, jobId, "RUNNABLE", "STARTING");
-        // The third pause ends in RUNNING; the attempt fails at once and the retry is PENDING again.
-        assertStaysThenBecomes(service, jobId, "STARTING", "PENDING");
-        assertEquals(List.of(submitted.plusMillis(30)), runs);
-        JsonNode retrying = describedJob(service, jobId);
-        assertEquals("Attempt failed; retrying", retrying.path("statusReason").asText());
-        assertEquals(1, retrying.path("attempts").size());
-        assertEquals(submitted.plusMillis(30).toEpochMilli(), retrying.path("startedAt").asLong());
-        assertStaysThenBecomes(service, jobId, "PENDING", "RUNNABLE");
-        assertStaysThenBecomes(service, jobId, "RUNNABLE", "STARTING");
-        assertStaysThenBecomes(service, jobId, "STARTING", "SUCCEEDED");
-
-        assertEquals(List.of(submitted.plusMillis(30), submitted.plusMillis(60)), runs);
-        JsonNode succeeded = describedJob(service, jobId);
-        assertEquals(2, succeeded.path("attempts").size());
-        // The job keeps the start of its first attempt.
-        assertEquals(submitted.plusMillis(30).toEpochMilli(), succeeded.path("startedAt").asLong());
-        assertEquals(0, time.sleepers());
-    }
-
-    /** The job is still in {@code from} 9 ms into a pause and in {@code to} when the 10 ms are up. */
-    private void assertStaysThenBecomes(BatchService service, String jobId, String from, String to) {
-        time.advance(Duration.ofMillis(9));
-        assertEquals(from, describedJob(service, jobId).path("status").asText());
-        time.advance(Duration.ofMillis(1));
-        assertEquals(to, describedJob(service, jobId).path("status").asText());
     }
 
     @Test
@@ -275,14 +137,14 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"retry-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"retry-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {
                   "jobDefinitionName":"retry-job",
@@ -290,11 +152,11 @@ class BatchServiceTest {
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"},
                   "retryStrategy":{"attempts":2}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"retry-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "SUCCEEDED");
         assertNotNull(job);
@@ -313,14 +175,14 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"exhaust-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"exhaust-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {
                   "jobDefinitionName":"exhaust-job",
@@ -328,15 +190,15 @@ class BatchServiceTest {
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"},
                   "retryStrategy":{"attempts":2}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"exhaust-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "FAILED");
         assertNotNull(job);
-        assertEquals("failed twice", job.path("statusReason").asText());
+        assertEquals("failed twice", job.path("statusReason").asString());
         assertEquals(2, job.path("attempts").size());
         assertEquals(2, job.path("attempts").get(1).path("container").path("exitCode").asInt());
         verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
@@ -349,21 +211,21 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"page-tie-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"page-tie-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {
                   "jobDefinitionName":"page-tie-job",
                   "type":"container",
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         service.submitJob(json("""
                 {"jobName":"page-tie-first","jobQueue":"%s","jobDefinition":"%s"}
@@ -384,12 +246,12 @@ class BatchServiceTest {
         JsonNode firstPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
                 """.formatted(queueArn)));
-        assertEquals("a-job", firstPage.path("jobSummaryList").get(0).path("jobId").asText());
+        assertEquals("a-job", firstPage.path("jobSummaryList").get(0).path("jobId").asString());
 
         JsonNode secondPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
-                """.formatted(queueArn, firstPage.path("nextToken").asText())));
-        assertEquals("b-job", secondPage.path("jobSummaryList").get(0).path("jobId").asText());
+                """.formatted(queueArn, firstPage.path("nextToken").asString())));
+        assertEquals("b-job", secondPage.path("jobSummaryList").get(0).path("jobId").asString());
     }
 
     @Test
@@ -398,17 +260,17 @@ class BatchServiceTest {
 
         String firstComputeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"update-ce-1","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String secondComputeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"update-ce-2","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"update-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(firstComputeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(firstComputeArn)), REGION).path("jobQueueArn").asString();
 
         JsonNode updated = service.updateJobQueue(json("""
                 {
@@ -418,62 +280,16 @@ class BatchServiceTest {
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
                 """.formatted(secondComputeArn)));
-        assertEquals("update-queue", updated.path("jobQueueName").asText());
-        assertEquals(queueArn, updated.path("jobQueueArn").asText());
+        assertEquals("update-queue", updated.path("jobQueueName").asString());
+        assertEquals(queueArn, updated.path("jobQueueArn").asString());
 
         JsonNode detail = service.describeJobQueues(json("""
                 {"jobQueues":["%s"]}
                 """.formatted(queueArn))).path("jobQueues").get(0);
-        assertEquals("DISABLED", detail.path("state").asText());
+        assertEquals("DISABLED", detail.path("state").asString());
         assertEquals(5, detail.path("priority").asInt());
         assertEquals(secondComputeArn,
-                detail.path("computeEnvironmentOrder").get(0).path("computeEnvironment").asText());
-    }
-
-    @Test
-    void updateJobQueue_refusedForAnUnknownComputeEnvironment_leavesTheQueueAsItWas() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        String computeArn = service.createComputeEnvironment(json("""
-                {"computeEnvironmentName":"kept-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
-        String queueArn = service.createJobQueue(json("""
-                {
-                  "jobQueueName":"kept-queue",
-                  "priority":1,
-                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
-                }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
-
-        AwsException refused = assertThrows(AwsException.class, () -> service.updateJobQueue(json("""
-                {
-                  "jobQueue":"kept-queue",
-                  "state":"DISABLED",
-                  "priority":9,
-                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"no-such-ce"}]
-                }
-                """)));
-
-        assertEquals("ClientException", refused.getErrorCode());
-        JsonNode detail = service.describeJobQueues(json("""
-                {"jobQueues":["%s"]}
-                """.formatted(queueArn))).path("jobQueues").get(0);
-        assertEquals("ENABLED", detail.path("state").asText());
-        assertEquals(1, detail.path("priority").asInt());
-    }
-
-    @Test
-    void describeComputeEnvironments_withATokenPastTheEnd_returnsAnEmptyLastPage() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        service.createComputeEnvironment(json("""
-                {"computeEnvironmentName":"only-ce","type":"MANAGED"}
-                """), REGION);
-
-        JsonNode page = service.describeComputeEnvironments(json("""
-                {"nextToken":"2147483647"}
-                """));
-
-        assertEquals(0, page.path("computeEnvironments").size());
-        assertFalse(page.has("nextToken"), "no page follows the end: " + page);
+                detail.path("computeEnvironmentOrder").get(0).path("computeEnvironment").asString());
     }
 
     @Test
@@ -491,7 +307,7 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"delete-enabled-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         service.createJobQueue(json("""
                 {
                   "jobQueueName":"delete-enabled-queue",
@@ -512,14 +328,14 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"delete-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"delete-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
 
         service.updateJobQueue(json("""
                 {"jobQueue":"delete-queue","state":"DISABLED"}
@@ -550,7 +366,7 @@ class BatchServiceTest {
                   "type":"MANAGED",
                   "computeResources":{"type":"EC2","minvCpus":0,"maxvCpus":4,"instanceTypes":["optimal"]}
                 }
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
 
         JsonNode updated = service.updateComputeEnvironment(json("""
                 {
@@ -560,19 +376,19 @@ class BatchServiceTest {
                   "computeResources":{"maxvCpus":8,"desiredvCpus":2}
                 }
                 """));
-        assertEquals("update-ce", updated.path("computeEnvironmentName").asText());
-        assertEquals(computeArn, updated.path("computeEnvironmentArn").asText());
+        assertEquals("update-ce", updated.path("computeEnvironmentName").asString());
+        assertEquals(computeArn, updated.path("computeEnvironmentArn").asString());
 
         JsonNode detail = service.describeComputeEnvironments(json("""
                 {"computeEnvironments":["%s"]}
                 """.formatted(computeArn))).path("computeEnvironments").get(0);
-        assertEquals("DISABLED", detail.path("state").asText());
-        assertEquals("arn:aws:iam::000000000000:role/BatchServiceRole", detail.path("serviceRole").asText());
+        assertEquals("DISABLED", detail.path("state").asString());
+        assertEquals("arn:aws:iam::000000000000:role/BatchServiceRole", detail.path("serviceRole").asString());
         // Partial update: only the sent fields change, minvCpus/instanceTypes survive untouched.
         assertEquals(0, detail.path("computeResources").path("minvCpus").asInt());
         assertEquals(8, detail.path("computeResources").path("maxvCpus").asInt());
         assertEquals(2, detail.path("computeResources").path("desiredvCpus").asInt());
-        assertEquals("optimal", detail.path("computeResources").path("instanceTypes").get(0).asText());
+        assertEquals("optimal", detail.path("computeResources").path("instanceTypes").get(0).asString());
     }
 
     @Test
@@ -601,7 +417,7 @@ class BatchServiceTest {
         JsonNode detail = service.describeComputeEnvironments(json("""
                 {"computeEnvironments":["invalid-state-ce"]}
                 """)).path("computeEnvironments").get(0);
-        assertEquals("ENABLED", detail.path("state").asText());
+        assertEquals("ENABLED", detail.path("state").asString());
     }
 
     @Test
@@ -632,7 +448,7 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"attached-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         service.createJobQueue(json("""
                 {
                   "jobQueueName":"attached-queue",
@@ -656,7 +472,7 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"delete-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
 
         service.updateComputeEnvironment(json("""
                 {"computeEnvironment":"delete-ce","state":"DISABLED"}
@@ -683,21 +499,21 @@ class BatchServiceTest {
 
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"array-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {
                   "jobQueueName":"array-queue",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {
                   "jobDefinitionName":"array-job",
                   "type":"container",
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         JsonNode submitted = service.submitJob(json("""
                 {
@@ -707,12 +523,12 @@ class BatchServiceTest {
                   "arrayProperties":{"size":3}
                 }
                 """.formatted(queueArn, definitionArn)), REGION);
-        String parentId = submitted.path("jobId").asText();
+        String parentId = submitted.path("jobId").asString();
 
         JsonNode parent = service.describeJobs(json("""
                 {"jobs":["%s"]}
                 """.formatted(parentId))).path("jobs").get(0);
-        assertEquals("SUCCEEDED", parent.path("status").asText());
+        assertEquals("SUCCEEDED", parent.path("status").asString());
         assertEquals(3, parent.path("arrayProperties").path("size").asInt());
         assertEquals(3, parent.path("arrayProperties").path("statusSummary").path("SUCCEEDED").asInt());
         assertEquals(0, parent.path("container").size());
@@ -720,9 +536,9 @@ class BatchServiceTest {
         JsonNode child = service.describeJobs(json("""
                 {"jobs":["%s:1"]}
                 """.formatted(parentId))).path("jobs").get(0);
-        assertEquals("SUCCEEDED", child.path("status").asText());
+        assertEquals("SUCCEEDED", child.path("status").asString());
         assertEquals(1, child.path("arrayProperties").path("index").asInt());
-        assertEquals("array-submit", child.path("jobName").asText());
+        assertEquals("array-submit", child.path("jobName").asString());
 
         JsonNode childList = service.listJobs(json("""
                 {"arrayJobId":"%s"}
@@ -737,10 +553,10 @@ class BatchServiceTest {
                 """.formatted(queueArn))).path("jobSummaryList");
         long matchingParents = 0;
         for (JsonNode summary : queueList) {
-            if (parentId.equals(summary.path("jobId").asText())) {
+            if (parentId.equals(summary.path("jobId").asString())) {
                 matchingParents++;
             }
-            assertEquals(false, summary.path("jobId").asText().contains(":"));
+            assertEquals(false, summary.path("jobId").asString().contains(":"));
         }
         assertEquals(1, matchingParents);
     }
@@ -755,7 +571,7 @@ class BatchServiceTest {
                   "type":"container",
                   "containerProperties":{"image":"public.ecr.aws/example/job:latest"}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         AwsException tooSmall = assertThrows(AwsException.class, () -> service.submitJob(json("""
                 {"jobName":"too-small","jobQueue":"%s","jobDefinition":"%s","arrayProperties":{"size":1}}
@@ -838,11 +654,11 @@ class BatchServiceTest {
                     ]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"mnp-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "SUCCEEDED");
         assertNotNull(job);
@@ -884,11 +700,11 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:1","container":{"image":"worker:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"mnp-child-fail-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "SUCCEEDED");
         assertNotNull(job);
@@ -922,15 +738,15 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:1","container":{"image":"worker:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         String jobId = service.submitJob(json("""
                 {"jobName":"mnp-main-fail-submit","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         JsonNode job = waitForJobStatus(service, jobId, "FAILED");
         assertNotNull(job);
-        assertEquals("main crashed", job.path("statusReason").asText());
+        assertEquals("main crashed", job.path("statusReason").asString());
         verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class));
     }
 
@@ -948,7 +764,7 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:0","container":{"image":"main:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         AwsException e = assertThrows(AwsException.class, () -> service.submitJob(json("""
                 {
@@ -973,7 +789,7 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:0","container":{"image":"main:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         AwsException e = assertThrows(AwsException.class, () -> service.submitJob(json("""
                 {"jobName":"mnp-array-submit","jobQueue":"%s","jobDefinition":"%s","arrayProperties":{"size":2}}
@@ -995,7 +811,7 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:1","container":{"image":"worker:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         AwsException e = assertThrows(AwsException.class, () -> service.submitJob(json("""
                 {
@@ -1020,8 +836,8 @@ class BatchServiceTest {
         JsonNode detail = service.describeJobs(json("""
                 {"jobs":["cancel-runnable"]}
                 """)).path("jobs").get(0);
-        assertEquals("FAILED", detail.path("status").asText());
-        assertEquals("No longer needed", detail.path("statusReason").asText());
+        assertEquals("FAILED", detail.path("status").asString());
+        assertEquals("No longer needed", detail.path("statusReason").asString());
         assertTrue(detail.path("stoppedAt").asLong() > 0);
     }
 
@@ -1043,10 +859,10 @@ class BatchServiceTest {
                   "type":"container",
                   "containerProperties":{"image":"job:latest"}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
         String jobId = service.submitJob(json("""
                 {"jobName":"cancel-running","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertTrue(runStarted.await(2, TimeUnit.SECONDS));
         try {
@@ -1056,7 +872,7 @@ class BatchServiceTest {
             JsonNode running = service.describeJobs(json("""
                     {"jobs":["%s"]}
                     """.formatted(jobId))).path("jobs").get(0);
-            assertEquals("RUNNING", running.path("status").asText());
+            assertEquals("RUNNING", running.path("status").asString());
             verify(runner, never()).requestStop(jobId);
             verify(runner, never()).stopJob(jobId);
         } finally {
@@ -1087,10 +903,10 @@ class BatchServiceTest {
                   "type":"container",
                   "containerProperties":{"image":"job:latest"}
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
         String jobId = service.submitJob(json("""
                 {"jobName":"terminate-running","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertTrue(runStarted.await(2, TimeUnit.SECONDS));
         service.terminateJob(json("""
@@ -1099,11 +915,11 @@ class BatchServiceTest {
 
         JsonNode failed = waitForJobStatus(service, jobId, "FAILED");
         assertNotNull(failed);
-        assertEquals("Operator requested shutdown", failed.path("statusReason").asText());
+        assertEquals("Operator requested shutdown", failed.path("statusReason").asString());
         JsonNode failedWithAttempt = waitForJobAttemptCount(service, jobId, 1);
         assertNotNull(failedWithAttempt);
         assertEquals(137, failedWithAttempt.path("attempts").get(0).path("container").path("exitCode").asInt());
-        assertEquals("Operator requested shutdown", failedWithAttempt.path("statusReason").asText());
+        assertEquals("Operator requested shutdown", failedWithAttempt.path("statusReason").asString());
         verify(runner).requestStop(jobId);
         verify(runner).stopJob(jobId);
     }
@@ -1134,7 +950,7 @@ class BatchServiceTest {
         JsonNode boundaryDetail = service.describeJobs(json("""
                 {"jobs":["boundary-job"]}
                 """)).path("jobs").get(0);
-        assertEquals(boundaryReason, boundaryDetail.path("statusReason").asText());
+        assertEquals(boundaryReason, boundaryDetail.path("statusReason").asString());
 
         BatchJob overLimitJob = storedJob("over-limit-job", BatchStatus.RUNNABLE);
         jobStore.put(overLimitJob.getJobId(), overLimitJob);
@@ -1172,10 +988,10 @@ class BatchServiceTest {
         JsonNode jobs = service.describeJobs(json("""
                 {"jobs":["succeeded-job","failed-job"]}
                 """)).path("jobs");
-        assertEquals("SUCCEEDED", jobs.get(0).path("status").asText());
-        assertEquals("Job completed successfully", jobs.get(0).path("statusReason").asText());
-        assertEquals("FAILED", jobs.get(1).path("status").asText());
-        assertEquals("Original failure", jobs.get(1).path("statusReason").asText());
+        assertEquals("SUCCEEDED", jobs.get(0).path("status").asString());
+        assertEquals("Job completed successfully", jobs.get(0).path("statusReason").asString());
+        assertEquals("FAILED", jobs.get(1).path("status").asString());
+        assertEquals("Original failure", jobs.get(1).path("statusReason").asString());
         verify(runner, never()).requestStop(any(String.class));
         verify(runner, never()).stopJob(any(String.class));
     }
@@ -1209,10 +1025,10 @@ class BatchServiceTest {
                     "nodeRangeProperties":[{"targetNodes":"0:1","container":{"image":"worker:latest"}}]
                   }
                 }
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
         String jobId = service.submitJob(json("""
                 {"jobName":"terminate-mnp","jobQueue":"%s","jobDefinition":"%s"}
-                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asText();
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertTrue(nodesStarted.await(2, TimeUnit.SECONDS));
         service.terminateJob(json("""
@@ -1221,8 +1037,8 @@ class BatchServiceTest {
 
         JsonNode failedWithAttempt = waitForJobAttemptCount(service, jobId, 1);
         assertNotNull(failedWithAttempt);
-        assertEquals("FAILED", failedWithAttempt.path("status").asText());
-        assertEquals("Stop every node", failedWithAttempt.path("statusReason").asText());
+        assertEquals("FAILED", failedWithAttempt.path("status").asString());
+        assertEquals("Stop every node", failedWithAttempt.path("statusReason").asString());
         JsonNode nodes = service.listJobs(json("""
                 {"multiNodeJobId":"%s"}
                 """.formatted(jobId))).path("jobSummaryList");
@@ -1256,10 +1072,10 @@ class BatchServiceTest {
         JsonNode detail = service.describeJobs(json("""
                 {"jobs":["array-parent","array-parent:0","array-parent:1"]}
                 """)).path("jobs");
-        assertEquals("FAILED", detail.get(0).path("status").asText());
-        assertEquals("Stop the array", detail.get(0).path("statusReason").asText());
-        assertEquals("FAILED", detail.get(1).path("status").asText());
-        assertEquals("FAILED", detail.get(2).path("status").asText());
+        assertEquals("FAILED", detail.get(0).path("status").asString());
+        assertEquals("Stop the array", detail.get(0).path("statusReason").asString());
+        assertEquals("FAILED", detail.get(1).path("status").asString());
+        assertEquals("FAILED", detail.get(2).path("status").asString());
         verify(runner).requestStop("array-parent:1");
         verify(runner, never()).stopJob("array-parent:0");
         verify(runner).stopJob("array-parent:1");
@@ -1269,14 +1085,14 @@ class BatchServiceTest {
         String suffix = UUID.randomUUID().toString();
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"ce-%s","type":"MANAGED"}
-                """.formatted(suffix)), REGION).path("computeEnvironmentArn").asText();
+                """.formatted(suffix)), REGION).path("computeEnvironmentArn").asString();
         return service.createJobQueue(json("""
                 {
                   "jobQueueName":"queue-%s",
                   "priority":1,
                   "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]
                 }
-                """.formatted(suffix, computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(suffix, computeArn)), REGION).path("jobQueueArn").asString();
     }
 
     // ── teardown (one hold of the lock: look-up, disable, delete) ────────────
@@ -1286,9 +1102,9 @@ class BatchServiceTest {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         String arn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"td-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         assertEquals("ENABLED", service.describeComputeEnvironments(json(
-                "{\"computeEnvironments\":[\"td-ce\"]}")).path("computeEnvironments").get(0).path("state").asText());
+                "{\"computeEnvironments\":[\"td-ce\"]}")).path("computeEnvironments").get(0).path("state").asString());
 
         assertTrue(service.teardownComputeEnvironment(arn), "an ENABLED environment is disabled then deleted");
         assertTrue(service.describeComputeEnvironments(json("{\"computeEnvironments\":[\"td-ce\"]}"))
@@ -1301,18 +1117,18 @@ class BatchServiceTest {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"td-attached-ce","type":"MANAGED"}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {"jobQueueName":"td-queue","priority":1,
                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.teardownComputeEnvironment(computeArn));
         assertTrue(refused.getMessage().contains("still associated with a job queue"), refused.getMessage());
         // The refused teardown left the environment behind, disabled, exactly as AWS would.
         assertEquals("DISABLED", service.describeComputeEnvironments(json(
-                "{\"computeEnvironments\":[\"td-attached-ce\"]}")).path("computeEnvironments").get(0).path("state").asText());
+                "{\"computeEnvironments\":[\"td-attached-ce\"]}")).path("computeEnvironments").get(0).path("state").asString());
 
         assertTrue(service.teardownJobQueue(queueArn), "an ENABLED queue is disabled then deleted");
         assertFalse(service.teardownJobQueue(queueArn));
@@ -1325,11 +1141,11 @@ class BatchServiceTest {
         String arn = service.registerJobDefinition(json("""
                 {"jobDefinitionName":"td-def","type":"container",
                  "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         assertTrue(service.teardownJobDefinition(arn));
         assertEquals("INACTIVE", service.describeJobDefinitions(json("{\"jobDefinitions\":[\"" + arn + "\"]}"))
-                .path("jobDefinitions").get(0).path("status").asText());
+                .path("jobDefinitions").get(0).path("status").asString());
         assertFalse(service.teardownJobDefinition(arn), "an INACTIVE revision counts as gone");
         assertFalse(service.teardownJobDefinition("arn:aws:batch:us-east-1:000000000000:job-definition/never:1"));
     }
@@ -1373,12 +1189,12 @@ class BatchServiceTest {
     private String createTaggedQueue(BatchService service, String name, Map<String, String> tags) throws Exception {
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"%s-ce","type":"MANAGED"}
-                """.formatted(name)), REGION).path("computeEnvironmentArn").asText();
+                """.formatted(name)), REGION).path("computeEnvironmentArn").asString();
         return service.createJobQueue(json("""
                 {"jobQueueName":"%s","priority":1,"tags":%s,
                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
-                """.formatted(name, new ObjectMapper().writeValueAsString(tags), computeArn)), REGION)
-                .path("jobQueueArn").asText();
+                """.formatted(name, JacksonConfig.jsonMapper().writeValueAsString(tags), computeArn)), REGION)
+                .path("jobQueueArn").asString();
     }
 
     @Test
@@ -1386,15 +1202,15 @@ class BatchServiceTest {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         String computeArn = service.createComputeEnvironment(json("""
                 {"computeEnvironmentName":"tag-ce","type":"MANAGED","tags":{"team":"a"}}
-                """), REGION).path("computeEnvironmentArn").asText();
+                """), REGION).path("computeEnvironmentArn").asString();
         String queueArn = service.createJobQueue(json("""
                 {"jobQueueName":"tag-queue","priority":1,
                  "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
-                """.formatted(computeArn)), REGION).path("jobQueueArn").asText();
+                """.formatted(computeArn)), REGION).path("jobQueueArn").asString();
         String definitionArn = service.registerJobDefinition(json("""
                 {"jobDefinitionName":"tag-def","type":"container",
                  "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
-                """), REGION).path("jobDefinitionArn").asText();
+                """), REGION).path("jobDefinitionArn").asString();
 
         for (String arn : List.of(computeArn, queueArn, definitionArn)) {
             service.tagResource(arn, Map.of("tier", "gold"));
@@ -1418,174 +1234,12 @@ class BatchServiceTest {
         assertThrows(AwsException.class, () -> service.untagResource(queueArn, List.of()));
     }
 
-    @Test
-    void jobDefinitionTagsRejectForeignAccountReadsAndIamSnapshots() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        String arn = taggedDefinition(service);
-        for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
-            String foreign = reference.replace(ACCOUNT, "111111111111");
-            assertEquals("ClientException", assertThrows(AwsException.class,
-                    () -> service.listTagsForResource(foreign)).getErrorCode());
-            assertEquals(Map.of(), new BatchStoredResourceArns(service, null).storedTags(foreign));
-            assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
-        }
-    }
-
-    @Test
-    void jobDefinitionTagsRejectForeignAccountWritesWithoutMutation() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        String arn = taggedDefinition(service);
-        for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
-            String foreign = reference.replace(ACCOUNT, "111111111111");
-            assertEquals("ClientException", assertThrows(AwsException.class,
-                    () -> service.tagResource(foreign, Map.of("owner", "foreign"))).getErrorCode());
-            assertEquals("ClientException", assertThrows(AwsException.class,
-                    () -> service.untagResource(foreign, List.of("owner"))).getErrorCode());
-            assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
-        }
-    }
-
-    @Test
-    void jobDefinitionTagsRetainLatestAndExplicitInactiveRevisionResolution() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        String first = taggedDefinition(service);
-        String second = taggedDefinition(service);
-        service.deregisterJobDefinition(json("{\"jobDefinition\":\"" + first + "\"}"));
-        service.tagResource(first, Map.of("revision", "inactive"));
-        String latest = second.substring(0, second.lastIndexOf(':'));
-        service.tagResource(latest, Map.of("revision", "latest"));
-        assertEquals(Map.of("owner", "local", "revision", "inactive"), service.listTagsForResource(first));
-        assertEquals(Map.of("owner", "local", "revision", "latest"), service.listTagsForResource(second));
-        assertEquals(service.listTagsForResource(second), service.storedTags(latest));
-        service.untagResource(latest, List.of("revision"));
-        assertEquals(Map.of("owner", "local"), service.listTagsForResource(second));
-        assertEquals("inactive", service.listTagsForResource(first).get("revision"));
-    }
-
-    private String taggedDefinition(BatchService service) throws Exception {
-        return service.registerJobDefinition(json("""
-                {"jobDefinitionName":"account-tags","type":"container","tags":{"owner":"local"},
-                 "containerProperties":{"image":"example/job"}}
-                """), REGION).path("jobDefinitionArn").asText();
-    }
-
-    @Test
-    void storedTagsNormalizesNullValuesWithoutMutatingTheResource() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        String queueArn = createTaggedQueue(service, "null-tags", Map.of("retained", "value"));
-        service.tagResource(queueArn, Collections.singletonMap("empty", null));
-
-        Map<String, String> snapshot = new BatchStoredResourceArns(service, null).storedTags(queueArn);
-
-        assertEquals(Map.of("retained", "value", "empty", ""), snapshot);
-        assertThrows(UnsupportedOperationException.class, () -> snapshot.put("added", "value"));
-        assertNull(service.listTagsForResource(queueArn).get("empty"));
-        service.tagResource(queueArn, Map.of("empty", "changed"));
-        assertEquals("", snapshot.get("empty"));
-    }
-
-    @Test
-    void storedJobTagsRejectArnsForAbsentAccountsRegionsPartitionsAndServices() {
-        InMemoryStorage<String, BatchJob> store = new InMemoryStorage<>();
-        BatchJob job = storedJob("scoped-tags", BatchStatus.SUCCEEDED);
-        job.setTags(Map.of("owner", "original"));
-        store.put(job.getJobId(), job);
-        BatchService service = immediateService(store);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service, null);
-
-        for (String absentArn : List.of(
-                job.getJobArn().replace(ACCOUNT, "111111111111"),
-                job.getJobArn().replace(REGION, "eu-west-1"),
-                job.getJobArn().replace("arn:aws:", "arn:aws-us-gov:"),
-                job.getJobArn().replace(":batch:", ":other:"))) {
-            assertEquals(Map.of(), lookup.storedTags(absentArn), absentArn);
-            assertThrows(AwsException.class, () -> service.listTagsForResource(absentArn));
-            assertThrows(AwsException.class, () -> service.tagResource(absentArn, Map.of("changed", "value")));
-            assertThrows(AwsException.class, () -> service.untagResource(absentArn, List.of("owner")));
-            assertEquals(Map.of("owner", "original"), job.getTags());
-        }
-        assertEquals(Map.of("owner", "original"), lookup.storedTags(job.getJobArn()));
-    }
-
-    @Test
-    void jobTagsReadAndWriteTheNamedOwnerWithoutChangingTheAmbientAccountsJob() {
-        AccountAwareStorageBackend<BatchJob> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        BatchJob local = storedJob("shared-id", BatchStatus.SUCCEEDED);
-        local.setTags(Map.of("owner", "local"));
-        store.putForAccount(ACCOUNT, local.getJobId(), local);
-        BatchJob foreign = storedJob("shared-id", BatchStatus.SUCCEEDED);
-        foreign.setAccountId("111111111111");
-        foreign.setRegion("eu-west-1");
-        foreign.setJobArn(local.getJobArn().replace(ACCOUNT, foreign.getAccountId())
-                .replace(REGION, foreign.getRegion()));
-        foreign.setTags(Map.of("owner", "foreign"));
-        store.putForAccount(foreign.getAccountId(), foreign.getJobId(), foreign);
-        BatchService service = immediateService(store);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(service, null);
-
-        assertEquals(Map.of("owner", "foreign"), lookup.storedTags(foreign.getJobArn()));
-        service.tagResource(foreign.getJobArn(), Map.of("added", "value"));
-        assertEquals(Map.of("owner", "foreign", "added", "value"),
-                store.getForAccount(foreign.getAccountId(), foreign.getJobId()).orElseThrow().getTags());
-        service.untagResource(foreign.getJobArn(), List.of("owner"));
-        assertEquals(Map.of("added", "value"), lookup.storedTags(foreign.getJobArn()));
-        assertEquals(Map.of("owner", "local"), lookup.storedTags(local.getJobArn()));
-        assertEquals(local.getJobArn(), store.getForAccount(ACCOUNT, local.getJobId()).orElseThrow().getJobArn());
-    }
-
-    @Test
-    void storedTagsReadsLegacyJobsWithoutMigratingThemOrLeakingTheirOwner() {
-        InMemoryStorage<String, BatchJob> legacy = new InMemoryStorage<>();
-        BatchJob job = storedJob("legacy-tags", BatchStatus.SUCCEEDED);
-        job.setTags(Map.of("owner", "legacy"));
-        legacy.put(job.getJobId(), job);
-        AccountAwareStorageBackend<BatchJob> store = new AccountAwareStorageBackend<>(legacy, null, ACCOUNT);
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(immediateService(store), null);
-
-        assertEquals(Map.of("owner", "legacy"), lookup.storedTags(job.getJobArn()));
-        assertEquals(Map.of(), lookup.storedTags(job.getJobArn().replace(ACCOUNT, "111111111111")));
-        assertTrue(legacy.get(job.getJobId()).isPresent());
-        assertTrue(store.getForAccount(ACCOUNT, job.getJobId()).isEmpty());
-    }
-
-    @Test
-    void storedTagsOfMissingResourcesRemainEmpty() {
-        BatchStoredResourceArns lookup = new BatchStoredResourceArns(
-                immediateService(new InMemoryStorage<String, BatchJob>()), null);
-        assertEquals(Map.of(), lookup.storedTags("arn:aws:batch:us-east-1:000000000000:job/missing"));
-        assertEquals(Map.of(), lookup.storedTags("invalid"));
-    }
-
-    @Test
-    void authorizedMissingDefinitionPreservesEarlierSubmissionValidation() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        BatchJobDefinitionSelection selection = new BatchJobDefinitionSelection(service,
-                new RegionResolver(REGION, ACCOUNT));
-        assertTrue(selection.resolve("missing", REGION).isEmpty());
-        for (String body : List.of(
-                "{\"jobDefinition\":\"missing\",\"dependsOn\":[]}",
-                "{\"jobDefinition\":\"missing\",\"jobName\":\"invalid name\"}",
-                "{\"jobDefinition\":\"missing\",\"jobName\":\"valid\",\"jobQueue\":\"missing\"}")) {
-            JsonNode request = json(body);
-            AwsException original = assertThrows(AwsException.class, () -> service.submitJob(request, REGION));
-            AwsException selected = assertThrows(AwsException.class,
-                    () -> service.submitJob(request, REGION, selection));
-            assertEquals(original.getErrorCode(), selected.getErrorCode());
-            assertEquals(original.getMessage(), selected.getMessage());
-        }
-    }
-
     private BatchService dockerService(BatchDockerRunner runner) {
         return service("docker", new InMemoryStorage<String, BatchJob>(), runner);
     }
 
     private BatchService service(String runnerMode, StorageBackend<String, BatchJob> jobStore,
                                  BatchDockerRunner runner) {
-        return service(runnerMode, jobStore, runner, jobs);
-    }
-
-    private BatchService service(String runnerMode, StorageBackend<String, BatchJob> jobStore,
-                                 BatchDockerRunner runner, TimelineJobs jobThreads) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
@@ -1601,9 +1255,7 @@ class BatchServiceTest {
                 new RegionResolver(REGION, ACCOUNT),
                 config,
                 objectMapper,
-                runner,
-                time.clock(),
-                jobThreads);
+                runner);
     }
 
     private BatchService immediateService(StorageBackend<String, BatchJob> jobStore) {
@@ -1628,60 +1280,30 @@ class BatchServiceTest {
         return (ObjectNode) objectMapper.readTree(body);
     }
 
-    /** The job once every job run has finished, when it ended in {@code status}. */
     private JsonNode waitForJobStatus(BatchService service, String jobId, String status) throws Exception {
-        jobs.awaitFinished();
-        JsonNode job = describedJob(service, jobId);
-        return job != null && status.equals(job.path("status").asText()) ? job : null;
-    }
-
-    /** The job once every job run has finished, when it made {@code attemptCount} attempts. */
-    private JsonNode waitForJobAttemptCount(BatchService service, String jobId, int attemptCount) throws Exception {
-        jobs.awaitFinished();
-        JsonNode job = describedJob(service, jobId);
-        return job != null && job.path("attempts").size() == attemptCount ? job : null;
-    }
-
-    private JsonNode describedJob(BatchService service, String jobId) {
         ObjectNode request = objectMapper.createObjectNode();
         request.putArray("jobs").add(jobId);
-        return service.describeJobs(request).path("jobs").get(0);
+        for (int i = 0; i < 100; i++) {
+            JsonNode job = service.describeJobs(request).path("jobs").get(0);
+            if (job != null && status.equals(job.path("status").asString())) {
+                return job;
+            }
+            Thread.sleep(10);
+        }
+        return null;
     }
 
-    /**
-     * Job runs on the test's timeline. A pause between job states either moves the timeline on from
-     * the thread that takes it, so a run finishes without anyone waiting, or parks until the test
-     * advances past it.
-     */
-    private static final class TimelineJobs implements BatchService.JobThreads {
-        private final TestTime time;
-        private final boolean selfAdvancing;
-        private final List<Thread> threads = new CopyOnWriteArrayList<>();
-
-        TimelineJobs(TestTime time, boolean selfAdvancing) {
-            this.time = time;
-            this.selfAdvancing = selfAdvancing;
-        }
-
-        @Override
-        public void start(Runnable jobRun) {
-            threads.add(Thread.startVirtualThread(jobRun));
-        }
-
-        @Override
-        public void sleepMillis(long millis) throws InterruptedException {
-            if (selfAdvancing) {
-                time.sleepAdvancing(Duration.ofMillis(millis));
-            } else {
-                time.sleepMillis(millis);
+    private JsonNode waitForJobAttemptCount(BatchService service, String jobId, int attemptCount) throws Exception {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.putArray("jobs").add(jobId);
+        for (int i = 0; i < 100; i++) {
+            JsonNode job = service.describeJobs(request).path("jobs").get(0);
+            if (job != null && job.path("attempts").size() == attemptCount) {
+                return job;
             }
+            Thread.sleep(10);
         }
-
-        void awaitFinished() throws InterruptedException {
-            for (Thread thread : threads) {
-                assertTrue(thread.join(Duration.ofSeconds(10)), "a job run did not finish");
-            }
-        }
+        return null;
     }
 
     private static final class ReverseScanJobStorage implements StorageBackend<String, BatchJob> {

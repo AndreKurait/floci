@@ -1,13 +1,4 @@
 {
-  "AWS::ACMPCA::CertificateAuthority": [
-    "Type",
-    "KeyAlgorithm",
-    "SigningAlgorithm",
-    "Subject",
-    "CsrExtensions",
-    "KeyStorageSecurityStandard",
-    "UsageMode"
-  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -96,32 +87,12 @@
     "LocationUri",
     "ApplicationId"
   ],
-  "AWS::AppConfig::Deployment": [
-    "ApplicationId",
-    "ConfigurationProfileId",
-    "DeploymentStrategyId",
-    "EnvironmentId",
-    "Description",
-    "ConfigurationVersion",
-    "KmsKeyIdentifier",
-    "DynamicExtensionParameters",
-    "Tags"
-  ],
   "AWS::AppConfig::DeploymentStrategy": [
     "Name",
     "ReplicateTo"
   ],
   "AWS::AppConfig::Environment": [
     "ApplicationId"
-  ],
-  "AWS::AppConfig::HostedConfigurationVersion": [
-    "ApplicationId",
-    "ConfigurationProfileId",
-    "Description",
-    "Content",
-    "ContentType",
-    "LatestVersionNumber",
-    "VersionLabel"
   ],
   "AWS::AppSync::ApiKey": [
     "ApiId"
@@ -215,7 +186,8 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
-    "AgentRuntimeName"
+    "AgentRuntimeName",
+    "CpuConfigurations"
   ],
   "AWS::BedrockAgentCore::RuntimeEndpoint": [
     "AgentRuntimeId",
@@ -268,8 +240,9 @@
   "AWS::CloudWatch::Dashboard": [
     "DashboardName"
   ],
-  "AWS::CloudWatch::InsightRule": [
-    "RuleName"
+  "AWS::CloudWatch::OTelEnrichment": [],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
   ],
   "AWS::CodeBuild::Project": [
     "Name"
@@ -284,10 +257,6 @@
     "ComputePlatform",
     "ZonalConfig",
     "TrafficRoutingConfig"
-  ],
-  "AWS::CodeDeploy::DeploymentGroup": [
-    "DeploymentGroupName",
-    "ApplicationName"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
@@ -352,14 +321,6 @@
     "TableName",
     "ImportSourceSpecification"
   ],
-  "AWS::EC2::DHCPOptions": [
-    "NetbiosNameServers",
-    "NetbiosNodeType",
-    "NtpServers",
-    "DomainName",
-    "DomainNameServers",
-    "Ipv6AddressPreferredLeaseTime"
-  ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
     "TransferAddress",
@@ -382,6 +343,7 @@
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
+    "AvailabilityZoneId",
     "CpuOptions",
     "ElasticGpuSpecifications",
     "ElasticInferenceAccelerators",
@@ -491,10 +453,6 @@
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
   ],
-  "AWS::EC2::VPCDHCPOptionsAssociation": [
-    "DhcpOptionsId",
-    "VpcId"
-  ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",
     "VpcEndpointType",
@@ -504,10 +462,6 @@
     "ServiceRegion",
     "DnsOptions/PrivateDnsPreference",
     "DnsOptions/PrivateDnsSpecifiedDomains"
-  ],
-  "AWS::EC2::VPCEndpointService": [],
-  "AWS::EC2::VPCEndpointServicePermissions": [
-    "ServiceId"
   ],
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
@@ -725,10 +679,6 @@
   "AWS::ElastiCache::UserGroup": [
     "UserGroupId"
   ],
-  "AWS::ElasticLoadBalancing::LoadBalancer": [
-    "LoadBalancerName",
-    "Scheme"
-  ],
   "AWS::ElasticLoadBalancingV2::Listener": [
     "LoadBalancerArn"
   ],
@@ -928,9 +878,8 @@
     "FilterName",
     "LogGroupName"
   ],
-  "AWS::Logs::SubscriptionFilter": [
-    "FilterName",
-    "LogGroupName"
+  "AWS::ObservabilityAdmin::TelemetryEnrichment": [
+    "Scope"
   ],
   "AWS::Organizations::Account": [],
   "AWS::Organizations::Organization": [],
@@ -1113,28 +1062,8 @@
     "QueueName"
   ],
   "AWS::SQS::QueuePolicy": [],
-  "AWS::SSM::Association": [
-    "InstanceId"
-  ],
-  "AWS::SSM::Document": [
-    "Name",
-    "DocumentType"
-  ],
   "AWS::SSM::Parameter": [
     "Name"
-  ],
-  "AWS::SSM::PatchBaseline": [
-    "OperatingSystem"
-  ],
-  "AWS::SSM::ResourceDataSync": [
-    "KMSKeyArn",
-    "SyncFormat",
-    "BucketPrefix",
-    "SyncName",
-    "BucketRegion",
-    "BucketName",
-    "S3Destination",
-    "SyncType"
   ],
   "AWS::Scheduler::Schedule": [
     "Name"
@@ -1168,10 +1097,6 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
-  ],
-  "AWS::StepFunctions::Activity": [
-    "Name",
-    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",

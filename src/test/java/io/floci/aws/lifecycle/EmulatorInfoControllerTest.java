@@ -2,12 +2,15 @@ package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
-import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
+import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
+import io.floci.aws.services.floci.ui.UiInfoContributor;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -18,6 +21,7 @@ import org.mockito.Mock;
 import org.mockito.MockMakers;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -45,6 +49,7 @@ class EmulatorInfoControllerTest {
     @Mock private Instance<ContainerTeardown> containerTeardowns;
     @Mock(mockMaker = MockMakers.INLINE) private FlociCertificateAuthority certificateAuthority;
     @Mock private EmulatorConfig config;
+    @Mock private Instance<InfoContributor> infoContributors;
     @Mock private DynamoDbBackendSelector dynamoDbBackendSelector;
     @Mock private ContainerTeardown sageMakerTeardown;
     @Mock private ContainerTeardown batchTeardown;
@@ -55,38 +60,7 @@ class EmulatorInfoControllerTest {
     @BeforeEach
     void setUp() {
         controller = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, config, dynamoDbBackendSelector);
-    }
-
-    @Test
-    void health_reportsContainerReadinessProtocol() {
-        when(serviceRegistry.getServices()).thenReturn(Map.of());
-        Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
-        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
-    }
-
-    @Test
-    void infoAttestsTheParsedNativePeerPolicy() {
-        Ec2NativePeerDependencies policy = new Ec2NativePeerDependencies("""
-                [{"hostname":"api.peer.example","address":"172.18.0.2","port":443}]
-                """);
-        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(serviceRegistry.getServices()).thenReturn(Map.of());
-        Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, manifestConfig, dynamoDbBackendSelector, policy)
-                .info().getEntity();
-        assertEquals(policy.attestation(), info.get("ec2_native_peer_dependencies"));
-        assertEquals(1, ((Map<?, ?>) info.get("ec2_native_peer_dependencies")).get("count"));
-        assertEquals("aws", info.get("cloud"));
-    }
-
-    @Test
-    void healthAdvertisesNativePeerAttestationOnBothControllers() {
-        when(serviceRegistry.getServices()).thenReturn(Map.of());
-        Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
-        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
-        assertEquals(health, new HealthController(serviceRegistry).health().getEntity());
-        assertEquals("UP", health.get("status"));
+                resettables, containerTeardowns, certificateAuthority, config, infoContributors);
     }
 
     @Test
@@ -111,7 +85,8 @@ class EmulatorInfoControllerTest {
         when(serviceRegistry.getServices()).thenReturn(Map.of("s3", "running", "ec2", "available"));
 
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, manifestConfig, dynamoDbBackendSelector)
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
                 .info().getEntity();
 
         assertEquals(1, info.get("manifest_version"));
@@ -127,10 +102,85 @@ class EmulatorInfoControllerTest {
         assertEquals("community", info.get("edition"), "the original keys stay");
     }
 
+    // Catches: a contributor's fields moving within the manifest, or CDI's unordered bean iteration reordering
+    // them from one start to the next. The contributors are handed over in reverse on purpose.
+    @Test
+    void info_serializesItsFieldsInTheirFixedOrder() throws Exception {
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(manifestConfig.effectiveBaseUrl()).thenReturn("http://floci.example.test");
+        when(manifestConfig.defaultRegion()).thenReturn("us-east-1");
+        when(manifestConfig.defaultAccountId()).thenReturn("000000000000");
+        when(manifestConfig.services().ui().enabled()).thenReturn(false);
+        when(manifestConfig.services().ui().port()).thenReturn(4500);
+        when(dynamoDbBackendSelector.selected()).thenReturn("native");
+        when(serviceRegistry.getServices()).thenReturn(Map.of("sqs", "running", "s3", "running"));
+
+        Object info = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
+                .info().getEntity();
+
+        assertEquals("{\"manifest_version\":1,\"console_contract\":2,\"cloud\":\"aws\",\"emulator\":\"floci\","
+                        + "\"version\":\"" + FlociVersion.current() + "\",\"edition\":\"community\","
+                        + "\"original_edition\":\"floci-always-free\",\"dynamodb_backend\":\"native\","
+                        + "\"endpoint\":\"http://floci.example.test\",\"health_url\":\"/_floci/health\","
+                        + "\"tls\":{\"enabled\":false},\"services\":{\"s3\":\"enabled\",\"sqs\":\"enabled\"},"
+                        + "\"defaults\":{\"region\":\"us-east-1\",\"account_id\":\"000000000000\"},"
+                        + "\"ui\":{\"enabled\":false,\"port\":4500}}",
+                JacksonConfig.jsonMapper().writeValueAsString(info));
+    }
+
+    // Catches: contributors of one section running in CDI's iteration order instead of by class name.
+    // Both contributors share a section and are handed over in reverse on purpose.
+    @Test
+    void info_runsTheContributorsOfOneSectionInClassNameOrder() {
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+
+        Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()))
+                .info().getEntity();
+
+        List<?> keys = new ArrayList<>(info.keySet());
+        assertEquals(List.of("alpha", "beta"), keys.subList(keys.size() - 2, keys.size()));
+    }
+
+    static final class AlphaTrailingContributor implements InfoContributor {
+        @Override
+        public Section section() {
+            return Section.TRAILING;
+        }
+
+        @Override
+        public void contribute(Map<String, Object> body) {
+            body.put("alpha", 1);
+        }
+    }
+
+    static final class BetaTrailingContributor implements InfoContributor {
+        @Override
+        public Section section() {
+            return Section.TRAILING;
+        }
+
+        @Override
+        public void contribute(Map<String, Object> body) {
+            body.put("beta", 2);
+        }
+    }
+
     private EmulatorInfoController manifestController() {
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                dynamoDbBackendSelector);
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector), new UiInfoContributor(manifestConfig)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<InfoContributor> contributors(InfoContributor... contributors) {
+        Instance<InfoContributor> instance = mock(Instance.class);
+        when(instance.iterator()).thenAnswer(invocation -> new ArrayList<>(List.of(contributors)).iterator());
+        return instance;
     }
 
     @Test
@@ -159,18 +209,6 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll();
-    }
-
-    @Test
-    @DisplayName("nuke should stop managed containers just like reset")
-    void nuke_alsoStopsManagedContainers() {
-        when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
-        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
-
-        controller.nuke();
-
-        verify(sageMakerTeardown).stopManagedContainers();
         verify(storageFactory).clearAll();
     }
 

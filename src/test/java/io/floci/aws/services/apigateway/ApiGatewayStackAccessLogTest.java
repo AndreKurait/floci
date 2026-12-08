@@ -1,12 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -15,8 +11,12 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +30,7 @@ class ApiGatewayStackAccessLogTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String SNAPSHOT = "__FlociApiGatewayStageUpdateSnapshot";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final StageStore store = new StageStore();
     private final StackResource record = new StackResource();
     private ApiGatewayRestApiCfnProvisioner provisioner;
@@ -148,7 +148,7 @@ class ApiGatewayStackAccessLogTest {
 
     @Test
     void directPatchWaitsForTheStackWriteAndBothChangesSurvive() throws Exception {
-        ParkingStore<JsonNode> parking = new ParkingStore<>();
+        ParkingStore<Stage> parking = new ParkingStore<>();
         ApiGatewayService local = service(parking);
         String id = local.createRestApi(REGION, Map.of("name", "overlap")).getId();
         local.createStage(REGION, id, Map.of("stageName", "prod", "deploymentId", "dep"));
@@ -165,7 +165,7 @@ class ApiGatewayStackAccessLogTest {
         assertEquals("$context.requestId", result.getAccessLogSettings().format());
     }
 
-    private static ApiGatewayService service(StorageBackend<String, JsonNode> stages) {
+    private static ApiGatewayService service(StorageBackend<String, Stage> stages) {
         return new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT).withStore("apigateway-stages.json", stages),
                 mock(EmulatorConfig.class), mock(TlsCertificateManager.class));
     }
@@ -194,15 +194,15 @@ class ApiGatewayStackAccessLogTest {
         return api.getStage(REGION, apiId, "prod");
     }
 
-    private static final class StageStore extends InMemoryStorage<String, JsonNode> {
+    private static final class StageStore extends InMemoryStorage<String, Stage> {
         private boolean reject;
 
         @Override
-        public void putAllAtomically(Map<String, JsonNode> stages) {
+        public void put(String key, Stage stage) {
             if (reject) {
                 throw new IllegalStateException("stage store unavailable");
             }
-            super.putAllAtomically(stages);
+            super.put(key, stage);
         }
     }
 }

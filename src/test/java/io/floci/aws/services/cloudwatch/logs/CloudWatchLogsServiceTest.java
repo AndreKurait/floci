@@ -3,13 +3,13 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
-import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -25,6 +25,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -516,48 +521,6 @@ class CloudWatchLogsServiceTest {
     private static void startAndWaitUntilFinishedOrStuck(Thread thread) {
         thread.start();
         ThreadStates.awaitState(thread, ThreadStates.PARKED_OR_DONE, Duration.ofSeconds(5), "the worker");
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {1, 30, 365})
-    void anEventIsKeptForTheWholeRetentionPeriodAndDroppedOneMillisecondLater(int retentionInDays) {
-        TestTime time = TestTime.create();
-        CloudWatchLogsService timed = new CloudWatchLogsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 10000,
-                new RegionResolver("us-east-1", "000000000000"), 0L, time::currentTimeMillis);
-        timed.createLogGroup("/app/logs", retentionInDays, null, REGION);
-        timed.createLogStream("/app/logs", "stream-1", REGION);
-        long written = time.currentTimeMillis();
-        timed.putLogEvents("/app/logs", "stream-1", eventsAt(written), REGION);
-
-        time.advance(Duration.ofDays(retentionInDays));
-        long atRetention = time.currentTimeMillis();
-        timed.putLogEvents("/app/logs", "stream-1", eventsAt(atRetention), REGION);
-        assertEquals(List.of(written, atRetention), storedTimestamps(timed, "/app/logs", "stream-1"),
-                "an event exactly as old as the retention period is still inside it");
-
-        time.advance(Duration.ofMillis(1));
-        long afterRetention = time.currentTimeMillis();
-        timed.putLogEvents("/app/logs", "stream-1", eventsAt(afterRetention), REGION);
-        assertEquals(List.of(atRetention, afterRetention), storedTimestamps(timed, "/app/logs", "stream-1"));
-    }
-
-    @Test
-    void anEventWithoutATimestampIsStampedWithTheTimeOfThePut() {
-        TestTime time = TestTime.create();
-        CloudWatchLogsService timed = new CloudWatchLogsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 10000,
-                new RegionResolver("us-east-1", "000000000000"), 0L, time::currentTimeMillis);
-        timed.createLogGroup("/app/logs", null, null, REGION);
-        timed.createLogStream("/app/logs", "stream-1", REGION);
-        time.advance(Duration.ofHours(3));
-
-        timed.putLogEvents("/app/logs", "stream-1", List.of(Map.of("message", "no timestamp")), REGION);
-
-        LogEvent stored = timed.getLogEvents("/app/logs", "stream-1", null, null, 100, true, null, REGION)
-                .events().getFirst();
-        assertEquals(time.currentTimeMillis(), stored.getTimestamp());
-        assertEquals(time.currentTimeMillis(), stored.getIngestionTime());
     }
 
     @Test
@@ -2325,58 +2288,67 @@ class CloudWatchLogsServiceTest {
         assertEquals("b/0", atStart.nextBackwardToken(), "token must echo back to signal start of stream");
     }
 
+    private static final String DOC = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String POLICY_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:rp";
+
     @Test
-    void groupsStreamsSubscriptionFiltersAndResourcePoliciesAreDatedOnTheServiceClock() {
-        TestTime time = TestTime.create();
-        CloudWatchLogsService timed = new CloudWatchLogsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 10000,
-                new RegionResolver("us-east-1", "000000000000"), 0L, time::currentTimeMillis);
-        long start = time.currentTimeMillis();
-
-        timed.createLogGroup("/app/logs", null, null, REGION);
-        assertEquals(start, timed.describeLogGroups("/app/logs", REGION).getFirst().getCreatedTime());
-
-        time.advance(Duration.ofMinutes(1));
-        timed.createLogStream("/app/logs", "stream-1", REGION);
-        assertEquals(start + 60_000,
-                timed.describeLogStreams("/app/logs", null, REGION).getFirst().getCreatedTime());
-
-        time.advance(Duration.ofMinutes(1));
-        timed.putSubscriptionFilter("/app/logs", "my-filter", "ERROR",
-                "arn:aws:lambda:us-east-1:000000000000:function:test", null, REGION);
-        assertEquals(start + 120_000, timed.describeSubscriptionFilters("/app/logs", null, null, 50, REGION)
-                .subscriptionFilters().getFirst().getCreationTime());
-
-        time.advance(Duration.ofMinutes(1));
-        assertEquals(start + 180_000, timed.putResourcePolicy("policy", "{}", REGION).getLastUpdatedTime());
+    void supersededRevisionIsAConflictUntilTheStoreIsCleared() {
+        service.createLogGroup("rp", null, null, REGION);
+        String first = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
+        service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION);
+        assertEquals("OperationAbortedException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION)).getErrorCode());
+        service.clear();
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION)).getErrorCode());
     }
 
+    @Test
+    void anAccountPolicyNamedLikeAScopedStorageKeyDoesNotCollideWithTheScopedPolicy() {
+        service.createLogGroup("rp", null, null, REGION);
+        ResourcePolicy scoped = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION);
+        service.putResourcePolicy(":" + POLICY_ARN, DOC, null, null, REGION);
+        assertEquals(scoped.getRevisionId(), service.describeResourcePolicies(true, POLICY_ARN, REGION)
+                .get(0).getRevisionId());
+        assertEquals(1, service.describeResourcePolicies(false, null, REGION).size());
+    }
 
     @Test
-    void describeSubscriptionFiltersRejectsATokenOutsideTheList() {
-        service.createLogGroup("/app/logs", null, null, REGION);
-        service.putSubscriptionFilter("/app/logs", "my-filter", "ERROR",
-                "arn:aws:lambda:us-east-1:000000000000:function:test", null, REGION);
+    void revisionIssuedInOneRegionIsNeverIssuedInAnother() {
+        service.createLogGroup("rp", null, null, REGION);
+        service.createLogGroup("rp", null, null, "eu-west-1");
+        String issued = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
+        String euArn = POLICY_ARN.replace(REGION, "eu-west-1");
+        service.putResourcePolicy(null, DOC, euArn, null, "eu-west-1");
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, euArn, issued, "eu-west-1")).getErrorCode());
+    }
 
-        for (String token : List.of("5", "-1", "not-a-token")) {
-            AwsException rejected = assertThrows(AwsException.class,
-                    () -> service.describeSubscriptionFilters("/app/logs", null, token, 50, REGION), token);
-            assertEquals("InvalidParameterException", rejected.getErrorCode(), token);
-            assertEquals("The specified nextToken is invalid.", rejected.getMessage(), token);
+    @Test
+    @Timeout(60)
+    void twoPutsWithTheSameExpectedRevisionCannotBothSucceed() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 300; round++) {
+                String arn = POLICY_ARN + round;
+                service.createLogGroup("rp" + round, null, null, REGION);
+                String current = service.putResourcePolicy(null, DOC, arn, null, REGION).getRevisionId();
+                CyclicBarrier start = new CyclicBarrier(2);
+                Callable<Boolean> put = () -> {
+                    start.await();
+                    try {
+                        service.putResourcePolicy(null, DOC, arn, current, REGION);
+                        return true;
+                    } catch (AwsException e) {
+                        return false;
+                    }
+                };
+                Future<Boolean> a = pool.submit(put);
+                Future<Boolean> b = pool.submit(put);
+                assertEquals(1, (a.get() ? 1 : 0) + (b.get() ? 1 : 0), "round " + round);
+            }
+        } finally {
+            pool.shutdownNow();
         }
-        assertEquals(0, service.describeSubscriptionFilters("/app/logs", null, "1", 50, REGION)
-                .subscriptionFilters().size());
-    }
-
-    @Test
-    void lastEventTimestampStaysAtTheNewestEventWhenAnOlderOneArrivesLater() {
-        service.createLogGroup("/app/logs", null, null, REGION);
-        service.createLogStream("/app/logs", "stream-1", REGION);
-        service.putLogEvents("/app/logs", "stream-1", eventsAt(2000), REGION);
-        service.putLogEvents("/app/logs", "stream-1", eventsAt(1000), REGION);
-
-        LogStream stream = service.describeLogStreams("/app/logs", null, REGION).getFirst();
-        assertEquals(1000L, stream.getFirstEventTimestamp());
-        assertEquals(2000L, stream.getLastEventTimestamp());
     }
 }

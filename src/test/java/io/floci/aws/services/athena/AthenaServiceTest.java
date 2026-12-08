@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
+import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
@@ -25,7 +26,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -33,8 +33,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
-import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,7 +43,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -88,7 +87,7 @@ class AthenaServiceTest {
         when(services.athena()).thenReturn(athena);
         when(athena.mock()).thenReturn(false);
 
-        regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
+        regionResolver = mock(RegionResolver.class);
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
                 config, vertx, ddlBuilder, regionResolver, icebergStatements,
                 mock(IamEnforcementFilter.class));
@@ -329,7 +328,8 @@ class AthenaServiceTest {
     /**
      * Athena (engine v3) renders a timestamp column as {@code 2026-03-14 09:30:00.000}; DuckDB writes
      * {@code 2026-03-14 09:30:00}. Every timestamp variant is padded to milliseconds, a longer
-     * fraction is kept, and other types, a timestamp with a time zone among them, are left alone.
+     * fraction is kept, and a timestamp with a time zone is padded the same way and names its zone,
+     * {@code UTC}, where DuckDB writes {@code +00}. Other types are left alone.
      */
     @Test
     void getQueryResultsRendersTimestampsWithAtLeastMilliseconds() throws Exception {
@@ -349,11 +349,28 @@ class AthenaServiceTest {
         assertEquals(List.of(
                 List.of("ts", "ts_ms", "ts_us", "ts_tz", "s"),
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
-                        "2026-03-14 09:30:00+00", "2026-03-14 09:30:00"),
+                        "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
                 List.of("", "infinity", "", "", "")),
                 results.getRows().stream()
                         .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
                         .toList());
+    }
+
+    @Test
+    void aTimestampWithTimeZoneIsRenderedWithMillisecondsAndItsZone() {
+        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00"));
+        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00"));
+        assertEquals("2026-12-02 08:22:50.946123 UTC",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00"));
+    }
+
+    @Test
+    void aTimestampWithTimeZoneThatIsNotAUtcTimeKeepsDuckDbsForm() {
+        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09"));
+        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30"));
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity"));
+        assertEquals("", AthenaService.athenaTimestampWithTimeZone(""));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null));
     }
 
     @Test
@@ -483,8 +500,21 @@ class AthenaServiceTest {
         return service.getQueryResults(REGION, id);
     }
 
-    private void awaitState(String id, QueryExecutionState expected) {
-        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
-                .until(() -> service.getQueryExecution(REGION, id).getStatus().getState(), equalTo(expected));
+    private void awaitState(String id, QueryExecutionState expectedTerminalState) {
+        QueryExecutionState actual = await("Athena query " + id + " to finish")
+                .pollInSameThread()
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> readQueryState(id),
+                        state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+        assertEquals(expectedTerminalState, actual, "final state of query " + id);
+    }
+
+    private QueryExecutionState readQueryState(String id) {
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        // The worker holds this lock until it finishes writing the reason or completion time.
+        synchronized (execution) {
+            return execution.getStatus().getState();
+        }
     }
 }

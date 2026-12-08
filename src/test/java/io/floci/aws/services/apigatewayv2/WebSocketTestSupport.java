@@ -1,14 +1,17 @@
 package io.floci.aws.services.apigatewayv2;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
@@ -18,7 +21,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 
 /**
  * Shared test utilities for WebSocket integration tests.
@@ -128,21 +130,39 @@ public final class WebSocketTestSupport {
                 .get(60, TimeUnit.SECONDS);
     }
 
-    // ──────────────────────────── WebSocket close ────────────────────────────
+    // ──────────────────────────── Signed management API calls ────────────────────────────
 
-    /**
-     * Closes the client side and waits for the server's Close frame. The server runs its close
-     * handler (which unregisters the connection and dispatches {@code $disconnect}) before it
-     * echoes the Close frame, so once the echo has arrived the connection is gone server-side.
-     */
-    public static void closeAndAwait(WebSocket ws) {
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        // The Close frame is delivered like any other message, so it needs demand.
-        ws.request(Long.MAX_VALUE);
-        await().atMost(Duration.ofSeconds(15))
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(5))
-                .until(ws::isInputClosed);
+    /** A SigV4-styled request for {@code service} as {@code account} in {@code region}. */
+    public static RequestSpecification signed(String account, String region, String service) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, region, service));
+    }
+
+    /** POSTs {@code body} to {@code path} as {@code account} and returns the created resource's {@code idMember}. */
+    public static String create(String account, String region, String path, Map<String, Object> body,
+                                String idMember) {
+        return signed(account, region, "apigateway").contentType(ContentType.JSON).body(body)
+                .when().post(path)
+                .then().statusCode(201)
+                .extract().path(idMember);
+    }
+
+    /** A role policy document with a single statement allowing {@code action} on {@code resource}. */
+    public static String rolePolicy(String action, String resource) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + EnforcementFixtures.statement("Allow", action, resource) + "]}";
+    }
+
+    /** The execute-api ARN a Lambda permission's {@code SourceArn} is matched against. */
+    public static String executeApiArn(String region, String account, String apiId, String path) {
+        return "arn:aws:execute-api:" + region + ":" + account + ":" + apiId + "/" + path;
+    }
+
+    /** Opens a connection and sends {@code text} as one final frame, which routes it to a message integration. */
+    public static WebSocket connectAndSend(URI baseUri, String apiId, String stageName,
+                                           MultiMessageCapture capture, String text) throws Exception {
+        WebSocket socket = connectWebSocket(baseUri, apiId, stageName, capture);
+        socket.sendText(text, true).join();
+        return socket;
     }
 
     // ──────────────────────────── Message Capture Listeners ────────────────────────────

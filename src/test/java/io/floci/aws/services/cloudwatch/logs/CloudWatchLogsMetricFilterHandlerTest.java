@@ -1,16 +1,16 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,7 +27,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
 
     private static final String REGION = "us-east-1";
     private static final String GROUP = "/app/api";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchLogsHandler handler;
 
@@ -38,11 +38,10 @@ class CloudWatchLogsMetricFilterHandlerTest {
                 10_000, new RegionResolver(REGION, "000000000000"));
         handler = new CloudWatchLogsHandler(service,
                 new CloudWatchLogsCrossAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                        new RegionResolver(REGION, "000000000000"), MAPPER,
-                        Mockito.mock(CloudWatchLogsDestinationTargetService.class)),
+                        new RegionResolver(REGION, "000000000000"), MAPPER),
                 new CloudWatchLogsMetricFilterService(service,
                         mock(CloudWatchMetricsService.class), new RegionResolver(REGION, "000000000000")),
-                MAPPER, Mockito.mock(CloudWatchLogsSubscriptionAdmissionService.class));
+                MAPPER);
         service.createLogGroup(GROUP, null, null, REGION);
     }
 
@@ -51,7 +50,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
             Response response = handler.handle(action, MAPPER.readTree(json), REGION);
             assertEquals(200, response.getStatus());
             return MAPPER.valueToTree(response.getEntity());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -71,18 +70,18 @@ class CloudWatchLogsMetricFilterHandlerTest {
         JsonNode described = call("DescribeMetricFilters", "{\"logGroupName\": \"/app/api\"}");
         assertEquals(1, described.path("metricFilters").size());
         JsonNode filter = described.path("metricFilters").get(0);
-        assertEquals("errors", filter.path("filterName").asText());
-        assertEquals("/app/api", filter.path("logGroupName").asText());
-        assertEquals("[..., status_code, size]", filter.path("filterPattern").asText());
+        assertEquals("errors", filter.path("filterName").asString());
+        assertEquals("/app/api", filter.path("logGroupName").asString());
+        assertEquals("[..., status_code, size]", filter.path("filterPattern").asString());
         assertTrue(filter.path("creationTime").asLong() > 0);
         assertFalse(filter.path("applyOnTransformedLogs").asBoolean());
-        assertEquals("@aws.region", filter.path("emitSystemFieldDimensions").get(0).asText());
+        assertEquals("@aws.region", filter.path("emitSystemFieldDimensions").get(0).asString());
         JsonNode t = filter.path("metricTransformations").get(0);
-        assertEquals("Volume", t.path("metricName").asText());
-        assertEquals("Web", t.path("metricNamespace").asText());
-        assertEquals("$size", t.path("metricValue").asText());
-        assertEquals("$status_code", t.path("dimensions").path("Status").asText());
-        assertEquals("Bytes", t.path("unit").asText());
+        assertEquals("Volume", t.path("metricName").asString());
+        assertEquals("Web", t.path("metricNamespace").asString());
+        assertEquals("$size", t.path("metricValue").asString());
+        assertEquals("$status_code", t.path("dimensions").path("Status").asString());
+        assertEquals("Bytes", t.path("unit").asString());
         assertFalse(t.has("defaultValue"), "an unset default value is left out");
         assertFalse(described.has("nextToken"));
     }
@@ -116,7 +115,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
 
         JsonNode first = call("DescribeMetricFilters", "{\"logGroupName\": \"/app/api\", \"limit\": 2}");
         assertEquals(2, first.path("metricFilters").size());
-        String token = first.path("nextToken").asText();
+        String token = first.path("nextToken").asString();
         JsonNode second = call("DescribeMetricFilters",
                 "{\"logGroupName\": \"/app/api\", \"limit\": 2, \"nextToken\": \"" + token + "\"}");
         assertEquals(1, second.path("metricFilters").size());
@@ -173,10 +172,10 @@ class CloudWatchLogsMetricFilterHandlerTest {
         assertEquals(1, response.path("matches").size());
         JsonNode match = response.path("matches").get(0);
         assertEquals(1, match.path("eventNumber").asLong());
-        assertTrue(match.path("eventMessage").asText().endsWith("200 1534"));
-        assertEquals("1534", match.path("extractedValues").path("$size").asText());
-        assertEquals("200", match.path("extractedValues").path("$status_code").asText());
-        assertEquals("127.0.0.1", match.path("extractedValues").path("$1").asText());
+        assertTrue(match.path("eventMessage").asString().endsWith("200 1534"));
+        assertEquals("1534", match.path("extractedValues").path("$size").asString());
+        assertEquals("200", match.path("extractedValues").path("$status_code").asString());
+        assertEquals("127.0.0.1", match.path("extractedValues").path("$1").asString());
 
         JsonNode terms = call("TestMetricFilter",
                 "{\"filterPattern\": \"\\\"[ERROR]\\\"\", \"logEventMessages\": [\"[INFO] up\", \"[ERROR] down\"]}");
