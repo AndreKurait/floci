@@ -720,6 +720,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
             return;
         }
         long now = clock.millis();
+        List<ContainerHandle> evicting = new ArrayList<>();
 
         for (Map.Entry<String, PoolState> entry : poolStates.entrySet()) {
             String functionName = entry.getKey();
@@ -742,10 +743,39 @@ public class WarmPool implements ContainerTeardown, Resettable {
 
             if (!toEvict.isEmpty()) {
                 LOG.infov("Evicting {0} idle container(s) for function: {1}", toEvict.size(), functionName);
-                for (ContainerHandle handle : toEvict) {
-                    stopQuietly(handle);
+                evicting.addAll(toEvict);
+            }
+        }
+        stopEvicted(evicting);
+    }
+
+    /**
+     * Stops one sweep's evicted containers together and waits for all of them. A VPC function's container
+     * retires a security-group protected endpoint, and retirements that overlap share one refresh of every
+     * peer's policy; stopped one after another, each eviction paid for a refresh of its own.
+     */
+    private void stopEvicted(List<ContainerHandle> evicting) {
+        if (evicting.size() <= 1) {
+            evicting.forEach(this::stopQuietly);
+            return;
+        }
+        List<Thread> stops = new ArrayList<>(evicting.size());
+        for (ContainerHandle handle : evicting) {
+            stops.add(Thread.ofVirtual().name("warm-pool-evict").start(() -> stopQuietly(handle)));
+        }
+        boolean interrupted = false;
+        for (Thread stop : stops) {
+            while (true) {
+                try {
+                    stop.join();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
                 }
             }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
