@@ -1,15 +1,17 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.model.CustomEntityType;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,33 +22,21 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.glue.GlueCustomEntityFixtures.json;
+import static io.floci.aws.services.glue.GlueCustomEntityFixtures.named;
+import static io.floci.aws.services.glue.GlueCustomEntityFixtures.pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GlueCustomEntityServiceTest {
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<CustomEntityType> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
     private final GlueCustomEntityService service = service(ACCOUNT);
 
     private GlueCustomEntityService service(String account) {
-        return new GlueCustomEntityService(store, new RegionResolver(REGION, account), MAPPER);
-    }
-
-    static JsonNode json(String text) {
-        try {
-            return MAPPER.readTree(text);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
-    }
-
-    static JsonNode named(String name) {
-        return MAPPER.createObjectNode().put("Name", name);
-    }
-
-    static ObjectNode pattern(String name, String expression) {
-        return MAPPER.createObjectNode().put("Name", name).put("RegexString", expression);
+        return new GlueCustomEntityService(store, new RegionResolver(REGION, account), MAPPER, tagging);
     }
 
     @Test
@@ -70,8 +60,6 @@ class GlueCustomEntityServiceTest {
         assertEquals("EntityNotFoundException", assertThrows(AwsException.class,
                 () -> service.get(named("first"), REGION)).getErrorCode());
         assertEquals("[A-Z]+", service.get(named("second"), REGION).get("RegexString"));
-        assertEquals(List.of("first"), service.batchGet(json("{\"Names\":[\"second\",\"first\"]}"), REGION)
-                .get("CustomEntityTypesNotFound"));
         service.create(pattern("first", "replacement"), REGION);
         assertEquals(Map.of("Name", "first", "RegexString", "replacement"), service.get(named("first"), REGION));
     }
@@ -103,7 +91,7 @@ class GlueCustomEntityServiceTest {
         assertEquals(List.of(Map.of("Name", "a", "RegexString", "a")), page.get("CustomEntityTypes"));
         String token = (String) page.get("NextToken");
         assertNotNull(token);
-        ObjectNode next = first.deepCopy();
+        ObjectNode next = (ObjectNode) first.deepCopy();
         next.put("NextToken", token);
         service.delete(named("a"), REGION);
         assertEquals(List.of(Map.of("Name", "b", "RegexString", "b")),
@@ -114,8 +102,9 @@ class GlueCustomEntityServiceTest {
         ObjectNode changed = next.deepCopy();
         changed.set("Tags", json("{\"group\":\"two\"}"));
         assertThrows(AwsException.class, () -> service.list(changed, REGION));
-        changed.put("NextToken", token + "x");
-        assertThrows(AwsException.class, () -> service.list(changed, REGION));
+        next.put("NextToken", token + "x");
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.list(next, REGION)).getErrorCode());
         assertTrue(((List<?>) service.list(json("{\"Tags\":{\"group\":\"absent\"}}"), REGION)
                 .get("CustomEntityTypes")).isEmpty());
     }
@@ -136,8 +125,38 @@ class GlueCustomEntityServiceTest {
         assertTrue(store.keys().isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Names\":null}", "{\"Names\":[]}", "{\"Names\":\"one\"}",
+            "{\"Names\":[1]}", "{\"Names\":[\"\"]}", "{\"Names\":[\"line\\nbreak\"]}"})
+    void batchReadsRejectMalformedNames(String request) {
+        AwsException error = assertThrows(AwsException.class, () -> service.batchGet(json(request), REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+        assertTrue(error.getMessage().contains("Names"));
+    }
+
     @Test
-    void allPublishedCollectionAndStringBoundsAreEnforcedWithoutChangingExistingRecords() {
+    void batchReadsEnforceNameAndListSizeLimits() {
+        ObjectNode request = MAPPER.createObjectNode();
+        List<String> names = new ArrayList<>();
+        names.add("x".repeat(255));
+        for (int i = 1; i < 50; i++) {
+            names.add("missing-" + i);
+        }
+        request.set("Names", MAPPER.valueToTree(names));
+        Map<String, Object> result = service.batchGet(request, REGION);
+        assertEquals(List.of(), result.get("CustomEntityTypes"));
+        assertEquals(names, result.get("CustomEntityTypesNotFound"));
+
+        request.withArray("Names").add("one-too-many");
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.batchGet(request, REGION)).getErrorCode());
+        request.putArray("Names").add("x".repeat(256));
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.batchGet(request, REGION)).getErrorCode());
+    }
+
+    @Test
+    void invalidStringAndCollectionSizesLeaveExistingDefinitionsAlone() {
         service.create(pattern("existing", "kept"), REGION);
         List<JsonNode> invalid = new ArrayList<>();
         invalid.add(pattern("x".repeat(256), "x"));
@@ -170,14 +189,6 @@ class GlueCustomEntityServiceTest {
 
     @Test
     void invalidReadInputsAndOutOfRangePageSizesAreRefused() {
-        for (String request : List.of("{\"Names\":[]}", "{\"Names\":[null]}", "{\"Names\":\"x\"}")) {
-            assertThrows(AwsException.class, () -> service.batchGet(json(request), REGION));
-        }
-        ObjectNode batch = MAPPER.createObjectNode();
-        for (int i = 0; i < 51; i++) {
-            batch.withArray("Names").add("x");
-        }
-        assertThrows(AwsException.class, () -> service.batchGet(batch, REGION));
         for (String request : List.of("{\"MaxResults\":0}", "{\"MaxResults\":1001}", "{\"MaxResults\":1.5}",
                 "{\"MaxResults\":\"1\"}", "{\"NextToken\":2}", "{\"NextToken\":\"garbage\"}")) {
             assertThrows(AwsException.class, () -> service.list(json(request), REGION));

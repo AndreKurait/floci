@@ -1,10 +1,9 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -32,8 +31,11 @@ import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.Table;
 import software.amazon.awssdk.services.s3.S3Client;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.time.Duration;
@@ -80,7 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EmrTrinoNightlyIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TRINO_IMAGE = "trinodb/trino:446";
     private static final String SALES = "1,apple,3\n2,pear,5\n3,apple,7\n";
     // A password file for Trino's file authenticator: alice, with the bcrypt of secret1, as htpasswd -B -C 10 makes it.
@@ -146,7 +148,7 @@ class EmrTrinoNightlyIntegrationTest {
 
         String step = trinoStep("SHOW CATALOGS; " + tables(schema));
 
-        assertCompleted(step);
+        assertEquals("COMPLETED", state(step), () -> logs(step));
         String logs = logs(step);
         // Its one catalog, as EMR's Trino has the catalogs the cluster configures, and its sums.
         assertTrue(logs.contains("\"hive\"\n\"system\"") || logs.contains("\"system\"\n\"hive\""), logs);
@@ -176,7 +178,7 @@ class EmrTrinoNightlyIntegrationTest {
 
         String step = trinoStep(tables(schema));
 
-        assertCompleted(step);
+        assertEquals("COMPLETED", state(step), () -> logs(step));
         assertTrue(logs(step).contains("\"apple\",\"10\"\n\"pear\",\"5\""), () -> logs(step));
         assertEquals(List.of("sales", "totals"), glue.getTables(request -> request.databaseName(schema)).tableList()
                 .stream().map(Table::name).sorted().toList());
@@ -214,7 +216,7 @@ class EmrTrinoNightlyIntegrationTest {
                 + s3Uri("iceberg/") + "'); CREATE TABLE iceberg." + schema + ".nation AS SELECT nationkey, name FROM "
                 + "tpch.tiny.nation; SELECT count(*) FROM iceberg." + schema + ".nation");
 
-        assertCompleted(step);
+        assertEquals("COMPLETED", state(step), () -> logs(step));
         String logs = logs(step);
         assertTrue(logs.contains("\"hive\"\n\"iceberg\"\n\"system\"\n\"tpch\""), logs);
         assertTrue(logs.contains("\"25\""), logs);
@@ -268,7 +270,7 @@ class EmrTrinoNightlyIntegrationTest {
                 echo "plain $(ask -u alice:secret1)"
                 """);
 
-        assertCompleted(step);
+        assertEquals("COMPLETED", state(step), () -> logs(step));
         String logs = logs(step);
         assertTrue(logs.contains("right 200\nwrong 401\nplain 403"), logs);
         String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
@@ -292,7 +294,7 @@ class EmrTrinoNightlyIntegrationTest {
                 + "SELECT count(*) FROM hive." + schema + ".nation; "
                 + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
 
-        assertCompleted(query);
+        assertEquals("COMPLETED", state(query), () -> logs(query));
         String logs = logs(query);
         assertTrue(logs.contains("\"25\"\n"), logs);
         assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
@@ -329,8 +331,8 @@ class EmrTrinoNightlyIntegrationTest {
             if (bootstrapActions != null) {
                 request.set("BootstrapActions", JSON.readTree(bootstrapActions));
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
         ArrayNode groups = request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true)
                 .putArray("InstanceGroups");
@@ -381,10 +383,8 @@ class EmrTrinoNightlyIntegrationTest {
         return EmrRequests.addStep(clusterId, "trino", "command-runner.jar", "trino-cli", "--execute", statements);
     }
 
-    private void assertCompleted(String stepId) {
-        Response ended = awaitStep(clusterId, stepId);
-        assertEquals("COMPLETED", ended.jsonPath().getString("Step.Status.State"),
-                () -> EmrRequests.stepFailureMessage(ended, () -> logs(stepId)));
+    private String state(String stepId) {
+        return awaitStep(clusterId, stepId).jsonPath().getString("Step.Status.State");
     }
 
     // What a step wrote to its standard output, then its standard error.

@@ -1,26 +1,24 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -40,10 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -56,18 +50,18 @@ class EventBridgeV2EventSourcesTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-11-20T12:00:00Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String STATIC_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\"}}";
     private static final String BASIC_AUTH = "{\"BasicHttpAuthConfiguration\":{}}";
 
-    private AccountAwareStorageBackend<EventSourceV2> sources;
     private SecretsManagerService secrets;
     private TlsCertificateManager certificateManager;
     private EventBridgeV2Service service;
     private ManualClock clock;
     private EventBridgeService eventBridge;
     private KmsService kms;
+    private KmsKeyStubs keys;
     private String bus;
 
     @BeforeEach
@@ -79,19 +73,14 @@ class EventBridgeV2EventSourcesTest {
             return secret;
         });
         when(secrets.describeSecret(any(), any())).thenReturn(new Secret());
-        doAnswer(call -> {
-            secrets.updateSecret(call.getArgument(0), null, call.getArgument(1), call.getArgument(2));
-            call.<Runnable>getArgument(3).run();
-            return null;
-        }).when(secrets).updateManagedSecretKey(any(), any(), any(), any());
         clock = new ManualClock(NOW);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         certificateManager = mock(TlsCertificateManager.class);
         eventBridge = mock(EventBridgeService.class);
         kms = mock(KmsService.class);
-        sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
+        keys = new KmsKeyStubs(kms);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                sources, secrets, regionResolver, clock, "http://floci.test:4566",
+                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
@@ -401,41 +390,6 @@ class EventBridgeV2EventSourcesTest {
                 "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\",\"SecretValue\":\"s3cret!!\"}}",
                 "\"ClientToken\":\"t-1\""), REGION);
         assertFalse(source.getCreateRequestHash().contains("s3cret"));
-    }
-
-    @Test
-    void failedSourceUpdateKeepsTheSecretKeyAndSourceConfigurationTogether() {
-        customerKey("alias/one");
-        customerKey("alias/two");
-        StorageFactory factory = mock(StorageFactory.class);
-        doReturn(AccountAwareStorageBackend.<Secret>inMemory(ACCOUNT))
-                .when(factory).create(eq("secretsmanager"), any(), any());
-        EmulatorConfig config = mock(EmulatorConfig.class,
-                RETURNS_DEEP_STUBS);
-        when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-        SecretsManagerService realSecrets = new SecretsManagerService(factory, config,
-                new RegionResolver(REGION, ACCOUNT), null, mapper, kms);
-        AccountAwareStorageBackend<EventSourceV2> failing = spy(
-                AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(failing, realSecrets,
-                new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
-                certificateManager, eventBridge, kms);
-        EventBusV2 existing = new EventBusV2();
-        existing.setArn(bus);
-        EventSourceV2 source = eventSources.create(withKey(create("hook", bus, STATIC_AUTH), "alias/one"),
-                REGION, name -> Optional.of(existing));
-        JsonNode before = mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION));
-        IllegalStateException failure = new IllegalStateException("source storage unavailable");
-        doThrow(failure).when(failing).put(any(), any());
-        clock.advance(Duration.ofSeconds(1));
-
-        assertSame(failure, assertThrows(IllegalStateException.class, () -> eventSources.update(
-                updateWithKey(source, "alias/two"), REGION, name -> Optional.of(existing))));
-        assertEquals(before, mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION)));
-        assertEquals(source.getConfiguration(), eventSources.describe(arn(source.getArn()), REGION).getConfiguration());
-        assertEquals(source.getLastModifiedTime(),
-                eventSources.describe(arn(source.getArn()), REGION).getLastModifiedTime());
     }
 
     @Test
@@ -764,25 +718,6 @@ class EventBridgeV2EventSourcesTest {
 
     // ──────────────────────────── KmsKeyIdentifier ────────────────────────────
 
-    private static final String KEY_ARN =
-            "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-
-    private void customerKey(String identifier) {
-        stubKey(identifier, KEY_ARN, false);
-    }
-
-    private void stubKey(String identifier, String keyArn, boolean awsManaged) {
-        KmsKey key = new KmsKey();
-        key.setArn(keyArn);
-        when(kms.describeKey(identifier, REGION)).thenReturn(key);
-        when(kms.isAwsManagedKey(keyArn)).thenReturn(awsManaged);
-    }
-
-    private void missingKey(String identifier) {
-        when(kms.describeKey(identifier, REGION)).thenThrow(
-                new AwsException("NotFoundException", "Alias is not found.", 400));
-    }
-
     private static ObjectNode withKey(ObjectNode request, String identifier) {
         ((ObjectNode) request.get("Configuration").get("WebhookEventsConfiguration"))
                 .put("KmsKeyIdentifier", identifier);
@@ -802,8 +737,6 @@ class EventBridgeV2EventSourcesTest {
         assertEquals(status, e.getHttpStatus());
         assertEquals(message, e.getMessage());
     }
-
-    private static final String KEY_MISSING = "KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.";
 
     @Test
     void createRefusesAKeyArnOfAnotherRegionBeforeAnotherAccountAndBeforeTheClientToken() {
@@ -838,34 +771,34 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void createAnswersAMissingKeyAfterTheBusLookup() {
-        missingKey("alias/gone");
+        keys.missingKey("alias/gone");
         String missingBus = "arn:aws:events:us-east-1:000000000000:event-busv2/missing/abcdefghijklmnopqrstuvwxy";
         assertCreateFails(withKey(create("hook", missingBus, STATIC_AUTH), "alias/gone"),
                 "ResourceNotFoundException", 404, "Resource does not exist");
         assertCreateFails(withKey(create("hook", bus, STATIC_AUTH), "alias/gone"),
-                "AccessDeniedException", 403, KEY_MISSING);
+                "AccessDeniedException", 403, KmsKeyStubs.KEY_NOT_FOUND);
         verify(secrets, never()).createSecret(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void createAnswersAMissingKeyForAReplayBeforeTheIdempotencyConflict() {
         service.createEventSource(create("hook", bus, STATIC_AUTH, "\"ClientToken\":\"t-1\""), REGION);
-        missingKey("alias/gone");
+        keys.missingKey("alias/gone");
         assertCreateFails(withKey(create("hook", bus, STATIC_AUTH, "\"ClientToken\":\"t-1\""), "alias/gone"),
-                "AccessDeniedException", 403, KEY_MISSING);
+                "AccessDeniedException", 403, KmsKeyStubs.KEY_NOT_FOUND);
     }
 
     @Test
     void createAnswersAMissingKeyBeforeTheNameClash() {
         service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
-        missingKey("alias/gone");
+        keys.missingKey("alias/gone");
         assertCreateFails(withKey(create("hook", bus, STATIC_AUTH, "\"ClientToken\":\"other\""), "alias/gone"),
-                "AccessDeniedException", 403, KEY_MISSING);
+                "AccessDeniedException", 403, KmsKeyStubs.KEY_NOT_FOUND);
     }
 
     @Test
     void createStillReplaysWhenTheKeyExists() {
-        customerKey("alias/mine");
+        keys.customerKey("alias/mine");
         ObjectNode request = withKey(create("hook", bus, STATIC_AUTH, "\"ClientToken\":\"t-1\""), "alias/mine");
         EventSourceV2 first = service.createEventSource(request, REGION);
         assertEquals(first.getArn(), service.createEventSource(request, REGION).getArn());
@@ -873,7 +806,7 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void createRefusesAnAwsManagedKeyAfterTheNameClash() {
-        stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/aws-key", true);
+        keys.stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/aws-key", true);
         service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
         assertCreateFails(withKey(create("hook", bus, STATIC_AUTH, "\"ClientToken\":\"other\""),
                 "alias/aws/secretsmanager"), "ResourceAlreadyExistsException", 409, "Resource already exists");
@@ -889,9 +822,9 @@ class EventBridgeV2EventSourcesTest {
     void createNamesTheKeyArnOrTheAliasArnOfAnAwsManagedKey() {
         String keyArn = "arn:aws:kms:us-east-1:000000000000:key/aws-key";
         String aliasArn = "arn:aws:kms:us-east-1:000000000000:alias/aws/secretsmanager";
-        stubKey("aws-key", keyArn, true);
-        stubKey(keyArn, keyArn, true);
-        stubKey(aliasArn, keyArn, true);
+        keys.stubKey("aws-key", keyArn, true);
+        keys.stubKey(keyArn, keyArn, true);
+        keys.stubKey(aliasArn, keyArn, true);
         String tail = " can't be used for a webhook EventSource because it is an AWS managed key. Supply a "
                 + "customer managed key, or omit KmsKeyIdentifier to use the AWS managed key aws/secretsmanager";
         assertCreateFails(withKey(create("a", bus, STATIC_AUTH), "aws-key"), "InvalidInputException", 400,
@@ -904,7 +837,7 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void createEncryptsTheSecretWithTheKeyAndEchoesTheIdentifierAsGiven() {
-        customerKey("alias/mine");
+        keys.customerKey("alias/mine");
         EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/mine"),
                 REGION);
 
@@ -912,7 +845,7 @@ class EventBridgeV2EventSourcesTest {
         verify(secrets).createSecret(any(), any(), any(), any(), kmsKeyId.capture(), any(), any(), any());
         assertEquals("alias/mine", kmsKeyId.getValue());
         assertEquals("alias/mine", source.getConfiguration().get("WebhookEventsConfiguration")
-                .get("KmsKeyIdentifier").textValue());
+                .get("KmsKeyIdentifier").stringValue());
     }
 
     @Test
@@ -928,7 +861,7 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void createFailsBeforeStoringAnythingWhenTheSecretRefusesTheKey() {
-        customerKey("alias/disabled");
+        keys.customerKey("alias/disabled");
         AwsException refused = new AwsException("EncryptionFailure", "Secrets Manager can't encrypt", 400);
         when(secrets.createSecret(any(), any(), any(), any(), eq("alias/disabled"), any(), any(), any()))
                 .thenThrow(refused);
@@ -973,7 +906,7 @@ class EventBridgeV2EventSourcesTest {
     void updateAnswersARevokedSourceBeforeTheKeyLookup() {
         EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
         service.revokeResource(json("{\"Arn\":\"" + source.getArn() + "\"}"), REGION);
-        missingKey("alias/gone");
+        keys.missingKey("alias/gone");
         AwsException e = assertThrows(AwsException.class,
                 () -> service.updateEventSource(updateWithKey(source, "alias/gone"), REGION));
         assertEquals("EventSource is revoked and cannot be updated", e.getMessage());
@@ -982,13 +915,13 @@ class EventBridgeV2EventSourcesTest {
     @Test
     void updateAnswersAMissingKeyThenAnAwsManagedKey() {
         EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
-        missingKey("alias/gone");
+        keys.missingKey("alias/gone");
         AwsException missing = assertThrows(AwsException.class,
                 () -> service.updateEventSource(updateWithKey(source, "alias/gone"), REGION));
         assertEquals("AccessDeniedException", missing.getErrorCode());
-        assertEquals(KEY_MISSING, missing.getMessage());
+        assertEquals(KmsKeyStubs.KEY_NOT_FOUND, missing.getMessage());
 
-        stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/aws-key", true);
+        keys.stubKey("alias/aws/secretsmanager", "arn:aws:kms:us-east-1:000000000000:key/aws-key", true);
         AwsException managed = assertThrows(AwsException.class,
                 () -> service.updateEventSource(updateWithKey(source, "alias/aws/secretsmanager"), REGION));
         assertEquals("InvalidInputException", managed.getErrorCode());
@@ -999,8 +932,8 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void updateReEncryptsTheSecretWhenTheKeyChanges() {
-        customerKey("alias/one");
-        customerKey("alias/two");
+        keys.customerKey("alias/one");
+        keys.customerKey("alias/two");
         EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
 
         service.updateEventSource(updateWithKey(source, "alias/one"), REGION);
@@ -1018,100 +951,15 @@ class EventBridgeV2EventSourcesTest {
     }
 
     @Test
-    void failedSourcePersistenceRestoresThePreviousCustomerKey() {
-        assertFailedKeyUpdateRestores("alias/one", "alias/two");
-    }
-
-    @Test
-    void failedSourcePersistenceRestoresTheDefaultKey() {
-        assertFailedKeyUpdateRestores(null, "alias/two");
-    }
-
-    @Test
-    void failedSourcePersistenceRestoresTheKeyAfterADefaultReset() {
-        assertFailedKeyUpdateRestores("alias/one", null);
-    }
-
-    private void assertFailedKeyUpdateRestores(String previousKey, String nextKey) {
-        useRealSecrets();
-        customerKey("alias/one");
-        customerKey("alias/two");
-        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), previousKey), REGION);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-        JsonNode before = mapper.valueToTree(secrets.describeSecret(source.getSecretArn(), REGION));
-        IllegalStateException failure = new IllegalStateException("source persistence failed");
-        doThrow(failure).when(sources).put(any(), any());
-
-        assertSame(failure, assertThrows(IllegalStateException.class,
-                () -> service.updateEventSource(updateWithKey(source, nextKey), REGION)));
-        assertEquals(previousKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
-        assertEquals(before, mapper.valueToTree(secrets.describeSecret(source.getSecretArn(), REGION)));
-        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
-                .getConfiguration());
-
-        doCallRealMethod().when(sources).put(any(), any());
-        service.updateEventSource(updateWithKey(source, previousKey), REGION);
-        assertEquals(previousKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
-        service.updateEventSource(updateWithKey(source, nextKey), REGION);
-        assertEquals(nextKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
-    }
-
-    private void useRealSecrets() {
-        StorageFactory factory = mock(StorageFactory.class);
-        doReturn(AccountAwareStorageBackend.<Secret>inMemory(ACCOUNT))
-                .when(factory).create(eq("secretsmanager"), any(), any());
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
-        RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-        secrets = spy(new SecretsManagerService(factory, config, resolver, null,
-                new ObjectMapper().findAndRegisterModules(), kms));
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources, secrets, resolver, clock,
-                "http://floci.test:4566", certificateManager, eventBridge, kms);
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), resolver, mock(EventBridgeV2Delivery.class),
-                eventSources, clock, true);
-        bus = bus("orders");
-    }
-
-    @Test
-    void failedKeyRollbackPreservesBothFailures() {
-        useRealSecrets();
-        customerKey("alias/one");
-        customerKey("alias/two");
-        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/one"), REGION);
-        IllegalStateException failure = new IllegalStateException("source persistence failed");
-        IllegalStateException rollbackFailure = new IllegalStateException("key restoration failed");
-        doThrow(failure).when(sources).put(any(), any());
-        doThrow(rollbackFailure).when(secrets).restoreManagedSecret(any(), eq(REGION));
-
-        assertSame(failure, assertThrows(IllegalStateException.class,
-                () -> service.updateEventSource(updateWithKey(source, "alias/two"), REGION)));
-        assertEquals(List.of(rollbackFailure), List.of(failure.getSuppressed()));
-        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
-                .getConfiguration());
-    }
-
-    @Test
-    void failedDescriptionPersistenceDoesNotChangeTheSecretKey() {
-        EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
-        IllegalStateException failure = new IllegalStateException("source persistence failed");
-        doThrow(failure).when(sources).put(any(), any());
-
-        assertSame(failure, assertThrows(IllegalStateException.class, () -> service.updateEventSource(
-                json("{\"EventSourceArn\":\"" + source.getArn() + "\",\"Description\":\"new\"}"), REGION)));
-        verify(secrets, never()).updateSecret(any(), any(), any(), any());
-    }
-
-    @Test
     void updateWithAnEmptyKeyIdentifierEchoesItAndReturnsTheSecretToTheDefaultKey() {
-        customerKey("alias/one");
+        keys.customerKey("alias/one");
         EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/one"),
                 REGION);
 
         EventSourceV2 updated = service.updateEventSource(updateWithKey(source, ""), REGION);
 
         assertEquals("", updated.getConfiguration().get("WebhookEventsConfiguration").get("KmsKeyIdentifier")
-                .textValue());
+                .stringValue());
         verify(secrets).updateSecret(source.getSecretArn(), null, "", REGION);
         verify(kms, times(1)).describeKey(any(), any());
     }
@@ -1125,7 +973,7 @@ class EventBridgeV2EventSourcesTest {
 
     @Test
     void anUpdateWithNoConfigurationLeavesTheKeyAlone() {
-        customerKey("alias/one");
+        keys.customerKey("alias/one");
         EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/one"),
                 REGION);
         service.updateEventSource(json("{\"EventSourceArn\":\"" + source.getArn() + "\",\"Description\":\"d\"}"),

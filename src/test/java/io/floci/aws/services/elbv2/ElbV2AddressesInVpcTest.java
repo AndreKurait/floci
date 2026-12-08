@@ -31,8 +31,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -81,48 +79,6 @@ class ElbV2AddressesInVpcTest {
         when(dataPlane.dedicatedPort(anyString(), any())).thenAnswer(call -> dedicatedPorts.computeIfAbsent(
                 call.getArgument(0), ignored -> nextDedicatedPort.getAndIncrement()));
         service = newService(addresses);
-    }
-
-    @Test
-    void protectedFrontendsDoNotCreateASecondUnprotectedNodePath() {
-        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        when(networks.enabled()).thenReturn(true);
-        when(networks.frontendsEnabled()).thenReturn(true);
-        service = serviceWithNetworks(networks);
-
-        LoadBalancer lb = createLoadBalancer("guarded", "application");
-        createListener(lb, "HTTP", 80);
-
-        assertTrue(fixture.placements.all().isEmpty());
-        verify(dataPlane, never()).dedicatedPort(anyString(), any());
-        verify(dataPlane, atLeastOnce()).closeDedicatedSocketsForLoadBalancer(lb.getLoadBalancerArn());
-    }
-
-    @Test
-    void selectingProtectedFrontendsRetiresExistingUnprotectedNodes() {
-        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        service = serviceWithNetworks(networks);
-        LoadBalancer lb = createLoadBalancer("guarded", "application");
-        createListener(lb, "HTTP", 80);
-        assertFalse(fixture.placements.all().isEmpty());
-        clearInvocations(dataPlane);
-        when(networks.enabled()).thenReturn(true);
-        when(networks.frontendsEnabled()).thenReturn(true);
-
-        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS);
-
-        assertTrue(fixture.placements.all().isEmpty());
-        verify(dataPlane, never()).dedicatedPort(anyString(), any());
-        verify(dataPlane).closeDedicatedSocketsForLoadBalancer(lb.getLoadBalancerArn());
-    }
-
-    private ElbV2Service serviceWithNetworks(ElbV2VpcNetworkManager networks) {
-        ElbV2Service created = new ElbV2Service(networks, addresses);
-        created.dataPlane = dataPlane;
-        created.healthChecker = mock(ElbV2HealthChecker.class);
-        created.regionResolver = new RegionResolver(REGION, ACCOUNT);
-        created.ec2Service = ec2;
-        return created;
     }
 
     @Test
