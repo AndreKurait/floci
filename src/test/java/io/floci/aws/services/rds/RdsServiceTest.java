@@ -12,12 +12,12 @@ import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
 import io.floci.aws.services.dsql.dataplane.DsqlTlsCertificates;
 import io.floci.aws.services.dsql.model.DsqlCluster;
-import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -390,7 +390,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, (DynamoDbBackendSelector) null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, (Instance<InfoContributor>) null);
     }
 
     @Test

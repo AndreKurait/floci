@@ -3,7 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
-import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -124,6 +124,6 @@ class CloudWatchLogsMetricFilterResetTest {
             return null;
         }).when(storage).clearAll();
         return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null,
-                (DynamoDbBackendSelector) null);
+                (Instance<InfoContributor>) null);
     }
 }
