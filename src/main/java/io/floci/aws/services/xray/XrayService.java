@@ -615,11 +615,11 @@ public class XrayService implements Resettable {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("sampling-rule/")) {
+        if (!parsed.resource().startsWith(XrayResourceType.SAMPLING_RULE.prefix())) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(rules, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("sampling-rule/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(XrayResourceType.SAMPLING_RULE.prefix().length())))
                 .filter(rule -> arn.equals(rule.getRuleArn()))
                 .map(SamplingRule::getTags)
                 .orElse(Map.of());
