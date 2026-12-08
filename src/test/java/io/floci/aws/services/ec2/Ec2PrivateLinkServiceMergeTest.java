@@ -1,0 +1,166 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.aws.services.ec2.model.VpcEndpointServicePermission;
+import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class Ec2PrivateLinkServiceMergeTest {
+    private static final String OWNER = "123456789012";
+    private static final String CONSUMER = "999999999999";
+    private static final String REGION = "us-east-1";
+    private static final String SERVICE_ID = "vpce-svc-0123456789abcdef0";
+    private static final String ROOT = "arn:aws:iam::" + CONSUMER + ":root";
+    private static final String LB_ARN = "arn:aws:elasticloadbalancing:us-east-1:" + OWNER
+            + ":loadbalancer/net/private/0123456789abcdef";
+    private final AccountAwareStorageBackend<VpcEndpointServiceConfiguration> store =
+            AccountAwareStorageBackend.inMemory(OWNER);
+
+    @Test
+    void upstreamRecordsRecoverMetadataFromTheirStoredAccountAndRegion() {
+        VpcEndpointServiceConfiguration legacy = legacy(Map.of(ROOT, "vpce-svc-perm-original"));
+        store.putForAccount(OWNER, key(), legacy);
+        Ec2PrivateLinkService provider = service(OWNER);
+
+        VpcEndpointServiceConfiguration loaded = provider.require(REGION, SERVICE_ID);
+        assertEquals(OWNER, loaded.getOwnerId());
+        assertEquals(REGION, loaded.getRegion());
+        assertEquals("com.amazonaws.vpce." + REGION + "." + SERVICE_ID, loaded.getServiceName());
+        assertEquals("Interface", loaded.getServiceType());
+        assertEquals(List.of(REGION + "a"), loaded.getAvailabilityZones());
+        assertEquals(Instant.EPOCH, loaded.creationTime());
+        assertEquals("vpce-svc-perm-original", loaded.allowedPrincipals().get(ROOT));
+        assertThrows(AwsException.class, () -> service(CONSUMER).require(REGION, SERVICE_ID));
+    }
+
+    @Test
+    void migratedPermissionsEnforceConsumerAdmissionAndRevocation() {
+        store.putForAccount(OWNER, key(), legacy(Map.of(ROOT, "vpce-svc-perm-original")));
+        Ec2PrivateLinkService provider = service(OWNER);
+        Ec2PrivateLinkService consumer = service(CONSUMER);
+        String name = provider.require(REGION, SERVICE_ID).getServiceName();
+
+        assertTrue(consumer.visibleService(REGION, name).isPresent());
+        assertEquals(Optional.of(Ec2PrivateLinkService.PENDING_ACCEPTANCE),
+                consumer.admitEndpoint(REGION, name, "Interface"));
+        provider.modifyPermissions(REGION, SERVICE_ID, List.of(), List.of(ROOT));
+        assertThrows(AwsException.class, () -> consumer.visibleService(REGION, name));
+        assertThrows(AwsException.class, () -> consumer.admitEndpoint(REGION, name, "Interface"));
+        assertFalse(provider.allowedPrincipals(REGION, SERVICE_ID).containsKey(ROOT));
+    }
+
+    @Test
+    void conflictingOwnerRegionOrStoredIdIsNotSilentlyReassigned() {
+        Ec2PrivateLinkService provider = service(OWNER);
+        for (String mismatch : List.of("owner", "region", "id")) {
+            VpcEndpointServiceConfiguration legacy = legacy(Map.of());
+            switch (mismatch) {
+                case "owner" -> legacy.setOwnerId(CONSUMER);
+                case "region" -> legacy.setRegion("eu-west-1");
+                case "id" -> legacy.setServiceId("vpce-svc-different");
+                default -> throw new IllegalArgumentException(mismatch);
+            }
+            store.putForAccount(OWNER, key(), legacy);
+            assertThrows(AwsException.class, () -> provider.require(REGION, SERVICE_ID));
+            assertTrue(provider.describe(REGION, List.of()).isEmpty());
+            assertTrue(provider.visibleServices(REGION).isEmpty());
+        }
+    }
+
+    @Test
+    void permissionIdsSurviveDuplicatesAndChangeOnlyAfterRevocation() {
+        store.putForAccount(OWNER, key(), legacy(Map.of(ROOT, "vpce-svc-perm-original")));
+        Ec2PrivateLinkService provider = service(OWNER);
+
+        assertTrue(provider.modifyPermissionsWithIds(REGION, SERVICE_ID, List.of(ROOT), List.of()).isEmpty());
+        assertEquals("vpce-svc-perm-original", provider.allowedPrincipals(REGION, SERVICE_ID).get(ROOT));
+        Map<String, String> replaced = provider.modifyPermissionsWithIds(
+                REGION, SERVICE_ID, List.of(ROOT), List.of(ROOT));
+        assertTrue(replaced.get(ROOT).matches("vpce-svc-perm-[0-9a-f]{17}"));
+        assertNotEquals("vpce-svc-perm-original", replaced.get(ROOT));
+        assertEquals(replaced, provider.allowedPrincipals(REGION, SERVICE_ID));
+        assertEquals(replaced.get(ROOT), provider.modifyPermissions(
+                REGION, SERVICE_ID, List.of(ROOT), List.of()).getFirst().getServicePermissionId());
+    }
+
+    @Test
+    void upstreamCreateDefaultsAndLegacyExplicitAutoAcceptBothRemainAvailable() {
+        Ec2PrivateLinkService provider = service(OWNER);
+        VpcEndpointServiceConfiguration pending = provider.create(REGION,
+                new Ec2PrivateLinkService.CreateRequest(null, null, List.of(LB_ARN), List.of(),
+                        List.of(), List.of("eu-west-1"), "new"), List.of());
+        assertTrue(pending.isAcceptanceRequired());
+        assertEquals(List.of("eu-west-1"), pending.getSupportedRegions());
+        assertTrue(pending.creationTime().isAfter(Instant.EPOCH));
+        assertEquals(pending.getServiceId(), provider.create(REGION,
+                new Ec2PrivateLinkService.CreateRequest(false, null, List.of(LB_ARN), List.of(),
+                        List.of("ipv6"), List.of(), "new"), List.of()).getServiceId());
+        assertTrue(pending.isAcceptanceRequired(), "Client-token replay must not mutate the original request");
+
+        VpcEndpointServiceConfiguration automatic = provider.create(REGION,
+                new Ec2PrivateLinkService.ServiceSpec(false, List.of(LB_ARN), List.of(), null,
+                        List.of(), List.of(), List.of(), "legacy"));
+        provider.modifyPermissions(REGION, automatic.getServiceId(), List.of(ROOT), List.of());
+        assertEquals(Optional.of(Ec2PrivateLinkService.AVAILABLE),
+                service(CONSUMER).admitEndpoint(REGION, automatic.getServiceName(), "Interface"));
+    }
+
+    @Test
+    void invalidMigratedPrincipalCannotGrantAccessThroughItsStoredTypeLabel() {
+        Ec2PrivateLinkService provider = service(OWNER);
+        Ec2PrivateLinkService consumer = service(CONSUMER);
+        for (String principal : List.of("arn:aws:iam::" + CONSUMER + ":role/team/app",
+                "arn:aws:iam::" + CONSUMER + ":group/devs")) {
+            VpcEndpointServiceConfiguration migrated = legacy(Map.of());
+            migrated.setAllowedPrincipals(List.of(new VpcEndpointServicePermission(principal, "All", "original")));
+            store.putForAccount(OWNER, key(), migrated);
+            String name = provider.require(REGION, SERVICE_ID).getServiceName();
+
+            assertThrows(AwsException.class, () -> consumer.visibleService(REGION, name));
+            assertThrows(AwsException.class, () -> consumer.admitEndpoint(REGION, name, "Interface"));
+            assertThrows(AwsException.class, () -> provider.modifyPermissions(
+                    REGION, SERVICE_ID, List.of(principal), List.of()));
+            assertEquals("original", provider.allowedPrincipals(REGION, SERVICE_ID).get(principal));
+        }
+    }
+
+    private Ec2PrivateLinkService service(String account) {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        ec2.regionResolver = new RegionResolver(REGION, account);
+        when(ec2.describeAvailabilityZones(REGION, List.of(), List.of(), null))
+                .thenReturn(List.of(Map.of("zoneName", REGION + "a")));
+        ElbV2Service elb = mock(ElbV2Service.class);
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setLoadBalancerArn(LB_ARN);
+        balancer.setType("network");
+        balancer.setAvailabilityZones(List.of());
+        when(elb.describeLoadBalancers(REGION, List.of(), List.of(), null, null)).thenReturn(List.of(balancer));
+        return new Ec2PrivateLinkService(store, ec2, elb);
+    }
+
+    private VpcEndpointServiceConfiguration legacy(Map<String, String> permissions) {
+        return new VpcEndpointServiceConfiguration(SERVICE_ID, true, List.of(LB_ARN), List.of(),
+                List.of("ipv4"), List.of(REGION), null, null, null, permissions, "legacy", Instant.EPOCH);
+    }
+
+    private String key() {
+        return REGION + "::" + SERVICE_ID;
+    }
+}

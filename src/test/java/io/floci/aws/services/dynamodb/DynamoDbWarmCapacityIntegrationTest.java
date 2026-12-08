@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.jboss.logging.Logger;
@@ -31,6 +29,10 @@ import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughput;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.UpdateGlobalSecondaryIndexAction;
 import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -51,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(90)
 class DynamoDbWarmCapacityIntegrationTest {
     private static final Logger LOG = Logger.getLogger(DynamoDbWarmCapacityIntegrationTest.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String INDEX = "selected-index";
     private static final String SIBLING = "untouched-index";
     private static final Region REGION = Region.US_EAST_1;
@@ -92,9 +94,9 @@ class DynamoDbWarmCapacityIntegrationTest {
         long initialWarm = selectedWarm(before, target);
         long increasedWarm = selectedWarm(increased, target);
         long decreasedWarm = selectedWarm(decreased, target);
-        ObjectNode expectedIncrease = before.deepCopy();
+        ObjectNode expectedIncrease = (ObjectNode) before.deepCopy();
         selectedThroughput(expectedIncrease, target).put(target.field(), 31);
-        ObjectNode expectedDecrease = increased.deepCopy();
+        ObjectNode expectedDecrease = (ObjectNode) increased.deepCopy();
         selectedThroughput(expectedDecrease, target).put(target.field(), 7);
         LOG.infov("DDB_WARM_CAPACITY_CASE marker={0} dimension={1} before={2} increased={3} decreased={4}",
                 marker, target.dimension(), before, increased, decreased);
@@ -113,7 +115,7 @@ class DynamoDbWarmCapacityIntegrationTest {
         if (target.index()) {
             selected = null;
             for (JsonNode index : description.path("GlobalSecondaryIndexes")) {
-                if (INDEX.equals(index.path("IndexName").asText())) {
+                if (INDEX.equals(index.path("IndexName").asString())) {
                     selected = index;
                     break;
                 }
@@ -122,7 +124,7 @@ class DynamoDbWarmCapacityIntegrationTest {
         assertNotNull(selected, "Selected resource is present in the whole Table");
         JsonNode warm = selected.path("WarmThroughput");
         assertTrue(warm.isObject());
-        assertEquals("ACTIVE", warm.path("Status").asText());
+        assertEquals("ACTIVE", warm.path("Status").asString());
         JsonNode units = warm.path(target.read() ? "ReadUnitsPerSecond" : "WriteUnitsPerSecond");
         assertTrue(units.isIntegralNumber());
         return units.longValue();
@@ -167,7 +169,7 @@ class DynamoDbWarmCapacityIntegrationTest {
             JsonNode tableNode = object(calls.getLast().response).get("Table");
             assertNotNull(tableNode);
             assertTrue(tableNode.isObject());
-            ObjectNode raw = tableNode.deepCopy();
+            ObjectNode raw = (ObjectNode) tableNode.deepCopy();
             assertNotNull(response.table());
             assertEquals(table, response.table().tableName());
             if ("ACTIVE".equals(response.table().tableStatusAsString())
@@ -247,7 +249,7 @@ class DynamoDbWarmCapacityIntegrationTest {
             return (ObjectNode) description.get("ProvisionedThroughput");
         }
         for (JsonNode index : description.path("GlobalSecondaryIndexes")) {
-            if (INDEX.equals(index.path("IndexName").asText())) {
+            if (INDEX.equals(index.path("IndexName").asString())) {
                 return (ObjectNode) index.get("ProvisionedThroughput");
             }
         }
@@ -255,14 +257,14 @@ class DynamoDbWarmCapacityIntegrationTest {
     }
 
     private static ObjectNode stableTable(ObjectNode description, Target target) {
-        ObjectNode copy = description.deepCopy();
+        ObjectNode copy = (ObjectNode) description.deepCopy();
         // These selected-resource counters/times may legitimately change with throughput.
         selectedThroughput(copy, target).remove(List.of(
                 "LastIncreaseDateTime", "LastDecreaseDateTime", "NumberOfDecreasesToday"));
         ObjectNode selected = copy;
         if (target.index()) {
             for (JsonNode index : copy.path("GlobalSecondaryIndexes")) {
-                if (INDEX.equals(index.path("IndexName").asText())) {
+                if (INDEX.equals(index.path("IndexName").asString())) {
                     selected = (ObjectNode) index;
                     break;
                 }
@@ -297,8 +299,8 @@ class DynamoDbWarmCapacityIntegrationTest {
             JsonNode result = JSON.readTree(bytes);
             assertTrue(result.isObject());
             return (ObjectNode) result;
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 

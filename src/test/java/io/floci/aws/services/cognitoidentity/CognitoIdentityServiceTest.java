@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -92,8 +93,61 @@ class CognitoIdentityServiceTest {
 
         assertTrue(first.matches(IDENTITY_ID), first);
         assertNotEquals(first, second);
+        assertEquals(open, service.publicIdentity(first, REGION).identityPoolId());
+        assertEquals(ACCOUNT, service.publicIdentity(first, REGION).accountId());
+        assertEquals(first, service.describeIdentity(first, REGION).identityId());
+        assertEquals(second, service.describeIdentity(second, REGION).identityId());
+        service.deleteIdentities(List.of(first), REGION);
+        assertThrows(AwsException.class, () -> service.publicIdentity(first, REGION));
+        assertEquals(second, service.publicIdentity(second, REGION).identityId());
         assertRefused("NotAuthorizedException", "Unauthenticated access is not supported for this identity pool.",
                 () -> service.getId(closed, null, REGION));
+    }
+
+    @Test
+    void publicGetIdUsesTheSameVerifiedProviderLinksAsTheThreeArgumentApi() {
+        String poolId = pool(false, provider(NORTH, false)).getIdentityPoolId();
+        Map<String, String> logins = Map.of(NORTH, idToken("us-east-1_north", "ivy"));
+
+        CognitoIdentity publicIdentity = service.getId(poolId, ACCOUNT, logins, REGION);
+        assertTrue(publicIdentity.authenticated());
+        assertTrue(publicIdentity.active());
+        assertEquals(publicIdentity.identityId(), service.getId(poolId, logins, REGION));
+        assertEquals(publicIdentity.identityId(), service.describeIdentity(publicIdentity.identityId(), REGION).identityId());
+        assertThrows(AwsException.class, () -> service.getId(poolId, ACCOUNT,
+                Map.of(NORTH, logins.get(NORTH).replace(SIGNATURE, "Zm9yZ2Vk")), REGION));
+        service.deleteIdentities(List.of(publicIdentity.identityId()), REGION);
+        assertNotEquals(publicIdentity.identityId(), service.getId(poolId, ACCOUNT, logins, REGION).identityId());
+    }
+
+    @Test
+    void publicGetIdStoresVerifiedProviderLinksAndRecordsInThePoolOwnersAccount() {
+        String foreign = "999999999999";
+        InMemoryStorage<String, IdentityPool> sharedPools = new InMemoryStorage<>();
+        InMemoryStorage<String, CognitoIdentity> sharedIdentities = new InMemoryStorage<>();
+        InMemoryStorageFactory ownerFactory = new InMemoryStorageFactory(ACCOUNT)
+                .withStore("cognitoidentity-pools.json", sharedPools)
+                .withStore("cognitoidentity-identities.json", sharedIdentities);
+        InMemoryStorageFactory callerFactory = new InMemoryStorageFactory(foreign)
+                .withStore("cognitoidentity-pools.json", sharedPools)
+                .withStore("cognitoidentity-identities.json", sharedIdentities);
+        CognitoIdentityService owner = new CognitoIdentityService(ownerFactory,
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), userPools);
+        CognitoIdentityService caller = new CognitoIdentityService(callerFactory,
+                new RegionResolver(REGION, foreign), JacksonConfig.jsonMapper(), userPools);
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("public_owner");
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        String poolId = owner.createIdentityPool(spec, REGION).getIdentityPoolId();
+        Map<String, String> logins = Map.of(NORTH, idToken("us-east-1_north", "ivy"));
+
+        CognitoIdentity resolved = caller.getId(poolId, ACCOUNT, logins, REGION);
+        assertEquals(ACCOUNT, resolved.accountId());
+        assertEquals(resolved.identityId(), owner.getId(poolId, logins, REGION));
+        assertEquals(resolved.identityId(), owner.describeIdentity(resolved.identityId(), REGION).identityId());
+        assertThrows(AwsException.class, () -> caller.describeIdentity(resolved.identityId(), REGION));
+        assertThrows(AwsException.class, () -> caller.describeIdentityPool(poolId, REGION));
+        assertThrows(AwsException.class, () -> caller.getId(poolId, foreign, logins, REGION));
     }
 
     @Test

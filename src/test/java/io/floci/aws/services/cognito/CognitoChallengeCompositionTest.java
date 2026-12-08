@@ -1,8 +1,7 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -23,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -40,7 +41,7 @@ class CognitoChallengeCompositionTest {
     private static final String DEFINE = "arn:aws:lambda:us-east-1:000000000000:function:define";
     private static final String CREATE = "arn:aws:lambda:us-east-1:000000000000:function:create";
     private static final String VERIFY = "arn:aws:lambda:us-east-1:000000000000:function:verify";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private MutableClock clock;
     private CognitoService service;
     private CognitoMessageDispatcher dispatcher;
@@ -139,7 +140,7 @@ class CognitoChallengeCompositionTest {
             if (history.isEmpty()) {
                 return ok(Map.of("challengeName", "COLOUR_QUESTION"));
             }
-            assertEquals("COLOUR_QUESTION", history.get(0).path("challengeName").asText());
+            assertEquals("COLOUR_QUESTION", history.get(0).path("challengeName").asString());
             assertTrue(history.get(0).path("challengeResult").asBoolean());
             return ok(Map.of("issueTokens", true));
         });

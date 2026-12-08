@@ -1,7 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.elb.ElbClassicHealthChecker;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -54,7 +55,7 @@ class CodeDeployClassicTrafficTest {
     void setUp() {
         loadBalancers = mock(ElbClassicService.class);
         authorizer = mock(ServiceRoleCallAuthorizer.class);
-        traffic = new CodeDeployClassicTraffic(loadBalancers, authorizer, new ObjectMapper(), new TimelineTimer(time));
+        traffic = new CodeDeployClassicTraffic(loadBalancers, authorizer, JacksonConfig.jsonMapper(), new TimelineTimer(time));
         plan = new CodeDeployClassicTraffic.Plan(ACCOUNT, REGION, ROLE, List.of(NAME));
         registered = new AtomicBoolean(true);
         draining = new AtomicBoolean(false);
@@ -189,7 +190,7 @@ class CodeDeployClassicTrafficTest {
 
     /** For a change the test runs on its own thread: each poll interval moves the timeline on. */
     private CodeDeployClassicTraffic onTestThread() {
-        return new CodeDeployClassicTraffic(loadBalancers, authorizer, new ObjectMapper(),
+        return new CodeDeployClassicTraffic(loadBalancers, authorizer, JacksonConfig.jsonMapper(),
                 TimelineTimer.selfAdvancing(time));
     }
 
@@ -221,7 +222,7 @@ class CodeDeployClassicTrafficTest {
     @SuppressWarnings("unchecked")
     void unsupportedTrafficDeclarationsFailBeforeAnyMutation(String info) throws Exception {
         DeploymentGroup group = new DeploymentGroup();
-        group.setLoadBalancerInfo(new ObjectMapper().readValue(info, Map.class));
+        group.setLoadBalancerInfo(JacksonConfig.jsonMapper().readValue(info, Map.class));
         assertEquals("InvalidLoadBalancerInfoException", assertThrows(AwsException.class, () ->
                 traffic.prepare(ACCOUNT, REGION, group)).getErrorCode());
         verifyNoInteractions(loadBalancers, authorizer);

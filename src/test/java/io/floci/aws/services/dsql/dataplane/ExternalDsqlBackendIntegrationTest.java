@@ -8,7 +8,6 @@ import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
-import io.floci.aws.services.iam.ScpProvider;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -309,11 +308,9 @@ class ExternalDsqlBackendIntegrationTest {
         DsqlCluster cluster = cluster(id);
         DsqlDatabases.Backend started = backend.start(cluster);
         @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> resourcePolicyProviders = mock(Instance.class);
         DsqlEndpoint endpoint = new DsqlEndpoint(mock(DsqlTlsCertificates.class), mock(IamService.class),
-                mock(IamPolicyEvaluator.class), scpProvider, resourcePolicyProviders, mock(DsqlPrincipals.class),
+                mock(IamPolicyEvaluator.class), resourcePolicyProviders, mock(DsqlPrincipals.class),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), Clock.systemUTC());
         try (Connection other = postgres.connect(database); Statement statement = other.createStatement()) {
             // A session that has ended, which both logins purge.

@@ -1,10 +1,10 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;

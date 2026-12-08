@@ -1,15 +1,16 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class Ec2HotAttachedDefaultRouteTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ContainerNetwork bridge = new ContainerNetwork()
             .withGateway("172.17.0.1").withIpv4Address("172.17.0.2").withMacAddress("02:42:ac:11:00:02");
 

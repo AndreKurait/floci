@@ -458,9 +458,9 @@ class Ec2LifecycleRecoveryTest {
         final Ec2Service service;
 
         Node(Options options) {
-            InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-            when(inspect.exec()).thenReturn(new InspectContainerResponse());
-            when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
+            InspectContainerCmd defaultInspect = mock(InspectContainerCmd.class);
+            when(defaultInspect.exec()).thenReturn(new InspectContainerResponse());
+            when(docker.inspectContainerCmd(anyString())).thenReturn(defaultInspect);
             RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
             if (options.removeBehaviour != null) {
                 options.removeBehaviour.accept(remove);

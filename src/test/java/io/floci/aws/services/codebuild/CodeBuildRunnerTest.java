@@ -14,13 +14,18 @@ import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,11 +34,46 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class CodeBuildRunnerTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"empty", "stopped", "create-error", "success", "exit-error"})
+    @SuppressWarnings("unchecked")
+    void everyPhaseExitCompletesItsLogExactlyOnce(String scenario) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        DockerClient streamingDockerClient = mock(DockerClient.class);
+        ResultCallback.Adapter<Frame> phaseLog = mock(ResultCallback.Adapter.class);
+        boolean executes = "success".equals(scenario) || "exit-error".equals(scenario);
+        if (executes) {
+            stubPhase(dockerClient, streamingDockerClient,
+                    List.of(new Frame(StreamType.STDOUT, "output\n".getBytes(StandardCharsets.UTF_8))),
+                    "exit-error".equals(scenario) ? 7L : 0L);
+        } else if ("create-error".equals(scenario)) {
+            when(dockerClient.execCreateCmd("container-1")).thenThrow(new IllegalStateException("create refused"));
+        }
+        CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null,
+                null, null, null, null, null, null, null, null);
+        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+                "empty".equals(scenario) ? List.of() : List.of("./build.sh"), 1,
+                new AtomicBoolean("stopped".equals(scenario)), phaseLog);
+        assertEquals("empty".equals(scenario) || "success".equals(scenario), result.succeeded());
+        assertEquals("stopped".equals(scenario), result.stopped());
+        assertEquals("create-error".equals(scenario) || "exit-error".equals(scenario), result.failed());
+        if (executes) {
+            verify(phaseLog).onNext(any());
+        } else if (!"create-error".equals(scenario)) {
+            verifyNoInteractions(dockerClient, streamingDockerClient);
+        }
+        verify(phaseLog).onComplete();
+        verifyNoMoreInteractions(phaseLog);
+    }
 
     @Test
     void phaseWithMoreOutputThanOneBufferCanHoldStillReportsItsLastOutput() {
@@ -75,11 +115,14 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
+        ResultCallback.Adapter<Frame> phaseLog = mock(ResultCallback.Adapter.class);
         CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
-                List.of("./build.sh"), 0, new AtomicBoolean(false), null);
+                List.of("./build.sh"), 0, new AtomicBoolean(false), phaseLog);
 
         assertEquals("Phase timed out after 0 minutes", result.errorMessage());
         verify(neverCompletes).close();
+        verify(phaseLog).onComplete();
+        verifyNoMoreInteractions(phaseLog);
     }
 
     @Test
@@ -94,6 +137,47 @@ class CodeBuildRunnerTest {
                 List.of("./test.sh"), 60, new AtomicBoolean(false), null);
 
         assertEquals("Exit code 1: tests failed", result.errorMessage());
+    }
+
+    @Test
+    void phaseOutputPreservesSplitUtf8AndFlushesBothStreamsOnce() {
+        byte[] euro = "€".getBytes(StandardCharsets.UTF_8);
+        DockerClient dockerClient = mock(DockerClient.class);
+        DockerClient streamingDockerClient = mock(DockerClient.class);
+        stubPhase(dockerClient, streamingDockerClient, new byte[]{euro[0]}, 1, "failure-tail", 7L);
+        ExecStartCmd startCmd = streamingDockerClient.execStartCmd("exec-1");
+        doAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onNext(new Frame(StreamType.STDOUT, new byte[]{euro[0]}));
+            callback.onNext(new Frame(StreamType.STDERR, "stderr\npartial-error".getBytes(StandardCharsets.UTF_8)));
+            callback.onNext(new Frame(StreamType.STDOUT, new byte[]{euro[1], euro[2], '\n'}));
+            callback.onNext(new Frame(StreamType.STDOUT, "partial-out".getBytes(StandardCharsets.UTF_8)));
+            callback.onComplete();
+            return callback;
+        }).when(startCmd).exec(any());
+        CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
+        List<String> messages = new ArrayList<>();
+        when(logs.putLogEventsForAccount(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            assertEquals("111111111111", invocation.getArgument(0));
+            assertEquals("/aws/codebuild/project", invocation.getArgument(1));
+            assertEquals("build-stream", invocation.getArgument(2));
+            assertEquals("ap-northeast-3", invocation.getArgument(4));
+            List<Map<String, Object>> events = invocation.getArgument(3);
+            events.forEach(event -> messages.add((String) event.get("message")));
+            return null;
+        });
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, new CloudWatchLogsContainerLogSink(logs));
+        CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer,
+                null, null, null, null, null, null, null, null, null);
+
+        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+                List.of("./build.sh"), 1, new AtomicBoolean(false),
+                streamer.execLineLogCallbackForAccount("111111111111", "/aws/codebuild/project",
+                        "build-stream", "ap-northeast-3"));
+
+        assertTrue(result.failed());
+        assertTrue(result.errorMessage().startsWith("Exit code 7:"));
+        assertEquals(List.of("stderr", "€", "partial-error", "partial-out"), messages);
     }
 
     @Test

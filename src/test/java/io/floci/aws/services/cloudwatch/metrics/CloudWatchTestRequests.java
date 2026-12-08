@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.restassured.parsing.Parser;
 import io.restassured.response.Response;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -36,7 +37,8 @@ final class CloudWatchTestRequests {
             return given().port(endpoint.getPort()).header("Authorization", scope)
                     .contentType("application/x-amz-json-1.0")
                     .header("X-Amz-Target", "GraniteServiceVersion20100801." + operation)
-                    .body(MAPPER.writeValueAsString(body)).post("/");
+                    .body(MAPPER.writeValueAsBytes(body))
+                    .expect().parser("application/x-amz-json-1.0", Parser.JSON).when().post("/");
         }
         return given().port(endpoint.getPort()).header("Authorization", scope)
                 .contentType("application/x-www-form-urlencoded")

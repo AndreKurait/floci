@@ -43,7 +43,7 @@ class VerdaccioSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetCanFindIt() {
+    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 

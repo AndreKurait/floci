@@ -1,6 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -11,6 +11,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -80,7 +81,7 @@ class Ec2InstanceCredentialsTest {
 
     @Test
     void serializedSessionStateCannotEstablishAnInstancesIdentity() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential restored = mapper.readValue("""
                 {"ec2InstanceId":"i-first","ec2RoleId":"AROA-first",
                  "ec2InstanceArn":"arn:aws:ec2:us-east-1:123456789012:instance/i-first"}

@@ -122,7 +122,8 @@ class Ec2QueryHandlerTest {
         if (timestamp) {
             attachment.setAttachTime(instance.getLaunchTime());
         }
-        when(service.describeInstances("us-east-1", List.of(), List.of(), false)).thenReturn(List.of(reservation));
+        when(service.describeInstances("us-east-1", List.of(), List.of(), false, null, null))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
         when(service.instanceVolumeAttachments(List.of(instance))).thenReturn(Map.of("i-test", List.of(attachment)));
 
         Response response = handler(service).handle("DescribeInstances", new MultivaluedHashMap<>(), "us-east-1");
@@ -808,7 +809,7 @@ class Ec2QueryHandlerTest {
                 service, mock(EmulatorConfig.class), mock(FlowLogService.class),
                 mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
                 mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn,
-                null, null)
+                null, null, null)
                 .handle("DescribeClientVpnEndpoints", params, "us-east-1");
 
         assertEquals(412, response.getStatus());

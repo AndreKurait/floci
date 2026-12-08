@@ -1,6 +1,6 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.codebuild.model.Build;
@@ -8,6 +8,7 @@ import io.floci.aws.services.codebuild.model.Project;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -17,7 +18,7 @@ import static org.mockito.Mockito.when;
 
 class CodeBuildStoredResourceArnsTest {
     private static final String ACCOUNT = "111122223333";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-cn,cn-north-1", "aws-us-gov,us-gov-west-1"})

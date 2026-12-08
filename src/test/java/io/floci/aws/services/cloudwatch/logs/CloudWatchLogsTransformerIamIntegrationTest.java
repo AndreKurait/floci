@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.UUID;
@@ -71,7 +72,7 @@ class CloudWatchLogsTransformerIamIntegrationTest {
                     previewPolicy = true;
                     String transformed = user.testTransformer(request -> request.transformerConfig(processor("parsed"))
                             .logEventMessages("{\"value\":7}")).transformedLogs().getFirst().transformedEventMessage();
-                    assertEquals(7, new ObjectMapper().readTree(transformed).path("parsed").path("value").intValue());
+                    assertEquals(7, JacksonConfig.jsonMapper().readTree(transformed).path("parsed").path("value").intValue());
                     user.deleteTransformer(request -> request.logGroupIdentifier(arn));
                     assertTrue(user.getTransformer(request -> request.logGroupIdentifier(group)).transformerConfig().isEmpty());
                 }

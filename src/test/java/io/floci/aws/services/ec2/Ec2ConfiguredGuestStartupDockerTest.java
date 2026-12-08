@@ -1,10 +1,9 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -29,6 +28,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -64,7 +65,7 @@ import static org.mockito.Mockito.when;
 /** The image's first process reads real IMDS and mounted inputs before and after a guest restart. */
 @QuarkusTest
 class Ec2ConfiguredGuestStartupDockerTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String STARTUP = """
             import errno, json, os, resource, signal, sys, time
             from pathlib import Path
@@ -262,16 +263,16 @@ class Ec2ConfiguredGuestStartupDockerTest {
         assertEquals(0, read.exitCode(), read.summary());
         JsonNode result = JSON.readTree(read.stdout());
         assertEquals(boot, result.path("boot").asInt());
-        assertEquals(input, result.path("input").asText());
-        assertEquals(instance.getInstanceId(), result.path("instance").asText());
+        assertEquals(input, result.path("input").asString());
+        assertEquals(instance.getInstanceId(), result.path("instance").asString());
         assertTrue(result.path("token").asBoolean());
         assertEquals(List.of("image-owned-argument"), JSON.convertValue(result.path("arguments"), List.class));
-        assertEquals("ready", result.path("environment").asText());
+        assertEquals("ready", result.path("environment").asString());
         assertEquals(1024, result.path("limits").get(0).asInt());
         assertEquals(2048, result.path("limits").get(1).asInt());
-        assertEquals(endpoint, result.path("endpoint").asText());
-        assertEquals(config.defaultAccountId(), result.path("account").asText());
-        assertFalse(result.path("input").asText().contains("must not succeed"));
+        assertEquals(endpoint, result.path("endpoint").asString());
+        assertEquals(config.defaultAccountId(), result.path("account").asString());
+        assertFalse(result.path("input").asString().contains("must not succeed"));
     }
 
     private InetAddress localDockerBridge() throws Exception {

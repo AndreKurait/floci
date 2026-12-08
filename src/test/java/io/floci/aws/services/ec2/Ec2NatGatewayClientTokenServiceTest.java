@@ -1,11 +1,8 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -23,6 +20,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -55,8 +56,7 @@ class Ec2NatGatewayClientTokenServiceTest {
     private static final String NAT_FILE = "ec2-nat-gateways.json";
     private static final String ADDRESS_FILE = "ec2-addresses.json";
     private static final String TAG_FILE = "ec2-tags.json";
-    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules()
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper JSON = JacksonConfig.isoDateMapper();
 
     @TempDir
     Path directory;
@@ -284,10 +284,10 @@ class Ec2NatGatewayClientTokenServiceTest {
         }
         JsonNode disk = JSON.readTree(Files.readString(directory.resolve(NAT_FILE)));
         assertEquals(1, disk.size());
-        JsonNode stored = disk.elements().next();
-        assertEquals("Persistent Token ", stored.path("clientToken").asText());
-        assertEquals(ACCOUNT, stored.path("creationAccountId").asText());
-        assertEquals(REGION + "a", stored.path("creationAvailabilityZone").asText());
+        JsonNode stored = disk.iterator().next();
+        assertEquals("Persistent Token ", stored.path("clientToken").asString());
+        assertEquals(ACCOUNT, stored.path("creationAccountId").asString());
+        assertEquals(REGION + "a", stored.path("creationAvailabilityZone").asString());
         assertEquals(JSON.valueToTree(List.of("creation", "original")), stored.path("creationParameters").path("Tags"));
         try (Fixture restarted = new Fixture("persistent", directory)) {
             assertNotSame(oldStore, restarted.factory.nats());

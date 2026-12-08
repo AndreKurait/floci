@@ -4,10 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogExportTask;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3Service.LogExportDestination;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -247,6 +248,14 @@ class CloudWatchLogsExportWorkerTest {
 
     private static final class FailingStore extends InMemoryStorage<String, LogExportTask> {
         private boolean failTerminal;
+
+        @Override
+        public void apply(StorageBatch<String, LogExportTask> batch) {
+            if (failTerminal && batch.puts().values().stream().anyMatch(LogExportTask::terminal)) {
+                throw new IllegalStateException("injected atomic terminal persistence refusal");
+            }
+            super.apply(batch);
+        }
 
         @Override
         public void putAllAtomically(Map<String, LogExportTask> entries) {

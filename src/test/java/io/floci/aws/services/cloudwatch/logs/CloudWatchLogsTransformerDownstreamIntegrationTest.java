@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -14,6 +13,8 @@ import software.amazon.awssdk.services.cloudwatchlogs.model.MetricTransformation
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.GetRecordsResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class CloudWatchLogsTransformerDownstreamIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111111111111";
     private static final Region REGION = Region.US_EAST_1;
 
@@ -96,15 +97,15 @@ class CloudWatchLogsTransformerDownstreamIntegrationTest {
                     delivered.set(result);
                 });
                 JsonNode payload = decode(delivered.get().records().getFirst().data().asByteArray());
-                assertEquals("DATA_MESSAGE", payload.path("messageType").asText());
-                assertEquals(group, payload.path("logGroup").asText());
-                assertEquals("owned", payload.path("logStream").asText());
+                assertEquals("DATA_MESSAGE", payload.path("messageType").asString());
+                assertEquals(group, payload.path("logGroup").asString());
+                assertEquals("owned", payload.path("logStream").asString());
                 assertEquals(1, payload.path("logEvents").size());
                 JsonNode sent = payload.path("logEvents").get(0);
                 assertEquals(timestamp, sent.path("timestamp").longValue());
-                assertFalse(sent.path("id").asText().isEmpty());
+                assertFalse(sent.path("id").asString().isEmpty());
                 assertEquals(MAPPER.readTree(raw),
-                        MAPPER.readTree(sent.path("message").asText()).path("parsed"));
+                        MAPPER.readTree(sent.path("message").asString()).path("parsed"));
                 assertEquals(List.of(raw, "not JSON", "{\"kind\":\"OTHER\",\"value\":99}"),
                         logs.getLogEvents(request -> request.logGroupName(group).logStreamName("owned")
                                 .startFromHead(true)).events().stream().map(value -> value.message()).toList());
