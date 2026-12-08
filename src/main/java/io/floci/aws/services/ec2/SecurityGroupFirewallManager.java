@@ -833,7 +833,8 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
      */
     void admit(String eniId, boolean awaitPeers) {
         ProtectedEndpoint target = endpoints.get(eniId);
-        install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(), false);
+        install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(),
+                publicInstanceAddresses(), false);
         Arrival arrival = currentArrival;
         currentArrival = null;
         arrived(arrival);
@@ -1392,6 +1393,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         List<SelfAddress> self = selfAddresses();
         for (int round = 0; round < 3; round++) {
             List<SecurityGroupNftCompiler.Endpoint> peers = peerEndpoints();
+            // Read once per round, as the peers are: VPC routing holds its monitor across Docker I/O, so a
+            // read per target made one pass wait behind each routing reconciliation in turn, with this
+            // monitor held.
+            Set<String> publicInstances = publicInstanceAddresses();
             List<ProtectedEndpoint> order = new ArrayList<>(endpoints.values());
             order.sort(Comparator.comparing(target -> target.endpoint().eniId()));
             // Freeze the partition before any install can teach a peer another identity.
@@ -1407,11 +1412,12 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
             boolean changed = false;
             for (ProtectedEndpoint target : unknown) {
                 // Withdraw old accepts before any peer learns a changed identity.
-                changed |= install(target, peers, vpcResolvers, origins, self, force && round == 0);
+                changed |= install(target, peers, vpcResolvers, origins, self, publicInstances,
+                        force && round == 0);
             }
             List<Installation> plans = new ArrayList<>();
             for (ProtectedEndpoint target : stable) {
-                plans.add(plan(target, peers, vpcResolvers, origins, self, force && round == 0));
+                plans.add(plan(target, peers, vpcResolvers, origins, self, publicInstances, force && round == 0));
             }
             Map<String, List<Installation>> byHelper = new LinkedHashMap<>();
             for (Installation plan : plans) {
@@ -1452,8 +1458,8 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
     /** Installs {@code target}'s policy toward the peers that enforce its identity; true when Docker ran. */
     private boolean install(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
                             List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
-                            List<SelfAddress> self, boolean force) {
-        Installation plan = plan(target, peers, vpcResolvers, origins, self, force);
+                            List<SelfAddress> self, Set<String> publicInstances, boolean force) {
+        Installation plan = plan(target, peers, vpcResolvers, origins, self, publicInstances, force);
         if (plan.changed()) {
             applied.remove(plan.eniId());
             apply(plan.state().helperId(), plan.state().rules());
@@ -1465,7 +1471,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
 
     private Installation plan(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
                               List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
-                              List<SelfAddress> self, boolean force) {
+                              List<SelfAddress> self, Set<String> publicInstances, boolean force) {
         String eniId = target.endpoint().eniId();
         Set<String> admitted = endpoints.values().stream()
                 .filter(peer -> peer != target && knows(peer, target))
@@ -1478,9 +1484,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         List<AttachedPolicy> held = attachedOf(eniId);
         StringBuilder compiled = new StringBuilder(SecurityGroupNftCompiler.compile(target.endpoint(), peers,
                 target.prefixLists(), vpcResolvers, isolatedAddressSpaces(), peer -> admittedPeers.contains(peer.eniId()),
-                origins, emulatorAddresses(target.endpoint(), self),
-                vpcRouting == null || vpcRouting.isUnsatisfied()
-                        ? Set.of() : vpcRouting.get().publicInstanceAddresses(),
+                origins, emulatorAddresses(target.endpoint(), self), publicInstances,
                 held.stream().map(AttachedPolicy::device).toList()));
         for (AttachedPolicy policy : held) {
             compiled.append(SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), peers,
