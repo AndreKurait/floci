@@ -3,16 +3,16 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.WorkGroup;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -28,7 +28,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -64,8 +63,8 @@ class AthenaDirectQueryLegacyIamIntegrationTest {
                 new TypeReference<Map<String, String>>() {});
         AccountAwareStorageBackend<WorkGroup> groupStore = factory.create("athena", "workgroups.json",
                 new TypeReference<Map<String, WorkGroup>>() {});
-        StorageBackend<String, QueryExecution> queries = rawBackend(queryStore);
-        StorageBackend<String, WorkGroup> groups = rawBackend(groupStore);
+        LegacyStorageProbe<QueryExecution> queries = rawBackend(queryStore);
+        LegacyStorageProbe<WorkGroup> groups = rawBackend(groupStore);
         String account = regionResolver.getDefaultAccountId();
         String id = UUID.randomUUID().toString();
         String name = "direct-legacy-" + UUID.randomUUID();
@@ -156,11 +155,8 @@ class AthenaDirectQueryLegacyIamIntegrationTest {
     }
 
     /** The native API cannot manufacture pre-account rows; owned fixtures seed only these two keys. */
-    @SuppressWarnings("unchecked")
-    private static <T> StorageBackend<String, T> rawBackend(AccountAwareStorageBackend<T> backend)
+    private static <T> LegacyStorageProbe<T> rawBackend(AccountAwareStorageBackend<T> backend)
             throws ReflectiveOperationException {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        return (StorageBackend<String, T>) delegate.get(backend);
+        return LegacyStorageProbe.of(backend);
     }
 }

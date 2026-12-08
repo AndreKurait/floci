@@ -2,9 +2,9 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -26,7 +26,6 @@ import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.VpcEndpointType;
 import tools.jackson.core.type.TypeReference;
 
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -147,7 +146,7 @@ class Ec2VpcEndpointTagTargetIamIntegrationTest {
                 """.formatted(TAG_ACTIONS, TAG_ACTIONS, arn);
         Ec2Client scoped = client(SignedIamUsers.createUser(endpoint, "vpce-legacy-deny-", "tags", policy));
         admin.createTags(request -> request.resources(id).tags(tag("Name", "original")));
-        StorageBackend<String, VpcEndpoint> raw = makeLegacy(id, arn);
+        LegacyStorageProbe<VpcEndpoint> raw = makeLegacy(id, arn);
         String key = Region.US_EAST_1.id() + "::" + id;
         if (delete) {
             denied(() -> scoped.deleteTags(request -> request.resources(id).tags(tag("Name", "original"))));
@@ -160,13 +159,10 @@ class Ec2VpcEndpointTagTargetIamIntegrationTest {
     }
 
     /** Public APIs cannot create old storage keys; only this fixture's endpoint is moved. */
-    @SuppressWarnings("unchecked")
-    private StorageBackend<String, VpcEndpoint> makeLegacy(String id, String arn) throws ReflectiveOperationException {
+    private LegacyStorageProbe<VpcEndpoint> makeLegacy(String id, String arn) throws ReflectiveOperationException {
         AccountAwareStorageBackend<VpcEndpoint> store = factory.create("ec2", "ec2-vpc-endpoints.json",
                 new TypeReference<Map<String, VpcEndpoint>>() {});
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        StorageBackend<String, VpcEndpoint> raw = (StorageBackend<String, VpcEndpoint>) delegate.get(store);
+        LegacyStorageProbe<VpcEndpoint> raw = LegacyStorageProbe.of(store);
         String key = Region.US_EAST_1.id() + "::" + id;
         String scopedKey = AwsArnUtils.parse(arn).accountId() + "/" + key;
         VpcEndpoint held = raw.get(scopedKey).orElseThrow();

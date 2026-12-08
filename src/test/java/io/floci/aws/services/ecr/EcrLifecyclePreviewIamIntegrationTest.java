@@ -1,7 +1,6 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.model.ImageMetadata;
 import io.floci.aws.services.ecr.model.Repository;
@@ -10,6 +9,7 @@ import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -30,7 +30,6 @@ import software.amazon.awssdk.services.ecr.model.Tag;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -138,7 +137,7 @@ class EcrLifecyclePreviewIamIntegrationTest {
         Owned one = owned("us-east-1");
         AccountAwareStorageBackend<Repository> repositories = storage.create("ecr", "repositories.json", new TypeReference<>() {});
         AccountAwareStorageBackend<ImageMetadata> imageMetadata = storage.create("ecr", "image-metadata.json", new TypeReference<>() {});
-        StorageBackend<String, Repository> raw = raw(repositories);
+        LegacyStorageProbe<Repository> raw = raw(repositories);
         String logical = "us-east-1::000000000000::" + one.name;
         String scoped = "000000000000/" + logical;
         Repository legacy = new Repository(raw.get(scoped).orElseThrow());
@@ -194,11 +193,8 @@ class EcrLifecyclePreviewIamIntegrationTest {
         assertEquals(400, failure.statusCode());
     }
 
-    @SuppressWarnings("unchecked")
-    private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> scoped) throws Exception {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        return (StorageBackend<String, T>) delegate.get(scoped);
+    private static <T> LegacyStorageProbe<T> raw(AccountAwareStorageBackend<T> scoped) throws Exception {
+        return LegacyStorageProbe.of(scoped);
     }
 
     private final class Owned implements AutoCloseable {
