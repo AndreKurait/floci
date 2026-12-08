@@ -1061,16 +1061,21 @@ public class ApiGatewayExecuteController {
             }
             if (callerCredentialsPassthrough(credentials)) {
                 ExecuteApiSigV4Authorizer.CallerIdentity caller = scope.iamIdentity();
+                boolean unsigned = false;
                 if (caller == null) {
                     ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
                             httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
                     if (verified.authorized()) {
                         caller = verified.identity();
+                    } else {
+                        unsigned = verified.failure() == ExecuteApiSigV4Authorizer.Failure.MISSING
+                                && acceptsUnsignedLambdaCaller(scope);
                     }
                 }
-                decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
-                        caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                        "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
+                decision = unsigned ? lambdaServicePolicyDecision(scope, functionArn, httpMethod, path)
+                        : callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
+                                caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
+                                "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
             } else {
                 // Reuse only the decision for the captured credentials and the exact target invoked below.
                 decision = authorization.sharedRoleDecision() ? Decision.ALLOW
@@ -1079,17 +1084,33 @@ public class ApiGatewayExecuteController {
                                 regionResolver.getPartition());
             }
         } else {
-            // Lambda's API Gateway guide uses the function's region in a cross-region source ARN.
-            String sourceArn = buildMethodArn(AwsArnUtils.parse(functionArn).region(), scope.apiId(),
-                    scope.stageName(), httpMethod, path);
-            decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
-                    sourceArn, regionResolver.getAccountId());
+            decision = lambdaServicePolicyDecision(scope, functionArn, httpMethod, path);
         }
         if (decision == Decision.DENY) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Internal server error");
         }
         return null;
+    }
+
+    private boolean acceptsUnsignedLambdaCaller(GatewayResponseScope scope) {
+        Map<String, MethodConfig> methods = scope.resource() == null ? null : scope.resource().getResourceMethods();
+        if (methods == null) {
+            return false;
+        }
+        MethodConfig method = methods.get(scope.httpMethod().toUpperCase(Locale.ROOT));
+        if (method == null) {
+            method = methods.get("ANY");
+        }
+        return method != null && "NONE".equalsIgnoreCase(method.getAuthorizationType());
+    }
+
+    private Decision lambdaServicePolicyDecision(GatewayResponseScope scope, String functionArn,
+                                                 String httpMethod, String path) {
+        String sourceArn = buildMethodArn(AwsArnUtils.parse(functionArn).region(), scope.apiId(),
+                scope.stageName(), httpMethod, path);
+        return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
+                sourceArn, regionResolver.getAccountId());
     }
 
     private boolean callerCredentialsPassthrough(String credentials) {
