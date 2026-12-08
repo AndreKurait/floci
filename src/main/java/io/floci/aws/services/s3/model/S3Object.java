@@ -2,6 +2,7 @@ package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -17,6 +18,7 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class S3Object {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private S3KmsEnvelope kmsEnvelope;
 
     private String bucketName;

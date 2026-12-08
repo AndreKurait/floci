@@ -210,10 +210,11 @@ public class SesPolicyService {
      */
     public List<String> storedIdentityPolicies(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "ses")
-                .filter(resource -> resource.startsWith("identity/") && resource.length() > "identity/".length())
+                .filter(resource -> resource.startsWith(SesResourceType.IDENTITY.prefix())
+                        && resource.length() > SesResourceType.IDENTITY.prefix().length())
                 .map(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-                    String prefix = policyPrefix(parsed.region(), resource.substring("identity/".length()));
+                    String prefix = policyPrefix(parsed.region(), resource.substring(SesResourceType.IDENTITY.prefix().length()));
                     return policyStore instanceof AccountAwareStorageBackend<String> aware
                             ? aware.scanForAccount(parsed.accountId(), key -> key.startsWith(prefix))
                             : policyStore.scan(key -> key.startsWith(prefix));

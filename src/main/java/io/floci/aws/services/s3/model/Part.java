@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.List;
 @RegisterForReflection
 public class Part {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private S3KmsEnvelope kmsEnvelope;
 
     private int partNumber;

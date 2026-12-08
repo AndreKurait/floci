@@ -1,5 +1,7 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.concurrent.VersionedSignal;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.core.storage.InMemoryStorage;
@@ -12,7 +14,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -24,13 +28,17 @@ import java.util.stream.Collectors;
 class GuardedMessageQueue {
 
     private final ReentrantLock lock = new ReentrantLock();
+    private final VersionedSignal changes = new VersionedSignal();
     private MessageList messages;
     private final StorageBackend<String, List<Message>> messageStore;
     private final String storageKey;
     private final String receiptHandleSecret;
-    private final Clock clock;
+    private final Object persistenceLock;
+    private final BooleanSupplier currentGeneration;
     private final boolean detachedSnapshots;
-    private final SqsQueueActivity activity = new SqsQueueActivity();
+    private final SqsQueueActivity activity;
+    /** Reads the time a visibility deadline is set from and checked against. */
+    private final Clock clock;
     private volatile boolean closed;
 
     @FunctionalInterface
@@ -53,15 +61,37 @@ class GuardedMessageQueue {
     }
 
     GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
+                        String receiptHandleSecret) {
+        this(initial, messageStore, storageKey, receiptHandleSecret, new Object(), () -> true);
+    }
+
+    GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
                         String receiptHandleSecret, Clock clock) {
+        this(initial, messageStore, storageKey, receiptHandleSecret, new Object(), () -> true, clock);
+    }
+
+    GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
+                        String receiptHandleSecret, Object persistenceLock, BooleanSupplier currentGeneration) {
+        this(initial, messageStore, storageKey, receiptHandleSecret, persistenceLock, currentGeneration,
+                Clock.systemUTC());
+    }
+
+    GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
+                        String receiptHandleSecret, Object persistenceLock, BooleanSupplier currentGeneration,
+                        Clock clock) {
+        this.clock = clock;
+        this.activity = new SqsQueueActivity(clock);
+        this.persistenceLock = persistenceLock;
+        this.currentGeneration = currentGeneration;
         this.detachedSnapshots = messageStore != null
                 && !(messageStore instanceof InMemoryStorage<?, ?>
+                // The AWS compatibility backend and the core backend share this simple name.
+                || messageStore instanceof io.floci.aws.core.storage.InMemoryStorage<?, ?>
                 || messageStore instanceof AccountAwareStorageBackend<?> aware && aware.isInMemory());
         this.messages = MessageList.copyOf(snapshot(initial));
         this.messageStore = messageStore;
         this.storageKey = storageKey;
         this.receiptHandleSecret = receiptHandleSecret;
-        this.clock = clock;
     }
 
     record ClaimResult(List<Message> claimed, List<Message> dlqCandidates) {
@@ -69,13 +99,22 @@ class GuardedMessageQueue {
 
     void addMessage(Message message) {
         try (Guard _ = hold()) {
+            requireOpen();
             commit(messages.plus(message));
         }
     }
 
     void addAll(List<Message> toAdd) {
         try (Guard _ = hold()) {
+            requireOpen();
             commit(messages.plusAll(toAdd));
+        }
+    }
+
+    private void requireOpen() {
+        if (closed) {
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                    "The specified queue does not exist.", 400);
         }
     }
 
@@ -83,11 +122,14 @@ class GuardedMessageQueue {
                                      boolean fifo, int maxReceiveCount,
                                      String deadLetterTargetArn) {
         try (Guard _ = hold()) {
+            if (closed) {
+                return new ClaimResult(List.of(), List.of());
+            }
             List<Message> claimed = new ArrayList<>();
             List<Message> dlqCandidates = new ArrayList<>();
 
-            Instant now = clock.instant();
             List<DeliveryState> previous = new ArrayList<>();
+            Instant now = clock.instant();
             try {
                 if (fifo) {
                     claimFifo(now, maxMessages, effectiveTimeout, maxReceiveCount, deadLetterTargetArn,
@@ -97,7 +139,7 @@ class GuardedMessageQueue {
                             claimed, dlqCandidates, previous);
                 }
                 if (!dlqCandidates.isEmpty()) {
-                    commit(messages.withoutAll(dlqCandidates::contains));
+                    commit(messages.withoutAll(dlqCandidates::contains), false);
                 } else if (!claimed.isEmpty()) {
                     persist(messages);
                 }
@@ -233,9 +275,10 @@ class GuardedMessageQueue {
             HandleResult result = checkHandle(msg, handle, fifo, now);
             if (result == HandleResult.APPLIED) {
                 Instant previous = msg.getVisibleAt();
-                msg.setVisibleAt(now.plusSeconds(visibilityTimeout));
+                msg.setVisibleAt(clock.instant().plusSeconds(visibilityTimeout));
                 try {
                     persist(messages);
+                    changes.signal();
                 } catch (RuntimeException exception) {
                     msg.setVisibleAt(previous);
                     throw exception;
@@ -313,6 +356,19 @@ class GuardedMessageQueue {
         }
     }
 
+    /** Restore a rejected automatic redrive in its original order without reviving a deleted queue. */
+    void restoreFirst(List<Message> rejected) {
+        try (Guard _ = hold()) {
+            requireOpen();
+            List<Message> restored = new ArrayList<>(rejected);
+            restored.addAll(messages);
+            // Retain recovered messages in memory if the storage retry also fails.
+            messages = MessageList.copyOf(restored);
+            persist(messages);
+            changes.signal();
+        }
+    }
+
     record MessageCounts(long visible, long inFlight, long delayed) {
     }
 
@@ -359,9 +415,9 @@ class GuardedMessageQueue {
      */
     Gauges gauges(Instant now) {
         try (Guard _ = hold()) {
-            Instant visibleBy = clock.instant();
             Instant oldest = null;
             Set<String> groupsInFlight = new HashSet<>();
+            Instant visibleBy = clock.instant();
             for (Message m : messages) {
                 if (!m.isVisible(visibleBy) && m.getReceiptHandle() != null && m.getMessageGroupId() != null) {
                     groupsInFlight.add(m.getMessageGroupId());
@@ -410,12 +466,47 @@ class GuardedMessageQueue {
     }
 
     void close() {
-        closed = true;
+        try (Guard _ = hold()) {
+            closed = true;
+            changes.signal();
+        }
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    void signalChange() {
+        changes.signal();
+    }
+
+    long changeVersion() {
+        return changes.version();
+    }
+
+    void awaitChange(long observed, long timeoutNanos) throws InterruptedException {
+        changes.awaitChange(observed, pollPause(timeoutNanos));
+    }
+
+    /** How long a receiver with {@code timeoutNanos} left waits for a change before it scans again. */
+    long pollPause(long timeoutNanos) {
+        try (Guard _ = hold()) {
+            // Empty queues need no clock-driven scans. Nonempty queues retain recovery for
+            // visibility/retention expiry and failed redrive attempts, which may enable work.
+            return messages.isEmpty() ? timeoutNanos : Math.min(timeoutNanos, TimeUnit.SECONDS.toNanos(1));
+        }
     }
 
     private void commit(MessageList candidate) {
+        commit(candidate, true);
+    }
+
+    private void commit(MessageList candidate, boolean notifyReceivers) {
         persist(candidate);
         messages = candidate;
+        if (notifyReceivers) {
+            changes.signal();
+        }
     }
 
     private List<Message> snapshot(List<Message> source) {
@@ -426,18 +517,25 @@ class GuardedMessageQueue {
     }
 
     private void persist(List<Message> candidate) {
-        if (closed || messageStore == null || storageKey == null) {
-            return;
-        }
-        List<Message> snapshot = snapshot(candidate);
-        if (messageStore instanceof AccountAwareStorageBackend<List<Message>> aware) {
-            String accountId = extractAccountFromStorageKey(storageKey);
-            if (accountId != null) {
-                aware.putForAccount(accountId, storageKey, snapshot);
+        // Old and new generations serialize writes on the same storage-key stripe.
+        synchronized (persistenceLock) {
+            if (closed || !currentGeneration.getAsBoolean() || messageStore == null || storageKey == null) {
                 return;
             }
+            List<Message> snapshot = snapshot(candidate);
+            String accountId = extractAccountFromStorageKey(storageKey);
+            if (messageStore instanceof AccountAwareStorageBackend<List<Message>> aware && accountId != null) {
+                aware.putForAccount(accountId, storageKey, snapshot);
+                if (!currentGeneration.getAsBoolean()) {
+                    aware.deleteForAccount(accountId, storageKey);
+                }
+            } else {
+                messageStore.put(storageKey, snapshot);
+                if (!currentGeneration.getAsBoolean()) {
+                    messageStore.delete(storageKey);
+                }
+            }
         }
-        messageStore.put(storageKey, snapshot);
     }
 
     /**

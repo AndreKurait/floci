@@ -264,10 +264,10 @@ public class SesTemplateService implements SesTaggable {
         if (!region.equals(parsed.region())) {
             throw invalidTemplateArn(arn, "Template must be in region <" + region + ">");
         }
-        if (!parsed.resource().startsWith("template/")) {
+        if (!parsed.resource().startsWith(SesResourceType.TEMPLATE.prefix())) {
             throw invalidTemplateArn(arn, "Relative ID should start with <template/>");
         }
-        String name = parsed.resource().substring("template/".length());
+        String name = parsed.resource().substring(SesResourceType.TEMPLATE.prefix().length());
         if (name.isEmpty()) {
             throw new AwsException("InvalidParameterValue", "The template name must be specified.", 400);
         }

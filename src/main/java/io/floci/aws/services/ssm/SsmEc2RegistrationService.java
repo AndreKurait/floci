@@ -1,7 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
@@ -15,6 +13,8 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;

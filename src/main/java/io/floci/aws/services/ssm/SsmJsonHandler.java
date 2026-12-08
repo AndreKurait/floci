@@ -56,6 +56,7 @@ public class SsmJsonHandler {
 
     private final SsmService ssmService;
     private final SsmCommandService commandService;
+    private final SsmInventoryService inventoryService;
     private final SsmSessionJsonHandler sessionHandler;
     private final ObjectMapper objectMapper;
     private final IamEnforcementFilter iamEnforcementFilter;
@@ -63,22 +64,93 @@ public class SsmJsonHandler {
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
 
-    @Inject
+    private final SsmPatchBaselineService patchBaselines;
+    private final SsmResourceDataSyncService resourceDataSyncs;
+    private final SsmAgentAssociationService agentAssociations;
+    private final SsmManagedNodeDiscovery managedNodeDiscovery;
+    private final SsmEc2RegistrationService ec2Registrations;
+    private final SsmSessionService sessions;
+
+    public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
+                          SsmInventoryService inventoryService, ObjectMapper objectMapper,
+                          IamEnforcementFilter iamEnforcementFilter, SsmPatchBaselineService patchBaselines,
+                          SsmResourceDataSyncService resourceDataSyncs,
+                          SsmAgentAssociationService agentAssociations, SsmManagedNodeDiscovery managedNodeDiscovery,
+                          SsmEc2RegistrationService ec2Registrations) {
+        this(ssmService, commandService, inventoryService, objectMapper, iamEnforcementFilter, patchBaselines,
+                resourceDataSyncs, agentAssociations, managedNodeDiscovery, ec2Registrations, null);
+    }
+
+    public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
+                          SsmInventoryService inventoryService, ObjectMapper objectMapper,
+                          IamEnforcementFilter iamEnforcementFilter, SsmManagedNodeDiscovery managedNodeDiscovery,
+                          SsmEc2RegistrationService ec2Registrations) {
+        this(ssmService, commandService, inventoryService, objectMapper, iamEnforcementFilter, null,
+                null, null, managedNodeDiscovery, ec2Registrations, null);
+    }
+
+    public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
+                          SsmInventoryService inventoryService, ObjectMapper objectMapper,
+                          IamEnforcementFilter iamEnforcementFilter, SsmPatchBaselineService patchBaselines,
+                          SsmResourceDataSyncService resourceDataSyncs,
+                          SsmAgentAssociationService agentAssociations, SsmManagedNodeDiscovery managedNodeDiscovery,
+                          SsmEc2RegistrationService ec2Registrations, SsmSessionService sessions) {
+        this(ssmService, commandService, inventoryService, objectMapper, iamEnforcementFilter, patchBaselines,
+                resourceDataSyncs, agentAssociations, managedNodeDiscovery, ec2Registrations, sessions, null);
+    }
+
+    public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
+                          SsmInventoryService inventoryService, ObjectMapper objectMapper,
+                          IamEnforcementFilter iamEnforcementFilter, SsmPatchBaselineService patchBaselines,
+                          SsmResourceDataSyncService resourceDataSyncs,
+                          SsmAgentAssociationService agentAssociations, SsmManagedNodeDiscovery managedNodeDiscovery,
+                          SsmEc2RegistrationService ec2Registrations, SsmSessionService sessions,
+                          SsmSessionJsonHandler sessionHandler) {
+        this(ssmService, commandService, inventoryService, objectMapper, iamEnforcementFilter, patchBaselines,
+                resourceDataSyncs, agentAssociations, managedNodeDiscovery, ec2Registrations, sessions,
+                sessionHandler, null, null, null);
+    }
+
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService, ObjectMapper objectMapper,
                           IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler,
                           IamService iamService, RegionResolver regionResolver, RequestContext requestContext) {
+        this(ssmService, commandService, null, objectMapper, iamEnforcementFilter, null, null, null, null, null,
+                null, sessionHandler, iamService, regionResolver, requestContext);
+    }
+
+    @Inject
+    public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
+                          SsmInventoryService inventoryService, ObjectMapper objectMapper,
+                          IamEnforcementFilter iamEnforcementFilter, SsmPatchBaselineService patchBaselines,
+                          SsmResourceDataSyncService resourceDataSyncs,
+                          SsmAgentAssociationService agentAssociations, SsmManagedNodeDiscovery managedNodeDiscovery,
+                          SsmEc2RegistrationService ec2Registrations, SsmSessionService sessions,
+                          SsmSessionJsonHandler sessionHandler,
+                          IamService iamService, RegionResolver regionResolver, RequestContext requestContext) {
         this.ssmService = ssmService;
         this.commandService = commandService;
+        this.inventoryService = inventoryService;
         this.sessionHandler = sessionHandler;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.patchBaselines = patchBaselines;
+        this.resourceDataSyncs = resourceDataSyncs;
+        this.agentAssociations = agentAssociations;
+        this.managedNodeDiscovery = managedNodeDiscovery;
+        this.ec2Registrations = ec2Registrations;
+        this.sessions = sessions;
         this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
     }
 
+    public Response handle(String action, JsonNode request, String region, String authorization) {
+        return handle(action, request, region, authorization, null);
+    }
+
     public Response handle(String action, JsonNode request, String region, String authorization, URI baseUri) {
         return switch (action) {
+            case "RegisterManagedInstance" -> Response.ok(ec2Registrations.register(request, region)).build();
             // Parameter Store
             case "PutParameter" -> handlePutParameter(request, region);
             case "GetParameter" -> handleGetParameter(request, region, authorization);
@@ -103,26 +175,71 @@ public class SsmJsonHandler {
             case "ListCommandInvocations" -> handleListCommandInvocations(request, region);
             case "CancelCommand" -> handleCancelCommand(request, region);
             case "DescribeInstanceInformation" -> handleDescribeInstanceInformation(request, region);
-            case "StartSession", "ResumeSession", "TerminateSession", "DescribeSessions", "GetConnectionStatus" ->
-                    sessionHandler.handle(action, request, region, baseUri);
+            case "StartSession", "ResumeSession", "TerminateSession", "DescribeSessions", "GetConnectionStatus" -> {
+                if (sessionHandler != null) {
+                    yield sessionHandler.handle(action, request, region, baseUri);
+                }
+                yield Response.ok(switch (action) {
+                    case "StartSession" -> sessions.start(request, region);
+                    case "ResumeSession" -> sessions.resume(request, region);
+                    case "TerminateSession" -> sessions.terminate(request, region);
+                    case "DescribeSessions" -> sessions.describe(request, region);
+                    default -> sessions.connectionStatus(request, region);
+                }).build();
+            }
+            case "PutInventory" -> {
+                inventoryService.putInventory(request, region);
+                yield Response.ok(objectMapper.createObjectNode()).build();
+            }
+            case "ListInventoryEntries" -> Response.ok(inventoryService.listInventoryEntries(request, region)).build();
+            case "CreateResourceDataSync" -> {
+                resourceDataSyncs.create(request, region);
+                yield Response.ok(Map.of()).build();
+            }
+            case "UpdateResourceDataSync" -> {
+                resourceDataSyncs.update(request, region);
+                yield Response.ok(Map.of()).build();
+            }
+            case "ListResourceDataSync" -> Response.ok(resourceDataSyncs.list(request, region)).build();
+            case "DeleteResourceDataSync" -> {
+                resourceDataSyncs.delete(request, region);
+                yield Response.ok(Map.of()).build();
+            }
             // Service settings (LZA ssm-block-public-document-sharing)
             case "GetServiceSetting" -> handleGetServiceSetting(request, region);
             case "UpdateServiceSetting" -> handleUpdateServiceSetting(request, region);
             case "ResetServiceSetting" -> handleResetServiceSetting(request, region);
-            // Patch Manager (read-only: AWS-owned predefined baselines)
-            case "DescribePatchBaselines" -> handleDescribePatchBaselines(request, region);
-            case "GetDefaultPatchBaseline" -> handleGetDefaultPatchBaseline(request, region);
+            // Patch Manager configuration
+            case "CreatePatchBaseline" -> Response.ok(patchBaselines.create(request, region)).build();
+            case "GetPatchBaseline" -> Response.ok(patchBaselines.get(request, region)).build();
+            case "UpdatePatchBaseline" -> Response.ok(patchBaselines.update(request, region)).build();
+            case "DeletePatchBaseline" -> Response.ok(patchBaselines.delete(request, region)).build();
+            case "DescribePatchBaselines" -> patchBaselines == null ? handleDescribePatchBaselines(request, region)
+                    : Response.ok(patchBaselines.describe(request, region)).build();
+            case "GetDefaultPatchBaseline" -> patchBaselines == null ? handleGetDefaultPatchBaseline(request, region)
+                    : Response.ok(patchBaselines.getDefault(request, region)).build();
+            case "RegisterDefaultPatchBaseline" -> Response.ok(patchBaselines.registerDefault(request, region)).build();
+            case "RegisterPatchBaselineForPatchGroup" -> Response.ok(patchBaselines.registerGroup(request, region)).build();
+            case "DeregisterPatchBaselineForPatchGroup" -> Response.ok(patchBaselines.deregisterGroup(request, region)).build();
+            case "GetPatchBaselineForPatchGroup" -> Response.ok(patchBaselines.getForGroup(request, region)).build();
+            case "DescribePatchGroups" -> Response.ok(patchBaselines.describeGroups(request, region)).build();
             // Documents
             case "GetDocument" -> handleGetDocument(request, region);
             case "DescribeDocument" -> handleDescribeDocument(request, region);
             case "DeleteDocument" -> handleDeleteDocument(request, region);
             case "CreateDocument" -> handleCreateDocument(request, region);
             case "UpdateDocument" -> handleUpdateDocument(request, region);
+            case "UpdateDocumentDefaultVersion" -> handleUpdateDocumentDefaultVersion(request, region);
             // Document share permissions
             case "ModifyDocumentPermission" -> handleModifyDocumentPermission(request, region);
             case "DescribeDocumentPermission" -> handleDescribeDocumentPermission(request, region);
             case "ListDocuments" -> handleListDocuments(request, region);
             // Associations
+            case "ListInstanceAssociations" -> Response.ok(agentAssociations.list(request, region)).build();
+            case "UpdateInstanceAssociationStatus" -> {
+                agentAssociations.updateStatus(request, region);
+                yield Response.ok(objectMapper.createObjectNode()).build();
+            }
             case "CreateAssociation" -> handleCreateAssociation(request, region);
             case "UpdateAssociation" -> handleUpdateAssociation(request, region);
             case "DescribeAssociation" -> handleDescribeAssociation(request, region);
@@ -176,8 +293,11 @@ public class SsmJsonHandler {
         }
 
         // The version reports its writer as LastModifiedUser: the caller GetCallerIdentity would name.
-        String lastModifiedUser = CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
-                regionResolver.getAccountId());
+        String accountId = regionResolver == null ? ssmService.accountId() : regionResolver.getAccountId();
+        RegionResolver callerRegions = regionResolver == null ? new RegionResolver(region, accountId) : regionResolver;
+        String lastModifiedUser = iamService == null || requestContext == null
+                ? callerRegions.buildGlobalArn("iam", accountId, "root")
+                : CallerIdentityArn.of(iamService, callerRegions, requestContext.getAccessKeyId(), accountId);
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),
                 optionalText(request, "Tier"), policies, lastModifiedUser, region);
@@ -697,28 +817,19 @@ public class SsmJsonHandler {
     private Response handleGetDocument(JsonNode request, String region) {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
-
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
-        String effectiveVersion = String.valueOf(document.getDocumentVersion());
-        String effectiveContent = document.getContent();
-
-        if (requestedVersion != null && !requestedVersion.isBlank()
-                && !"$LATEST".equals(requestedVersion) && !"$DEFAULT".equals(requestedVersion)) {
-            if (!document.hasRetainedContent(requestedVersion)) {
-                throw new AwsException("InvalidDocumentVersion",
-                        "The document version is not valid or does not exist.", 400);
-            }
-            effectiveVersion = requestedVersion;
-            effectiveContent = document.getContentForVersion(requestedVersion);
-        }
+        String effectiveVersion = resolveDocumentVersion(request, document);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Name", document.getName());
         response.put("DocumentType", document.getDocumentType());
         response.put("DocumentVersion", effectiveVersion);
-        response.put("Content", effectiveContent);
+        response.put("Content", document.getContentForVersion(effectiveVersion));
         response.put("Status", document.getStatus());
         return Response.ok(response).build();
+    }
+
+    private String resolveDocumentVersion(JsonNode request, SsmDocument document) {
+        return SsmService.resolveDocumentVersion(document, optionalText(request, "DocumentVersion"));
     }
 
     private Response handleCreateDocument(JsonNode request, String region) {
@@ -755,6 +866,22 @@ public class SsmJsonHandler {
         return Response.ok(documentDescriptionResponse(document)).build();
     }
 
+    private Response handleUpdateDocumentDefaultVersion(JsonNode request, String region) {
+        String name = requireDocumentName(request);
+        JsonNode version = request.path("DocumentVersion");
+        if (!version.isTextual() || !version.textValue().matches("[1-9][0-9]*")) {
+            throw SmithyValidationErrors.validationException(
+                    "Value at 'documentVersion' failed to satisfy constraint: "
+                            + "Member must satisfy regular expression pattern: [1-9][0-9]*");
+        }
+        SsmDocument document = ssmService.updateDocumentDefaultVersion(name, version.textValue(), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.putObject("Description")
+                .put("Name", document.getName())
+                .put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
+        return Response.ok(response).build();
+    }
+
     private ObjectNode documentDescriptionResponse(SsmDocument document) {
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode description = objectMapper.createObjectNode();
@@ -763,7 +890,7 @@ public class SsmJsonHandler {
         description.put("DocumentVersion", String.valueOf(document.getDocumentVersion()));
         description.put("Status", document.getStatus());
         description.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
-        description.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
+        description.put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
         description.set("Tags", tagList(document.getTags()));
         response.set("DocumentDescription", description);
         return response;
@@ -946,18 +1073,21 @@ public class SsmJsonHandler {
                     SmithyValidationErrors.notNull("associationId"));
         }
 
-        String associationName = request.hasNonNull("AssociationName") ? JsonNodes.asText(request.path("AssociationName")) : null;
-        String documentVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
-        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? JsonNodes.asText(request.path("ScheduleExpression")) : null;
-        String maxErrors = request.hasNonNull("MaxErrors") ? JsonNodes.asText(request.path("MaxErrors")) : null;
-        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? JsonNodes.asText(request.path("MaxConcurrency")) : null;
-        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? JsonNodes.asText(request.path("ComplianceSeverity")) : null;
+        String name = request.hasNonNull("Name") ? requireDocumentNameOrArn(request) : null;
+        String associationName = request.hasNonNull("AssociationName") ? request.path("AssociationName").asText() : null;
+        String associationVersion = request.hasNonNull("AssociationVersion")
+                ? request.path("AssociationVersion").asText() : null;
+        String documentVersion = request.hasNonNull("DocumentVersion") ? request.path("DocumentVersion").asText() : null;
+        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? request.path("ScheduleExpression").asText() : null;
+        String maxErrors = request.hasNonNull("MaxErrors") ? request.path("MaxErrors").asText() : null;
+        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? request.path("MaxConcurrency").asText() : null;
+        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? request.path("ComplianceSeverity").asText() : null;
         List<SsmAssociation.Target> targets = parseTargets(request);
         Map<String, List<String>> parameters = parseParameters(request);
 
         SsmAssociation assoc = ssmService.updateAssociation(
-                associationId, associationName, documentVersion, targets, parameters, scheduleExpression,
-                maxErrors, maxConcurrency, complianceSeverity, region);
+                associationId, name, associationName, documentVersion, targets, parameters, scheduleExpression,
+                maxErrors, maxConcurrency, complianceSeverity, associationVersion, region);
 
         return Response.ok(associationDescriptionResponse(assoc)).build();
     }
@@ -1271,6 +1401,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleAddTagsToResource(JsonNode request, String region) {
+        if (request.path("ResourceType").asText().equals("PatchBaseline")) {
+            return Response.ok(patchBaselines.resourceTags("AddTagsToResource", request, region)).build();
+        }
         requireTaggedResourceType(request);
         ssmService.addTagsToResource(JsonNodes.asText(request.path("ResourceType")), JsonNodes.asText(request.path("ResourceId")),
                 requestTags(request), region);
@@ -1278,6 +1411,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
+        if (request.path("ResourceType").asText().equals("PatchBaseline")) {
+            return Response.ok(patchBaselines.resourceTags("ListTagsForResource", request, region)).build();
+        }
         requireTaggedResourceType(request);
         Map<String, String> tags = ssmService.listTagsForResource(JsonNodes.asText(request.path("ResourceType")),
                 JsonNodes.asText(request.path("ResourceId")), region);
@@ -1287,6 +1423,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleRemoveTagsFromResource(JsonNode request, String region) {
+        if (request.path("ResourceType").asText().equals("PatchBaseline")) {
+            return Response.ok(patchBaselines.resourceTags("RemoveTagsFromResource", request, region)).build();
+        }
         requireTaggedResourceType(request);
         List<String> tagKeys = new ArrayList<>();
         request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
@@ -1536,7 +1675,8 @@ public class SsmJsonHandler {
         String commandId = JsonNodes.asText(request.path("CommandId"));
         String instanceId = JsonNodes.asText(request.path("InstanceId"));
         CommandInvocation inv = commandService.getCommandInvocation(commandId, instanceId, region);
-        return Response.ok(invocationToDetailNode(inv)).build();
+        String pluginName = request.has("PluginName") ? request.path("PluginName").asText() : null;
+        return Response.ok(invocationToDetailNode(inv, pluginName)).build();
     }
 
     private Response handleListCommands(JsonNode request, String region) {
@@ -1561,7 +1701,22 @@ public class SsmJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode invArray = objectMapper.createArrayNode();
         for (CommandInvocation inv : invocations) {
-            invArray.add(invocationToNode(inv));
+            ObjectNode node = invocationToNode(inv);
+            if (request.path("Details").asBoolean(false)) {
+                synchronized (inv) {
+                    ArrayNode plugins = node.putArray("CommandPlugins");
+                    inv.getPluginResults().forEach((name, plugin) -> {
+                        ObjectNode detail = plugins.addObject().put("Name", name)
+                                .put("Status", SsmCommandService.toInvocationStatus(plugin.path("status").asText("Pending")))
+                                .put("ResponseCode", plugin.path("code").asInt(plugin.path("returnCode").asInt(-1)));
+                        detail.put("StatusDetails", plugin.path("statusDetails").asText(detail.path("Status").asText()));
+                        detail.put("Output", SsmCommandService.truncateOutput(
+                                plugin.path("output").asText(plugin.path("standardOutput").asText("")),
+                                SsmCommandService.MAX_STDOUT_CHARS));
+                    });
+                }
+            }
+            invArray.add(node);
         }
         response.set("CommandInvocations", invArray);
         return Response.ok(response).build();
@@ -1580,22 +1735,9 @@ public class SsmJsonHandler {
     private static final String DESCRIBE_INSTANCE_INFORMATION_TOKEN = "DescribeInstanceInformation:";
 
     private Response handleDescribeInstanceInformation(JsonNode request, String region) {
-        PageRequest pageRequest = pageRequest(request, DESCRIBE_INSTANCE_INFORMATION_MIN_RESULTS,
-                DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS);
-        InstanceFilters filters = instanceInformationFilters(request);
-        List<InstanceInformation> instances = new ArrayList<>();
-        for (InstanceInformation info : commandService.describeInstanceInformation(region)) {
-            if (!filters.matchesNothing() && matchesInstanceFilters(info, filters.values())) {
-                instances.add(info);
-            }
-        }
-        instances.sort(Comparator.comparing(InstanceInformation::getInstanceId));
-
+        PaginatedResult<InstanceInformation> page = managedNodeDiscovery.describe(request, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode list = objectMapper.createArrayNode();
-        PaginatedResult<InstanceInformation> page = page(pageRequest, instances, InstanceInformation::getInstanceId,
-                ALL_ITEMS, DESCRIBE_INSTANCE_INFORMATION_TOKEN + ssmService.accountId() + ":" + region + ":"
-                        + new TreeMap<>(filters.values()));
         for (InstanceInformation info : page.items()) {
             list.add(instanceInfoToNode(info));
         }
@@ -1747,6 +1889,7 @@ public class SsmJsonHandler {
         node.put("TargetCount", c.getTargetCount());
         node.put("CompletedCount", c.getCompletedCount());
         node.put("ErrorCount", c.getErrorCount());
+        node.put("DeliveryTimedOutCount", c.getDeliveryTimedOutCount());
         node.put("TimeoutSeconds", c.getTimeoutSeconds());
         if (c.getInstanceIds() != null) {
             ArrayNode ids = objectMapper.createArrayNode();
@@ -1782,18 +1925,54 @@ public class SsmJsonHandler {
         return node;
     }
 
-    private ObjectNode invocationToDetailNode(CommandInvocation inv) {
-        ObjectNode node = invocationToNode(inv);
-        node.put("StandardOutputContent", inv.getStandardOutputContent() != null ? inv.getStandardOutputContent() : "");
-        node.put("StandardErrorContent", inv.getStandardErrorContent() != null ? inv.getStandardErrorContent() : "");
-        node.put("ResponseCode", inv.getResponseCode());
-        if (inv.getExecutionStartDateTime() != null) {
-            node.put("ExecutionStartDateTime", inv.getExecutionStartDateTime().toString());
+    private ObjectNode invocationToDetailNode(CommandInvocation inv, String requestedPlugin) {
+        synchronized (inv) {
+            Map<String, JsonNode> plugins = inv.getPluginResults();
+            if ((requestedPlugin == null && plugins.size() > 1)
+                    || (requestedPlugin != null && !plugins.containsKey(requestedPlugin))) {
+                throw new AwsException("InvalidPluginName", "Specify a step name from the command document.", 400);
+            }
+            String selected = requestedPlugin != null ? requestedPlugin
+                    : plugins.isEmpty() ? null : plugins.keySet().iterator().next();
+            ObjectNode node = invocationToNode(inv);
+            node.put("StandardOutputContent", inv.getStandardOutputContent() != null ? inv.getStandardOutputContent() : "");
+            node.put("StandardErrorContent", inv.getStandardErrorContent() != null ? inv.getStandardErrorContent() : "");
+            node.put("ResponseCode", inv.getResponseCode());
+            if (inv.getExecutionStartDateTime() != null) {
+                node.put("ExecutionStartDateTime", inv.getExecutionStartDateTime().toString());
+            }
+            if (inv.getExecutionEndDateTime() != null) {
+                node.put("ExecutionEndDateTime", inv.getExecutionEndDateTime().toString());
+            }
+            if (selected != null) {
+                node.put("PluginName", selected);
+                JsonNode plugin = plugins.get(selected);
+                if (!inv.isDirectExecution() || !"Pending".equals(plugin.path("status").asText("Pending"))) {
+                    String status = SsmCommandService.toInvocationStatus(plugin.path("status").asText("Pending"));
+                    if ("Pending".equals(status) && plugins.size() == 1
+                            && ("InProgress".equals(inv.getStatus()) || "Cancelling".equals(inv.getStatus()))) {
+                        status = inv.getStatus();
+                    }
+                    node.put("Status", status).put("StatusDetails",
+                            plugin.path("statusDetails").asText(SsmCommandService.statusDetails(status)));
+                    node.put("StandardOutputContent", SsmCommandService.truncateOutput(
+                            plugin.path("standardOutput").asText(plugin.path("output").asText("")),
+                            SsmCommandService.MAX_STDOUT_CHARS));
+                    node.put("StandardErrorContent", SsmCommandService.truncateOutput(
+                            plugin.path("standardError").asText(""), SsmCommandService.MAX_STDERR_CHARS));
+                    node.put("ResponseCode", plugin.path("code").asInt(plugin.path("returnCode").asInt(-1)));
+                    node.remove("ExecutionStartDateTime");
+                    node.remove("ExecutionEndDateTime");
+                    if (plugin.path("startDateTime").isTextual()) {
+                        node.put("ExecutionStartDateTime", plugin.path("startDateTime").asText());
+                    }
+                    if (plugin.path("endDateTime").isTextual()) {
+                        node.put("ExecutionEndDateTime", plugin.path("endDateTime").asText());
+                    }
+                }
+            }
+            return node;
         }
-        if (inv.getExecutionEndDateTime() != null) {
-            node.put("ExecutionEndDateTime", inv.getExecutionEndDateTime().toString());
-        }
-        return node;
     }
 
     private ObjectNode instanceInfoToNode(InstanceInformation info) {
@@ -1815,20 +1994,7 @@ public class SsmJsonHandler {
     private Response handleDescribeDocument(JsonNode request, String region) {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
-
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
-        String effectiveVersion = String.valueOf(document.getDocumentVersion());
-        String effectiveContent = document.getContent();
-
-        if (requestedVersion != null && !requestedVersion.isBlank()
-                && !"$LATEST".equals(requestedVersion) && !"$DEFAULT".equals(requestedVersion)) {
-            if (!document.hasRetainedContent(requestedVersion)) {
-                throw new AwsException("InvalidDocumentVersion",
-                        "The document version is not valid or does not exist.", 400);
-            }
-            effectiveVersion = requestedVersion;
-            effectiveContent = document.getContentForVersion(requestedVersion);
-        }
+        String effectiveVersion = resolveDocumentVersion(request, document);
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode documentNode = objectMapper.createObjectNode();
@@ -1840,8 +2006,12 @@ public class SsmJsonHandler {
         }
         documentNode.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
         documentNode.put("DocumentVersion", effectiveVersion);
-        documentNode.put("Content", effectiveContent);
+        documentNode.put("Content", document.getContentForVersion(effectiveVersion));
         documentNode.put("Status", document.getStatus());
+        documentNode.put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
+        documentNode.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
+        ArrayNode tags = documentNode.putArray("Tags");
+        document.getTags().forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
         if (document.getCreatedDate() != null) {
             documentNode.put("CreatedDate", EpochSeconds.fromInstant(document.getCreatedDate()));
         }

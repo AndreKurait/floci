@@ -492,7 +492,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (current.getOwningService() == null) {
                 throw new IllegalArgumentException("A managed secret must have an owning service");
             }
-            Secret snapshot = objectMapper.copy().findAndRegisterModules().convertValue(current, Secret.class);
+            Secret snapshot = objectMapper.rebuild().findAndAddModules().build().convertValue(current, Secret.class);
             try {
                 updateSecret(secretId, null, kmsKeyId, region);
                 storeOwner.run();

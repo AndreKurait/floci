@@ -1392,7 +1392,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 "-d", "postgres",
                 "-c", sql
         };
-        execUntilSuccess(containerName, containerId, cmd, "PostgreSQL IAM role");
+        PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerId, cmd);
+        LOG.infov("Initialized PostgreSQL IAM role in RDS container {0}", containerName);
         execUntilSuccess(containerName, containerId,
                 new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
                 "PostgreSQL database functions");

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -15,7 +16,9 @@ import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.identitystore.IdentityStoreResourceType;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.ssoadmin.model.AccessControlAttribute;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -82,7 +85,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::"
                     + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final Pattern PERMISSION_SET_NAME = Pattern.compile("[\\w+=,.@-]+");
-    private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::permissionSet/(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
+    private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::" + SsoResourceType.PERMISSION_SET.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
     /**
      * The model's own {@code ManagedPolicyArn} pattern. The previous
@@ -90,7 +93,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
      * partition, and its {@code .+} tail accepted a policy name containing characters AWS rejects.
      */
     private static final Pattern MANAGED_POLICY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:policy((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:" + IamResourceType.POLICY.prefix().replace("/", "") + "((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
                     + "/(?:[A-Za-z0-9\\.,\\+=@_-]+)");
     private static final Pattern CUSTOMER_MANAGED_POLICY_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern CUSTOMER_MANAGED_POLICY_PATH = Pattern.compile("((/[A-Za-z0-9\\.,\\+@=_-]+)*)/");
@@ -101,7 +104,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern APPLICATION_PROVIDER_ID = Pattern.compile("[a-zA-Z0-9-/]+");
     private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:"
                     + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
-    private static final Pattern TRUSTED_TOKEN_ISSUER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:trustedTokenIssuer/(?:sso)?ins-[a-zA-Z0-9-.]{16}/tti-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
+    private static final Pattern TRUSTED_TOKEN_ISSUER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:" + SsoResourceType.TRUSTED_TOKEN_ISSUER.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/tti-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
     private static final Pattern APPLICATION_ACCESS_SCOPE = Pattern.compile("([A-Za-z0-9_]{1,50})(:[A-Za-z0-9_]{1,50}){0,1}(:[A-Za-z0-9_]{1,50}){0,1}");
     private static final Pattern APPLICATION_ACCESS_TARGET = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::(?:\\d{12}:"
                     + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:"
@@ -116,7 +119,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern OIDC_CLAIM_ATTRIBUTE_PATH = Pattern.compile("\\p{L}+(?:(\\.|_)\\p{L}+){0,2}");
     private static final Pattern OIDC_IDENTITY_STORE_ATTRIBUTE_PATH = Pattern.compile("\\p{L}+(?:\\.\\p{L}+){0,2}");
     private static final Pattern OIDC_ISSUER_URL = Pattern.compile("https?://[-a-zA-Z0-9+&@/%=~_|!:,.;]*[-a-zA-Z0-9+&@/%=~_|]");
-    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:([a-z]{2,}(-[a-z0-9]+)+):[0-9]{12}:key/(?:mrk-[a-f0-9]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
+    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:([a-z]{2,}(-[a-z0-9]+)+):[0-9]{12}:" + KmsResourceType.KEY.prefix() + "(?:mrk-[a-f0-9]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
     private static final int PERMISSION_SET_QUOTA = 3500;
     private static final int REGION_QUOTA = 6;
     private static final int MANAGED_POLICY_QUOTA = 25;
@@ -524,7 +527,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String instanceId = instanceArn.substring(instanceArn.lastIndexOf('/') + 1);
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String issuerArn = globalArn("sso", instance.primaryRegion(), ownerAccountId,
-                "trustedTokenIssuer/" + instanceId + "/tti-" + UUID.randomUUID());
+                SsoResourceType.TRUSTED_TOKEN_ISSUER.resource(instanceId + "/tti-" + UUID.randomUUID()));
         TrustedTokenIssuer issuer = new TrustedTokenIssuer(
                 issuerArn, instanceArn, name, issuerType, oidcConfiguration, tags);
         trustedTokenIssuers.put(issuerArn, issuer);
@@ -885,7 +888,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 if (!instance.ownerAccountId().equals(kmsAccountId)) {
                     throw validation("The customer managed KMS key must be owned by the IAM Identity Center instance account.");
                 }
-                String keyId = kmsKeyArn.substring(kmsKeyArn.indexOf(":key/") + 5);
+                String keyId = kmsKeyArn.substring(kmsKeyArn.indexOf(":" + KmsResourceType.KEY.prefix()) + 1 + KmsResourceType.KEY.prefix().length());
                 if (!regions.scan(key -> true).isEmpty() && !keyId.startsWith("mrk-")) {
                     throw validation("A multi-Region IAM Identity Center instance requires a multi-Region KMS key.");
                 }
@@ -1561,7 +1564,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String applicationArn = globalArn("sso", region, ownerAccountId,
                 SsoResourceType.APPLICATION.resource(instanceId + "/apl-" + shortId()));
         String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
-                "identitystore/" + instance.identityStoreId());
+                IdentityStoreResourceType.STORE.resource(instance.identityStoreId()));
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
                 System.currentTimeMillis(), region, description, identityStoreArn, instanceArn, name,
                 portalOptions, status, tags);
@@ -1684,7 +1687,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         }
         String instanceId = instance.instanceArn().substring(instance.instanceArn().lastIndexOf('/') + 1);
         String arn = globalArn("sso", instance.primaryRegion(), "",
-                "permissionSet/" + instanceId + "/ps-" + shortId());
+                SsoResourceType.PERMISSION_SET.resource(instanceId + "/ps-" + shortId()));
         PermissionSet permissionSet = new PermissionSet(arn, name, description, sessionDuration,
                 new LinkedHashMap<>(), new LinkedHashMap<>(), null, null, tags, clock.millis());
         permissionSets.put(arn, permissionSet);

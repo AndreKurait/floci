@@ -45,7 +45,11 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
             DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneOffset.UTC);
 
     /** The log a record goes to: a source bucket, in its account and Region, and where its logs go. */
-    record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
+    record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target,
+               S3Service.AccessLogTarget capturedTarget) {
+        Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
+            this(accountId, region, sourceBucket, target, null);
+        }
     }
 
     private final S3Service s3Service;
@@ -75,7 +79,14 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
 
     /** Keeps {@code record} for the next delivery of {@code log}. */
     void record(Log log, S3AccessLogRecord record) {
-        buffer.record(log, record);
+        if (recordFits(record.line())) {
+            buffer.record(log, record);
+        }
+    }
+
+    private static boolean recordFits(String line) {
+        return line.getBytes(StandardCharsets.UTF_8).length + 1 <= S3AccessLogRecord.MAX_RECORD_BYTES
+                && line.chars().noneMatch(character -> character < 32 || character == 127);
     }
 
     /** Delivers every record kept so far, unless a reset is under way. */
@@ -138,10 +149,22 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
         for (int from = 0; from < records.size(); from += maxRecordsPerObject) {
             List<S3AccessLogRecord> batch = records.subList(from, Math.min(records.size(), from + maxRecordsPerObject));
             StringBuilder body = new StringBuilder();
-            batch.forEach(record -> body.append(record.line()).append('\n'));
+            for (S3AccessLogRecord record : batch) {
+                String line = record.line();
+                if (recordFits(line)) {
+                    body.append(line).append('\n');
+                }
+            }
+            if (body.isEmpty()) {
+                continue;
+            }
             try {
-                s3Service.putObject(log.target().bucket(), key(log, keyTime),
-                        body.toString().getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                if (log.capturedTarget() != null) {
+                    s3Service.deliverAccessLogBatch(log.capturedTarget(), key(log, keyTime), bytes);
+                } else {
+                    s3Service.putObject(log.target().bucket(), key(log, keyTime), bytes, "text/plain", Map.of());
+                }
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Dropped {0} server access log records of bucket {1}: target bucket {2} took none",
                         batch.size(), log.sourceBucket(), log.target().bucket());

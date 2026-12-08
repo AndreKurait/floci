@@ -771,7 +771,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
             createIndex(region, Map.of());
         }
         String arn = regionResolver.buildArn("resource-explorer-2", region,
-                "managed-view/" + name + "/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.MANAGED_VIEW.resource(name) + "/" + UUID.randomUUID());
         ManagedView view = new ManagedView(arn, name, trustedService, accountId,
                 regionResolver.buildGlobalArn("iam", accountId, "root"),
                 List.of(new IncludedProperty("tags")), Instant.now());

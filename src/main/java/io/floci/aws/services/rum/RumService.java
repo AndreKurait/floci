@@ -122,7 +122,7 @@ public class RumService implements ResourceProvider {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String prefix = RESOURCE_APP_MONITOR + "/";
+        String prefix = RumResourceType.APP_MONITOR.prefix();
         if (!parsed.resource().startsWith(prefix)) {
             return Map.of();
         }

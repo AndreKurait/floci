@@ -8,7 +8,6 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -59,9 +58,9 @@ public class S3VectorsService implements StoredResourceArns {
     private static final ObjectReader STRICT_JSON_READER =
             JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** What a vector bucket's ARN resource starts with, its name following. */
-    private static final String BUCKET_RESOURCE = S3TablesResourceType.BUCKET.prefix();
+    private static final String BUCKET_RESOURCE = S3VectorsResourceType.BUCKET.prefix();
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    private static final String INDEX_SEGMENT = "/index/";
+    private static final String INDEX_SEGMENT = S3VectorsResourceType.INDEX.prefix();
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
