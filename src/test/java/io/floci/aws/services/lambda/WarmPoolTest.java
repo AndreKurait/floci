@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -319,6 +320,45 @@ class WarmPoolTest {
             releaseSlowStop.countDown();
             executor.shutdownNow();
             pool.afterReset();
+            pool.shutdown();
+        }
+    }
+
+    /**
+     * One sweep stops its evicted containers together, so the security-group retirements of VPC functions
+     * overlap and share one refresh of every peer's policy instead of each paying for its own.
+     */
+    @Test
+    void aSweepStopsItsEvictedContainersTogether() throws Exception {
+        WarmPool pool = buildPool();
+        when(config.services().lambda().containerIdleTimeoutSeconds()).thenReturn(60);
+        ContainerHandle first = new ContainerHandle("sweep-first", "first", null, ContainerState.WARM);
+        ContainerHandle second = new ContainerHandle("sweep-second", "second", null, ContainerState.WARM);
+        ContainerHandle third = new ContainerHandle("sweep-third", "third", null, ContainerState.WARM);
+        when(containerLauncher.launch(any())).thenReturn(first, second, third);
+        CountDownLatch allStopping = new CountDownLatch(3);
+        AtomicBoolean together = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            allStopping.countDown();
+            if (!allStopping.await(5, TimeUnit.SECONDS)) {
+                together.set(false);
+            }
+            return null;
+        }).when(containerLauncher).stop(any());
+        try {
+            pool.init();
+            pool.release(pool.acquire(function("first")));
+            pool.release(pool.acquire(function("second")));
+            pool.release(pool.acquire(function("third")));
+            clock.advance(Duration.ofSeconds(61));
+
+            pool.evictIdleContainers();
+
+            assertTrue(together.get(), "every evicted container's stop was running at once");
+            verify(containerLauncher, times(1)).stop(first);
+            verify(containerLauncher, times(1)).stop(second);
+            verify(containerLauncher, times(1)).stop(third);
+        } finally {
             pool.shutdown();
         }
     }
