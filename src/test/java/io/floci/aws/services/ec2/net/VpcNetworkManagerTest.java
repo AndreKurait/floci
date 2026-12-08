@@ -589,6 +589,16 @@ class VpcNetworkManagerTest {
     }
 
     @Test
+    void nativeAddressSpacesRequireCompleteAccountIdentity() {
+        enableAddressSpaceIsolation();
+        for (String account : List.of("", "customer", "11111111111", "1111111111111")) {
+            assertThrows(IllegalStateException.class,
+                    () -> manager.declareVpc(account, REGION, "vpc-a", "10.0.0.0/16"));
+        }
+        verifyNoInteractions(docker);
+    }
+
+    @Test
     void nativeAddressSpacesRequireProtectedNamespaces() {
         enableAddressSpaceIsolation();
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(false);

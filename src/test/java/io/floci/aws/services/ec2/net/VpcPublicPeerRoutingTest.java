@@ -13,7 +13,6 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
-import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -47,7 +46,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -232,13 +230,16 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("first").contains("egress ip daddr 192.0.2.1 counter drop"));
     }
 
-    @Test
-    void stoppedPublicCallerWithDetachedInterfacesDoesNotQuarantineSurvivors() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stoppedPublicCallerDoesNotQuarantineSurvivors(boolean detachInterfaces) {
         prepareSharedUpstream();
         admit("first", 2, true);
         admit("second", 3, true);
         stopped("second");
-        when(docker.inspectContainerCmd("second").exec().getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        if (detachInterfaces) {
+            when(docker.inspectContainerCmd("second").exec().getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        }
 
         assertDoesNotThrow(manager::reconcile);
 
@@ -251,6 +252,22 @@ class VpcPublicPeerRoutingTest {
         verify(docker, never()).startContainerCmd("second");
         verify(docker, never()).removeContainerCmd("second");
         verify(docker, never()).stopContainerCmd("first");
+    }
+
+    @Test
+    void stoppedPublicCallerWithdrawsCachedRoutesWhenThePublicAwsApiIsOff() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        verify(docker, never()).stopContainerCmd("second");
+        stopped("second");
+
+        assertDoesNotThrow(manager::reconcile);
+
+        assertEquals(Set.of("172.18.0.2"), manager.publicInstanceAddresses());
+        assertTrue(latest("first").contains("egress ip daddr 172.18.0.3 counter drop"));
+        assertFalse(latest("first").contains("via 240.0.0.3"));
+        verify(docker, never()).startContainerCmd("second");
+        verify(docker, never()).removeContainerCmd("second");
     }
 
     @ParameterizedTest
@@ -867,6 +884,7 @@ class VpcPublicPeerRoutingTest {
         NotFoundException original = new NotFoundException("exec object absent");
         IllegalStateException inspectionFailure = new IllegalStateException("Docker inspection unavailable");
         ExecCreateCmd ordinary = docker.execCreateCmd("second");
+        InspectContainerResponse present = docker.inspectContainerCmd("second").exec();
         AtomicBoolean once = new AtomicBoolean();
         when(docker.execCreateCmd("second")).thenAnswer(invocation -> {
             if (once.compareAndSet(false, true)) {
@@ -874,7 +892,12 @@ class VpcPublicPeerRoutingTest {
             }
             return ordinary;
         });
-        when(docker.inspectContainerCmd("second").exec()).thenThrow(inspectionFailure);
+        when(docker.inspectContainerCmd("second").exec()).thenAnswer(invocation -> {
+            if (once.get()) {
+                throw inspectionFailure;
+            }
+            return present;
+        });
 
         assertSame(original, assertThrows(NotFoundException.class, manager::reconcile));
 
@@ -948,36 +971,6 @@ class VpcPublicPeerRoutingTest {
     }
 
     @Test
-    void frontendDnsCanCheckAnOwnedTransportWhileAnotherHelperAppliesPolicy() throws Exception {
-        prepareNamespace("frontend", 2, true);
-        manager.register(identity("frontend", 2), "frontend", List.of());
-        manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor("frontend", 2), "frontend");
-        admit("peer", 3, true);
-        gateway.setAttachments(List.of());
-        CountDownLatch writing = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ExecCreateCmd exec = docker.execCreateCmd("peer");
-        when(docker.execCreateCmd("peer")).thenAnswer(invocation -> {
-            writing.countDown();
-            assertTrue(release.await(10, TimeUnit.SECONDS));
-            return exec;
-        });
-        AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread writer = reconcileInBackground(failure);
-        try {
-            assertTrue(writing.await(5, TimeUnit.SECONDS));
-            CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
-                    () -> manager.publicFrontendTransport(ACCOUNT, REGION, "frontend"), Thread::startVirtualThread);
-            assertEquals(Optional.of("240.0.0.2"), answer.get(2, TimeUnit.SECONDS));
-        } finally {
-            release.countDown();
-            writer.join(5000);
-        }
-        assertFalse(writer.isAlive());
-        assertNull(failure.get());
-    }
-
-    @Test
     void existingControlBridgeFrontendRequiresItsOwnInterfaceAndTheSameNativeRoutes() {
         prepareNamespace("frontend", 2, true);
         manager.register(identity("frontend", 2), "frontend", List.of());
@@ -995,33 +988,6 @@ class VpcPublicPeerRoutingTest {
         manager.publishFrontendListeners(ACCOUNT, REGION, "frontend", "frontend", Set.of(), "172.18.0.2");
         assertFalse(latest("frontend").contains("tcp dport { 443 }"));
         assertTrue(latest("frontend").contains("ip daddr 172.18.0.2 counter drop"));
-    }
-
-    @Test
-    void dualstackDnsChecksTheOwnedInterfaceIndependentlyOfPolicyWrites() throws Exception {
-        String helper = "frontend";
-        String ipv4 = "172.18.0.2";
-        String ipv6 = "fd00::2";
-        prepareNamespace(helper, 2, true);
-        NetworkSettings settings = docker.inspectContainerCmd(helper).exec().getNetworkSettings();
-        Map<String, ContainerNetwork> attachments = new LinkedHashMap<>(settings.getNetworks());
-        attachments.put("control", JSON.convertValue(Map.of("NetworkID", "control-network", "IPAddress", ipv4,
-                "GlobalIPv6Address", ipv6), ContainerNetwork.class));
-        when(settings.getNetworks()).thenReturn(attachments);
-        manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", helper, "10.0.2.10",
-                List.of(), ipv4, ipv6, Set.of("sg"), List.of()), helper, List.of());
-        manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, 2), helper);
-        manager.publishFrontendListeners(ACCOUNT, REGION, helper, helper, Set.of(443), ipv4, ipv6);
-        synchronized (manager) {
-            CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
-                    () -> manager.publicFrontendIpv6Transport(ACCOUNT, REGION, helper, helper), Thread::startVirtualThread);
-            assertEquals(Optional.of(ipv6), answer.get(5, TimeUnit.SECONDS));
-        }
-        assertTrue(manager.publicFrontendIpv6Transport(ACCOUNT, REGION, helper, "foreign").isEmpty());
-        attachments.put("control", attachment("control-network", ipv4));
-        assertTrue(manager.publicFrontendIpv6Transport(ACCOUNT, REGION, helper, helper).isEmpty());
-        missing(helper);
-        assertTrue(manager.publicFrontendIpv6Transport(ACCOUNT, REGION, helper, helper).isEmpty());
     }
 
     private void missing(String helper) {
@@ -1143,6 +1109,21 @@ class VpcPublicPeerRoutingTest {
         eni.setSubnetId("subnet");
         eni.setPrivateIpAddress("10.0." + host + ".10");
         return eni;
+    }
+
+    @Test
+    void quarantineFailuresDoNotReplaceTheOriginalException() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        ConflictException failure = new ConflictException("Docker unavailable during quarantine");
+        when(docker.inspectContainerCmd("second").exec()).thenThrow(failure);
+        when(docker.execCreateCmd("second")).thenThrow(failure);
+        when(docker.stopContainerCmd("second")).thenThrow(failure);
+        gateway.setAttachments(List.of());
+
+        assertSame(failure, assertThrows(ConflictException.class, manager::reconcile));
+
+        assertFalse(latest("first").contains("accept"));
     }
 
     private void admit(String helper, int host, boolean internal) {

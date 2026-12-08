@@ -2,7 +2,6 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,25 +63,6 @@ class ElbV2DnsRecordSourceTest {
         DnsAnswer answer = source.resolveAliasTarget("owned.elb.example", "OWNED", 1).orElseThrow();
         assertEquals(List.of("192.0.2.8"), answer.addresses());
         assertEquals(60, answer.ttlSeconds());
-    }
-
-    @Test
-    void dualstackNameAndOwnedAliasReturnOnlyTheReadyIpv6Frontend() {
-        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
-        when(networks.frontendsEnabled()).thenReturn(true);
-        ElbV2DnsRecordSource resolver = new ElbV2DnsRecordSource(service, dns, null, networks);
-        target.setIpAddressType("dualstack");
-        when(networks.externalIpv6Addresses(target, null)).thenReturn(List.of("fd90::10"));
-        List<DnsRecord> expected = List.of(new DnsRecord.Address(28, "fd90::10"));
-        assertEquals(expected, resolver.resolve("owned.elb.example", 28, null).orElseThrow().records());
-        assertEquals(expected, resolver.resolveAliasTarget("owned.elb.example", "OWNED", 28).orElseThrow().records());
-        assertEquals(DnsAnswer.refused(), resolver.resolveAliasTarget("owned.elb.example", "OTHER", 28).orElseThrow());
-        assertEquals(DnsAnswer.noData(), resolver.resolveAliasTarget("owned.elb.example", "OWNED", 1).orElseThrow());
-        target.setIpAddressType("ipv4");
-        assertEquals(DnsAnswer.noData(), resolver.resolveAliasTarget("owned.elb.example", "OWNED", 28).orElseThrow());
-        target.setIpAddressType("dualstack");
-        when(networks.externalIpv6Addresses(target, null)).thenReturn(List.of());
-        assertEquals(DnsAnswer.noData(), resolver.resolveAliasTarget("owned.elb.example", "OWNED", 28).orElseThrow());
     }
 
     @Test

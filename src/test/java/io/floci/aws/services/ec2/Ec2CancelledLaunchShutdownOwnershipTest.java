@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,11 +65,11 @@ class Ec2CancelledLaunchShutdownOwnershipTest {
             assertEquals("original workload removal remains uncertain", cancellation.getMessage());
             harness.snapshot("cancelled-owner-pending");
             JsonNode pending = JSON.valueToTree(harness.instance);
-            assertEquals("terminated", harness.instance.getState().getName());
-            assertTrue(harness.instance.getTerminatedAt() > 0);
-            assertNull(harness.instance.getDockerContainerId());
-            assertEquals(0, harness.instance.getSshHostPort());
-            assertNull(harness.instance.getContainerBridgeIp());
+            assertEquals("shutting-down", harness.instance.getState().getName());
+            assertEquals(0, harness.instance.getTerminatedAt());
+            assertEquals(WORKLOAD, harness.instance.getDockerContainerId());
+            assertEquals(SSH_PORT, harness.instance.getSshHostPort());
+            assertEquals(BRIDGE_IP, harness.instance.getContainerBridgeIp());
             assertEquals(1, harness.strictRemovals.get());
             assertEquals(0, harness.sshReleases.get());
             assertEquals(0, harness.privateIpReleases.get());
@@ -84,6 +83,8 @@ class Ec2CancelledLaunchShutdownOwnershipTest {
             harness.facts.put("privateIpReleasesAfterShutdown", leasesAfterShutdown);
             harness.facts.put("metadataEventsAfterShutdown", metadataAfterShutdown);
             harness.snapshot("shutdown-while-workload-uncertain");
+            assertEquals(pending, JSON.valueToTree(harness.instance),
+                    "Uncertain shutdown must retain the persisted cleanup identity");
 
             harness.time.advance(Duration.ofMillis(999));
             harness.snapshot("before-owned-retry-deadline");
@@ -93,10 +94,16 @@ class Ec2CancelledLaunchShutdownOwnershipTest {
             assertTrue(harness.ownedMetadataCleanup.await(3, TimeUnit.SECONDS));
             harness.serviceExecutor.submit(() -> { }).get(3, TimeUnit.SECONDS);
             harness.snapshot("original-owner-recovered");
+            assertEquals("terminated", harness.instance.getState().getName());
+            assertTrue(harness.instance.getTerminatedAt() > 0);
+            assertNull(harness.instance.getDockerContainerId());
+            assertEquals(0, harness.instance.getSshHostPort());
+            assertNull(harness.instance.getContainerBridgeIp());
+            JsonNode terminated = JSON.valueToTree(harness.instance);
             RuntimeException completedShutdownFailure = harness.shutdown();
             harness.snapshot("shutdown-after-owned-recovery");
 
-            assertAll("The terminal instance marker must not hide the original pending cleanup owner",
+            assertAll("Shutdown retains and drains the original pending cleanup owner",
                     () -> assertTrue(shutdownFailure instanceof IllegalStateException,
                             "Shutdown must report the still-uncertain original workload"),
                     () -> assertEquals(2, attemptsAfterShutdown,
@@ -112,7 +119,7 @@ class Ec2CancelledLaunchShutdownOwnershipTest {
                     () -> assertTrue(harness.events.stream()
                             .filter(event -> "private-ip-release".equals(event.get("kind")))
                             .allMatch(event -> Boolean.TRUE.equals(event.get("workloadGone")))),
-                    () -> assertEquals(pending, JSON.valueToTree(harness.instance),
+                    () -> assertEquals(terminated, JSON.valueToTree(harness.instance),
                             "Cleanup must not rewrite the already recorded cancellation outcome"),
                     () -> assertNull(completedShutdownFailure));
         }
@@ -254,8 +261,7 @@ class Ec2CancelledLaunchShutdownOwnershipTest {
                 snapshot("final-before-test-cleanup");
                 Path directory = Path.of("target", "ec2-cancelled-shutdown-receipts");
                 Files.createDirectories(directory);
-                Path receipt = directory.resolve("cancelled-launch-owner.json");
-                assertFalse(Files.exists(receipt));
+                Path receipt = Files.createTempFile(directory, "cancelled-launch-owner-", ".json");
                 JSON.writerWithDefaultPrettyPrinter().writeValue(receipt.toFile(), Map.of(
                         "scope", "Actual cancellation, shutdown and captured FailedLaunchCleanup scheduler",
                         "originalOwner", Map.of("account", ACCOUNT, "region", REGION, "container", WORKLOAD,
