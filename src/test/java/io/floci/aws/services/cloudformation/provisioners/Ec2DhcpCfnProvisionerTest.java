@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +38,7 @@ class Ec2DhcpCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String OPTIONS = "AWS::EC2::DHCPOptions";
     private static final String ASSOCIATION = "AWS::EC2::VPCDHCPOptionsAssociation";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2DhcpCfnProvisioner provisioner = new Ec2DhcpCfnProvisioner(ec2);
 
@@ -186,7 +187,7 @@ class Ec2DhcpCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {

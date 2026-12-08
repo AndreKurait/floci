@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elb.ElbClassicService;
@@ -12,6 +10,9 @@ import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -22,7 +23,7 @@ import static org.mockito.Mockito.*;
 class ElbClassicCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final ElbClassicService service = mock(ElbClassicService.class);
     private final ElbClassicCfnProvisioner provisioner = new ElbClassicCfnProvisioner(service);
     private final StackResource resource = new StackResource();
@@ -148,7 +149,7 @@ class ElbClassicCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(call -> {
             JsonNode node = call.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(call -> call.getArgument(0));

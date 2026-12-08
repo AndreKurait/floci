@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.HybridStorage;
@@ -17,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -226,7 +227,7 @@ class CloudFrontFunctionSnapshotTest {
                 evaluations.incrementAndGet();
                 return new CloudFrontFunctionRuntime.Result(snapshot,
                         new CloudFrontFunctionRuntime.Evaluation("{\"request\":{}}", null, List.of()));
-            }, regions, new ObjectMapper());
+            }, regions, JacksonConfig.jsonMapper());
         }
 
         private <V> StorageBackend<String, V> store(String mode, String name, TypeReference<Map<String, V>> type) {

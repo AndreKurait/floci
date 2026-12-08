@@ -1,6 +1,6 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.batch.model.ListSchedulingPoliciesRespons
 import software.amazon.awssdk.services.batch.model.SchedulingPolicyDetail;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -46,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BatchSchedulingPolicyIamIntegrationTest {
     private static final AwsCredentials ROOT = AwsBasicCredentials.create("test", "test");
     private static final Region REGION = Region.US_WEST_2;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     @TestHTTPResource
     URI endpoint;
 

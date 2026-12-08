@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +29,8 @@ import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroup;
 import software.amazon.awssdk.services.cloudwatchlogs.model.PutLogEventsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -50,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** SDK ingestion and reports validate the enabled rule behind the stack throughout its lifecycle. */
 @QuarkusTest
 class CloudFormationInsightRuleEvaluationSdkIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
     private final String owner = UUID.randomUUID().toString();
@@ -440,7 +441,7 @@ class CloudFormationInsightRuleEvaluationSdkIntegrationTest {
     }
 
     private String template(String name, String group, String prefix, String state, boolean fail, boolean retain)
-            throws JsonProcessingException {
+            throws JacksonException {
         ownedNames.add(name);
         ownedGroups.add(group);
         List<Map<String, String>> tags = List.of(Map.of("Key", "audit-owner", "Value", owner));

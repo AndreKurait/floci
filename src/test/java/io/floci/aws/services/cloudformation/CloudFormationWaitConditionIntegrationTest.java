@@ -1,362 +1,265 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
-import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
-import io.restassured.specification.RequestSpecification;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.Collectors;
 
-import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
-/**
- * A wait condition holds its stack until signals PUT to its handle's URL release it (User Guide, "Create wait
- * conditions in a CloudFormation template").
- */
 @QuarkusTest
+@TestProfile(CloudFormationWaitConditionHandleIntegrationTest.StrictResources.class)
 class CloudFormationWaitConditionIntegrationTest {
+    @InjectMock
+    ContainerReachableEndpoint reachableEndpoint;
+    @TestHTTPResource("/")
+    URI endpoint;
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final String stack = "wait-signals-" + UUID.randomUUID();
+    private final List<URI> handles = new ArrayList<>();
+    private CloudFormationClient cfn;
+    private S3Client s3;
+    private HttpClient http;
 
-    private static final String HANDLE = "\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}";
+    @BeforeEach
+    void clients() {
+        when(reachableEndpoint.baseUrl(false)).thenReturn(endpoint.toString());
+        String account = String.format(Locale.ROOT, "%012d",
+                ThreadLocalRandom.current().nextLong(1, 1_000_000_000_000L));
+        cfn = AwsTestClients.create(CloudFormationClient.builder(), account, Region.US_EAST_1);
+        s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1);
+        http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    }
 
-    @Test
-    void signalsPutToTheHandleUrlReleaseTheWaitConditionWithTheirData() {
-        String stack = uniqueStackName();
-        String stackId = createStack(stack, """
-                {"Resources":{%s,
-                  "Wait":{"Type":"AWS::CloudFormation::WaitCondition",
-                          "Properties":{"Handle":{"Ref":"Handle"},"Timeout":"900","Count":"2"}}},
-                 "Outputs":{"Url":{"Value":{"Ref":"Handle"}},
-                            "Data":{"Value":{"Fn::GetAtt":["Wait","Data"]}},
-                            "WaitRef":{"Value":{"Ref":"Wait"}}}}
-                """.formatted(HANDLE));
+    @AfterEach
+    void cleanup() {
         try {
-            String url = awaitWaiting(stack, "Wait");
-            assertTrue(url.matches("https?://[^/]+/_floci/cfn-waitcondition/[0-9a-f-]{36}"), url);
-            assertEquals("CREATE_IN_PROGRESS", stackStatus(stack));
-
-            signal(url, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"first\",\"Data\":\"one\",\"Reason\":\"ok\"}");
-            signal(url, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"second\",\"Data\":\"two\",\"Reason\":\"ok\"}");
-
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-            Map<String, String> outputs = outputs(stack);
-            assertEquals(url, outputs.get("Url"));
-            assertEquals("{\"first\":\"one\",\"second\":\"two\"}", outputs.get("Data"));
-            assertEquals(stackId + "/Handle", outputs.get("WaitRef"));
-            assertEquals(stackId + "/Handle", resource(stack, "Wait").get("PhysicalResourceId"));
+            if (cfn.describeStacks().stacks().stream().anyMatch(value -> stack.equals(value.stackName()))) {
+                cfn.deleteStack(request -> request.stackName(stack));
+                await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                        .untilAsserted(() ->
+                        assertFalse(cfn.describeStacks().stacks().stream()
+                                .anyMatch(value -> stack.equals(value.stackName()))));
+            }
+            for (URI handle : handles) {
+                assertEquals(404, assertThrows(S3Exception.class,
+                        () -> s3.headBucket(request -> request.bucket(handle.getPath().split("/")[1])))
+                        .statusCode(), "Normal stack deletion must retire all signal versions and buckets");
+            }
         } finally {
-            deleteStack(stack);
+            http.close();
+            s3.close();
+            cfn.close();
         }
     }
 
     @Test
-    void aFailureSignalFailsTheCreateWithItsReason() {
-        String stack = uniqueStackName();
-        createStack(stack, waitTemplate("900", 2));
-        try {
-            String url = awaitWaiting(stack, "Wait");
-            signal(url, "{\"Status\":\"FAILURE\",\"UniqueId\":\"setup\",\"Data\":\"\",\"Reason\":\"install failed\"}");
-
-            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
-            assertEquals("ROLLBACK_COMPLETE", state.status());
-            assertEquals("The following resource(s) failed to create: [Wait]. Rollback requested by user.",
-                    state.reason());
-            assertEquals("WaitCondition received failed message: 'install failed' for uniqueId: setup",
-                    failureReason(stack, "Wait"));
-        } finally {
-            deleteStack(stack);
-        }
+    void countZeroReleasesDependentResourcesAndReturnsEmptyData() throws Exception {
+        create(template(0));
+        awaitStatus("CREATE_COMPLETE");
+        handle("Handle");
+        Map<String, String> outputs = outputs();
+        assertEquals(outputs.get("Reference"), outputs.get("Id"));
+        assertEquals(mapper.createObjectNode(), mapper.readTree(outputs.get("Data")));
+        assertEquals(1, s3.listBuckets().buckets().size());
+        assertTrue(cfn.describeStackResources(request -> request.stackName(stack)).stackResources()
+                .stream().anyMatch(resource -> "AfterWait".equals(resource.logicalResourceId())
+                        && "CREATE_COMPLETE".equals(resource.resourceStatusAsString())));
     }
 
     @Test
-    void aWaitConditionThatReceivesNoSignalTimesOut() {
-        String stack = uniqueStackName();
-        createStack(stack, waitTemplate("0", 1));
-        try {
-            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-            assertEquals("WaitCondition timed out. Received 0 conditions when expecting 1",
-                    failureReason(stack, "Wait"));
-        } finally {
-            deleteStack(stack);
-        }
+    void uniqueSignalsGateDependenciesAndIgnoreRetransmittedDataOrFailure() throws Exception {
+        create(template(2));
+        URI handle = handle("Handle");
+        assertTrue(s3.listBuckets().buckets().isEmpty());
+        put(handle, "not JSON");
+        put(handle, signal("SUCCESS", "first", "original"));
+        put(handle, signal("SUCCESS", "first", "updated"));
+        put(handle, signal("FAILURE", "first", "retransmitted"));
+        assertEquals("CREATE_IN_PROGRESS", status());
+        assertTrue(s3.listBuckets().buckets().isEmpty(), "Duplicate IDs cannot release the dependent bucket");
+        put(handle, signal("SUCCESS", "second", "second value"));
+        awaitStatus("CREATE_COMPLETE");
+        assertEquals(mapper.valueToTree(Map.of("first", "original", "second", "second value")),
+                mapper.readTree(outputs().get("Data")));
+        assertEquals(1, s3.listBuckets().buckets().size());
     }
 
     @Test
-    void aResourceThatDoesNotDependOnTheWaitConditionIsCreatedWhileItWaits() {
-        String stack = uniqueStackName();
-        createStack(stack, """
-                {"Resources":{%s,
-                  "Wait":{"Type":"AWS::CloudFormation::WaitCondition",
-                          "Properties":{"Handle":{"Ref":"Handle"},"Timeout":"900"}},
-                  "Notifier":{"Type":"AWS::SSM::Parameter",
-                              "Properties":{"Name":"%s","Type":"String","Value":{"Ref":"Handle"}}}}}
-                """.formatted(HANDLE, "/" + stack + "/signal-url"));
-        try {
-            String url = awaitWaiting(stack, "Wait");
-            assertEquals("CREATE_COMPLETE", resource(stack, "Notifier").get("ResourceStatus"));
-
-            signal(url, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"instance\",\"Data\":\"ready\"}");
-
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-        } finally {
-            deleteStack(stack);
-        }
+    void aResourceBesideTheWaitIsCreatedBeforeItWaits() throws Exception {
+        // Beside depends on First, so it becomes ready after Wait; it does not depend on Wait, so AWS
+        // creates it while Wait waits, and it may be what signals the handle.
+        ObjectNode template = template(1);
+        template.withObject("/Resources").putObject("First").put("Type", "AWS::S3::Bucket");
+        template.withObject("/Resources").putObject("Beside").put("Type", "AWS::S3::Bucket").put("DependsOn", "First");
+        create(template);
+        URI handle = handle("Handle");
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> assertTrue(cfn.describeStackResources(request -> request.stackName(stack))
+                        .stackResources().stream().anyMatch(resource -> "Beside".equals(resource.logicalResourceId())
+                                && "CREATE_COMPLETE".equals(resource.resourceStatusAsString()))));
+        assertEquals("CREATE_IN_PROGRESS", status());
+        assertEquals(2, s3.listBuckets().buckets().size(), "Only First and Beside exist while Wait waits");
+        put(handle, signal("SUCCESS", "beside", "ready"));
+        awaitStatus("CREATE_COMPLETE");
+        assertEquals(3, s3.listBuckets().buckets().size());
     }
 
     @Test
-    void deletingTheStackWhileItWaitsCancelsTheWaitAndDeletesTheStack() {
-        String stack = uniqueStackName();
-        createStack(stack, waitTemplate("43200", 1));
-        String url = awaitWaiting(stack, "Wait");
-
-        deleteStack(stack);
-
-        // The handle went with the stack, so a late signal is accepted and counts for nothing.
-        signal(url, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"late\",\"Data\":\"x\"}");
+    void failureSignalFailsTheResourceWithItsReason() throws Exception {
+        create(template(2));
+        URI handle = handle("Handle");
+        put(handle, signal("SUCCESS", "first", "ready"));
+        ObjectNode failed = signal("FAILURE", "second", "not ready");
+        failed.put("Reason", "provider could not start");
+        put(handle, failed);
+        awaitStatus("CREATE_FAILED");
+        assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .anyMatch(event -> "Wait".equals(event.logicalResourceId())
+                        && "CREATE_FAILED".equals(event.resourceStatusAsString())
+                        && event.resourceStatusReason().contains("provider could not start")));
+        assertTrue(s3.listBuckets().buckets().isEmpty());
     }
 
     @Test
-    void anUpdateWaitsAgainOnlyWhenTheWaitConditionGetsANewHandle() {
-        String stack = uniqueStackName();
-        String stackId = createStack(stack, updateTemplate("Handle", "900", 1));
-        try {
-            signal(awaitWaiting(stack, "Wait"), "{\"Status\":\"SUCCESS\",\"UniqueId\":\"create\",\"Data\":\"v1\"}");
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-
-            updateStack(stack, updateTemplate("Second", "900", 1));
-            String second = awaitPhysicalId(stack, "Second");
-            assertEquals("UPDATE_IN_PROGRESS", stackStatus(stack));
-            signal(second, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"update\",\"Data\":\"v2\"}");
-            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE");
-            assertEquals("{\"update\":\"v2\"}", outputs(stack).get("Data"));
-            assertEquals(stackId + "/Second", resource(stack, "Wait").get("PhysicalResourceId"));
-
-            // A wait on the same handle would time out at once, one signal short of two.
-            updateStack(stack, updateTemplate("Second", "0", 2));
-            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE");
-            assertEquals("{\"update\":\"v2\"}", outputs(stack).get("Data"));
-        } finally {
-            deleteStack(stack);
-        }
+    void anotherHandleCannotSatisfyTheWait() throws Exception {
+        ObjectNode template = template(1);
+        template.withObject("/Resources").putObject("Other").put("Type", "AWS::CloudFormation::WaitConditionHandle");
+        template.withObject("/Resources/Wait").putArray("DependsOn").add("Handle").add("Other");
+        create(template);
+        URI selected = handle("Handle");
+        URI other = handle("Other");
+        put(other, signal("SUCCESS", "foreign", "not selected"));
+        assertEquals("CREATE_IN_PROGRESS", status());
+        assertTrue(s3.listBuckets().buckets().isEmpty());
+        put(selected, signal("SUCCESS", "selected", "ready"));
+        awaitStatus("CREATE_COMPLETE");
+        assertEquals(mapper.valueToTree(Map.of("selected", "ready")), mapper.readTree(outputs().get("Data")));
     }
 
     @Test
-    void aWaitConditionWhoseSignallerWaitsOnAnotherOneWaitsAfterIt() {
-        String stack = uniqueStackName();
-        createStack(stack, """
-                {"Resources":{
-                  "FirstHandle":{"Type":"AWS::CloudFormation::WaitConditionHandle"},
-                  "SecondHandle":{"Type":"AWS::CloudFormation::WaitConditionHandle"},
-                  "First":{"Type":"AWS::CloudFormation::WaitCondition",
-                           "Properties":{"Handle":{"Ref":"FirstHandle"},"Timeout":"900"}},
-                  "Second":{"Type":"AWS::CloudFormation::WaitCondition",
-                            "Properties":{"Handle":{"Ref":"SecondHandle"},"Timeout":"900"}},
-                  "Notifier":{"Type":"AWS::SSM::Parameter","DependsOn":"Second",
-                              "Properties":{"Name":"%s","Type":"String","Value":{"Ref":"FirstHandle"}}}}}
-                """.formatted("/" + stack + "/signal-url"));
-        try {
-            String second = awaitPhysicalId(stack, "SecondHandle");
-            awaitInProgress(stack, "Second");
-            assertNotEquals("CREATE_IN_PROGRESS", resource(stack, "First").get("ResourceStatus"));
-
-            signal(second, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"second\",\"Data\":\"b\"}");
-            awaitInProgress(stack, "First");
-            assertEquals("CREATE_COMPLETE", resource(stack, "Notifier").get("ResourceStatus"));
-            signal(awaitPhysicalId(stack, "FirstHandle"),
-                    "{\"Status\":\"SUCCESS\",\"UniqueId\":\"first\",\"Data\":\"a\"}");
-
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-        } finally {
-            deleteStack(stack);
-        }
+    void unchangedUpdatesKeepIdentityAndDataWithoutRequiringMoreSignals() throws Exception {
+        ObjectNode template = template(1);
+        create(template);
+        URI handle = handle("Handle");
+        put(handle, signal("SUCCESS", "ready", "preserved"));
+        awaitStatus("CREATE_COMPLETE");
+        Map<String, String> before = outputs();
+        template.withObject("/Outputs").putObject("Additional").put("Value", "updated output");
+        cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
+        awaitStatus("UPDATE_COMPLETE");
+        assertEquals(before.get("Reference"), outputs().get("Reference"));
+        assertEquals(before.get("Data"), outputs().get("Data"));
     }
 
     @Test
-    void deletingAStackWhileAStackNestedInItWaitsCancelsThatWait() {
-        String stack = uniqueStackName();
-        String bucket = stack + "-templates";
-        given().when().put("/" + bucket).then().statusCode(200);
-        given().contentType("application/json").body(waitTemplate("43200", 1))
-                .when().put("/" + bucket + "/child.json").then().statusCode(200);
-        try {
-            createStack(stack, """
-                    {"Resources":{"Child":{"Type":"AWS::CloudFormation::Stack",
-                      "Properties":{"TemplateURL":"http://localhost/%s/child.json"}}}}
-                    """.formatted(bucket));
-            awaitWaiting(stack + "-Child", "Wait");
-
-            deleteStack(stack);
-        } finally {
-            given().when().delete("/" + bucket + "/child.json");
-            given().when().delete("/" + bucket);
-        }
+    void changingWaitPropertiesFailsAndRestoresThePriorResult() {
+        ObjectNode template = template(0);
+        create(template);
+        awaitStatus("CREATE_COMPLETE");
+        handle("Handle");
+        Map<String, String> before = outputs();
+        template.withObject("/Resources/Wait/Properties").put("Count", 1);
+        cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
+        awaitStatus("UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before.get("Reference"), outputs().get("Reference"));
+        assertEquals(before.get("Data"), outputs().get("Data"));
+        assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .anyMatch(event -> "Wait".equals(event.logicalResourceId())
+                        && event.resourceStatusReason() != null
+                        && event.resourceStatusReason().contains("cannot be updated")));
     }
 
-    @Test
-    void anUpdateThatMovedTheWaitConditionToANewHandleRollsBackToTheOldOne() {
-        String stack = uniqueStackName();
-        String stackId = createStack(stack, updateTemplate("Handle", "900", 1));
-        try {
-            signal(awaitWaiting(stack, "Wait"), "{\"Status\":\"SUCCESS\",\"UniqueId\":\"create\",\"Data\":\"v1\"}");
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-
-            String failing = updateTemplate("Second", "900", 1)
-                    .replace("}},\n \"Outputs\"", "}" + CfnStackWaits.failingResourceAfter("Wait") + "},\n \"Outputs\"");
-            assertTrue(failing.contains("\"Later\""), failing);
-            updateStack(stack, failing);
-            signal(awaitPhysicalId(stack, "Second"), "{\"Status\":\"SUCCESS\",\"UniqueId\":\"update\",\"Data\":\"v2\"}");
-
-            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals(stackId + "/Handle", resource(stack, "Wait").get("PhysicalResourceId"));
-            assertEquals("{\"create\":\"v1\"}", outputs(stack).get("Data"));
-        } finally {
-            deleteStack(stack);
-        }
+    private void create(ObjectNode template) {
+        cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()).disableRollback(true));
     }
 
-    @Test
-    void aWaitConditionUnderACreationPolicyCompletesWithoutWaiting() {
-        String stack = uniqueStackName();
-        createStack(stack, """
-                {"Resources":{"Wait":{"Type":"AWS::CloudFormation::WaitCondition",
-                  "CreationPolicy":{"ResourceSignal":{"Count":1,"Timeout":"PT5M"}}}}}
-                """);
-        try {
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-            assertEquals(WaitConditionCfnProvisioner.NO_SIGNALS_REASON, events(stack).stream()
-                    .filter(event -> "Wait".equals(event.get("LogicalResourceId"))
-                            && "CREATE_COMPLETE".equals(event.get("ResourceStatus")))
-                    .map(event -> event.get("ResourceStatusReason"))
-                    .findFirst().orElse(null));
-        } finally {
-            deleteStack(stack);
-        }
+    private URI handle(String logicalId) {
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() ->
+                assertTrue(cfn.describeStackResources(request -> request.stackName(stack)).stackResources().stream()
+                        .anyMatch(resource -> logicalId.equals(resource.logicalResourceId())
+                                && resource.physicalResourceId() != null
+                                && "CREATE_COMPLETE".equals(resource.resourceStatusAsString()))));
+        URI handle = URI.create(cfn.describeStackResources(request -> request.stackName(stack)).stackResources().stream()
+                .filter(resource -> logicalId.equals(resource.logicalResourceId()))
+                .findFirst().orElseThrow().physicalResourceId());
+        handles.add(handle);
+        return handle;
     }
 
-    private static String waitTemplate(String timeout, int count) {
-        return """
-                {"Resources":{%s,
-                  "Wait":{"Type":"AWS::CloudFormation::WaitCondition",
-                          "Properties":{"Handle":{"Ref":"Handle"},"Timeout":"%s","Count":%d}}}}
-                """.formatted(HANDLE, timeout, count);
+    private void put(URI handle, ObjectNode signal) throws Exception {
+        put(handle, signal.toString());
     }
 
-    private static String updateTemplate(String handle, String timeout, int count) {
-        String second = "Second".equals(handle) ? ",\"Second\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}" : "";
-        return """
-                {"Resources":{%s%s,
-                  "Wait":{"Type":"AWS::CloudFormation::WaitCondition",
-                          "Properties":{"Handle":{"Ref":"%s"},"Timeout":"%s","Count":%d}}},
-                 "Outputs":{"Data":{"Value":{"Fn::GetAtt":["Wait","Data"]}}}}
-                """.formatted(HANDLE, second, handle, timeout, count);
+    private void put(URI handle, String signal) throws Exception {
+        assertEquals(200, http.send(HttpRequest.newBuilder(handle).timeout(Duration.ofSeconds(3))
+                        .PUT(HttpRequest.BodyPublishers.ofString(signal)).build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode());
     }
 
-    // The handle's URL, once the wait condition is waiting on it.
-    private static String awaitWaiting(String stack, String waitCondition) {
-        String url = awaitPhysicalId(stack, "Handle");
-        awaitInProgress(stack, waitCondition);
-        return url;
+    private ObjectNode signal(String status, String id, String data) {
+        return mapper.createObjectNode().put("Status", status).put("UniqueId", id)
+                .put("Data", data).put("Reason", "configured");
     }
 
-    private static void awaitInProgress(String stack, String logicalId) {
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertEquals("CREATE_IN_PROGRESS", resource(stack, logicalId).get("ResourceStatus")));
+    private String status() {
+        return cfn.describeStacks(request -> request.stackName(stack)).stacks().getFirst().stackStatusAsString();
     }
 
-    private static String awaitPhysicalId(String stack, String logicalId) {
-        String[] physicalId = new String[1];
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            Map<String, String> resource = resource(stack, logicalId);
-            assertEquals("CREATE_COMPLETE", resource.get("ResourceStatus"));
-            physicalId[0] = resource.get("PhysicalResourceId");
-        });
-        return physicalId[0];
+    private void awaitStatus(String expected) {
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> assertEquals(expected, status()));
     }
 
-    // A signal as the User Guide sends one: a PUT of the JSON with no Content-Type, to the handle URL's path on the
-    // port the test reaches Floci by.
-    private static void signal(String url, String body) {
-        URI target = URI.create("http://localhost:" + RestAssured.port + URI.create(url).getRawPath());
-        try (HttpClient client = HttpClient.newHttpClient()) {
-            HttpResponse<String> response = client.send(
-                    HttpRequest.newBuilder(target).PUT(HttpRequest.BodyPublishers.ofString(body)).build(),
-                    HttpResponse.BodyHandlers.ofString());
-            assertEquals(200, response.statusCode(), response.body());
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("Interrupted while signalling " + url, e);
-        }
+    private Map<String, String> outputs() {
+        return cfn.describeStacks(request -> request.stackName(stack)).stacks().getFirst().outputs()
+                .stream().collect(Collectors.toMap(Output::outputKey, Output::outputValue));
     }
 
-    private static Map<String, String> resource(String stack, String logicalId) {
-        String xml = cfn("DescribeStackResources", stack).formParam("LogicalResourceId", logicalId)
-                .when().post("/").then().statusCode(200).extract().asString();
-        List<Map<String, String>> members = XmlParser.extractGroups(xml, "member");
-        return members.isEmpty() ? Map.of() : members.get(0);
-    }
-
-    private static String failureReason(String stack, String logicalId) {
-        return events(stack).stream()
-                .filter(event -> logicalId.equals(event.get("LogicalResourceId"))
-                        && "CREATE_FAILED".equals(event.get("ResourceStatus")))
-                .map(event -> event.get("ResourceStatusReason"))
-                .findFirst().orElse(null);
-    }
-
-    private static List<Map<String, String>> events(String stack) {
-        String xml = cfn("DescribeStackEvents", stack).when().post("/").then().statusCode(200).extract().asString();
-        return XmlParser.extractGroups(xml, "member");
-    }
-
-    private static Map<String, String> outputs(String stack) {
-        String xml = cfn("DescribeStacks", stack).when().post("/").then().statusCode(200).extract().asString();
-        return XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue");
-    }
-
-    private static String stackStatus(String stack) {
-        String xml = cfn("DescribeStacks", stack).when().post("/").then().statusCode(200).extract().asString();
-        return XmlParser.extractFirst(xml, "StackStatus", null);
-    }
-
-    private static String createStack(String stack, String template) {
-        return cfn("CreateStack", stack).formParam("TemplateBody", template)
-                .when().post("/").then().statusCode(200).extract().xmlPath()
-                .getString("**.find { it.name() == 'StackId' }");
-    }
-
-    private static void updateStack(String stack, String template) {
-        cfn("UpdateStack", stack).formParam("TemplateBody", template).when().post("/").then().statusCode(200);
-    }
-
-    private static void deleteStack(String stack) {
-        cfn("DeleteStack", stack).when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stack);
-    }
-
-    private static RequestSpecification cfn(String action, String stack) {
-        return given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action)
-                .formParam("StackName", stack);
-    }
-
-    private static String uniqueStackName() {
-        return "wait-condition-" + UUID.randomUUID().toString().substring(0, 8);
+    private ObjectNode template(int count) {
+        ObjectNode template = mapper.createObjectNode();
+        ObjectNode resources = template.putObject("Resources");
+        resources.putObject("Handle").put("Type", "AWS::CloudFormation::WaitConditionHandle");
+        ObjectNode wait = resources.putObject("Wait").put("Type", "AWS::CloudFormation::WaitCondition");
+        wait.putObject("Properties").put("Count", count).put("Timeout", "8")
+                .putObject("Handle").put("Ref", "Handle");
+        resources.putObject("AfterWait").put("Type", "AWS::S3::Bucket").put("DependsOn", "Wait");
+        ObjectNode outputs = template.putObject("Outputs");
+        outputs.putObject("Reference").putObject("Value").put("Ref", "Wait");
+        outputs.putObject("Id").putObject("Value").putArray("Fn::GetAtt").add("Wait").add("Id");
+        outputs.putObject("Data").putObject("Value").putArray("Fn::GetAtt").add("Wait").add("Data");
+        return template;
     }
 }

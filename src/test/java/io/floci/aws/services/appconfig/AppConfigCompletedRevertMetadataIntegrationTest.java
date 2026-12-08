@@ -1,8 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +26,10 @@ import software.amazon.awssdk.services.appconfig.model.GetDeploymentResponse;
 import software.amazon.awssdk.services.appconfig.model.GetHostedConfigurationVersionResponse;
 import software.amazon.awssdk.services.appconfig.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.appconfig.model.StopDeploymentResponse;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -61,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(60)
 class AppConfigCompletedRevertMetadataIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ExecutionAttribute<Integer> WIRE_ID =
             new ExecutionAttribute<>("floci-appconfig-completed-revert-wire-id");
     private final String marker = UUID.randomUUID().toString();
@@ -122,16 +124,16 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
         List<JsonNode> eventMetadata = new ArrayList<>();
         List<Instant> eventTimes = new ArrayList<>();
         for (JsonNode event : directBody.path("EventLog")) {
-            ObjectNode metadata = event.deepCopy();
+            ObjectNode metadata = (ObjectNode) event.deepCopy();
             metadata.remove("OccurredAt");
             eventMetadata.add(metadata);
-            eventTimes.add(Instant.parse(event.path("OccurredAt").asText()));
+            eventTimes.add(Instant.parse(event.path("OccurredAt").asString()));
         }
         JsonNode previous = before.get("deployment:" + selected);
         List<JsonNode> expectedHistory = new ArrayList<>();
         expectedHistory.add(expectedEvent);
         for (JsonNode event : previous.path("EventLog")) {
-            ObjectNode metadata = event.deepCopy();
+            ObjectNode metadata = (ObjectNode) event.deepCopy();
             metadata.remove("OccurredAt");
             expectedHistory.add(metadata);
         }
@@ -231,7 +233,7 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
             for (JsonNode value : body.path("Items")) {
                 rows.add(value);
             }
-            token = body.path("NextToken").isTextual() ? body.path("NextToken").asText() : null;
+            token = body.path("NextToken").isString() ? body.path("NextToken").asString() : null;
             if (token == null) {
                 return rows.stream().sorted(Comparator.comparing(JsonNode::toString)).toList();
             }
@@ -278,7 +280,7 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
         List<JsonNode> allProfiles = profileCollection();
         state.put("profiles", JSON.valueToTree(allProfiles));
         assertEquals(new HashSet<>(profiles), new HashSet<>(allProfiles.stream()
-                .map(value -> value.path("Id").asText()).toList()));
+                .map(value -> value.path("Id").asString()).toList()));
         for (String profile : profiles) {
             client.getConfigurationProfile(request -> request.applicationId(application).configurationProfileId(profile));
             state.put("profile:" + profile, wire.json());
@@ -346,7 +348,7 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
     }
 
     private static JsonNode withoutActionInvocations(JsonNode deployment) {
-        ObjectNode result = deployment.deepCopy();
+        ObjectNode result = (ObjectNode) deployment.deepCopy();
         for (JsonNode event : result.path("EventLog")) {
             ((ObjectNode) event).remove("ActionInvocations");
         }
@@ -393,7 +395,7 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
                                 .configurationProfileId(profile)).description());
                         for (JsonNode version : versions(profile)) {
                             cleanupAttempt(failures, () -> {
-                                assertTrue(version.path("Description").asText().startsWith(marker + ":"));
+                                assertTrue(version.path("Description").asString().startsWith(marker + ":"));
                                 int number = version.path("VersionNumber").asInt();
                                 assertEquals(204, client.deleteHostedConfigurationVersion(request ->
                                         request.applicationId(application).configurationProfileId(profile)
@@ -513,8 +515,8 @@ class AppConfigCompletedRevertMetadataIntegrationTest {
                         (String) calls.getLast().get("responseBase64")));
                 assertNotNull(result, "Expected captured JSON response");
                 return result;
-            } catch (IOException error) {
-                throw new UncheckedIOException(error);
+            } catch (JacksonException error) {
+                throw new UncheckedIOException(new IOException(error));
             }
         }
 

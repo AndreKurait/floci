@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -13,7 +14,6 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.ScopedStorageBackend;
-import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -150,7 +150,7 @@ class AutoScalingTargetCleanupStorageTest {
     private void closeWithoutCompaction() throws Exception {
         Object base = field(StorageFactory.class, "base").get(factory);
         // Qualified: floci-core's factory has the simple name of the AWS StorageFactory this file imports.
-        List<?> stores = (List<?>) field(io.floci.core.storage.StorageFactory.class, "walBackends").get(base);
+        List<?> stores = (List<?>) field(io.floci.core.storage.StorageFactory.class, "allBackends").get(base);
         for (Object store : stores) {
             ((WalStorage<?, ?>) store).shutdown();
         }

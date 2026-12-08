@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
@@ -18,6 +17,8 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -195,7 +196,7 @@ class CloudFormationWaitConditionHandleIntegrationTest {
     }
 
     private static ObjectNode template() {
-        ObjectNode template = new ObjectMapper().createObjectNode();
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode();
         template.putObject("Resources").putObject("Handle").put("Type", "AWS::CloudFormation::WaitConditionHandle");
         ObjectNode outputs = template.putObject("Outputs");
         outputs.putObject("Handle").putObject("Value").put("Ref", "Handle");

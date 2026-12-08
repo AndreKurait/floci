@@ -1776,13 +1776,13 @@ class ElbV2CfnProvisionerTest {
         }).when(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
         if (duplicate) {
             when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                    any(), any(), any(), any(), any(), any(), any(), any()))
+                    any(), any(), any(), any(), any(), any(), any(), any(), any()))
                     .thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
             when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg")))
                     .thenReturn(List.of(healthGroup));
         } else {
             when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                    any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(healthGroup);
+                    any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(healthGroup);
         }
     }
 

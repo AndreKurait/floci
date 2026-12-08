@@ -1,19 +1,20 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -250,6 +251,15 @@ class AppConfigNativeUpdateServiceTest {
 
     private static final class FailingStore<V> extends InMemoryStorage<String, V> {
         private boolean fail;
+
+        @Override
+        public void apply(StorageBatch<String, V> batch) {
+            if (fail) {
+                fail = false;
+                throw new IllegalStateException("Injected failure before backend publication");
+            }
+            super.apply(batch);
+        }
 
         @Override
         public void putAllAtomically(Map<String, V> entries) {

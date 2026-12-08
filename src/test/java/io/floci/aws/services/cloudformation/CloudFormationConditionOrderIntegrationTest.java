@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +18,8 @@ import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -122,7 +123,7 @@ class CloudFormationConditionOrderIntegrationTest {
 
     @Test
     void aLongReverseDeclaredConditionChainResolvesWithoutRepeatedPasses() throws Exception {
-        ObjectNode template = (ObjectNode) new ObjectMapper().readTree("""
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
                 {"Conditions":{},"Resources":{"Address":{"Type":"AWS::EC2::EIP","Condition":"C0"}}}
                 """);
         ObjectNode conditions = template.withObject("/Conditions");

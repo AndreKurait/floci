@@ -1,8 +1,8 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.RecoveryPoint;
@@ -10,6 +10,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Map;
@@ -43,7 +44,7 @@ class BackupServiceTimingTest {
     private BackupService newService() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(COMPLETION_DELAY_SECONDS);
-        return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), new ObjectMapper(),
+        return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
                 mock(SnsService.class), time.clock(), time.newScheduler());
     }
 

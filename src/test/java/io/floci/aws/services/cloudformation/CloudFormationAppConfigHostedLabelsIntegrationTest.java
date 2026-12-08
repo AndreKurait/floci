@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +37,8 @@ import software.amazon.awssdk.services.cloudformation.model.ListStacksResponse;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -69,7 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(120)
 class CloudFormationAppConfigHostedLabelsIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ExecutionAttribute<Integer> WIRE_ID =
             new ExecutionAttribute<>("floci-cfn-hosted-labels-wire-id");
     private final String marker = UUID.randomUUID().toString();
@@ -283,7 +284,7 @@ class CloudFormationAppConfigHostedLabelsIntegrationTest {
         assertVersion(stack, profile, 1, null, "empty-label");
         assertNull(versions(profile).getFirst().versionLabel());
         assertEquals("", JSON.readTree(cfn.getTemplate(request -> request.stackName(stack)).templateBody())
-                .path("Resources").path("Config").path("Properties").path("VersionLabel").asText());
+                .path("Resources").path("Config").path("Properties").path("VersionLabel").asString());
     }
 
     @Test

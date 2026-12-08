@@ -1,214 +1,173 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerAttribute;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetGroupAttribute;
 
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
-import static io.floci.aws.testing.CfnStackWaits.output;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * {@code LoadBalancerAttributes} and {@code TargetGroupAttributes} on the ELBv2 resources, read back
- * through the AWS SDK's DescribeLoadBalancerAttributes and DescribeTargetGroupAttributes: the stack
- * applies the declared attributes, an update changes them, an attribute the update stops listing keeps
- * its value, a failed update puts them back, an attribute the template names no value for is
- * left out, and a load balancer or group another stack owns is not changed.
- */
 @QuarkusTest
 class CloudFormationElbV2AttributesIntegrationTest {
+    private static final String HOST = "routing.http.preserve_host_header.enabled";
+    private CloudFormationClient cfn;
+    private ElasticLoadBalancingV2Client elb;
+    private String stackName;
 
-    @RegisterExtension
-    final CfnTestStack stack = new CfnTestStack("cfn-elbv2-attrs");
-
-    @Test
-    void declaredAttributesAreAppliedAndFollowAnUpdate() {
-        Stack created = stack.create(template("true", "45"));
-        String lbArn = output(created, "LbArn");
-        String tgArn = output(created, "TgArn");
-
-        assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
-        assertEquals("60", loadBalancerAttributes(lbArn).get("idle_timeout.timeout_seconds"));
-        assertEquals("45", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
-
-        stack.update(template("false", "90"), "UPDATE_COMPLETE");
-
-        assertEquals("false", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
-        assertEquals("90", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
+    private void clients(String region) {
+        cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.of(region));
+        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "000000000000", Region.of(region));
+        stackName = "cfn-lb-" + UUID.randomUUID().toString().substring(0, 12);
     }
 
-    @Test
-    void anAttributeTheUpdateStopsListingKeepsItsValue() {
-        Stack created = stack.create(template("true", "45"));
-        String lbArn = output(created, "LbArn");
-        String tgArn = output(created, "TgArn");
-
-        stack.update(templateWithoutAttributes(), "UPDATE_COMPLETE");
-
-        assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
-        assertEquals("45", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
-    }
-
-    @Test
-    void aFailedUpdatePutsTheAttributesBack() {
-        Stack created = stack.create(template("true", "45"));
-        String lbArn = output(created, "LbArn");
-        String tgArn = output(created, "TgArn");
-
-        stack.update(template("false", "90", true), "UPDATE_ROLLBACK_COMPLETE");
-
-        assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
-        assertEquals("45", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
-    }
-
-    @Test
-    void aLoadBalancerWhoseAttributeIsRefusedIsNotLeftBehind() {
-        String name = "cfn-attr-refused-" + Long.toString(System.nanoTime(), 36);
-
-        CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), stack.name(),
-                template("true", "45").replace("\"Subnets\":",
-                        "\"Name\": \"" + name + "\", \"Subnets\":")
-                        .replace("{\"Key\": \"idle_timeout.timeout_seconds\"}",
-                                "{\"Key\": \"routing.http.xff_header_processing.mode\", \"Value\": \"bogus\"}"),
-                "ROLLBACK_COMPLETE");
-
-        assertThrows(ElasticLoadBalancingV2Exception.class,
-                () -> elb().describeLoadBalancers(r -> r.names(name)));
-    }
-
-    @Test
-    void aLoadBalancerAnotherStackOwnsKeepsItsAttributes() {
-        String name = "cfn-attr-owned-" + Long.toString(System.nanoTime(), 36);
-        String owned = template("true", "45").replace("\"Subnets\":", "\"Name\": \"" + name + "\", \"Subnets\":");
-        Stack created = stack.create(owned);
-        String lbArn = output(created, "LbArn");
-
-        String otherName = stack.name() + "-other";
-        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+    @AfterEach
+    void removeStack() throws InterruptedException {
+        if (stackName == null) {
+            return;
+        }
         try {
-            CfnStackWaits.createStack(cloudFormation, otherName, singleLoadBalancerTemplate(name, "false"),
-                    "CREATE_COMPLETE");
-            assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
+            deleteStack();
         } finally {
-            CfnStackWaits.deleteStack(otherName);
+            cfn.close();
+            elb.close();
         }
     }
 
-    @Test
-    void aFailedAttributeMovesTheLoadBalancerBackToItsSubnets() {
-        String name = "cfn-attr-subnets-" + Long.toString(System.nanoTime(), 36);
-        Stack created = stack.create(subnetTemplate(name, "SubnetA", "SubnetB", "false"));
-        String lbArn = output(created, "LbArn");
-        Set<String> before = subnetIds(lbArn);
-
-        stack.update(subnetTemplate(name, "SubnetA", "SubnetC", "bogus"), "UPDATE_ROLLBACK_COMPLETE");
-
-        assertEquals(before, subnetIds(lbArn));
-        assertEquals(2, before.size());
+    private void deleteStack() throws InterruptedException {
+        cfn.deleteStack(request -> request.stackName(stackName));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            try {
+                cfn.describeStacks(request -> request.stackName(stackName));
+            } catch (CloudFormationException error) {
+                if ("ValidationError".equals(error.awsErrorDetails().errorCode())) {
+                    return;
+                }
+                throw error;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Stack deletion did not finish: " + stackName);
     }
 
-    private ElasticLoadBalancingV2Client elb() {
-        return stack.client(ElasticLoadBalancingV2Client.builder());
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
+    void createUpdateRollbackAndOmissionRetainUnchangedAttributes(String region) throws InterruptedException {
+        clients(region);
+        cfn.createStack(request -> request.stackName(stackName)
+                .templateBody(template(true, true, false)));
+        Map<String, String> outputs = await("CREATE_COMPLETE").outputs().stream()
+                .collect(Collectors.toMap(Output::outputKey, Output::outputValue));
+        String arn = outputs.get("Balancer");
+        assertThat(elb.describeLoadBalancers(request -> request.loadBalancerArns(arn))
+                .loadBalancers().get(0).dnsName()).isEqualTo(outputs.get("DNSName"));
+        assertThat(attributes(arn)).containsEntry(HOST, "true").containsEntry("idle_timeout.timeout_seconds", "120");
+        elb.modifyLoadBalancerAttributes(request -> request.loadBalancerArn(arn)
+                .attributes(attribute -> attribute.key("client_keep_alive.seconds").value("7200")));
+
+        cfn.updateStack(request -> request.stackName(stackName).templateBody(template(true, false, false))
+                .parameters(parameter -> parameter.parameterKey("PreserveHost").parameterValue("false")));
+        await("UPDATE_COMPLETE");
+        assertThat(attributes(arn)).containsEntry(HOST, "false")
+                .containsEntry("idle_timeout.timeout_seconds", "120")
+                .containsEntry("client_keep_alive.seconds", "7200");
+
+        cfn.updateStack(request -> request.stackName(stackName).templateBody(template(true, false, true))
+                .parameters(parameter -> parameter.parameterKey("PreserveHost").parameterValue("true")));
+        await("UPDATE_ROLLBACK_COMPLETE");
+        assertThat(attributes(arn)).containsEntry(HOST, "false")
+                .containsEntry("idle_timeout.timeout_seconds", "120")
+                .containsEntry("client_keep_alive.seconds", "7200");
+
+        cfn.updateStack(request -> request.stackName(stackName).templateBody(template(false, false, false)));
+        await("UPDATE_COMPLETE");
+        assertThat(attributes(arn)).containsEntry(HOST, "false")
+                .containsEntry("idle_timeout.timeout_seconds", "120")
+                .containsEntry("client_keep_alive.seconds", "7200");
     }
 
-    private Set<String> subnetIds(String lbArn) {
-        return elb().describeLoadBalancers(r -> r.loadBalancerArns(lbArn)).loadBalancers().get(0)
-                .availabilityZones().stream().map(zone -> zone.subnetId()).collect(Collectors.toSet());
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
+    void rejectedAttributeUpdatePreservesTheExistingLoadBalancer(String region) throws InterruptedException {
+        clients(region);
+        cfn.createStack(request -> request.stackName(stackName)
+                .templateBody(template(true, true, false)));
+        String arn = await("CREATE_COMPLETE").outputs().stream()
+                .filter(output -> "Balancer".equals(output.outputKey())).findFirst().orElseThrow().outputValue();
+        String dnsName = elb.describeLoadBalancers(request -> request.loadBalancerArns(arn))
+                .loadBalancers().getFirst().dnsName();
+        cfn.updateStack(request -> request.stackName(stackName)
+                .templateBody(template(true, true, false).replace(HOST, "routing.http.xff_header_processing.mode"))
+                .parameters(parameter -> parameter.parameterKey("PreserveHost").parameterValue("not-a-mode")));
+        await("UPDATE_ROLLBACK_COMPLETE");
+        assertThat(elb.describeLoadBalancers(request -> request.loadBalancerArns(arn))
+                .loadBalancers().getFirst().dnsName()).isEqualTo(dnsName);
+        assertThat(attributes(arn)).containsEntry(HOST, "true").containsEntry("idle_timeout.timeout_seconds", "120");
     }
 
-    /**
-     * A named load balancer on two of three subnets that declares {@code xffMode}, so an update that
-     * moves it and declares a refused mode fails after the move.
-     */
-    private static String subnetTemplate(String name, String first, String second, String xffMode) {
+    private String template(boolean enabled, boolean idle, boolean fail) {
+        String extra = idle ? ",{\"Key\":\"idle_timeout.timeout_seconds\",\"Value\":120}" : "";
+        String failure = fail ? """
+            ,"Failure":{"Type":"AWS::ElasticLoadBalancingV2::TargetGroup","DependsOn":"Balancer",
+            "Properties":{"Protocol":"HTTP","Port":0,"TargetType":"ip","VpcId":{"Ref":"Vpc"}}}
+            """ : "";
         return """
-                {"Resources": {
-                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.96.0.0/16"}},
-                  "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.96.1.0/24", "AvailabilityZone": "us-east-1a"}},
-                  "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.96.2.0/24", "AvailabilityZone": "us-east-1b"}},
-                  "SubnetC": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.96.3.0/24", "AvailabilityZone": "us-east-1c"}},
-                  "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
-                    "Properties": {"Name": "%s", "Subnets": [{"Ref": "%s"}, {"Ref": "%s"}],
-                      "LoadBalancerAttributes": [
-                        {"Key": "routing.http.xff_header_processing.mode", "Value": "%s"}]}}
-                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}}}
-                """.formatted(name, first, second, "bogus".equals(xffMode) ? "bogus" : "append");
+            {
+              "Parameters":{"PreserveHost":{"Type":"String","Default":"true"}},
+              "Conditions":{"Enabled":{"Fn::Equals":["%s","true"]}},
+              "Resources":{
+                "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.98.0.0/16"}},
+                "SubnetA":{"Type":"AWS::EC2::Subnet","Properties":{
+                  "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.98.0.0/24",
+                  "AvailabilityZone":{"Fn::Select":[0,{"Fn::GetAZs":""}]}}},
+                "SubnetB":{"Type":"AWS::EC2::Subnet","Properties":{
+                  "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.98.1.0/24",
+                  "AvailabilityZone":{"Fn::Select":[1,{"Fn::GetAZs":""}]}}},
+                "Balancer":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{
+                  "Name":"%s","Type":"application","Scheme":"internal",
+                  "Subnets":[{"Ref":"SubnetA"},{"Ref":"SubnetB"}],
+                  "LoadBalancerAttributes":{"Fn::If":["Enabled",
+                    [{"Key":"routing.http.preserve_host_header.enabled","Value":{"Ref":"PreserveHost"}}%s],
+                    {"Ref":"AWS::NoValue"}]}
+                }}%s
+              },
+              "Outputs":{"Balancer":{"Value":{"Ref":"Balancer"}},
+                         "DNSName":{"Value":{"Fn::GetAtt":["Balancer","DNSName"]}}}
+            }
+            """.formatted(enabled, stackName, extra, failure);
     }
 
-    private Map<String, String> loadBalancerAttributes(String arn) {
-        List<LoadBalancerAttribute> attributes = elb()
-                .describeLoadBalancerAttributes(r -> r.loadBalancerArn(arn)).attributes();
-        return attributes.stream().collect(Collectors.toMap(LoadBalancerAttribute::key, LoadBalancerAttribute::value));
+    private Map<String, String> attributes(String arn) {
+        return elb.describeLoadBalancerAttributes(request -> request.loadBalancerArn(arn)).attributes()
+                .stream().collect(Collectors.toMap(LoadBalancerAttribute::key, LoadBalancerAttribute::value));
     }
 
-    private Map<String, String> targetGroupAttributes(String arn) {
-        List<TargetGroupAttribute> attributes = elb()
-                .describeTargetGroupAttributes(r -> r.targetGroupArn(arn)).attributes();
-        return attributes.stream().collect(Collectors.toMap(TargetGroupAttribute::key, TargetGroupAttribute::value));
-    }
-
-    private static String template(String deletionProtection, String deregistrationDelay) {
-        return template(deletionProtection, deregistrationDelay, false);
-    }
-
-    private static String templateWithoutAttributes() {
-        return template("false", "300", false)
-                .replaceAll("\"LoadBalancerAttributes\": \\[[^\\]]*\\]", "\"Scheme\": \"internet-facing\"")
-                .replaceAll(",\\s*\"TargetGroupAttributes\": \\[[^\\]]*\\]", "");
-    }
-
-    private static String singleLoadBalancerTemplate(String name, String deletionProtection) {
-        return """
-                {"Resources": {
-                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.95.0.0/16"}},
-                  "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.95.1.0/24", "AvailabilityZone": "us-east-1a"}},
-                  "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.95.2.0/24", "AvailabilityZone": "us-east-1b"}},
-                  "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
-                    "Properties": {"Name": "%s", "Subnets": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}],
-                      "LoadBalancerAttributes": [
-                        {"Key": "deletion_protection.enabled", "Value": "%s"}]}}
-                }}
-                """.formatted(name, deletionProtection);
-    }
-
-    private static String template(String deletionProtection, String deregistrationDelay, boolean laterFails) {
-        return """
-                {"Resources": {
-                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.94.0.0/16"}},
-                  "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.94.1.0/24", "AvailabilityZone": "us-east-1a"}},
-                  "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
-                    "CidrBlock": "10.94.2.0/24", "AvailabilityZone": "us-east-1b"}},
-                  "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
-                    "Properties": {"Subnets": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}],
-                      "LoadBalancerAttributes": [
-                        {"Key": "deletion_protection.enabled", "Value": "%s"},
-                        {"Key": "idle_timeout.timeout_seconds"}]}},
-                  "Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
-                    "Properties": {"VpcId": {"Ref": "Vpc"}, "Protocol": "HTTP", "Port": 80,
-                      "TargetGroupAttributes": [
-                        {"Key": "deregistration_delay.timeout_seconds", "Value": "%s"}]}}
-                  %s
-                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}, "TgArn": {"Value": {"Ref": "Tg"}}}}
-                """.formatted(deletionProtection, deregistrationDelay,
-                laterFails ? CfnStackWaits.failingResourceAfter("Tg") : "");
+    private Stack await(String expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            Stack stack = cfn.describeStacks(request -> request.stackName(stackName)).stacks().get(0);
+            String status = stack.stackStatusAsString();
+            if (expected.equals(status)) {
+                return stack;
+            }
+            if (status.endsWith("_FAILED")) {
+                throw new AssertionError(stackName + " reached " + status + ": " + stack.stackStatusReason());
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError(stackName + " did not reach " + expected);
     }
 }

@@ -1,8 +1,7 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -40,6 +39,8 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -75,7 +76,7 @@ import static org.mockito.Mockito.mock;
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class AppConfigLambdaPermissionIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final List<byte[]> CONTENTS = List.of(
             "{\"mode\":\"first\",\"message\":\"café\"}\n".getBytes(StandardCharsets.UTF_8),
             "{ \"mode\": \"second\", \"values\": [1, 2, 3] }".getBytes(StandardCharsets.UTF_8),
@@ -354,7 +355,7 @@ class AppConfigLambdaPermissionIntegrationTest {
         assertNotNull(event);
         assertTrue(event.isObject());
         assertEquals(EVENT_KEYS, event.properties().stream().map(Map.Entry::getKey).collect(Collectors.toSet()));
-        event.properties().forEach(entry -> assertTrue(entry.getValue().isTextual(), entry.getKey()));
+        event.properties().forEach(entry -> assertTrue(entry.getValue().isString(), entry.getKey()));
         assertEquals(JSON.valueToTree(Map.of(
                 "applicationId", application, "configurationProfileId", profile,
                 "configurationVersion", Integer.toString(version),

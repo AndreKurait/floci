@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -22,6 +20,9 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetDocumentResponse;
 import software.amazon.awssdk.services.ssm.model.SsmException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSsmDocumentSdkIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "830011110005";
 
     @ParameterizedTest
@@ -56,9 +57,9 @@ class CloudFormationSsmDocumentSdkIntegrationTest {
                 assertEquals("Command", document.documentTypeAsString());
                 assertEquals("1", document.documentVersion());
                 JsonNode content = MAPPER.readTree(document.content());
-                assertEquals("2.2", content.path("schemaVersion").asText());
-                assertEquals("aws:softwareInventory", content.path("mainSteps").get(0).path("action").asText());
-                assertEquals("Inventory in " + region, content.path("description").asText());
+                assertEquals("2.2", content.path("schemaVersion").asString());
+                assertEquals("aws:softwareInventory", content.path("mainSteps").get(0).path("action").asString());
+                assertEquals("Inventory in " + region, content.path("description").asString());
             } finally {
                 deleteStack(cfn, stackName);
             }
@@ -501,7 +502,7 @@ class CloudFormationSsmDocumentSdkIntegrationTest {
                                        String version, String description) throws Exception {
         GetDocumentResponse document = client.getDocument(request -> request.name(name).documentVersion(selector));
         assertEquals(version, document.documentVersion());
-        assertEquals(description, MAPPER.readTree(document.content()).path("description").asText());
+        assertEquals(description, MAPPER.readTree(document.content()).path("description").asString());
     }
 
     private static void assertMissing(SsmClient client, String name) {

@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
@@ -11,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,7 +36,7 @@ import static org.mockito.Mockito.when;
 
 class SsmResourceDataSyncCfnProvisionerTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::SSM::ResourceDataSync";
     private static final String REGION = "us-east-1";
     private final SsmResourceDataSyncService syncs = mock(SsmResourceDataSyncService.class);
@@ -53,8 +54,8 @@ class SsmResourceDataSyncCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(syncs).create(request.capture(), eq(REGION));
-        assertEquals("us-east-1", request.getValue().path("S3Destination").path("Region").asText());
-        assertEquals("reports", request.getValue().path("S3Destination").path("Prefix").asText());
+        assertEquals("us-east-1", request.getValue().path("S3Destination").path("Region").asString());
+        assertEquals("reports", request.getValue().path("S3Destination").path("Prefix").asString());
         assertFalse(request.getValue().has("BucketRegion"));
         assertEquals("inventory", resource.getPhysicalId());
         assertEquals(List.of(2L), callbacks);
@@ -92,7 +93,7 @@ class SsmResourceDataSyncCfnProvisionerTest {
 
         assertEquals("NotStabilized", error.getErrorCode());
         assertTrue(error.getMessage().contains("denied destination"));
-        verify(syncs).delete(argThat(request -> "inventory".equals(request.path("SyncName").asText())), eq(REGION));
+        verify(syncs).delete(argThat(request -> "inventory".equals(request.path("SyncName").asString())), eq(REGION));
         if (cleanupFails) {
             assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
             assertEquals(1, error.getSuppressed().length);
@@ -167,7 +168,7 @@ class SsmResourceDataSyncCfnProvisionerTest {
                 .put("BucketPrefix", "replacement"), context("inventory"));
         AwsException failure = new AwsException("InternalServerError", "retry cleanup", 500);
         doThrow(failure).doNothing().when(syncs).delete(
-                argThat(request -> "replacement".equals(request.path("SyncName").asText())), eq(REGION));
+                argThat(request -> "replacement".equals(request.path("SyncName").asString())), eq(REGION));
 
         assertSame(failure, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)));
         assertEquals("inventory", resource.getPhysicalId());

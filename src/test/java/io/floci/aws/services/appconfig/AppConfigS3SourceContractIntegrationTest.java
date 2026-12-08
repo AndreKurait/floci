@@ -1,6 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -51,6 +51,8 @@ import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectVersionsResponse;
 import software.amazon.awssdk.services.s3.model.ObjectVersion;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -84,7 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(120)
 class AppConfigS3SourceContractIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final byte[] FIRST = "{\"revision\":1}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] SECOND = "{\"revision\":2}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] INVALID = "{\"revision\":\"invalid\"}".getBytes(StandardCharsets.UTF_8);
@@ -323,8 +325,8 @@ class AppConfigS3SourceContractIntegrationTest {
                     "Type", "AWS::AppConfig::ConfigurationProfile", "Properties", Map.of(
                             "ApplicationId", application, "Name", name, "Description", marker,
                             "LocationUri", location(), "RetrievalRoleArn", role)))));
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 

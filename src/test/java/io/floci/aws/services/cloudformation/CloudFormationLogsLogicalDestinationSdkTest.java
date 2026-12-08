@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -40,6 +38,9 @@ import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.KinesisException;
 import software.amazon.awssdk.services.kinesis.model.Record;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -73,7 +74,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @TestProfile(IamEnforcementProfile.class)
 @Timeout(120)
 class CloudFormationLogsLogicalDestinationSdkTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SOURCE = "815670000021";
     private static final String RECIPIENT = "815670000022";
     private static final Region REGION = Region.US_EAST_1;
@@ -87,8 +88,8 @@ class CloudFormationLogsLogicalDestinationSdkTest {
         try (Owned owned = new Owned(info)) {
             List<JsonNode> control = owned.records();
             assertEquals(1, control.size());
-            assertEquals("CONTROL_MESSAGE", control.getFirst().path("messageType").asText());
-            assertEquals(RECIPIENT, control.getFirst().path("owner").asText());
+            assertEquals("CONTROL_MESSAGE", control.getFirst().path("messageType").asString());
+            assertEquals(RECIPIENT, control.getFirst().path("owner").asString());
             owned.create();
             SubscriptionFilter original = owned.onlyFilter();
             assertEquals("filter", original.filterName());
@@ -101,14 +102,14 @@ class CloudFormationLogsLogicalDestinationSdkTest {
             List<JsonNode> first = owned.records();
             assertEquals(2, first.size());
             JsonNode delivered = first.get(1);
-            assertEquals("DATA_MESSAGE", delivered.path("messageType").asText());
-            assertEquals(SOURCE, delivered.path("owner").asText());
-            assertEquals(owned.group, delivered.path("logGroup").asText());
-            assertEquals("source", delivered.path("logStream").asText());
+            assertEquals("DATA_MESSAGE", delivered.path("messageType").asString());
+            assertEquals(SOURCE, delivered.path("owner").asString());
+            assertEquals(owned.group, delivered.path("logGroup").asString());
+            assertEquals("source", delivered.path("logStream").asString());
             assertEquals(List.of("filter"), MAPPER.convertValue(delivered.path("subscriptionFilters"), List.class));
             assertEquals(1, delivered.path("logEvents").size());
-            assertEquals("first", delivered.path("logEvents").get(0).path("message").asText());
-            assertFalse(delivered.path("logEvents").get(0).path("id").asText().isBlank());
+            assertEquals("first", delivered.path("logEvents").get(0).path("message").asString());
+            assertFalse(delivered.path("logEvents").get(0).path("id").asString().isBlank());
             assertTrue(delivered.path("logEvents").get(0).path("timestamp").asLong() > 0);
             owned.update();
             SubscriptionFilter updated = owned.onlyFilter();
@@ -119,7 +120,7 @@ class CloudFormationLogsLogicalDestinationSdkTest {
             List<JsonNode> afterUpdate = owned.records();
             assertEquals(3, afterUpdate.size());
             assertEquals(1, afterUpdate.get(2).path("logEvents").size());
-            assertEquals("ERROR delivered", afterUpdate.get(2).path("logEvents").get(0).path("message").asText());
+            assertEquals("ERROR delivered", afterUpdate.get(2).path("logEvents").get(0).path("message").asString());
             Destination destination = owned.destination();
             owned.deleteStack();
             assertTrue(owned.filters().isEmpty());

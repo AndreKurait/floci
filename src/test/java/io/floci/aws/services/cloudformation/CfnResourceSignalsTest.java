@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -22,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CfnResourceSignalsTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final CfnResourceSignals signals = new CfnResourceSignals();
     private final List<String> events = new ArrayList<>();
     private final TestTime time = TestTime.create();
@@ -178,6 +180,45 @@ class CfnResourceSignalsTest {
         assertThrows(AwsException.class, () -> begin(policy));
         assertThrows(AwsException.class, () ->
                 signals.signal("stack", "Compute", "first", "SUCCESS", events::add));
+    }
+
+    @Test
+    void aWaitConditionUsesTheRealCreationPolicySignalCollector() throws Exception {
+        CfnResourceSignals.Pending collector = signals.begin("stack", "Wait", "AWS::CloudFormation::WaitCondition",
+                JSON.readTree("{\"ResourceSignal\":{\"Count\":2,\"Timeout\":\"PT1S\"}}"), JSON.createObjectNode());
+
+        signals.signal("stack", "Wait", "first", "SUCCESS", events::add);
+        signals.signal("stack", "Wait", "second", "SUCCESS", events::add);
+
+        assertNull(collector.await());
+        assertEquals(2, events.size());
+        signals.finish("stack", "Wait", collector);
+        assertThrows(AwsException.class, () -> signals.signal("stack", "Wait", "late", "SUCCESS", events::add));
+    }
+
+    @Test
+    void deletingTheParentStackCancelsANestedCreationPolicyWait() throws Exception {
+        WaitConditionSignals waits = new WaitConditionSignals();
+        waits.nestedStackStarted("child", "parent");
+        CfnResourceSignals.Pending collector = signals.begin("child", "Wait", "AWS::CloudFormation::WaitCondition",
+                JSON.readTree("{\"ResourceSignal\":{\"Timeout\":\"PT12H\"}}"), JSON.createObjectNode());
+        CountDownLatch waiting = new CountDownLatch(1);
+        FutureTask<String> outcome = new FutureTask<>(() -> waits.duringExternalWait("child", () -> {
+            waiting.countDown();
+            return collector.await();
+        }, collector::cancel));
+        Thread.startVirtualThread(outcome);
+        assertTrue(waiting.await(5, TimeUnit.SECONDS));
+
+        waits.cancel("parent");
+
+        assertEquals("Resource creation cancelled", outcome.get(5, TimeUnit.SECONDS));
+        waits.clearCancellation("parent");
+        signals.finishStack("child");
+        CfnResourceSignals.Pending next = signals.begin("child", "Next", "AWS::CloudFormation::WaitCondition",
+                JSON.readTree("{\"ResourceSignal\":{}}"), JSON.createObjectNode());
+        signals.signal("child", "Next", "ready", "SUCCESS", events::add);
+        assertNull(waits.duringExternalWait("child", next::await, next::cancel));
     }
 
     @Test

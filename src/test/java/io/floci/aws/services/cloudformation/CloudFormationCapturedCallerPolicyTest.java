@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,7 +32,7 @@ class CloudFormationCapturedCallerPolicyTest {
     private final IamService iam = mock(IamService.class);
     private final RequestContext request = mock(RequestContext.class);
     private final ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
     private final GetStackOutputRoleAuthorizer authorizer = new GetStackOutputRoleAuthorizer(iam,
             mock(AssumeRolePolicyEvaluator.class), evaluator, mock(EmulatorConfig.class), roles, request, null);
 

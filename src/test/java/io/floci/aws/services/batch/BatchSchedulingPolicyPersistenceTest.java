@@ -1,16 +1,17 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.HybridStorage;
 import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -103,6 +104,14 @@ class BatchSchedulingPolicyPersistenceTest {
 
         private RejectingStorage(Path file) {
             super(file, TYPE);
+        }
+
+        @Override
+        public synchronized void apply(StorageBatch<String, StoredSchedulingPolicy> batch) {
+            if (reject) {
+                throw new IllegalStateException("injected refusal before backend publication");
+            }
+            super.apply(batch);
         }
 
         @Override

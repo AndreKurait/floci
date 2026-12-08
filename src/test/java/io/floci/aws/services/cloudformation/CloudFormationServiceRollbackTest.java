@@ -22,6 +22,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageJson;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -416,7 +417,16 @@ class CloudFormationServiceRollbackTest {
 
     private CfnResourceDispatcher provisioner;
     private CloudFormationService service;
+    private final List<CloudFormationService> ownedServices = new ArrayList<>();
     private S3Service templateStore;
+
+    @AfterEach
+    void closeServices() {
+        if (service != null) {
+            service.stop();
+        }
+        ownedServices.forEach(CloudFormationService::stop);
+    }
 
     @BeforeEach
     void setUp() {
@@ -1099,6 +1109,7 @@ class CloudFormationServiceRollbackTest {
             return null;
         }).when(cleanupDispatcher).delete(resource, REGION);
         CloudFormationService deleteService = CloudFormationServiceFixture.create(cleanupDispatcher);
+        ownedServices.add(deleteService);
 
         assertThrows(IllegalStateException.class, () -> deleteService.deleteStackResources(stack, REGION, ACCOUNT));
         assertEquals("DELETE_FAILED", stack.getStatus());
@@ -2340,8 +2351,10 @@ class CloudFormationServiceRollbackTest {
 
     /** A service over the shared provisioner that reads the time from {@code clock}. */
     private CloudFormationService serviceReading(Clock clock) {
-        return CloudFormationServiceFixture.create(provisioner, mock(S3Service.class), clock,
+        CloudFormationService created = CloudFormationServiceFixture.create(provisioner, mock(S3Service.class), clock,
                 new InMemoryStorageFactory(ACCOUNT));
+        ownedServices.add(created);
+        return created;
     }
 
     /** The stack as {@code PersistentStorage} writes it and reads it back. */

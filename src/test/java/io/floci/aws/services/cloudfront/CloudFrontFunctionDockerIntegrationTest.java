@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Capability;
@@ -19,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -125,7 +125,7 @@ class CloudFrontFunctionDockerIntegrationTest {
         assertEquals(10240, code.getBytes(StandardCharsets.UTF_8).length);
         CloudFrontFunctionRuntime.Evaluation result = run(code, event).evaluation();
         assertNull(result.error());
-        assertEquals(Integer.toString(count), mapper.readTree(result.output()).path("response").path("body").asText());
+        assertEquals(Integer.toString(count), mapper.readTree(result.output()).path("response").path("body").asString());
     }
 
     @ParameterizedTest
@@ -159,7 +159,7 @@ class CloudFrontFunctionDockerIntegrationTest {
                 """, EVENT).evaluation();
         assertNull(result.error());
         assertEquals(List.of("undefined", "undefined", "undefined", "undefined", "undefined"),
-                mapper.readValue(mapper.readTree(result.output()).path("response").path("body").asText(), List.class));
+                mapper.readValue(mapper.readTree(result.output()).path("response").path("body").asString(), List.class));
     }
 
     @ParameterizedTest
@@ -206,7 +206,7 @@ class CloudFrontFunctionDockerIntegrationTest {
                 """;
         for (int i = 0; i < 2; i++) {
             JsonNode output = mapper.readTree(run(code, EVENT).evaluation().output());
-            assertEquals("1", output.path("response").path("body").asText());
+            assertEquals("1", output.path("response").path("body").asString());
         }
     }
 

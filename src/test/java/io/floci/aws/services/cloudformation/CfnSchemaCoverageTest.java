@@ -133,6 +133,8 @@ class CfnSchemaCoverageTest {
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
+            "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
+            "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
@@ -155,7 +157,7 @@ class CfnSchemaCoverageTest {
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
      * the engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching it counts.
      */
-    private static final List<String> DROP_CALLS = List.of(".dropped()");
+    private static final List<String> DROP_CALLS = List.of(".dropped()", "ctx.droppedProperties(");
     /** A call on the context, so {@code Ec2CfnMetadataOptions.changes(} does not count. */
     private static final String ENGINE_CHANGES_CALL = "ctx.changes(";
 

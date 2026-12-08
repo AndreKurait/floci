@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
@@ -14,6 +13,8 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 import software.amazon.awssdk.services.s3.model.PublicAccessBlockConfiguration;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -47,19 +48,19 @@ class CloudFormationS3EmptyPrincipalArnSdkIntegrationTest {
         assertTrue(block.ignorePublicAcls());
         assertTrue(block.restrictPublicBuckets());
         String stored = s3.getBucketPolicy(request -> request.bucket(name)).policy();
-        JsonNode policy = new ObjectMapper().readTree(stored);
+        JsonNode policy = JacksonConfig.jsonMapper().readTree(stored);
         assertEquals("false", policy.path("Statement").get(0).path("Condition")
-                .path("BoolIfExists").path("aws:SecureTransport").asText());
-        assertEquals("Deny", policy.path("Statement").get(0).path("Effect").asText());
-        assertEquals("*", policy.path("Statement").get(1).path("Principal").path("AWS").asText());
+                .path("BoolIfExists").path("aws:SecureTransport").asString());
+        assertEquals("Deny", policy.path("Statement").get(0).path("Effect").asString());
+        assertEquals("*", policy.path("Statement").get(1).path("Principal").path("AWS").asString());
         JsonNode values = policy.path("Statement").get(1).path("Condition")
                 .path("StringEquals").path("aws:PrincipalArn");
         if (values.isArray()) {
             for (JsonNode value : values) {
-                assertTrue(value.isTextual() && value.textValue().isEmpty());
+                assertTrue(value.isString() && value.textValue().isEmpty());
             }
         } else {
-            assertTrue(values.isTextual() && values.textValue().isEmpty());
+            assertTrue(values.isString() && values.textValue().isEmpty());
         }
         assertFalse(s3.getBucketPolicyStatus(request -> request.bucket(name)).policyStatus().isPublic());
         S3Exception denied = assertThrows(S3Exception.class, () -> s3.putBucketPolicy(request ->

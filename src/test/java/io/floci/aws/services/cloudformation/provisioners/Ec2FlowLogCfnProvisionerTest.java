@@ -152,6 +152,7 @@ class Ec2FlowLogCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
 
         // A second flow log here outlives the stack: delete only knows the id recorded last.
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
         assertEquals("fl-0abc", r.getPhysicalId());
@@ -172,6 +173,7 @@ class Ec2FlowLogCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
                 mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
@@ -360,6 +362,7 @@ class Ec2FlowLogCfnProvisionerTest {
                 mapper.createObjectNode().put("ResourceId", "vpc-123")
                         .put("DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/new-role"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
@@ -419,6 +422,7 @@ class Ec2FlowLogCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
                 mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
@@ -439,6 +443,7 @@ class Ec2FlowLogCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
 
         assertEquals("fl-0abc", r.getPhysicalId());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
@@ -517,6 +522,7 @@ class Ec2FlowLogCfnProvisionerTest {
         provisioner.provision(r, props, updateCtx("fl-0abc", "old"));
 
         // Tags are the one property an update changes in place, so the log is kept, not replaced.
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
         // Only the key the previous template owned goes; AWS keeps one added through EC2.
@@ -621,6 +627,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
@@ -632,6 +639,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), any(), any(), any());
     }
