@@ -61,11 +61,16 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
         upstream["batch:" + name] = {"tagging": ["batch:TagResource"], "createAction": False,
                                      "requestTags": True, "clients": ["batch"]}
     monkeypatch.setattr(r, "tag_on_create_operations", lambda documents: dict(sorted(upstream.items())))
-    monkeypatch.setattr(r, "with_rest_operations", lambda upstream, documents, given: upstream, raising=False)
-    monkeypatch.setattr(r, "rest_operations", lambda data: {}, raising=False)
+    monkeypatch.setattr(r, "with_rest_operations", lambda upstream, documents, given, scopes: upstream)
+    monkeypatch.setattr(r, "rest_operations", lambda data: {})
+    monkeypatch.setattr(r, "rest_scopes", lambda data: {})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {})
+    # The synthetic reference and models carry no source-fetch questions. Validation below
+    # still checks every retained entry against the actual vendored source wording.
     monkeypatch.setattr(r, "_check_overrides", lambda covered: None)
-    monkeypatch.setattr(r, "_unmatched_exclusions", lambda covered, namespaces, data: [])
+    monkeypatch.setattr(r, "request_tag_key_problems", lambda documents, covered: [])
+    monkeypatch.setattr(r, "description_problems", lambda requests: [])
+    monkeypatch.setattr(r, "query_name_problems", lambda namespaces, data: [])
     monkeypatch.setattr(r, "entry_for", lambda operation, value, models:
                         copy.deepcopy(vendored["operations"].get(operation, document()["operations"]["batch:CreateSchedulingPolicy"])))
     monkeypatch.setattr(r, "resource_arns", lambda documents, namespaces: vendored["resourceArns"])
@@ -78,7 +83,7 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
         "appconfig": [
             "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
             "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
-            "StartExperimentRun",
+            "StartExperimentRun", "TagResource", "UntagResource",
         ],
         "batch": ["CreateSchedulingPolicy"],
     }
