@@ -2,6 +2,7 @@ package io.floci.aws.services.budgets;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -37,7 +38,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class BudgetsService implements Resettable, StoredResourceArns {
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
-    private static final Pattern IAM_POLICY_ARN = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(?:\\d{12}|aws):policy/.+$");
+    private static final Pattern IAM_POLICY_ARN = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(?:\\d{12}|aws):" + IamResourceType.POLICY.prefix() + ".+$");
     private static final Pattern SCP_POLICY_ID = Pattern.compile("^p-[0-9a-zA-Z_]{8,128}$");
     private static final Pattern SCP_TARGET_ID = Pattern.compile("^(?:ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}|\\d{12})$");
     private static final Pattern SSM_INSTANCE_ID = Pattern.compile("^(?:i-(?:\\w{8}|\\w{17})|[a-zA-Z](?:[\\w-]{0,61}\\w)?)$");
@@ -56,9 +57,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     private static final int MAX_EMAIL_SUBSCRIBERS = 10;
 
     /** What a budget's ARN resource starts with, its name following. */
-    private static final String BUDGET_RESOURCE = "budget/";
+    private static final String BUDGET_RESOURCE = BudgetsResourceType.BUDGET.prefix();
     /** What follows a budget's ARN in the ARN of one of its actions, the action's id following. */
-    private static final String ACTION_SEGMENT = "/action/";
+    private static final String ACTION_SEGMENT = BudgetsResourceType.ACTION.prefix();
 
     private final AccountAwareStorageBackend<BudgetRecord> budgets;
     private final AccountAwareStorageBackend<BudgetActionRecord> actions;
@@ -727,7 +728,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (create || request.has("ExecutionRoleArn")) {
             String arn = text(request, "ExecutionRoleArn");
             String account = requireAccount(request);
-            if (arn == null || !arn.matches("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + account + ":role/.+$")) {
+            if (arn == null || !arn.matches("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + account + ":" + IamResourceType.ROLE.prefix() + ".+$")) {
                 throw invalid("ExecutionRoleArn is invalid or belongs to another account.");
             }
         }

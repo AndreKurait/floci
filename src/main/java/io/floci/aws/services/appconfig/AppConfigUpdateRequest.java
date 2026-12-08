@@ -1,10 +1,10 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.util.Map;
@@ -25,7 +25,7 @@ final class AppConfigUpdateRequest {
                 throw invalid("The request must be a JSON object");
             }
             return mapper.convertValue(document, new TypeReference<>() {});
-        } catch (JsonProcessingException | IllegalArgumentException exception) {
+        } catch (JacksonException | IllegalArgumentException exception) {
             throw invalid("The request must be a JSON object");
         }
     }

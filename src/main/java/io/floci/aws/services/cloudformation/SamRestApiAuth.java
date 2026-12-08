@@ -45,7 +45,7 @@ final class SamRestApiAuth {
         if (!settings.isObject()) {
             throw invalid("ResourcePolicy must be an object.");
         }
-        settings.fieldNames().forEachRemaining(name -> {
+        settings.propertyNames().iterator().forEachRemaining(name -> {
             if (!RESOURCE_POLICY_PROPERTIES.contains(name)) {
                 throw invalid("Unsupported ResourcePolicy property: " + name + ".");
             }
@@ -62,7 +62,7 @@ final class SamRestApiAuth {
             }
             policy = object.deepCopy();
         }
-        Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").fields();
+        Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").properties().iterator();
         while (paths.hasNext()) {
             Map.Entry<String, JsonNode> path = paths.next();
             ArrayNode resources = policyResources(path.getKey(), path.getValue(), stage);
@@ -84,7 +84,7 @@ final class SamRestApiAuth {
         ArrayNode resources = mapper.createArrayNode();
         String resourcePath = PATH_PARAMETER.matcher(path).replaceAll("*");
         for (JsonNode branch : conditionalContents(pathItem)) {
-            Iterator<String> methods = branch.fieldNames();
+            Iterator<String> methods = branch.propertyNames().iterator();
             while (methods.hasNext()) {
                 String method = methods.next();
                 method = "any".equalsIgnoreCase(method) || "x-amazon-apigateway-any-method".equalsIgnoreCase(method)
@@ -119,7 +119,7 @@ final class SamRestApiAuth {
             policy.set("Statement", additions.deepCopy());
             return;
         }
-        ArrayNode statements = previous.isArray() ? previous.deepCopy() : mapper.createArrayNode().add(previous);
+        ArrayNode statements = previous.isArray() ? (ArrayNode) previous.deepCopy() : mapper.createArrayNode().add(previous);
         Iterable<JsonNode> incoming = additions.isArray() ? additions : List.of(additions);
         for (JsonNode statement : incoming) {
             if (!unique || !hasStatement(statements, statement)) {

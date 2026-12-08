@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -95,6 +96,6 @@ public class ApiGatewayIntegrationAuthorizer {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
-        return "*".equals(arn.accountId()) && "user/*".equals(arn.resource());
+        return "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 }

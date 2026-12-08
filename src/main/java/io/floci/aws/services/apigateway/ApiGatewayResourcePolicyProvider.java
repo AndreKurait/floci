@@ -1,16 +1,16 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -72,7 +72,7 @@ public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider 
                 expandStatement(statements, prefix);
             }
             return mapper.writeValueAsString(document);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // The shared evaluator owns malformed-policy handling.
             return policy;
         }
@@ -82,12 +82,12 @@ public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider 
         if (statement instanceof ObjectNode object) {
             for (String field : List.of("Resource", "NotResource")) {
                 JsonNode resource = object.get(field);
-                if (resource != null && resource.isTextual()) {
-                    object.put(field, expand(resource.asText(), prefix));
+                if (resource != null && resource.isString()) {
+                    object.put(field, expand(resource.asString(), prefix));
                 } else if (resource instanceof ArrayNode resources) {
                     for (int i = 0; i < resources.size(); i++) {
-                        if (resources.get(i).isTextual()) {
-                            resources.set(i, mapper.getNodeFactory().textNode(expand(resources.get(i).asText(), prefix)));
+                        if (resources.get(i).isString()) {
+                            resources.set(i, mapper.getNodeFactory().textNode(expand(resources.get(i).asString(), prefix)));
                         }
                     }
                 }

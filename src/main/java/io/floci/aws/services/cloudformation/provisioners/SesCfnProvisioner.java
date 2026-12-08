@@ -315,7 +315,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String configurationSetArn(String name, String region, String accountId) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.resource(name)).toString();
     }
 
     private boolean applies(String property, ConfigurationSetProperties desired, Set<String> dropped) {

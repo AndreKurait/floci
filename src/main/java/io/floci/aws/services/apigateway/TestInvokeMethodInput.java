@@ -1,12 +1,12 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.resteasy.reactive.common.util.UnmodifiableMultivaluedMap;
 import org.jboss.resteasy.reactive.server.jaxrs.HttpHeadersImpl;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -70,10 +70,10 @@ record TestInvokeMethodInput(String body, HttpHeaders headers, String path,
                 }
                 List<String> values = new ArrayList<>();
                 for (JsonNode value : entry.getValue()) {
-                    if (!value.isTextual()) {
+                    if (!value.isString()) {
                         throw badRequest("multiValueHeaders values must be arrays of strings");
                     }
-                    values.add(value.textValue());
+                    values.add(value.stringValue());
                 }
                 headers.put(entry.getKey(), List.copyOf(values));
             });
@@ -90,10 +90,10 @@ record TestInvokeMethodInput(String body, HttpHeaders headers, String path,
         if (value != null) {
             requireObject(value, name);
             value.properties().forEach(entry -> {
-                if (!entry.getValue().isTextual()) {
+                if (!entry.getValue().isString()) {
                     throw badRequest(name + " values must be strings");
                 }
-                result.put(entry.getKey(), entry.getValue().textValue());
+                result.put(entry.getKey(), entry.getValue().stringValue());
             });
         }
         return result;
@@ -110,10 +110,10 @@ record TestInvokeMethodInput(String body, HttpHeaders headers, String path,
         if (value == null) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw badRequest(name + " must be a string");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static JsonNode field(JsonNode input, String name) {

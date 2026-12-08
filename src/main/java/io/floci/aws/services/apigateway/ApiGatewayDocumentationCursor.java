@@ -1,10 +1,11 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -16,7 +17,7 @@ import java.util.UUID;
 
 /** Process-local cursor authentication; caller and list arguments remain fixed between pages. */
 final class ApiGatewayDocumentationCursor {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final byte[] secret = UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8);
 
     String encode(String account, String region, String api, Integer limit, String after) {
@@ -37,11 +38,11 @@ final class ApiGatewayDocumentationCursor {
             JsonNode node = JSON.readTree(new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8));
             if (!account.equals(node.path("account").asText()) || !region.equals(node.path("region").asText())
                     || !api.equals(node.path("api").asText()) || !JSON.valueToTree(limit).equals(node.path("limit"))
-                    || !node.path("after").isTextual()) {
+                    || !node.path("after").isString()) {
                 throw invalid();
             }
-            return node.path("after").textValue();
-        } catch (IllegalArgumentException | JsonProcessingException failure) {
+            return node.path("after").stringValue();
+        } catch (IllegalArgumentException | JacksonException failure) {
             throw invalid();
         }
     }

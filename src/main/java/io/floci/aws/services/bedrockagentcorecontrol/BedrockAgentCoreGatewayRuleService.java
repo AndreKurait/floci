@@ -2,9 +2,11 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Gateway;
@@ -251,7 +253,7 @@ public class BedrockAgentCoreGatewayRuleService {
         }
         String arn = requiredText(reference, "bundleArn", field + ".bundleArn");
         String version = requiredText(reference, "bundleVersion", field + ".bundleVersion");
-        if (!arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:configuration-bundle/[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}")) {
+        if (!arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:" + BedrockAgentCoreResourceType.CONFIGURATION_BUNDLE.prefix() + "[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}")) {
             throw new AwsException("ValidationException", field + ".bundleArn is invalid", 400);
         }
         if (!UuidShapes.matchesLowerCase(version)) {
@@ -294,7 +296,7 @@ public class BedrockAgentCoreGatewayRuleService {
             }
             JsonNode principal = entry.get("iamPrincipal");
             String arn = requiredText(principal, "arn", "iamPrincipal.arn");
-            if (arn.length() > 2048 || !arn.matches("(arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}|\\*):(user|role)/[\\w+=,.@*?/-]+|arn:" + AwsArnUtils.PARTITION_REGEX + ":sts::(\\d{12}|\\*):assumed-role/[\\w+=,.@*?/-]+)")) {
+            if (arn.length() > 2048 || !arn.matches("(arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}|\\*):(" + IamResourceType.USER.prefix().replace("/", "") + "|" + IamResourceType.ROLE.prefix().replace("/", "") + ")/[\\w+=,.@*?/-]+|arn:" + AwsArnUtils.PARTITION_REGEX + ":sts::(\\d{12}|\\*):" + StsResourceType.ASSUMED_ROLE.prefix() + "[\\w+=,.@*?/-]+)")) {
                 throw new AwsException("ValidationException", "iamPrincipal.arn is invalid", 400);
             }
             if (principal.hasNonNull("operator")) {

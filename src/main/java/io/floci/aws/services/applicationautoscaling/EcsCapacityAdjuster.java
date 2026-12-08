@@ -8,7 +8,9 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 
-/** {@link CapacityAdjuster} for {@code ecs:service:DesiredCount}. */
+/**
+ * {@link CapacityAdjuster} for {@code ecs:service:DesiredCount}.
+ */
 @ApplicationScoped
 public class EcsCapacityAdjuster implements CapacityAdjuster {
 

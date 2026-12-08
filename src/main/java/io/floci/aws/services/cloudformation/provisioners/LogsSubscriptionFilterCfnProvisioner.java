@@ -1,12 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
@@ -14,6 +9,12 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterSer
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService.MutationResult;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -37,7 +38,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
     private static final String SNAPSHOT = "__FlociSubscriptionFilterUpdate";
     private static final String REPLACEMENT_REASON = "Requested update requires the replacement of the existing resource; "
             + "deleting existing resource, then creating a new one.";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SUPPORTED = Set.of(
             "LogGroupName", "FilterName", "FilterPattern", "DestinationArn", "Distribution");
     private static final Set<String> UNSUPPORTED = Set.of(
@@ -204,7 +205,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         if (snapshot == null) {
             return true;
         }
-        String region = snapshot.path("region").asText();
+        String region = snapshot.path("region").asString();
         Runnable persist = () -> save(resource, SNAPSHOT, snapshot);
         ObjectNode prior = priorState(snapshot);
         ObjectNode target = targetState(snapshot);
@@ -228,12 +229,12 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
                 if (replacement) {
                     report(progress, address(prior).name(), "CREATE_COMPLETE", null);
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid subscription filter rollback definition", e);
             }
         }
         Map<String, String> attributes = new HashMap<>();
-        snapshot.path("attributes").fields().forEachRemaining(e -> attributes.put(e.getKey(), e.getValue().asText()));
+        snapshot.path("attributes").properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), e.getValue().asString()));
         resource.setAttributes(attributes);
         resource.setPhysicalId(address(prior).name());
         saveCurrent(resource, prior);
@@ -311,11 +312,11 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
     }
 
     private static Identity address(ObjectNode state) {
-        return new Identity(state.path("group").asText(), state.path("name").asText());
+        return new Identity(state.path("group").asString(), state.path("name").asString());
     }
 
     private static Ownership ownership(ObjectNode state) {
-        return Ownership.valueOf(state.path("ownership").asText());
+        return Ownership.valueOf(state.path("ownership").asString());
     }
 
     private static ObjectNode priorState(ObjectNode snapshot) {
@@ -349,7 +350,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
             if (MAPPER.readTree(raw) instanceof ObjectNode object) {
                 return object;
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Invalid subscription filter lifecycle metadata", e);
         }
         throw new IllegalStateException("Invalid subscription filter lifecycle metadata");
@@ -359,7 +360,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         if (properties == null || !properties.isObject()) {
             throw invalid("Properties must be an object");
         }
-        properties.fields().forEachRemaining(entry -> {
+        properties.properties().iterator().forEachRemaining(entry -> {
             if (!entry.getValue().isMissingNode() && !SUPPORTED.contains(entry.getKey())) {
                 throw invalid((UNSUPPORTED.contains(entry.getKey()) ? "Unsupported native property " : "Unknown property ")
                         + entry.getKey());
@@ -378,7 +379,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         if ((value == null || value.isMissingNode()) && !required) {
             return null;
         }
-        if (value == null || !value.isTextual() || value.textValue().length() < min
+        if (value == null || !value.isString() || value.textValue().length() < min
                 || value.textValue().length() > max || pattern != null && !value.textValue().matches(pattern)) {
             throw invalid(name + " must be a valid string");
         }
@@ -387,11 +388,11 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
 
     private static JsonNode markNoValue(JsonNode node) {
         if (node != null && node.isObject()) {
-            if ("AWS::NoValue".equals(node.path("Ref").asText())) {
+            if ("AWS::NoValue".equals(node.path("Ref").asString())) {
                 return MissingNode.getInstance();
             }
             ObjectNode marked = MAPPER.createObjectNode();
-            node.fields().forEachRemaining(e -> marked.set(e.getKey(), markNoValue(e.getValue())));
+            node.properties().iterator().forEachRemaining(e -> marked.set(e.getKey(), markNoValue(e.getValue())));
             return marked;
         }
         if (node != null && node.isArray()) {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePath;
 
 /** AppSync resource paths shared by management and GraphQL authorization. */
 public enum AppSyncResourceType {
+    DOMAIN_NAME(ArnResourcePath.root("domainnames/")),
     GRAPHQL_ENDPOINT(ArnResourcePath.root("endpoints/graphql-api/")),
     API(ArnResourcePath.root("apis/")),
     API_KEY(API, "/apikeys/"),

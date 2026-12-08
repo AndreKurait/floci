@@ -1286,7 +1286,7 @@ public class ApiGatewayController {
                     regionResolver.resolveRegion(headers), apiId, request);
             return Response.status(201).entity(toDocumentationVersionNode(version).toString())
                     .type(MediaType.APPLICATION_JSON).build();
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new AwsException("BadRequestException", "Invalid documentation version request", 400);
         }
     }

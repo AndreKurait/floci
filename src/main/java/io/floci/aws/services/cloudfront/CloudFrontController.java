@@ -3314,7 +3314,12 @@ public class CloudFrontController {
                         String value = captureText.toString();
                         switch (captureField) {
                             case "Name" -> parameterDefinition.setName(value.trim());
-                            case "Required" -> stringSchema.setRequired(xmlBoolean(value.trim()));
+                            case "Required" -> stringSchema.setRequired(switch (value.trim()) {
+                                case "true", "1" -> true;
+                                case "false", "0" -> false;
+                                default -> throw invalidTenantConfig(
+                                        "The Required value in StringSchema must be a Boolean.");
+                            });
                             case "DefaultValue" -> stringSchema.setDefaultValue(value);
                             case "Comment" -> stringSchema.setComment(value);
                             default -> {
@@ -4423,7 +4428,16 @@ public class CloudFrontController {
         fn.setComment(XmlParser.extractFirst(body, "Comment", null));
         fn.setRuntime(XmlParser.extractFirst(body, "Runtime", "cloudfront-js-2.0"));
         fn.setFunctionCode(XmlParser.extractFirst(body, "FunctionCode", null));
-        fn.setKeyValueStoreArns(new ArrayList<>(XmlParser.extractAll(body, "KeyValueStoreARN")));
+        List<String> storeArns = XmlParser.extractAll(body, "KeyValueStoreARN");
+        XmlParser.XmlElement associations = XmlParser.extractElementTree(body, "KeyValueStoreAssociations");
+        if (associations != null) {
+            XmlParser.XmlElement quantity = associations.child("Quantity");
+            if (quantity == null) {
+                throw new AwsException("InvalidArgument", "KeyValueStoreAssociations must include Quantity.", 400);
+            }
+            validateAssociationsQuantity(parseAssociationsQuantity(quantity.text()), storeArns.size());
+        }
+        fn.setKeyValueStoreArns(new ArrayList<>(storeArns));
         return fn;
     }
 
@@ -4576,7 +4590,7 @@ public class CloudFrontController {
         return new XmlBuilder()
                 .start("FieldLevelEncryption", NS)
                 .elem("Id", cfg.getId())
-                .elem("LastModifiedTime", cfg.getLastModifiedTime().toString())
+                .elem("LastModifiedTime", cfg.getLastModifiedTime() != null ? cfg.getLastModifiedTime().toString() : "")
                 .raw(fleConfigXml(cfg))
                 .end("FieldLevelEncryption")
                 .build();
@@ -4586,7 +4600,7 @@ public class CloudFrontController {
         return new XmlBuilder()
                 .start("FieldLevelEncryptionProfile", NS)
                 .elem("Id", profile.getId())
-                .elem("LastModifiedTime", profile.getLastModifiedTime().toString())
+                .elem("LastModifiedTime", profile.getLastModifiedTime() != null ? profile.getLastModifiedTime().toString() : "")
                 .raw(fleProfileConfigXml(profile))
                 .end("FieldLevelEncryptionProfile")
                 .build();
@@ -4745,18 +4759,13 @@ public class CloudFrontController {
     }
 
     private FieldLevelEncryptionConfig parseFieldLevelEncryptionConfig(String body) {
-        FieldLevelEncryptionConfig cfg = new FieldLevelEncryptionConfig();
-        cfg.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        cfg.setComment(XmlParser.extractFirst(body, "Comment", null));
+        FieldLevelEncryptionConfig cfg = FieldLevelEncryptionConfigCodec.parse(body);
         cfg.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionConfig"));
         return cfg;
     }
 
     private FieldLevelEncryptionProfile parseFieldLevelEncryptionProfile(String body) {
-        FieldLevelEncryptionProfile profile = new FieldLevelEncryptionProfile();
-        profile.setName(XmlParser.extractFirst(body, "Name", null));
-        profile.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        profile.setComment(XmlParser.extractFirst(body, "Comment", null));
+        FieldLevelEncryptionProfile profile = FieldLevelEncryptionConfigCodec.parseProfile(body);
         profile.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionProfileConfig"));
         return profile;
     }
@@ -4771,6 +4780,11 @@ public class CloudFrontController {
         if (cfg.getConfigXml() != null) {
             return cfg.getConfigXml();
         }
+        if (cfg.getQueryArgProfileConfig() != null || cfg.getContentTypeProfileConfig() != null) {
+            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionConfig");
+            FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
+            return xml.end("FieldLevelEncryptionConfig").build();
+        }
         return new XmlBuilder().start("FieldLevelEncryptionConfig")
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
@@ -4780,6 +4794,11 @@ public class CloudFrontController {
     static String fleProfileConfigXml(FieldLevelEncryptionProfile profile) {
         if (profile.getConfigXml() != null) {
             return profile.getConfigXml();
+        }
+        if (profile.getEncryptionEntities() != null) {
+            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfileConfig");
+            FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
+            return xml.end("FieldLevelEncryptionProfileConfig").build();
         }
         return new XmlBuilder().start("FieldLevelEncryptionProfileConfig")
                 .elem("Name", profile.getName() != null ? profile.getName() : "")

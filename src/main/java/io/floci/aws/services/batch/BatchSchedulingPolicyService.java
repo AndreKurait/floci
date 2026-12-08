@@ -1,9 +1,5 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.PaginatedResult;
@@ -21,6 +17,10 @@ import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Fairshare;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Quota;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -329,7 +329,7 @@ public class BatchSchedulingPolicyService implements Resettable, ResourceProvide
                     scope.account(), scope.region(), size,
                     inventory.stream().map(policy -> List.of(policy.name(), policy.generation())).toList()));
             return Base64Url.encode(MessageDigest.getInstance("SHA-256").digest(payload));
-        } catch (JsonProcessingException | NoSuchAlgorithmException failure) {
+        } catch (JacksonException | NoSuchAlgorithmException failure) {
             throw new IllegalStateException("Cannot fingerprint scheduling-policy inventory", failure);
         }
     }

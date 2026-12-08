@@ -1,14 +1,15 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.Stage;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -28,7 +29,7 @@ final class ApiGatewayStageDocumentationStore {
     static final String FILE = "apigateway-stages.json";
     private static final String VERSION_PREFIX = "/documentation-versions/";
     private static final String VERSION_MARKER = "_documentationVersionRecord";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<JsonNode> rows;
 
     ApiGatewayStageDocumentationStore(StorageFactory factory) {
@@ -37,6 +38,10 @@ final class ApiGatewayStageDocumentationStore {
 
     Optional<Stage> get(String key) {
         return readStage(key).map(node -> JSON.convertValue(node, Stage.class));
+    }
+
+    Optional<Stage> getForAccount(String accountId, String key) {
+        return readStage(accountId, key).map(node -> JSON.convertValue(node, Stage.class));
     }
 
     void put(String key, Stage stage) {
@@ -81,9 +86,9 @@ final class ApiGatewayStageDocumentationStore {
         String prefix = versionPrefix(region, apiId);
         return rows.keysForAccount(rows.accountId()).stream().filter(key -> key.startsWith(prefix))
                 .map(key -> rows.getForAccount(rows.accountId(), key)
-                        .filter(node -> node.path("version").isTextual())
-                        .filter(node -> key.equals(versionKey(region, apiId, node.path("version").textValue())))
-                        .filter(node -> isVersion(node, region, apiId, node.path("version").textValue())))
+                        .filter(node -> node.path("version").isString())
+                        .filter(node -> key.equals(versionKey(region, apiId, node.path("version").stringValue())))
+                        .filter(node -> isVersion(node, region, apiId, node.path("version").stringValue())))
                 .flatMap(Optional::stream).map(node -> JSON.convertValue(node, DocumentationVersion.class)).toList();
     }
 
@@ -124,14 +129,18 @@ final class ApiGatewayStageDocumentationStore {
     }
 
     private Optional<JsonNode> readStage(String key) {
+        return readStage(rows.accountId(), key);
+    }
+
+    private Optional<JsonNode> readStage(String accountId, String key) {
         if (!stageKey(key)) {
             return Optional.empty();
         }
-        Optional<JsonNode> scoped = rows.getForAccount(rows.accountId(), key);
+        Optional<JsonNode> scoped = rows.getForAccount(accountId, key);
         if (scoped.isPresent()) {
             return scoped.filter(node -> isStage(key, node)).map(JsonNode::deepCopy);
         }
-        return rows.getLegacyForAccount(rows.accountId(), key)
+        return rows.getLegacyForAccount(accountId, key)
                 .filter(node -> isStage(key, node)).map(JsonNode::deepCopy);
     }
 
@@ -170,7 +179,7 @@ final class ApiGatewayStageDocumentationStore {
 
     private static boolean isStage(String key, JsonNode node) {
         return stageKey(key) && node.isObject() && !node.has(VERSION_MARKER)
-                && node.path("stageName").isTextual() && key.split("::", 3)[2].equals(node.path("stageName").textValue());
+                && node.path("stageName").isString() && key.split("::", 3)[2].equals(node.path("stageName").stringValue());
     }
 
     private static boolean stageKey(String key) {

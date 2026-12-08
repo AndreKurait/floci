@@ -1,10 +1,5 @@
 package io.floci.aws.services.acmpca;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pem;
@@ -23,6 +18,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -180,7 +180,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
                 csr, authority.privateKeyPem(), parent, pathLength, notBefore, notAfter);
         AwsArnUtils.Arn caArn = AwsArnUtils.parse(authority.arn());
         String arn = regionResolver.buildArn("acm-pca", region,
-                caArn.resource() + "/certificate/" + certificate.getSerialNumber().toString(16));
+                caArn.resource() + "/" + AcmPcaResourceType.CERTIFICATE.resource(certificate.getSerialNumber().toString(16)));
         IssuedCertificate issued = new IssuedCertificate(
                 PrivateCaCertificates.pem(certificate), root ? null : chainOf(authority));
         save(authority.issued(arn, issued, token, now));
@@ -591,7 +591,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
                 throw new IllegalArgumentException("Not a Private CA ARN");
             }
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-            String suffix = certificate ? "/certificate/[0-9a-fA-F]+" : "";
+            String suffix = certificate ? "/" + AcmPcaResourceType.CERTIFICATE.prefix() + "[0-9a-fA-F]+" : "";
             if (!arn.accountId().matches("[0-9]{12}") || arn.region().isEmpty()
                     || !arn.partition().equals(regionResolver.partitionForRegion(arn.region()))
                     || !arn.resource().matches(AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix()

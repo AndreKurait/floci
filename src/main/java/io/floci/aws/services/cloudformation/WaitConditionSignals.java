@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.WaitConditionHandle;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * The signals sent to each {@code AWS::CloudFormation::WaitConditionHandle}, and the wait conditions waiting on them.
@@ -65,11 +67,12 @@ public class WaitConditionSignals {
     private final AccountAwareStorageBackend<WaitConditionHandle> store;
     private final ConcurrentHashMap<String, Handle> handles = new ConcurrentHashMap<>();
     // The handles each stack's wait conditions are waiting on, so a cancellation can wake them.
-    private final ConcurrentHashMap<String, Set<Handle>> waitingByStack = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<Handle, Integer>> waitingByStack = new ConcurrentHashMap<>();
     private final Set<String> cancelledStacks = ConcurrentHashMap.newKeySet();
     // The stack each nested stack's execution runs inside, while it runs. A nested stack runs on the thread of the
     // stack that holds it, so a cancellation of that stack ends the waits of the stacks nested in it too.
     private final ConcurrentHashMap<String, String> parentStacks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<Runnable>> externalWaitCancellations = new ConcurrentHashMap<>();
     private volatile WaitListener waitListener = NO_LISTENER;
 
     @Inject
@@ -153,6 +156,65 @@ public class WaitConditionSignals {
     public Optional<String> handleId(String token) {
         Handle handle = token == null ? null : handles.get(token);
         return handle == null ? Optional.empty() : Optional.of(handle.id);
+    }
+
+    public Optional<String> handleIdForAccountRegion(String token, String accountId, String region) {
+        Handle handle = token == null ? null : handles.get(token);
+        if (handle == null || !accountId.equals(handle.accountId)) {
+            return Optional.empty();
+        }
+        if (AwsArnUtils.isArn(handle.id)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(handle.id);
+            if (!accountId.equals(arn.accountId()) || !region.equals(arn.region())) {
+                return Optional.empty();
+            }
+        }
+        return Optional.of(handle.id);
+    }
+
+    public boolean isCancelled(String stackId) {
+        return lineage(stackId == null ? "" : stackId).stream().anyMatch(cancelledStacks::contains);
+    }
+
+    public <T> T duringExternalWait(String stackId, Supplier<T> wait) {
+        WaitListener listener = waitListener;
+        listener.waitStarted();
+        try {
+            return wait.get();
+        } finally {
+            listener.waitEnded();
+        }
+    }
+
+    public <T> T duringExternalWait(String stackId, Supplier<T> wait, Runnable cancellation) {
+        List<String> lineage = lineage(stackId == null ? "" : stackId);
+        for (String id : lineage) {
+            externalWaitCancellations.compute(id, (key, callbacks) -> {
+                Set<Runnable> active = callbacks != null ? callbacks : ConcurrentHashMap.newKeySet();
+                active.add(cancellation);
+                return active;
+            });
+        }
+        WaitListener listener = waitListener;
+        boolean listening = false;
+        try {
+            if (lineage.stream().anyMatch(cancelledStacks::contains)) {
+                cancellation.run();
+            }
+            listener.waitStarted();
+            listening = true;
+            return wait.get();
+        } finally {
+            for (String id : lineage) {
+                externalWaitCancellations.computeIfPresent(id, (key, callbacks) -> {
+                    callbacks.remove(cancellation);
+                    return callbacks.isEmpty() ? null : callbacks;
+                });
+            }
+            if (listening) {
+                listener.waitEnded();
+            }
+        }
     }
 
     /** Forgets the handle {@code token} names, with its signals. */
@@ -247,7 +309,11 @@ public class WaitConditionSignals {
         // Registered before the first check of cancelledStacks, so a cancel either finds this wait to wake or is
         // seen by that check.
         for (String id : lineage) {
-            waitingByStack.computeIfAbsent(id, key -> ConcurrentHashMap.newKeySet()).add(handle);
+            waitingByStack.compute(id, (key, waiting) -> {
+                ConcurrentHashMap<Handle, Integer> active = waiting != null ? waiting : new ConcurrentHashMap<>();
+                active.merge(handle, 1, Integer::sum);
+                return active;
+            });
         }
         long deadline = System.nanoTime() + timeout.toNanos();
         try {
@@ -264,7 +330,7 @@ public class WaitConditionSignals {
         } finally {
             for (String id : lineage) {
                 waitingByStack.computeIfPresent(id, (key, waiting) -> {
-                    waiting.remove(handle);
+                    waiting.computeIfPresent(handle, (registered, registrations) -> registrations == 1 ? null : registrations - 1);
                     return waiting.isEmpty() ? null : waiting;
                 });
             }
@@ -346,11 +412,15 @@ public class WaitConditionSignals {
      */
     public void cancel(String stackId) {
         cancelledStacks.add(stackId);
-        Set<Handle> waiting = waitingByStack.get(stackId);
+        Set<Runnable> cancellations = externalWaitCancellations.get(stackId);
+        if (cancellations != null) {
+            new ArrayList<>(cancellations).forEach(Runnable::run);
+        }
+        Map<Handle, Integer> waiting = waitingByStack.get(stackId);
         if (waiting == null) {
             return;
         }
-        for (Handle handle : new ArrayList<>(waiting)) {
+        for (Handle handle : new ArrayList<>(waiting.keySet())) {
             synchronized (handle) {
                 handle.notifyAll();
             }

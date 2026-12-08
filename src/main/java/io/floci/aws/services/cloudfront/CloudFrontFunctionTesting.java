@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +8,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -82,7 +83,7 @@ public class CloudFrontFunctionTesting {
             if (value == null || !value.isObject()) {
                 throw invalid("EventObject must contain a JSON object.");
             }
-        } catch (IOException malformed) {
+        } catch (JacksonException malformed) {
             throw invalid("EventObject must contain valid JSON.");
         }
         return text;

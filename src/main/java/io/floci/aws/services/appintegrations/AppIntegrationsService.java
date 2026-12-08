@@ -234,15 +234,16 @@ public class AppIntegrationsService implements TagHandler {
             return Map.of();
         }
         String key = key(parsed.region(), resource[1]);
-        Optional<Map<String, String>> tags = switch (resource[0]) {
-            case EVENT_INTEGRATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(eventIntegrations, parsed.accountId(), key)
+        Optional<Map<String, String>> tags;
+        if (AppIntegrationsResourceType.EVENT_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(eventIntegrations, parsed.accountId(), key)
                     .filter(event -> arn.equals(event.getEventIntegrationArn())).map(EventIntegration::getTags);
-            case DATA_INTEGRATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(dataIntegrations, parsed.accountId(), key)
+        } else if (AppIntegrationsResourceType.DATA_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(dataIntegrations, parsed.accountId(), key)
                     .filter(data -> arn.equals(data.getArn())).map(DataIntegration::getTags);
-            default -> Optional.empty();
-        };
+        } else {
+            tags = Optional.empty();
+        }
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 

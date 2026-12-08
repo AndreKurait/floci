@@ -257,7 +257,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private JsonNode readLaunchConfigurationProperties(String stored) {
         try {
             return MAPPER.readTree(stored);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Invalid persisted launch configuration properties", e);
         }
     }
