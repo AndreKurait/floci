@@ -1,16 +1,18 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -26,7 +28,7 @@ import java.util.regex.Pattern;
 
 /** Assigns native IPv4 addresses inside owned helpers, outside Docker's global IPv4 IPAM. */
 final class NativeVpcAddressSpace {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private NativeVpcAddressSpace() {}
 
@@ -223,8 +225,8 @@ final class NativeVpcAddressSpace {
         for (JsonNode rule : rules) {
             int priority = rule.path("priority").asInt();
             if (priority > ATTACHED_TABLE_BASE && priority <= ATTACHED_TABLE_LAST
-                    && rule.path("src").asText().equals(address) && rule.path("srclen").asInt(32) == 32
-                    && rule.path("table").asText().equals(Integer.toString(priority))) {
+                    && rule.path("src").asString().equals(address) && rule.path("srclen").asInt(32) == 32
+                    && rule.path("table").asString().equals(Integer.toString(priority))) {
                 return OptionalInt.of(priority);
             }
         }
@@ -257,8 +259,8 @@ final class NativeVpcAddressSpace {
      */
     static boolean mainRouteFree(JsonNode routes, Cidr4 vpc, String device) {
         for (JsonNode route : routes) {
-            String destination = route.path("dst").asText();
-            if ("default".equals(destination) || device.equals(route.path("dev").asText())) {
+            String destination = route.path("dst").asString();
+            if ("default".equals(destination) || device.equals(route.path("dev").asString())) {
                 continue;
             }
             Optional<Cidr4> parsed = Cidr4.parse(destination.contains("/") ? destination : destination + "/32");
@@ -383,8 +385,8 @@ final class NativeVpcAddressSpace {
     static String deviceFor(JsonNode links, String mac) {
         List<String> matches = new ArrayList<>();
         for (JsonNode link : links) {
-            if (mac.equalsIgnoreCase(link.path("address").asText())) {
-                matches.add(link.path("ifname").asText());
+            if (mac.equalsIgnoreCase(link.path("address").asString())) {
+                matches.add(link.path("ifname").asString());
             }
         }
         if (matches.size() != 1) {
@@ -438,15 +440,15 @@ final class NativeVpcAddressSpace {
         boolean found = false;
         for (JsonNode link : links) {
             for (JsonNode item : link.path("addr_info")) {
-                if ("inet6".equals(item.path("family").asText())) {
+                if ("inet6".equals(item.path("family").asString())) {
                     if (ipv6Address != null && item.path("prefixlen").asInt() == 64
-                            && sameIpv6(ipv6Address, item.path("local").asText())) {
+                            && sameIpv6(ipv6Address, item.path("local").asString())) {
                         continue;
                     }
                     throw new IllegalStateException("The native IPv4 VPC interface still has an IPv6 address");
                 }
-                if ("inet".equals(item.path("family").asText())) {
-                    if (!address.equals(item.path("local").asText()) || prefix != item.path("prefixlen").asInt()) {
+                if ("inet".equals(item.path("family").asString())) {
+                    if (!address.equals(item.path("local").asString()) || prefix != item.path("prefixlen").asInt()) {
                         throw new IllegalStateException("The native VPC interface still has another IPv4 address");
                     }
                     found = true;
@@ -477,7 +479,7 @@ final class NativeVpcAddressSpace {
     private static JsonNode parseDocument(String value) {
         try {
             return JSON.readTree(value);
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot read network interface state", failure);
         }
     }

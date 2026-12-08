@@ -1,11 +1,13 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -163,12 +165,12 @@ public final class ClassicSslPolicies {
             if (input == null) {
                 throw new IllegalStateException("Classic negotiation policy catalog is missing");
             }
-            Map<String, Map<String, String>> data = new ObjectMapper().readValue(input, new TypeReference<>() {});
+            Map<String, Map<String, String>> data = JacksonConfig.jsonMapper().readValue(input, new TypeReference<>() {});
             Map<String, ClassicLoadBalancerPolicy> result = new LinkedHashMap<>();
             data.forEach((name, attributes) ->
                     result.put(name, new ClassicLoadBalancerPolicy(name, TYPE, attributes)));
             return Collections.unmodifiableMap(result);
-        } catch (IOException failure) {
+        } catch (IOException | JacksonException failure) {
             throw new IllegalStateException("Cannot read Classic negotiation policy catalog", failure);
         }
     }

@@ -123,15 +123,6 @@ public interface ClusterStorage {
     }
 
     /**
-     * Brings the query engine's workers of {@code clusterId}, a cluster whose engine has nodes of its own
-     * ({@link QueryEngine#ownNodes}), to its core and task nodes as they are at that moment, when a step has started
-     * its engine: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the
-     * rest carry on. Clusters no step has started yet get theirs when one does.
-     */
-    default void resizeQueryEngine(String clusterId) {
-    }
-
-    /**
      * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
      * ending in a slash, each container's files gzipped in {@code <application>/<container>/}, those already there
      * and unchanged left as they are. Logs that cannot be read or written leave the step as it ended, and are only

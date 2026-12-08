@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
@@ -165,7 +166,7 @@ public class EmrAutomaticScaling {
         if (role == null || role.isBlank()) {
             return null;
         }
-        return AwsArnUtils.isArn(role) ? role : regionResolver.buildGlobalArn("iam", "role/" + role);
+        return AwsArnUtils.isArn(role) ? role : regionResolver.buildGlobalArn("iam", IamResourceType.ROLE.resource(role));
     }
 
     /**

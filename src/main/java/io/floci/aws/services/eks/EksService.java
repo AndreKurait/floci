@@ -32,6 +32,8 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.eks.model.AccessConfig;
+import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -55,6 +57,7 @@ import io.floci.aws.services.eks.model.Provider;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -95,6 +98,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -551,7 +555,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        "cluster/" + clusterName).toString();
+                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -990,7 +994,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -1949,6 +1953,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
     }
 
+    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
+        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
+    }
+
     public List<String> listClusters() {
         // Clusters are stored per account; like AWS, a request only sees its own Region's clusters.
         String region = regionResolver.getRegion();
@@ -1985,6 +1993,58 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw clusterNotFound(name);
         }
         return cluster;
+    }
+
+    /** Shares cluster deletion's lock and re-reads the current incarnation before updating its entry. */
+    public AccessEntry updateAccessEntryInRequestRegion(String name, String principal,
+                                                        UpdateAccessEntryRequest request) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            Cluster cluster = accessEntryUpdateCluster(name, true)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
+            return accessEntries.update(regionResolver.getAccountId(), cluster, principal, request);
+        }
+    }
+
+    /** IAM reads the actual target without migrating legacy rows before authorization. */
+    public Optional<AccessEntry> findAccessEntryUpdateTarget(String name, String principal) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            try {
+                return accessEntryUpdateCluster(name, false)
+                        .flatMap(cluster -> accessEntries.findUpdateTarget(regionResolver.getAccountId(), cluster, principal));
+            } catch (AwsException unavailable) {
+                if (!"InvalidRequestException".equals(unavailable.getErrorCode())) {
+                    throw unavailable;
+                }
+                // The handler answers unavailable clusters after IAM authorization.
+                return Optional.empty();
+            }
+        }
+    }
+
+    private Optional<Cluster> accessEntryUpdateCluster(String name, boolean migrateLegacy) {
+        if (name == null || !name.matches(CLUSTER_NAME_REGEX)) {
+            return Optional.empty();
+        }
+        String account = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        String key = requestClusterKey(name);
+        Predicate<Cluster> owner = cluster -> {
+            if (!name.equals(cluster.getName()) || !AwsArnUtils.isArnFor(cluster.getArn(), "eks")
+                    || (cluster.getAccountId() != null && !account.equals(cluster.getAccountId()))) {
+                return false;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            return account.equals(arn.accountId()) && region.equals(arn.region())
+                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
+        };
+        Optional<Cluster> found;
+        if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
+            found = migrateLegacy ? aware.getForAccountMigratingLegacy(account, key, owner)
+                    : aware.getForAccountIncludingLegacyReadOnly(account, key, owner);
+        } else {
+            found = storage.get(key);
+        }
+        return found.filter(owner);
     }
 
     public Cluster deleteCluster(String name) {
@@ -2061,6 +2121,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             String deletedPrefix = deletedFargatePrefix(cluster);
             deletedFargateArns.keys().stream().filter(key -> key.startsWith(deletedPrefix))
                     .toList().forEach(deletedFargateArns::delete);
+            // Remove only this regional cluster's children before its name can be reused.
+            String childPrefix = clusterKey(cluster) + "/";
+            nodeGroupStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(nodeGroupStorage::delete);
+            fargateProfileStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(fargateProfileStorage::delete);
             synchronized (clustersBeingDeleted) {
                 // Under the lock ensureAutoModeNodeEntry takes, so an entry it makes meanwhile goes too, and before
                 // the record, so a delete whose entry cleanup fails can be retried.
@@ -2156,7 +2222,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "nodegroup/" + clusterName + "/" + nodegroupName + "/" + id).toString();
+                EksResourceType.NODEGROUP.prefix() + clusterName + "/" + nodegroupName + "/" + id).toString();
 
         Instant now = Instant.now();
         Nodegroup nodeGroup = new Nodegroup();
@@ -2493,7 +2559,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "fargateprofile/" + clusterName + "/" + fargateProfileName + "/" + id).toString();
+                EksResourceType.FARGATE_PROFILE.prefix() + clusterName + "/" + fargateProfileName + "/" + id)
+                .toString();
 
         FargateProfile profile = new FargateProfile();
         profile.setFargateProfileName(fargateProfileName);

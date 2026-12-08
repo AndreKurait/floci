@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.HttpProbes;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MemoizedSupplier;
@@ -151,9 +152,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
     // The resource of a cluster's ARN, before its id.
-    static final String CLUSTER_RESOURCE = "cluster/";
+    static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
-    static final String SESSION_SEGMENT = "/session/";
+    static final String SESSION_SEGMENT = EmrResourceType.SESSION.prefix();
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
     // (hashicorp/terraform-provider-aws#4378) and the Management Guide's VPC errors page quotes it.
     private static final String BOOTSTRAP_ACTION_FAILED =
@@ -684,7 +685,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
-            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, "cluster/" + id));
+            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, EmrResourceType.CLUSTER.prefix() + id));
             if (cluster.getReleaseLabel() == null) {
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
@@ -2491,7 +2492,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         SecurityConfiguration sc = new SecurityConfiguration();
         sc.setName(name);
         sc.setSecurityConfiguration(json);
-        sc.setCreationDateTime(Instant.now());
+        sc.setCreationDateTime(now());
         secConfigStore.put(key, sc);
         return sc;
     }
@@ -2920,7 +2921,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return blockPublicAccessStore.get(region).orElseGet(() -> {
             EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
             setting.setConfiguration(DEFAULT_BLOCK_PUBLIC_ACCESS);
-            setting.setCreationDateTime(Instant.now());
+            setting.setCreationDateTime(now());
             setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
             blockPublicAccessStore.put(region, setting);
             return setting;
@@ -2931,7 +2932,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         validateBlockPublicAccess(configuration);
         EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
         setting.setConfiguration(configuration.toString());
-        setting.setCreationDateTime(Instant.now());
+        setting.setCreationDateTime(now());
         setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
         blockPublicAccessStore.put(region, setting);
     }
@@ -5252,7 +5253,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (profile != null && !profile.isBlank()) {
             instance.setIamInstanceProfileArn(AwsArnUtils.looksLikeArn(profile) ? profile
                     : AwsArnUtils.Arn.global(regionResolver.partitionForRegion(cluster.getRegion()), "iam", accountId,
-                            "instance-profile/" + profile).toString());
+                            IamResourceType.INSTANCE_PROFILE.prefix() + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
         }
@@ -5779,7 +5780,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
-    private Instant now() {
+    /** The instant on the service's clock, which the handler measures a terminated cluster's retention against. */
+    Instant now() {
+
         return clock.instant().truncatedTo(ChronoUnit.MILLIS);
     }
 

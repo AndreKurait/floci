@@ -1,8 +1,5 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -41,6 +38,9 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -201,7 +201,7 @@ public class ElbClassicFrontendManager implements ContainerTeardown {
                     loadBalancer.getListeners(), ClassicSslPolicies.listenerSettings(loadBalancer),
                     loadBalancer.getHealthCheck(), attributes,
                     loadBalancer.getListeners().isEmpty() ? loadBalancer.getInstanceIds() : List.of()));
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot snapshot Classic frontend settings", failure);
         }
     }

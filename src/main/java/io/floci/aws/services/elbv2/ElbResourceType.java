@@ -11,7 +11,8 @@ public enum ElbResourceType implements ArnResourcePrefix {
     APPLICATION_LOAD_BALANCER(LOAD_BALANCER.prefix() + "app/"),
     NETWORK_LOAD_BALANCER(LOAD_BALANCER.prefix() + "net/"),
     GATEWAY_LOAD_BALANCER(LOAD_BALANCER.prefix() + "gwy/"),
-    APPLICATION_LISTENER(LISTENER.prefix() + "app/");
+    APPLICATION_LISTENER(LISTENER.prefix() + "app/"),
+    NETWORK_LISTENER(LISTENER.prefix() + "net/");
 
     private final String prefix;
 

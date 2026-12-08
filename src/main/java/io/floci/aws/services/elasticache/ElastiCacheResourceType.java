@@ -4,11 +4,14 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum ElastiCacheResourceType implements ArnResourcePrefix {
+    SNAPSHOT("snapshot:"),
     CLUSTER("cluster:"),
     PARAMETER_GROUP("parametergroup:"),
     REPLICATION_GROUP("replicationgroup:"),
     SUBNET_GROUP("subnetgroup:"),
-    USER("user:");
+    SERVERLESS_CACHE("serverlesscache:"),
+    USER("user:"),
+    USER_GROUP("usergroup:");
 
     private final String prefix;
 

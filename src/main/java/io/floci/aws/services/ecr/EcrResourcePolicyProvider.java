@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,6 +23,10 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
     private final EcrService ecr;
     private final ObjectMapper objectMapper;
 
+    public EcrResourcePolicyProvider(EcrService ecr) {
+        this(ecr, JacksonConfig.jsonMapper());
+    }
+
     @Inject
     public EcrResourcePolicyProvider(EcrService ecr, ObjectMapper objectMapper) {
         this.ecr = ecr;
@@ -31,7 +36,8 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
         Optional<AwsArnUtils.Arn> parsed = ResourcePolicyProvider.regionalArn(resourceArn, "ecr");
-        if (parsed.isEmpty()) {
+        if (parsed.isEmpty()
+                || !parsed.get().resource().startsWith(EcrResourceType.REPOSITORY.prefix())) {
             return List.of();
         }
         List<ResourcePolicy> policies = new ArrayList<>(
@@ -40,6 +46,9 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
         ecr.storedRegistryPolicy(parsed.get().accountId(), parsed.get().region())
                 .filter(policy -> !policy.isBlank())
                 .ifPresent(policy -> policies.add(new ResourcePolicy(policy, parsed.get().accountId())));
+        if (policies.isEmpty()) {
+            policies.add(new ResourcePolicy(null, parsed.get().accountId()));
+        }
         return policies;
     }
 }

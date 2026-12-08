@@ -1135,7 +1135,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setRequiresAttributes(deriveRequiresAttributes(request));
 
         td.setTaskDefinitionArn(regionResolver.buildArn("ecs", region,
-                "task-definition/" + family + ":" + revision));
+                EcsResourceType.TASK_DEFINITION.prefix() + family + ":" + revision));
         if (request.getTags() != null && !request.getTags().isEmpty()) {
             td.setTags(new LinkedHashMap<>(request.getTags()));
         }
@@ -5511,16 +5511,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * The ARN of a deployment or a revision of the service, {@code <type>/<cluster>/<service>/<id>}, as AWS mints them
      * and as the Service Authorization Reference gives their formats.
      */
-    private String underService(EcsServiceModel svc, String type, String id, String region) {
+    private String underService(EcsServiceModel svc, EcsResourceType type, String id, String region) {
         String cluster = svc.getClusterArn().substring(svc.getClusterArn().lastIndexOf('/') + 1);
-        return regionResolver.buildArn("ecs", region, type + "/" + cluster + "/" + svc.getServiceName() + "/" + id);
+        return regionResolver.buildArn("ecs", region, type.resource(cluster + "/" + svc.getServiceName() + "/" + id));
     }
 
     private void recordServiceDeployment(EcsServiceModel svc, String taskDefinition, String region) {
         svc.setFailedDeploymentId(null);
         String deploymentId = UUID.randomUUID().toString().replace("-", "");
-        String deploymentArn = underService(svc, "service-deployment", deploymentId, region);
-        String revisionArn = underService(svc, "service-revision", taskSetId(svc), region);
+        String deploymentArn = underService(svc, EcsResourceType.SERVICE_DEPLOYMENT, deploymentId, region);
+        String revisionArn = underService(svc, EcsResourceType.SERVICE_REVISION, taskSetId(svc), region);
         Instant now = clock.instant();
 
         List<String> priorRevisions = serviceRevisions.values().stream()
@@ -6829,13 +6829,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         Instant createdAt = svc.getLastDeploymentAt() != null ? svc.getLastDeploymentAt() : svc.getCreatedAt();
-        String revisionArn = underService(svc, "service-revision", taskSetId(svc), region);
+        String revisionArn = underService(svc, EcsResourceType.SERVICE_REVISION, taskSetId(svc), region);
         ServiceRevision revision = newServiceRevision(svc, pinnedTaskDefinitionArn(svc, key, region),
                 revisionArn, createdAt, region);
         serviceRevisions.putIfAbsent(revisionArn, revision);
 
         ServiceDeployment recovered = newServiceDeployment(svc, revision.getTaskDefinition(),
-                underService(svc, "service-deployment", UUID.randomUUID().toString().replace("-", ""), region),
+                underService(svc, EcsResourceType.SERVICE_DEPLOYMENT, UUID.randomUUID().toString().replace("-", ""), region),
                 revisionArn, createdAt);
         recovered.setSourceServiceRevisionArns(List.of());
         ServiceDeployment existing = serviceDeployments.putIfAbsent(

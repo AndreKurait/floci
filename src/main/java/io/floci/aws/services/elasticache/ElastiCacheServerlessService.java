@@ -114,7 +114,7 @@ public class ElastiCacheServerlessService implements Resettable {
                 cache.setDescription(request.description() == null ? "" : request.description());
                 cache.setStatus("available");
                 cache.setCreateTime(Instant.now());
-                cache.setArn(resolver.buildArn("elasticache", region, "serverlesscache:" + name));
+                cache.setArn(resolver.buildArn("elasticache", region, ElastiCacheResourceType.SERVERLESS_CACHE.resource(name)));
                 cache.setEndpoint(backing.getConfigurationEndpoint());
                 cache.setReaderEndpoint(backing.getConfigurationEndpoint());
                 cache.setRegion(region);
@@ -262,12 +262,12 @@ public class ElastiCacheServerlessService implements Resettable {
             return Map.of();
         }
         String resource = parsed.resource();
-        if (!"elasticache".equals(parsed.service()) || !resource.startsWith("serverlesscache:")
+        if (!"elasticache".equals(parsed.service()) || !resource.startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
                 || !resolver.getAccountId().equals(parsed.accountId())) {
             return Map.of();
         }
         // The handlers find a cache by its name in lower case, whatever case a request spells it in.
-        String name = resource.substring("serverlesscache:".length()).toLowerCase(Locale.ROOT);
+        String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length()).toLowerCase(Locale.ROOT);
         return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
                 .filter(cache -> arn.equalsIgnoreCase(cache.getArn()))
                 .map(ServerlessCache::getTags)

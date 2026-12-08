@@ -1,11 +1,13 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecr.model.LifecyclePolicyPreview;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -20,9 +22,9 @@ import java.util.regex.Pattern;
 /** Pure selection and precedence over one verified image snapshot; never applies expiry. */
 final class EcrLifecyclePreviewEvaluator {
 
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
 
     private EcrLifecyclePreviewEvaluator() {
     }
@@ -62,7 +64,7 @@ final class EcrLifecyclePreviewEvaluator {
                     || priority.intValue() <= 0 || !priorities.add(priority.intValue())) {
                 throw invalid("rulePriority must be a unique positive integer");
             }
-            if (rule.has("description") && !rule.get("description").isTextual()) {
+            if (rule.has("description") && !rule.get("description").isString()) {
                 throw invalid("description must be a string");
             }
             JsonNode action = rule.get("action");
@@ -133,7 +135,7 @@ final class EcrLifecyclePreviewEvaluator {
         Set<String> unique = new HashSet<>();
         List<Pattern> filters = new ArrayList<>();
         for (JsonNode value : values) {
-            if (!value.isTextual() || value.textValue().isEmpty() || !unique.add(value.textValue())) {
+            if (!value.isString() || value.textValue().isEmpty() || !unique.add(value.textValue())) {
                 throw invalid("Tag filters must be nonempty, unique strings");
             }
             String filter = value.textValue();
@@ -219,7 +221,7 @@ final class EcrLifecyclePreviewEvaluator {
 
     private static String string(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw invalid(field + " must be a string");
         }
         return value.textValue();

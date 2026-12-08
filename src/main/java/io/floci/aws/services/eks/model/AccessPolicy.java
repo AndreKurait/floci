@@ -2,6 +2,7 @@ package io.floci.aws.services.eks.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-/** An access policy EKS offers, as {@code ListAccessPolicies} returns it. */
+/** The name and ARN exposed by ListAccessPolicies, without policy permission contents. */
 @RegisterForReflection
-public record AccessPolicy(String name, String arn) {}
+public record AccessPolicy(String arn, String name) {
+}
