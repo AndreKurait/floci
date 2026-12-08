@@ -19,6 +19,20 @@ class AppConfigResourceArnsTest {
     private static final String ACCOUNT = "111122223333";
 
     @ParameterizedTest
+    @CsvSource({"1,1", "01,1", "+1,1", "-0,0", "2147483647,2147483647",
+            "2147483648,2147483648", "invalid,invalid"})
+    void deploymentPathsUseTheControllersIntegerValue(String pathNumber, String expectedNumber) {
+        Fixture fixture = fixture("us-east-1");
+        String prefix = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + fixture.application()
+                + "/environment/" + fixture.environment() + "/deployment/";
+        Map<String, String> variables = Map.of("ApplicationId", fixture.application(),
+                "EnvironmentId", fixture.environment(), "DeploymentNumber", pathNumber);
+
+        assertEquals(prefix + expectedNumber,
+                fixture.arns().findByVariables("deployment", variables, "us-east-1").orElseThrow());
+    }
+
+    @ParameterizedTest
     @CsvSource({"us-east-1,aws", "cn-north-1,aws-cn", "us-gov-west-1,aws-us-gov"})
     void theSameFinderResolvesStoredNamesAndTags(String region, String partition) {
         Fixture fixture = fixture(region);
