@@ -1620,7 +1620,7 @@ public class StsQueryHandler {
         if (!AwsManagedPolicies.isManagedPolicyArn(arn) || !AwsArnUtils.isArn(arn)) {
             return false;
         }
-        return AwsArnUtils.parse(arn).resource().startsWith("policy" + ROOT_TASK_POLICY_PATH);
+        return AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.POLICY.stem() + ROOT_TASK_POLICY_PATH);
     }
 
     /** The account a {@code TargetPrincipal} names, whether it is an account id or a principal ARN. */

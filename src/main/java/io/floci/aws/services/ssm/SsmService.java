@@ -469,7 +469,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     /** AWS's form is {@code parameter/<name>} whether or not the name starts with a slash. */
     public static String parameterResource(String name) {
-        return "parameter" + (name.startsWith("/") ? name : "/" + name);
+        return SsmResourceType.PARAMETER.stem() + (name.startsWith("/") ? name : "/" + name);
     }
 
     /** Reads on behalf of ECS task secrets, CodeBuild and CloudFormation ssm-secure, which decrypt and may pass an ARN. */
@@ -1588,10 +1588,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             return resourceId;
         }
-        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith("parameter")) {
+        if (!"ssm".equals(arn.service()) || !arn.resource().startsWith(SsmResourceType.PARAMETER.stem())) {
             return resourceId;
         }
-        String name = arn.resource().substring("parameter".length());
+        String name = arn.resource().substring(SsmResourceType.PARAMETER.stem().length());
         if (name.isEmpty() || name.startsWith("/") || !arn.partition().equals(partition)
                 || !arn.region().equals(region) || !arn.accountId().equals(accountId)) {
             return resourceId;
@@ -1604,15 +1604,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
-                if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
+                if ("ssm".equals(arn.service()) && arn.resource().startsWith(SsmResourceType.PARAMETER.stem())) {
                     if (parameterRead && (!arn.resource().startsWith(SsmResourceType.PARAMETER.prefix())
-                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                            || arn.resource().startsWith(SsmResourceType.PARAMETER.stem() + SECRET_REFERENCE_PREFIX)
                             || !arn.accountId().equals(regionResolver.getAccountId())
                             || !arn.region().equals(region)
                             || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
                         return nameOrArn;
                     }
-                    String name = arn.resource().substring("parameter".length());
+                    String name = arn.resource().substring(SsmResourceType.PARAMETER.stem().length());
                     int separator = name.lastIndexOf(':');
                     String baseName = separator > 0 ? name.substring(0, separator) : name;
                     if (baseName.startsWith("/") && !baseName.startsWith("//")
