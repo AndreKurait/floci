@@ -4,11 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum BedrockResourceType implements ArnResourcePrefix {
-    GUARDRAIL("guardrail/"),
-    FOUNDATION_MODEL("foundation-model/"),
-    INFERENCE_PROFILE("inference-profile/"),
-    APPLICATION_INFERENCE_PROFILE("application-inference-profile/"),
-    GUARDRAIL_PROFILE("guardrail-profile/");
+    GUARDRAIL("guardrail/");
 
     private final String prefix;
 

@@ -20,7 +20,7 @@ metadata files there through Floci's S3 and commits each new metadata file
 with `UpdateTableMetadataLocation`. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
-snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
+snapshot expiry, replication, data encryption, and metrics are outside
 this implementation.
 
 A table's ARN ends in an id Floci mints when it creates the table
@@ -29,12 +29,6 @@ do, so two tables of one name in different namespaces have their own ARNs, and
 a rename keeps it. `GetTable` takes either `tableArn` or the table bucket's
 ARN, namespace and name. A table created by an earlier Floci keeps the ARN it
 was stored with, which ends in its name.
-
-Table buckets and namespaces get an id too, which `GetTableBucket`,
-`GetNamespace`, `GetTable` and the list operations return as `tableBucketId`
-and `namespaceId`. A bucket or namespace created by an earlier Floci gets one
-derived from its bucket's ARN and its name, so it reads the same id every time,
-after a restart too.
 
 ## Supported operations
 
@@ -52,14 +46,6 @@ after a restart too.
 | Metadata location | GetTableMetadataLocation, UpdateTableMetadataLocation |
 | Table policy | PutTablePolicy, GetTablePolicy, DeleteTablePolicy |
 | Table maintenance | PutTableMaintenanceConfiguration, GetTableMaintenanceConfiguration |
-| Tags | TagResource, UntagResource, ListTagsForResource |
-
-The tag operations take a table bucket's ARN or a table's ARN. They read and
-change the same tags `CreateTableBucket` and `CreateTable` store, which IAM
-also reads for `aws:ResourceTag/<key>` conditions. A table keeps its tags
-through a rename, and tagging leaves its `versionToken` as it is. A resource
-holds at most 50 tags, and keys beginning with `aws:` are refused, on create as
-on `TagResource`.
 
 Tables must use `ICEBERG` format. `UpdateTableMetadataLocation` implements
 optimistic concurrency: supply the table's current `versionToken`; a stale
@@ -86,9 +72,6 @@ Deleting a configuration is idempotent; subsequent reads return `NotFoundExcepti
 until it is enabled again. This state uses the bucket's configured storage mode
 and is removed with the bucket. The three metrics APIs authorize their individual
 IAM actions against the exact table-bucket ARN.
-
-Snapshots store the metrics setting only for enabled buckets. Before downgrading Floci,
-delete active metrics configurations and stop Floci cleanly so file-backed stores flush the updated records.
 
 ## Example
 

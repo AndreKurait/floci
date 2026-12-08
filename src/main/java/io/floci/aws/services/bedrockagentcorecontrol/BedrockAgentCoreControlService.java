@@ -157,7 +157,7 @@ public class BedrockAgentCoreControlService {
                     identityService.createForRuntime(workloadName, region).getWorkloadIdentityArn());
         } else {
             runtime.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                    BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(workloadName)));
+                    "workload-identity-directory/default/workload-identity/" + workloadName));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
         runtime.getEndpoints().add(newEndpoint("DEFAULT", "1", null, now));
@@ -327,7 +327,7 @@ public class BedrockAgentCoreControlService {
 
     public String endpointArn(String runtimeId, AgentRuntimeEndpoint endpoint, String region) {
         return regionResolver.buildArn(ARN_SERVICE, region,
-                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix() + endpoint.getName());
+                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + "/runtime-endpoint/" + endpoint.getName());
     }
 
     // ──────────────────────────── Tagging (Phase 4) ────────────────────────────

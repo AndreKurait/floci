@@ -78,41 +78,21 @@ final class PublicApiDnsResponse {
     }
 
     private static void skipName(ByteBuffer packet) {
-        nameLength(packet, 0);
-    }
-
-    private static int nameLength(ByteBuffer packet, int pointers) {
-        if (pointers > 127) {
-            throw new IllegalArgumentException("DNS compression chain exceeds the pointer limit");
-        }
-        int expandedLength = 1;
         int labels = 0;
         while (labels++ < 128) {
-            int labelPosition = packet.position();
             int length = Byte.toUnsignedInt(packet.get());
             if (length == 0) {
-                return expandedLength;
+                return;
             }
             if ((length & 0xc0) == 0xc0) {
                 int target = ((length & 0x3f) << 8) | Byte.toUnsignedInt(packet.get());
-                if (target < 12 || target >= labelPosition) {
+                if (target < 12 || target >= packet.position() - 2) {
                     throw new IllegalArgumentException("Invalid DNS compression pointer");
                 }
-                int resume = packet.position();
-                packet.position(target);
-                expandedLength += nameLength(packet, pointers + 1) - 1;
-                packet.position(resume);
-                if (expandedLength > 255) {
-                    throw new IllegalArgumentException("DNS name exceeds the wire length limit");
-                }
-                return expandedLength;
+                return;
             }
             if (length > 63 || length > packet.remaining()) {
                 throw new IllegalArgumentException("Invalid DNS label");
-            }
-            expandedLength += length + 1;
-            if (expandedLength > 255) {
-                throw new IllegalArgumentException("DNS name exceeds the wire length limit");
             }
             packet.position(packet.position() + length);
         }

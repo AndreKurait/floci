@@ -267,11 +267,7 @@ under a Floci route keyed by the issuer's UUID, its first host label:
 A relying party fetches them without AWS credentials, as it would from AWS, and the UUID tells Floci
 which account's keys to answer with. The token's `iss` keeps AWS's form, and the discovery document
 names it as `issuer`, which is what a verifier compares, while `jwks_uri` points at the key route
-above. A stack that would rather write both URLs once, in its compose file, than read the issuer at
-startup can fix the default account's UUID with
-`FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` (see
-[IAM, Account Properties and Outbound Federation](iam.md#account-properties-and-outbound-federation)).
-Point the relying party's JWKS URL (or its discovery URL) at Floci:
+above. Point the relying party's JWKS URL (or its discovery URL) at Floci:
 
 ```bash
 ISSUER=$(aws iam get-outbound-web-identity-federation-info --endpoint-url $AWS_ENDPOINT_URL \
@@ -493,43 +489,14 @@ sts:TagSession permission. For roles without this permission in the trust policy
 operation fails." All three assume operations read their trust policy for `sts:TagSession` when the
 request, the assertion or the token carries a tag, with the same principals and conditions as the
 assume itself, and answer `AccessDenied` naming that action when it is not allowed. An untagged
-request is not held to it. The action is generated data: `AssumeRole`'s is the tagging action the
-generated `iam-tag-on-create.json` gives it, and the federated operations', which the Service
-Authorization Reference lists no authorized actions for, is the companion the generated
-`iam-authorized-actions.json` gives each from the session tags page, vendored into
-`tools/aws/sources/sts-session-tags.json` by `tools/aws/fetch_sts_session_tags.py`. The same
-companions name where the tags arrive, the assertion's
-`https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes and the token's
-`https://aws.amazon.com/tags` claim, which is what the assertion and the token are read under.
-`AssumeRole` reads its trust policy under the enforcement this section describes, so the permission
-is read there too; the assertion and the token are read against their trust policy on every call, as
-they always have been.
-
-The tags an assertion or a token passes are request tags of its trust policy as well, as
-`aws:RequestTag/<key>` and `aws:TagKeys`, the keys the Service Authorization Reference gives both
-actions, written as an `AssumeRole`'s are. The IAM user guide's SAML ABAC tutorial has a trust
-policy reading them on the assume and the tagging alike, "aws:RequestTag/access-team" required to be
-`eng` or `qas`, so a statement requiring a tag allows an assertion passing one of its values and not
-one passing another or none.
-
-A federated trust policy's `Condition` is read by the condition engine every other policy is, as an
-`AssumeRole`'s is, so it takes every operator AWS gives, the set operators (`ForAllValues`,
-`ForAnyValue`), `...IfExists` and `Null` among them, with their usual reading of a key the request
-does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
-`saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
-issuer's prefix (`<issuer>:sub`, `<issuer>:aud`), each read under that prefix alone,
-`sts:RoleSessionName`, the role's tags, the request tags and the source identity. `<issuer>:aud` is
-the one audience the token was accepted for, the one the response returns as `Audience`, wherever
-the token's list names it: the Service Authorization Reference types the key `String`, a single
-value. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
-"multivalued context keys require a condition set operator", and a negated operator over an empty
-list of values holds, the NOR of no values.
+request is not held to it. `AssumeRole` reads its trust policy under the enforcement this section
+describes, so the permission is read there too; the assertion and the token are read against their
+trust policy on every call, as they always have been.
 
 The caller's own policy is read for it as well, and that half was already here: the generated
 tagging table has `sts:AssumeRole` and `sts:GetFederationToken` requiring `sts:TagSession` of a
 request that carries `Tags`, which [enforcement](iam.md#iam-enforcement-mode) reads before the
-operation runs, answering `User: <caller> is not authorized to perform: sts:TagSession on resource:
-<resource>` with the policy type that refused it. So a tagged
+operation runs, answering `User is not authorized to perform: sts:TagSession`. So a tagged
 `AssumeRole` is held to both permissions, the caller's and the role's, and a tagged
 `GetFederationToken` to the caller's alone, having no trust policy to read. The two operations that
 take their tags from an assertion or a token carry no `Tags` member, so nothing asks their caller's
@@ -654,14 +621,12 @@ attached tags". So does the trust policy read when a service assumes the role on
 Step Functions execution role, the role an EventBridge target or an AppSync data source runs as, a Lambda
 web adapter's execution role), beside the service's own principal and source keys.
 
-Transitive tags "replace matching ResourceTag values after the evaluation of the role trust policy",
-which the guide's chain spells out: "the inherited Star = 1 session tag overrides the role Star = 3
-tag". The role's trust policy is read with the role's own tag, `aws:ResourceTag/Star` of `3`, and the
-session it mints carries the inherited `1` as `aws:PrincipalTag/Star`, a session tag of a key
-shadowing the role's tag of that key as any session tag does. The guide's example also says a
-session tag naming the role tag of an earlier link fails ("if you try to pass the Sun = 2 session
-tag, the operation fails"), which does not follow from the published rule, that tag being nothing
-the earlier session passed down, so it is not refused here.
+One rule of the chain is not implemented. Transitive tags "replace matching ResourceTag values after
+the evaluation of the role trust policy", so a chained session's tag shadows the assumed role's tag
+of that key; Floci evaluates the role's own tag. The guide's example also says a session tag naming
+the role tag of an earlier link fails, which does not follow from the published rule, that tag
+being nothing the earlier session passed down, so what is built here is the rule the API Reference
+states.
 
 #### Source identity
 
@@ -703,23 +668,6 @@ sentence on role chaining. A chained request naming the value its session carrie
 and one naming another is refused, before the trust policy is read, with `ValidationError` and
 `The source identity is already set for this assume role session`, as AWS answers it.
 
-A federated assume sets the session's source identity from what its identity provider asserts, as
-the same vendored page gives it: "to set a SAML attribute for source identity, include the Attribute
-element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/SourceIdentity", and
-"include source identity in the https://aws.amazon.com/source_identity namespace in the token when
-you submit the AssumeRoleWithWebIdentity request". The generated `iam-authorized-actions.json` gives
-each operation the attribute or the claim, the Service Authorization Reference giving both actions
-`sts:SourceIdentity`. The value is one of botocore's `sourceIdentityType`, the shape botocore gives
-the response's `SourceIdentity`, and the response returns it. The trust policy reads it as
-`sts:SourceIdentity` and has to allow setting it, "trust policies for all roles connected to an
-identity provider (IdP) must have the sts:SetSourceIdentity permission", read before the assume, as
-for `AssumeRole`, a refusal reading
-`Not authorized to perform sts:SetSourceIdentity on resource: <role>`. The session's requests carry
-it as `aws:SourceIdentity`, and a session assumed from it carries it on. A calling session's own
-source identity reaches neither operation, neither being a chained assume: "calling
-AssumeRoleWithSAML does not require the use of AWS security credentials", and so too for
-`AssumeRoleWithWebIdentity`.
-
 ### Known limitations
 
 - Federation support is operation-specific. Direct `AssumeRole` session tags, transitive tags
@@ -727,18 +675,6 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   transitive keys and source identity. The request context includes direct request-tag and
   source-identity conditions; verified federation claims are checked against the role's trust policy.
   These checks do not establish complete live AWS parity.
-- **The transitive tag key is read for the trust policy alone.** `sts:TransitiveTagKeys` is
-  populated for the trust policy and not for the caller's own identity-based policies, as
-  [Transitive tags](#transitive-tags) says.
-- **A chained assume into a trust policy that grants the assume alone names
-  `sts:SetSourceIdentity`.** Floci reads the trust policy's `sts:SetSourceIdentity` before its
-  `sts:AssumeRole` and names whichever refuses. AWS's evaluation suite records that order where a
-  statement granting both is conditioned on another `sts:SourceIdentity`, and records
-  `sts:AssumeRole` where the chained session's target grants the assume alone.
-- **A federated assume's malformed source identity is refused in Floci's words.** An assertion's
-  `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
-  `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
-  of Floci's own: nothing published says what AWS answers.
 
 ## Web Identity Validation (IRSA)
 

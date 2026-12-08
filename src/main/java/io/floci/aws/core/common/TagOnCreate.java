@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.floci.aws.services.appconfig.AppConfigResourceType;
 import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 
@@ -533,13 +532,6 @@ final class TagOnCreate {
         return contexts;
     }
 
-    /**
-     * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
-     */
-    static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
-        return requestTagContext(new TagSet(null, tags));
-    }
-
     private static Map<String, List<String>> requestTagContext(TagSet set) {
         Map<String, List<String>> context = new HashMap<>();
         set.tags().forEach((key, value) -> context.put("aws:RequestTag/" + key, List.of(value)));
@@ -554,14 +546,14 @@ final class TagOnCreate {
      */
     static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
                                   List<String> resources) {
-        AppConfigResourceType createdType = switch (operation) {
-            case "appconfig:CreateApplication" -> AppConfigResourceType.APPLICATION;
-            case "appconfig:CreateDeploymentStrategy" -> AppConfigResourceType.DEPLOYMENT_STRATEGY;
+        String createdType = switch (operation) {
+            case "appconfig:CreateApplication" -> "application";
+            case "appconfig:CreateDeploymentStrategy" -> "deploymentstrategy";
             case null, default -> null;
         };
         if (createdType != null) {
             return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
-                    createdType.resource("*")).toString());
+                    createdType + "/*").toString());
         }
         if (set.resourceType() == null
                 || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {

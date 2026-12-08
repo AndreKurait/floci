@@ -319,16 +319,11 @@ Blueprints are not emulated.
 |--------|-------------|
 | CreateCustomEntityType | Stores a named regular expression, optional context words, and tags. |
 | GetCustomEntityType | Reads a stored pattern definition. |
-| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists requested names that were not found. |
+| BatchGetCustomEntityTypes | Reads named definitions and identifies names that were not found. |
 | ListCustomEntityTypes | Lists definitions with optional tag filters and pagination. |
 | DeleteCustomEntityType | Deletes a stored definition so its name can be reused. |
 
 Definitions are isolated by account and Region and use the configured Glue storage mode.
-Tags use the shared tagging store, whose mode can be overridden with
-`floci.storage.services.tagging.mode`. Existing inline tags migrate on a tag lookup or
-tag-filtered list, preserving the old values. New definitions and migrated records keep their
-tags only in the shared store, so an in-memory tagging override clears those tags across
-restarts while persistent definitions remain.
 List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
 continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
 expression and context words without evaluating them; this configuration lifecycle does not perform
@@ -339,10 +334,6 @@ Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires 
 tags are supplied. A custom-entity ARN does not grant these unscoped actions.
 `BatchGetCustomEntityTypes` currently checks the batch action alone. AWS's authorization reference also
 lists `glue:GetCustomEntityType` for that operation; requiring a separate Get grant is not implemented.
-
-Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
-Tag changes apply to list filters and `aws:ResourceTag` conditions on tagging calls. Deleting
-and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
 

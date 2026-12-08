@@ -26,12 +26,10 @@ import io.floci.aws.services.applicationautoscaling.model.ScheduledAction.State;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
-import io.floci.aws.services.autoscaling.AutoScalingResourceType;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.dynamodb.DynamoDbService;
-import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -415,8 +413,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 action.setScheduledActionName(name);
                 action.setCreationTime(now.getEpochSecond() + now.getNano() / 1_000_000_000.0);
                 action.setScheduledActionArn(regionResolver.buildArn("autoscaling", region,
-                        AutoScalingResourceType.SCHEDULED_ACTION.prefix() + UUID.randomUUID() + ApplicationAutoScalingArnSegment.RESOURCE.prefix() + namespace + "/" + resourceId
-                                + ApplicationAutoScalingArnSegment.SCHEDULED_ACTION_NAME.prefix() + name));
+                        "scheduledAction:" + UUID.randomUUID() + ":resource/" + namespace + "/" + resourceId
+                                + ":scheduledActionName/" + name));
             }
             if (schedule != null) {
                 action.setSchedule(schedule);
@@ -1052,7 +1050,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * LoadBalancer} and {@code TargetGroup} dimension values the metric is published under.
      */
     private static List<Dimension> resourceLabelDimensions(String resourceLabel) {
-        int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/" + ElbResourceType.TARGET_GROUP.prefix());
+        int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/targetgroup/");
         return split <= 0 ? List.of() : List.of(
                 new Dimension("LoadBalancer", resourceLabel.substring(0, split)),
                 new Dimension("TargetGroup", resourceLabel.substring(split + 1)));
@@ -1112,7 +1110,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      */
     private String buildScalableTargetArn(String region) {
         String id = UUID.randomUUID().toString().replace("-", "");
-        return regionResolver.buildArn("application-autoscaling", region, ApplicationAutoScalingResourceType.SCALABLE_TARGET.resource(id));
+        return regionResolver.buildArn("application-autoscaling", region, "scalable-target/" + id);
     }
 
     /**
@@ -1120,9 +1118,9 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * {@code application-autoscaling} — and embed the resource path and policy name.
      */
     private String buildPolicyArn(String region, String serviceNamespace, String resourceId, String policyName) {
-        String resource = AutoScalingResourceType.SCALING_POLICY.prefix() + UUID.randomUUID()
-                + ApplicationAutoScalingArnSegment.RESOURCE.prefix() + serviceNamespace + "/" + resourceId
-                + ApplicationAutoScalingArnSegment.POLICY_NAME.prefix() + policyName;
+        String resource = "scalingPolicy:" + UUID.randomUUID()
+                + ":resource/" + serviceNamespace + "/" + resourceId
+                + ":policyName/" + policyName;
         return regionResolver.buildArn("autoscaling", region, resource);
     }
 

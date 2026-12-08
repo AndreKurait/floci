@@ -55,17 +55,14 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `ListLayerVersions` | List the versions of a layer, optionally by runtime and architecture |
 | `ListLayers` | List layers with their newest version, optionally by runtime and architecture |
 | `DeleteLayerVersion` | Delete a layer version |
-| `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
-| `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
-| `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
 | `ListTags` | List tags on a function or event source mapping |
 | `TagResource` | Tag a function or event source mapping |
 | `UntagResource` | Untag a function or event source mapping |
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
-| `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
-| `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
+| `GetFunctionRecursionConfig` | Read the function's stored recursion setting |
+| `PutFunctionRecursionConfig` | Store `Allow` or `Terminate` for an unqualified function |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -111,8 +108,7 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`). Deleting the whole function removes its asynchronous invocation
-settings for every qualifier, so recreating the same name starts without the deleted function's settings.
+configurations (`DeadLetterConfig`).
 
 ### Deployment package storage
 
@@ -252,20 +248,6 @@ Use `GetFunctionConcurrency` to read the function-wide reservation separately.
 Deleting the reservation with `DeleteFunctionConcurrency` removes the `Concurrency` member from
 subsequent unqualified `GetFunction` responses.
 
-### Recursion Config
-
-`PutFunctionRecursionConfig` stores `RecursiveLoop` (`Allow` or `Terminate`) on the function and
-`GetFunctionRecursionConfig` reads it back, `Terminate` until one is put. The setting is
-function-wide: it is read from `$LATEST` whichever version or alias is invoked.
-
-CloudFormation applies `AWS::Lambda::Function.RecursiveLoop` on creation and updates the same
-function when the value changes. In Floci, removing the property restores `Terminate`. If neither
-template declares it, a stack update preserves the setting from `PutFunctionRecursionConfig`.
-
-Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
-Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
-function that continues itself through a destination runs on until it stops invoking itself.
-
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
 An asynchronous invocation (`InvocationType: Event`) answers `202` immediately and runs on the background
@@ -342,8 +324,7 @@ Two limits are worth knowing:
 - **A chain of Lambda destinations stops at 16 hops, but only a chain of Lambda destinations.** A
   function whose `OnSuccess` names another function would otherwise invoke forever; AWS halts such
   a chain at about the same depth through recursive loop detection, and here the record at the
-  sixteenth hop is dropped with a warning. A function whose `RecursiveLoop` is `Allow` (see
-  Recursion Config above) is not stopped there. The bound is keyed on the destination being a Lambda
+  sixteenth hop is dropped with a warning. The bound is keyed on the destination being a Lambda
   ARN, so a cycle that leaves and re-enters Lambda by another route is **not** bounded: a topic
   that fans back to the function, or a bus rule targeting it, each start a fresh chain at zero.
   Avoid configuring one until this is closed.
@@ -609,13 +590,7 @@ disabled fails with Lambda's error as the resource status reason.
     drain window `Σreserved-inflight + unreserved-inflight` can briefly
     exceed `region-concurrency-limit`.
 
-The local `/_api/{functionName}/{path}` proxy invokes a function with an API Gateway v1 proxy event.
-It reads the response `Content-Type` header without regard to casing, including `content-type`;
-a response body without that header defaults to `application/json`.
-
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
-
-Function and alias URL lookups drop the previous URL ID when an existing URL configuration is deleted or replaced, including when an in-memory stored instance is changed before it is saved. Saving another function keeps its URL lookup intact.
 
 `ListFunctionUrlConfigs` lists the unpublished function's URL and its alias URLs.
 It accepts `MaxItems` from 1 through 50, defaulting to 50, and resumes with `Marker`.
@@ -649,9 +624,9 @@ and was checked against live AWS in `us-east-1` on October 12, 2026 at 19:49 UTC
 `DeleteFunction` honours `Qualifier` — it removes that published version only, leaving `$LATEST`,
 the other versions and the function's aliases in place; without a qualifier the whole function
 goes. Matching the live service, deleting `$LATEST` by qualifier and naming an alias are both
-rejected with `InvalidParameterValueException`. A version referenced by an alias, either as its primary
-version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
-does not exist succeeds silently.
+rejected with `InvalidParameterValueException`, a version an alias points at is a
+`ResourceConflictException`, and a version that does not exist is a silent success rather than
+a 404.
 
 A version referenced as either an alias's primary target or an `AdditionalVersionWeights`
 entry cannot be deleted. Removing that reference allows the same qualified delete request
@@ -688,9 +663,9 @@ An ARN naming another account or another partition is answered on the live servi
 resource policy: an AWS-managed public layer resolves, and everything else is
 `AccessDeniedException`. Measured on `CreateFunction` in ap-southeast-1, a foreign-account ARN and
 a cross-partition ARN return the same `AccessDeniedException`, so Floci returns that for both.
-Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one, and it does
-not yet resolve another account's layer its owner granted (see Layer permissions below); refusing is
-the faithful default, being the answer AWS gives to every foreign ARN except a public or granted one.
+Floci implements no layer permissions and cannot fetch real AWS content, so it cannot tell a
+public layer from a private one; refusing is the faithful default, being the answer AWS gives to
+every foreign ARN except a public one.
 
 Set `floci.services.lambda.accept-external-layer-arns: true`
 (`FLOCI_SERVICES_LAMBDA_ACCEPT_EXTERNAL_LAYER_ARNS`) to record a same-partition foreign ARN on the
@@ -704,37 +679,6 @@ name you control if the handler needs it at runtime.
 A layer ARN outside the caller's partition is refused whatever that setting says. Partitions are
 isolated, so no resource policy can ever make such a layer readable, and `GetLayerVersionByArn`
 rejects one outright with `InvalidParameterValueException: Invalid layer version ...`.
-
-**Layer permissions:** `AddLayerVersionPermission`, `GetLayerVersionPolicy` and
-`RemoveLayerVersionPermission` keep a layer version's resource-based policy, the statements granting
-`lambda:GetLayerVersion` to an account (written as its root ARN), to everyone (`*`), or to an
-organization (`*` with `OrganizationId`, as `aws:PrincipalOrgID`), each with a revision that a
-`RevisionId` must match. The answers are AWS's own: a statement id already in the policy is a
-`ResourceConflictException` that leaves the revision as it was, a stale `RevisionId` a
-`PreconditionFailedException`, an organization with an account principal an
-`InvalidParameterValueException`, a policy past 20480 characters a `PolicyLengthExceededException`,
-and a version that never had a policy and one whose every statement was removed answer
-`GetLayerVersionPolicy` differently ("No policy is associated with the given resource." and "Layer
-version ... does not have any resource policy."). The policy goes with the version when it is deleted.
-Under IAM enforcement it is the version's resource policy, owned by the account in its ARN, so a caller
-in another account is refused `lambda:GetLayerVersion` on it until the owner grants that account, as
-AWS's "the owner of that account must grant your account permission in a resource-based policy" says.
-Reading another account's layer version once granted is not served yet: `GetLayerVersionByArn` still
-resolves a layer only in the caller's own account.
-
-**Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
-checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
-guide's "Make sure that you have permission to call the GetLayerVersion API on the layer version"
-says, so a caller allowed to create or update functions but not to read a layer version is refused
-that layer. A request giving no `Layers` is not checked as it. Another account's layer version is
-checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
-caller's, as Lambda never substitutes one.
-
-**GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
-`lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
-have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
-denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
-of AWS's error for that case gives its code and message.
 
 ## Provisioned concurrency
 
@@ -857,6 +801,10 @@ drain budget. The CLI currently defaults to 10 seconds, including for `floci res
 For a longer drain, explicitly stop with the larger timeout and then start Floci.
 
 ## Not Implemented
+
+These AWS Lambda operations have no handler in Floci. Calls will return `404` or an error:
+
+- Layer permissions (`AddLayerVersionPermission`, `RemoveLayerVersionPermission`, `GetLayerVersionPolicy`)
 
 Code signing enforcement is not emulated: an attached configuration never gates a deployment.
 The attachment lifecycle is supported for `$LATEST`: `PutFunctionCodeSigningConfig` attaches or

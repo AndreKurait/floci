@@ -145,8 +145,7 @@ public class BackupFrameworkService {
             }
             validateReplacement(catalog, name, controls);
             String arn = new AwsArnUtils.Arn(regions.partitionForRegion(region), "backup", region,
-                    regions.getAccountId(), BackupResourceType.FRAMEWORK.prefix() + name + "-" + UUID.randomUUID())
-                    .toString();
+                    regions.getAccountId(), "framework:" + name + "-" + UUID.randomUUID()).toString();
             Framework framework = new Framework(name, arn, clock.millis(), description, controls, tags, token);
             save(region, catalog, framework, "CreateFramework:" + token, fingerprint);
             return framework;
@@ -245,7 +244,7 @@ public class BackupFrameworkService {
 
     public static boolean isFrameworkArn(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
-                .filter(resource -> resource.startsWith(BackupResourceType.FRAMEWORK.prefix())).isPresent();
+                .filter(resource -> resource.startsWith("framework:")).isPresent();
     }
 
     private Catalog catalog(String region) {

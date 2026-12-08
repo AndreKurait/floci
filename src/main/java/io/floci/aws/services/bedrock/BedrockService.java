@@ -75,9 +75,9 @@ public class BedrockService implements ResourceProvider {
     private static final List<String> OUTPUT_MODALITIES = List.of("TEXT", "IMAGE", "EMBEDDING", "SPEECH", "VIDEO");
     private static final List<String> INFERENCE_TYPES = List.of("ON_DEMAND", "PROVISIONED");
     private static final List<String> CUSTOMIZATION_TYPES = List.of("FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION");
-    private static final String FOUNDATION_MODEL_PREFIX = BedrockResourceType.FOUNDATION_MODEL.prefix();
-    private static final String INFERENCE_PROFILE_PREFIX = BedrockResourceType.INFERENCE_PROFILE.prefix();
-    private static final String APPLICATION_INFERENCE_PROFILE_PREFIX = BedrockResourceType.APPLICATION_INFERENCE_PROFILE.prefix();
+    private static final String FOUNDATION_MODEL_PREFIX = "foundation-model/";
+    private static final String INFERENCE_PROFILE_PREFIX = "inference-profile/";
+    private static final String APPLICATION_INFERENCE_PROFILE_PREFIX = "application-inference-profile/";
     private static final List<String> INFERENCE_PROFILE_TYPES = List.of("SYSTEM_DEFINED", "APPLICATION");
     private static final Pattern APPLICATION_PROFILE_NAME_PATTERN =
             Pattern.compile("([0-9a-zA-Z][ _-]?)+");
@@ -120,7 +120,7 @@ public class BedrockService implements ResourceProvider {
             Pattern.compile("[a-z0-9-]+[.]guardrail[.]v[0-9:]+");
 
     private static final String GUARDRAIL_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL.prefix();
-    private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL_PROFILE.prefix();
+    private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = "guardrail-profile/";
 
     /**
      * The actions the Bedrock user guide lets a guardrail resource-based policy grant. A guardrail

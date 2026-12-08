@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 /** Shared exact identity for scheduling-policy storage and request authorization. */
 public final class BatchSchedulingPolicyTarget {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,128}");
-    private static final String PREFIX = BatchResourceType.SCHEDULING_POLICY.prefix();
+    private static final String PREFIX = "scheduling-policy/";
     private static final Set<String> OPERATIONS = Set.of(
             "batch:CreateSchedulingPolicy", "batch:DeleteSchedulingPolicy",
             "batch:DescribeSchedulingPolicies", "batch:ListSchedulingPolicies",

@@ -794,7 +794,7 @@ Notes and limitations:
 
 ## UserData
 
-`UserData` must be base64-encoded in the request (matching the AWS wire format). Floci decodes it, copies the script into `/var/lib/user-data.sh` inside the container, and executes the script directly after SSH key injection so the script shebang selects the interpreter. Its stdout and stderr are appended to `/var/log/cloud-init-output.log` in the guest, as cloud-init does, while Floci keeps the last 2048 bytes for its own log line. If the guest cannot create that file (no `tee`, or `/var/log` is not writable), the script still runs and its output stays in Floci's log.
+`UserData` must be base64-encoded in the request (matching the AWS wire format). Floci decodes it, copies the script into `/var/lib/user-data.sh` inside the container, and executes the script directly after SSH key injection so the script shebang selects the interpreter. Output is captured and logged.
 
 EC2 containers receive `AWS_EC2_METADATA_SERVICE_ENDPOINT=http://169.254.169.254`
 for IMDS and, by default, `AWS_ENDPOINT_URL` for AWS service API calls back to Floci. The
@@ -1467,13 +1467,6 @@ exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule poin
 Transit gateway metadata only: nothing routes packets, and the value is in ids that later
 resources can reference and describes that round-trip so plans converge.
 
-DescribeTransitGateways also returns a gateway owned by another account once that account has shared
-the gateway ARN through AWS RAM and the caller has accepted the invitation. A pending invitation does
-not grant access, and a gateway belonging to an unrelated account stays invisible, with an explicit
-id reported as `InvalidTransitGatewayID.NotFound`. Mutations of the gateway itself remain owner-only:
-`ModifyTransitGateway`, `DeleteTransitGateway`, gateway route table operations and tagging still
-report a shared gateway as not found when the caller does not own it.
-
 Options left out of `CreateTransitGateway` take the same defaults AWS applies — `amazonSideAsn`
 64512, `dnsSupport`, `vpnEcmpSupport`, `defaultRouteTableAssociation` and
 `defaultRouteTablePropagation` enabled, and `autoAcceptSharedAttachments`,
@@ -1513,14 +1506,6 @@ The attachment is associated with the gateway's default route table only when th
 association. That association is reported by `DescribeTransitGatewayAttachments` alone — the
 VPC-specific describe does not carry it, and the resource-agnostic one carries neither the subnets
 nor the options in exchange.
-
-`CreateTransitGatewayVpcAttachment` also accepts a gateway shared through an accepted AWS RAM
-share: the consumer supplies its own VPC and subnets, and the attachment is stored in the consumer's
-account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
-unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
-`AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
-attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
-from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
 another VPC is reported as `InvalidSubnetID.NotFound` rather than as a mismatch. A VPC can be
@@ -1612,8 +1597,8 @@ Route table ids follow the live API's own inconsistency: an id that does not exi
 | Action | Description |
 |--------|-------------|
 | CreateNatGateway | Creates a NAT gateway record. |
-| DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteNatGateway | Deletes a NAT gateway record; route-table reads and listener notifications derive `blackhole` from the committed gateway state. The routes retain their destination and gateway ID until replaced or deleted. Other routes stay unchanged. |
+| DescribeNatGateways | Lists or returns stored NAT gateways. |
+| DeleteNatGateway | Deletes a NAT gateway record and marks routes targeting it as `blackhole`. The routes retain their destination and gateway ID until replaced or deleted. Other routes stay unchanged. |
 
 `CreateRoute` and `ReplaceRoute` reject missing, deleted, other-account or other-region NAT gateway
 targets before changing the route table. Gateway deletion also blackholes a route whose concurrent
@@ -1868,12 +1853,12 @@ fixed socket/core/vCPU shape rather than one derived from the instance family.
 
 | Action | Description |
 |--------|-------------|
-| AllocateAddress | Allocates an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: it allocates and tags nothing; only a tag specification Floci refuses is refused first. |
+| AllocateAddress | Allocates an Elastic IP address record. |
 | DescribeAddresses | Lists or returns stored Elastic IP address records. |
 | DescribeAddressesAttribute | Returns allocation ID and public IP attributes for Elastic IP addresses. |
-| AssociateAddress | Associates an Elastic IP address with a resource. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or target still gets it, and nothing moves. |
+| AssociateAddress | Associates an Elastic IP address with a resource. |
 | DisassociateAddress | Removes an Elastic IP address association. `DryRun=true` is answered with `DryRunOperation` and leaves the address associated. |
-| ReleaseAddress | Releases an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or one in use still gets it, and the address stays. |
+| ReleaseAddress | Releases an Elastic IP address record. |
 
 `AllocateAddress` and `DescribeAddresses` return `PublicIpv4Pool` and `NetworkBorderGroup`.
 Omitted values default to `amazon` and the request Region, including for older persisted
@@ -2174,14 +2159,14 @@ The `client-token` instance filter selects only matching launches.
 
 | Action | Description |
 |--------|-------------|
-| CreateNetworkInterface | An interface created by a service-linked-role session is requester-managed (`requesterManaged` true, and found by the `requester-managed` filter). Its service-owned `requesterId` is not reported. Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
-| DescribeNetworkInterfaces | Lists network interfaces known to the local EC2 service: an instance's implicit primary interface, an EKS cluster node's primary interface, and standalone ENIs created via `CreateNetworkInterface`. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. The ENI can be another account's that granted the caller `INSTANCE-ATTACH`. With VPC networks on and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED=true`, an ENI in a VPC the instance holds no other interface in also becomes a device of the instance's container (hot attach): an endpoint on that VPC's network at the ENI's primary private IPv4, whose device the namespace owner gives the ENI's MAC address (Docker sets an endpoint MAC only when it creates a container, so this needs NET_ADMIN and `ip` in the namespace owner, as Floci's network helper has). With isolated VPC address spaces and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES`, the device joins the instance's protected namespace instead (see below). The ENI stays record-only, and Floci logs why, when security-group enforcement is on without isolated address spaces, when isolated address spaces are on without that setting, when the instance already holds an interface in that VPC (Docker gives a container one endpoint per network), or in mock mode. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
-| DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`, and removes the device a hot attach added. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
+| CreateNetworkInterface | An interface created by a service-linked-role session is requester-managed. Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. |
+| DescribeNetworkInterfaces | Lists network interfaces known to the local EC2 service: an instance's implicit primary interface, an EKS cluster node's primary interface, and standalone ENIs created via `CreateNetworkInterface`. |
+| AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. The ENI can be another account's that granted the caller `INSTANCE-ATTACH`. With VPC networks on and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED=true`, an ENI in a VPC the instance holds no other interface in also becomes a device of the instance's container (hot attach): an endpoint on that VPC's network at the ENI's primary private IPv4, whose device the namespace owner gives the ENI's MAC address (Docker sets an endpoint MAC only when it creates a container, so this needs NET_ADMIN and `ip` in the namespace owner, as Floci's network helper has). With isolated VPC address spaces and `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES`, the device joins the instance's protected namespace instead (see below). The ENI stays record-only, and Floci logs why, when security-group enforcement is on without isolated address spaces, when isolated address spaces are on without that setting, when the instance already holds an interface in that VPC (Docker gives a container one endpoint per network), or in mock mode. |
+| DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`, and removes the device a hot attach added. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |
 | UnassignIpv6Addresses | Removes the named IPv6 addresses (`Ipv6Addresses.N`) from an interface; `unassignedIpv6Addresses` lists only the ones it held. `Ipv6Prefix` answers `UnsupportedOperation`. |
 | ModifyNetworkInterfaceAttribute | Changes a standalone ENI or an instance's launch-created interface: its security groups (`SecurityGroupId.N`), `Description`, `SourceDestCheck`, or its attachment's `DeleteOnTermination`. On an instance's primary interface the groups and the check are the instance's too. With security-group enforcement on, a group change reaches the interface's firewall before it is stored. The members Floci does not apply (`EnablePrimaryIpv6`, `EnaSrdSpecification`, `ConnectionTrackingSpecification`, `AssociatePublicIpAddress`, `AssociatedSubnetIds`, and the attachment's `DefaultEnaQueueCount` and `EnaQueueCount`) answer `UnsupportedOperation` rather than `true` with nothing changed. |
-| DeleteNetworkInterface | Deletes a standalone ENI. Fails while the ENI is still attached, matching AWS. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown or attached interface still gets it, and the interface stays; a missing `NetworkInterfaceId` is refused first. |
+| DeleteNetworkInterface | Deletes a standalone ENI. Fails while the ENI is still attached, matching AWS. |
 | CreateNetworkInterfacePermission | The interface's owner grants another account `INSTANCE-ATTACH` over it. `EIP-ASSOCIATE` and `AwsService` are `UnsupportedOperation`. |
 | DescribeNetworkInterfacePermissions | The permissions granted over the caller's interfaces, by `NetworkInterfacePermissionId.N` and the five `network-interface-permission.*` filters; `MaxResults` 5-255, default 50. |
 | DeleteNetworkInterfacePermission | The interface's owner deletes a permission. Refused while the account it names has the interface attached to an instance, unless `Force` is `true`. |
@@ -2506,7 +2491,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_START` | `30000` | Start of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_END` | `30999` | End of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_MAX_PUBLISHED_PORTS_PER_INSTANCE` | `20` | Max published ports per instance; also the widest single-rule span published |
-| `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat:1.8.1.3` | Image used for the port-forwarding sidecar |
+| `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat` | Image used for the port-forwarding sidecar |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
@@ -2924,11 +2909,6 @@ are replayed after cluster recreation or process restart. Both the image ID and 
 aliases use the capability. Keep the configured catalog available across restarts.
 Omitting the field, setting it to `false`, or using an unknown image ID preserves
 simulated Node registration. No bundled image opts in automatically.
-
-Each launch reads an image entry's `dockerImage` tag again and starts the instance
-from the image it names locally then, pulling it only when it is missing. A worker
-image rebuilt and tagged under the same name is what the next instance runs; one
-already running keeps the image it started from.
 
 This setting does not install, start or authenticate kubelet, or set up worker
 networking. The image and its bootstrap configuration must do that. If kubelet

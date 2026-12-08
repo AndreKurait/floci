@@ -32,23 +32,11 @@ public class ApiGatewayDnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolveAliasTarget(String name, String hostedZoneId, int type, ClientVpc origin) {
-        return resolveAliasTarget(name, hostedZoneId, type, null, origin);
-    }
-
-    @Override
-    public Optional<DnsAnswer> resolveAliasTarget(String name, String hostedZoneId, int type, String listenerAddress) {
-        return resolveAliasTarget(name, hostedZoneId, type, listenerAddress, null);
-    }
-
-    @Override
-    public Optional<DnsAnswer> resolveAliasTarget(String name, String hostedZoneId, int type,
-                                                 String listenerAddress, ClientVpc origin) {
         return service.findDomainDnsTarget(name).map(domain -> {
             if (type != 1 || !domain.hostedZoneId().equals(hostedZoneId)) {
                 return DnsAnswer.refused();
             }
-            return (listenerAddress == null ? dns.publicApiAddress(origin)
-                    : dns.publicApiAddress(listenerAddress, origin))
+            return dns.publicApiAddress(origin)
                     .map(address -> DnsAnswer.records(List.of(address), 60))
                     .orElseGet(DnsAnswer::noData);
         });

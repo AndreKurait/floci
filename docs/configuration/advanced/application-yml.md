@@ -217,11 +217,6 @@ floci:
       enforcement-enabled: false        # Set to true to enforce IAM policies on all requests
       seed-deployer-principal: false    # Set to true to create a local floci-deployer admin principal
       seed-deployer-access-key-id: floci  # Access key ID of the seeded deployer's key
-      # outbound-federation-issuer-id: ""  # UUID to fix the default account's outbound web identity
-                                           # federation issuer on, so a relying party and the key set
-                                           # route its UUID keys can be configured before any token
-                                           # exists. Unset mints one, as AWS does for a new account.
-                                           # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
 
       # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only account administrators
 
@@ -253,7 +248,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
 
     rds-data:
       enabled: true

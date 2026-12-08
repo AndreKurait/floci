@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -59,8 +58,8 @@ public class AppConfigService implements Resettable {
 
     private final RegionScopedStorage<Application> applicationStore;
     private final RegionScopedStorage<Environment> environmentStore;
-    private final RegionScopedStorage<ConfigurationProfile> profileStore;
-    private final RegionScopedStorage<DeploymentStrategy> strategyStore;
+    private final StorageBackend<String, ConfigurationProfile> profileStore;
+    private final StorageBackend<String, DeploymentStrategy> strategyStore;
     private final StorageBackend<String, HostedConfigurationVersion> versionStore;
     private final StorageBackend<String, Integer> versionCounters;
     private final AppConfigStorage<Deployment> deploymentStore;
@@ -79,9 +78,7 @@ public class AppConfigService implements Resettable {
     private static final int MAX_MONITORS = 5;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = AppConfigResourceType.APPLICATION.segment();
-    private static final String STRATEGY_RESOURCE = AppConfigResourceType.DEPLOYMENT_STRATEGY.segment();
-    private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
-                    + IamResourceType.ROLE.prefix() + ".*");
+    private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/.*");
 
     public AppConfigService(StorageFactory storageFactory, RegionResolver regions) {
         this(storageFactory, regions, null, null);
@@ -392,7 +389,6 @@ public class AppConfigService implements Resettable {
 
     public ConfigurationProfile createConfigurationProfile(String applicationIdentifier, Map<String, Object> request) {
         String appId = resolveApplication(applicationIdentifier).getId();
-        Map<String, String> tags = requestTags(request);
         ConfigurationProfile profile = new ConfigurationProfile();
         profile.setId(shortId(7));
         profile.setApplicationId(appId);
@@ -409,7 +405,7 @@ public class AppConfigService implements Resettable {
         profile.setRetrievalRoleArn((String) role);
         AppConfigS3Source.validateProfile(profile);
         profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
-        profile.setTags(tags);
+        profile.setTags(requestTags(request));
         profileStore.put(profile.getId(), profile);
         return profile;
     }
@@ -817,7 +813,6 @@ public class AppConfigService implements Resettable {
     // ──────────────────────────── Deployment Strategy ────────────────────────────
 
     public DeploymentStrategy createDeploymentStrategy(Map<String, Object> request) {
-        Map<String, String> tags = requestTags(request);
         DeploymentStrategy strategy = new DeploymentStrategy();
         strategy.setId(shortId(7));
         strategy.setName((String) request.get("Name"));
@@ -828,7 +823,7 @@ public class AppConfigService implements Resettable {
         strategy.setGrowthType((String) request.getOrDefault("GrowthType", "LINEAR"));
         strategy.setReplicateTo((String) request.getOrDefault("ReplicateTo", "NONE"));
         validateDeploymentTiming(strategy);
-        strategy.setTags(tags);
+        strategy.setTags(requestTags(request));
         strategyStore.put(strategy.getId(), strategy);
         return strategy;
     }
@@ -1558,9 +1553,8 @@ public class AppConfigService implements Resettable {
     }
 
     /**
-     * The tags of the application, environment, configuration profile or deployment strategy {@code arn} names by its
-     * ids, read in the ARN's account and Region, which IAM gives a condition on a resource's tags; empty for any other
-     * resource, or for one it does not hold.
+     * The tags of the application or environment {@code arn} names by its ids, read in the ARN's account and Region,
+     * which IAM gives a condition on a resource's tags; empty for any other resource, or for one it does not hold.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "appconfig")) {
@@ -1569,24 +1563,9 @@ public class AppConfigService implements Resettable {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String id = parsed.resource().startsWith(APPLICATION_RESOURCE)
                 ? parsed.resource().substring(APPLICATION_RESOURCE.length()) : "";
-        if (parsed.resource().startsWith(STRATEGY_RESOURCE)) {
-            String strategyId = parsed.resource().substring(STRATEGY_RESOURCE.length());
-            return strategyStore.readInAccount(parsed.accountId(), parsed.region(), strategyId)
-                    .filter(strategy -> strategyId.equals(strategy.getId()))
-                    .map(DeploymentStrategy::getTags)
-                    .orElse(Map.of());
-        }
         String[] environmentPath = id.split("/", -1);
         if (environmentPath.length == 3 && "environment".equals(environmentPath[1])) {
             return storedEnvironmentTags(parsed, environmentPath[0], environmentPath[2]);
-        }
-        if (environmentPath.length == 3 && "configurationprofile".equals(environmentPath[1])) {
-            String appId = environmentPath[0];
-            String profileId = environmentPath[2];
-            return profileStore.readInAccount(parsed.accountId(), parsed.region(), profileId)
-                    .filter(profile -> profileId.equals(profile.getId()) && appId.equals(profile.getApplicationId()))
-                    .map(ConfigurationProfile::getTags)
-                    .orElse(Map.of());
         }
         if (id.isEmpty() || id.contains("/")) {
             return Map.of();
@@ -1630,57 +1609,6 @@ public class AppConfigService implements Resettable {
         Environment env = copy(getEnvironment(appId, envId));
         tagKeys.forEach(env.getTags()::remove);
         environmentStore.put(env.getId(), env);
-    }
-
-    public Map<String, String> getConfigurationProfileTags(String appId, String profileId) {
-        return getConfigurationProfile(appId, profileId).getTags();
-    }
-
-    public synchronized void tagConfigurationProfile(String appId, String profileId, Map<String, String> tags) {
-        ConfigurationProfile profile = copy(getConfigurationProfile(appId, profileId));
-        profile.getTags().putAll(tags);
-        profileStore.put(profile.getId(), profile);
-    }
-
-    public synchronized void untagConfigurationProfile(String appId, String profileId, List<String> tagKeys) {
-        ConfigurationProfile profile = copy(getConfigurationProfile(appId, profileId));
-        tagKeys.forEach(profile.getTags()::remove);
-        profileStore.put(profile.getId(), profile);
-    }
-
-    /** A stored deployment strategy's tags; a predefined strategy holds none. */
-    public Map<String, String> getDeploymentStrategyTags(String id) {
-        return strategyStore.get(id).map(DeploymentStrategy::getTags).orElseGet(() -> {
-            getDeploymentStrategy(id);
-            return Map.of();
-        });
-    }
-
-    /** Tags a stored deployment strategy. A predefined one is AWS's own, so Floci keeps no tags for it. */
-    public synchronized void tagDeploymentStrategy(String id, Map<String, String> tags) {
-        DeploymentStrategy strategy = storedDeploymentStrategy(id);
-        if (strategy != null) {
-            strategy.getTags().putAll(tags);
-            strategyStore.put(strategy.getId(), strategy);
-        }
-    }
-
-    public synchronized void untagDeploymentStrategy(String id, List<String> tagKeys) {
-        DeploymentStrategy strategy = storedDeploymentStrategy(id);
-        if (strategy != null) {
-            tagKeys.forEach(strategy.getTags()::remove);
-            strategyStore.put(strategy.getId(), strategy);
-        }
-    }
-
-    /** A copy of the stored strategy {@code id} to change, null for a predefined one; unknown ids are not found. */
-    private DeploymentStrategy storedDeploymentStrategy(String id) {
-        Optional<DeploymentStrategy> stored = strategyStore.get(id);
-        if (stored.isEmpty()) {
-            getDeploymentStrategy(id);
-            return null;
-        }
-        return copy(stored.get());
     }
 
     /**

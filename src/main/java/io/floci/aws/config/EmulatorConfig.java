@@ -971,7 +971,6 @@ public interface EmulatorConfig {
         SsoAdminServiceConfig ssoadmin();
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
-        KinesisVideoServiceConfig kinesisvideo();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1128,11 +1127,6 @@ public interface EmulatorConfig {
     }
 
     interface Macie2ServiceConfig {
-        @WithDefault("true")
-        boolean enabled();
-    }
-
-    interface KinesisVideoServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -1980,15 +1974,6 @@ public interface EmulatorConfig {
         Optional<String> accountAlias();
 
         /**
-         * UUID to fix the default account's outbound web identity federation issuer on, so a relying
-         * party can be configured with that issuer, and with the key set route the same UUID keys,
-         * before it is asked to check a token. Unset, which is what AWS does for a new account, mints
-         * a fresh UUID the first time the feature is enabled. IAM mints a lowercase UUID and a relying
-         * party compares {@code iss} exactly, so only that form is accepted.
-         */
-        Optional<String> outboundFederationIssuerId();
-
-        /**
          * A file holding the permissions boundaries AWS registers for a delegation partner out of
          * band, as a JSON object of partner account id to an object of boundary ARN to policy
          * document. AWS registers those by email with no API at all, and reports them on a
@@ -2032,7 +2017,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:v26.3.1")
+        @WithDefault("redpandadata/redpanda:latest")
         String defaultImage();
 
         @WithDefault("9300")
@@ -2309,7 +2294,7 @@ public interface EmulatorConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-latest")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
@@ -2621,9 +2606,6 @@ public interface EmulatorConfig {
         /** Trino on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
         EmrTrinoConfig trino();
 
-        /** PrestoDB on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
-        EmrPrestoConfig presto();
-
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2689,77 +2671,12 @@ public interface EmulatorConfig {
         String image();
 
         /**
-         * The memory, in MiB, of the container Trino's coordinator runs in, 80% of which its image gives Trino's heap.
+         * The memory, in MiB, of the container Trino runs in, 80% of which its image gives Trino's heap.
          *
          * Env var: FLOCI_SERVICES_EMR_TRINO_MEMORY_MB
          */
         @WithDefault("2048")
         int memoryMb();
-
-        /**
-         * The most Trino workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
-         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
-         * running the queries itself.
-         *
-         * Env var: FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS
-         */
-        @WithDefault("4")
-        int maxWorkers();
-
-        /**
-         * The memory, in MiB, of the container each Trino worker runs in, 80% of which its image gives Trino's heap.
-         *
-         * Env var: FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB
-         */
-        @WithDefault("2048")
-        int workerMemoryMb();
-    }
-
-    interface EmrPrestoConfig {
-        /**
-         * When true, a {@code docker} cluster whose {@code Applications} name Presto runs PrestoDB's coordinator on its
-         * primary node, from {@link #image()}, and its steps run {@code presto-cli}. Off by default, as the image is the
-         * Presto project's, not AWS's, about 4.2 GB to pull, and its container takes {@link #memoryMb()}.
-         *
-         * Env var: FLOCI_SERVICES_EMR_PRESTO_ENABLED
-         */
-        @WithDefault("false")
-        boolean enabled();
-
-        /**
-         * The image PrestoDB runs from, {@code %s} the Presto version of the cluster's release as the Release Guide
-         * gives it, without AWS's build suffix. One with no {@code %s} serves every release.
-         *
-         * Env var: FLOCI_SERVICES_EMR_PRESTO_IMAGE
-         */
-        @WithDefault("prestodb/presto:%s")
-        String image();
-
-        /**
-         * The memory, in MiB, of the container PrestoDB's coordinator runs in, 80% of which Floci gives PrestoDB's heap.
-         *
-         * Env var: FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB
-         */
-        @WithDefault("2048")
-        int memoryMb();
-
-        /**
-         * The most PrestoDB workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
-         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
-         * running the queries itself.
-         *
-         * Env var: FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS
-         */
-        @WithDefault("4")
-        int maxWorkers();
-
-        /**
-         * The memory, in MiB, of the container each PrestoDB worker runs in, 80% of which Floci gives PrestoDB's heap.
-         *
-         * Env var: FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB
-         */
-        @WithDefault("2048")
-        int workerMemoryMb();
     }
 
     interface WafV2ServiceConfig {
@@ -3095,7 +3012,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:0.4.3")
+        @WithDefault("floci/floci-duck:latest")
         String defaultImage();
     }
 
@@ -3719,7 +3636,7 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.9.0")
+        @WithDefault("floci/floci-ui:0.7.0")
         String image();
 
         @WithDefault("floci-ui")
@@ -4504,7 +4421,7 @@ public interface EmulatorConfig {
         int maxPublishedPortsPerInstance();
 
         /** Image used for the socat sidecar that forwards published security-group ports. */
-        @WithDefault("alpine/socat:1.8.1.3")
+        @WithDefault("alpine/socat")
         String socatImage();
 
         /**
@@ -4678,7 +4595,7 @@ public interface EmulatorConfig {
      * reused across pipes that share the same source.
      */
     interface KafkaRestBridgeConfig {
-        @WithDefault("ghcr.io/aiven-open/karapace:6.2.4")
+        @WithDefault("ghcr.io/aiven-open/karapace:latest")
         String defaultImage();
 
         @WithDefault("9500")
@@ -4783,14 +4700,6 @@ public interface EmulatorConfig {
             FLOCI,
             AWS
         }
-
-        /**
-         * When true, an Application or Network Load Balancer gets its own address in each of its subnets, where
-         * it serves every listener, and Floci's DNS server answers its DNS name with those addresses, so two load
-         * balancers can listen on one port. Off, every load balancer shares Floci's address and its listener ports.
-         */
-        @WithDefault("false")
-        boolean addressesInVpc();
     }
 
     enum AlbZoneRule {
@@ -4826,7 +4735,7 @@ public interface EmulatorConfig {
         @WithDefault("k3s")
         String provider();
 
-        @WithDefault("rancher/k3s:v1.36.0-k3s1")
+        @WithDefault("rancher/k3s:latest")
         String defaultImage();
 
         /**

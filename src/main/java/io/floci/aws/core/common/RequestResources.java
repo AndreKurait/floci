@@ -89,31 +89,6 @@ public final class RequestResources {
         return readable(table, operation) && table.checkedAs().containsKey(operation);
     }
 
-    /**
-     * The actions an operation checked by parts is checked as on the same resources as {@code action}, the one it is
-     * checked as otherwise, that one first: what a request naming none of what any of its actions is checked on is
-     * checked as on {@code *}, as an operation checked as its own action alone is. Secrets Manager's
-     * ValidateResourcePolicy needs secretsmanager:PutResourcePolicy where it needs its own action, as its required
-     * permissions say, so on {@code *} too where it names no secret. {@code action} alone for an operation the table
-     * does not check by parts, or does not check as {@code action} on anything.
-     */
-    public static List<String> checkedWith(String operation, String action) {
-        RequestResourceMembers.Table table = RequestResourceMembers.table();
-        Map<String, List<RequestResourceMembers.Resource>> actions = !readable(table, operation) ? null
-                : table.checkedAs().get(operation);
-        List<RequestResourceMembers.Resource> own = actions == null ? null : actions.get(action);
-        if (own == null || own.isEmpty()) {
-            return List.of(action);
-        }
-        List<String> found = new ArrayList<>(List.of(action));
-        actions.forEach((other, resources) -> {
-            if (!other.equals(action) && resources.equals(own)) {
-                found.add(other);
-            }
-        });
-        return List.copyOf(found);
-    }
-
     /** Whether {@code table} reads the operation's requests: it has an entry for it, and not an unread one. */
     static boolean readable(RequestResourceMembers.Table table, String operation) {
         return operation != null && table.operations().containsKey(operation) && !table.unread().contains(operation);
@@ -539,7 +514,7 @@ public final class RequestResources {
             if (resource.arn() != null) {
                 for (String value : values(form, body, resource.arn())) {
                     String named = resourceSelector(operation, resource.arn(), value);
-                    if (narrowerFormat(named, resource.types(), formats)) {
+                    if (longerFormat(named, resource.types(), formats)) {
                         continue;
                     }
                     // An ARN fitting a customer's format and one AWS owns is AWS's: the account `aws` tells them apart.
@@ -852,21 +827,21 @@ public final class RequestResources {
     }
 
     /**
-     * Whether an ARN fits the format of a type of the namespace the resource does not read, which the table gives as
-     * lying within every one of its own that it fits ({@code narrowerFormats}): an endpoint group's ARN under its
-     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's.
+     * Whether an ARN fits the format of a type of the namespace the resource does not read, longer than every one of
+     * its own that it fits: an endpoint group's ARN under its accelerator's, {@code accelerator/<id>/listener/...},
+     * is the endpoint group's, not the accelerator's.
      */
-    private static boolean narrowerFormat(String arn, List<String> types,
-                                          Map<String, RequestResourceMembers.ArnFormat> formats) {
+    private static boolean longerFormat(String arn, List<String> types,
+                                        Map<String, RequestResourceMembers.ArnFormat> formats) {
         List<RequestResourceMembers.ArnFormat> fits = types.stream().map(formats::get)
                 .filter(format -> format != null && format.pattern().matcher(arn).matches()).toList();
         // A type checked without its qualifier takes the longer ARNs of its versions and aliases on purpose.
-        if (fits.isEmpty() || fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
+        if (fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
             return false;
         }
+        int own = fits.stream().mapToInt(format -> format.format().length()).max().orElse(Integer.MAX_VALUE);
         return formats.entrySet().stream().anyMatch(other -> !types.contains(other.getKey())
-                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey()))
-                && other.getValue().pattern().matcher(arn).matches());
+                && other.getValue().format().length() > own && other.getValue().pattern().matcher(arn).matches());
     }
 
     /**

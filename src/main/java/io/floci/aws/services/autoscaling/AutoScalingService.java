@@ -352,7 +352,7 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        AutoScalingResourceType.LAUNCH_CONFIGURATION.prefix() + name).toString());
+                        "launchConfiguration:" + name).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -546,7 +546,7 @@ public class AutoScalingService implements PassedRoleLookup {
         asg.setAutoScalingGroupName(name);
         asg.setMetricsIncarnation(UUID.randomUUID().toString());
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                AutoScalingResourceType.AUTO_SCALING_GROUP.prefix() + name).toString());
+                "autoScalingGroup:" + name).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
@@ -840,39 +840,6 @@ public class AutoScalingService implements PassedRoleLookup {
                 .collect(Collectors.toList());
     }
 
-    // AWS documents no error for an unknown filter name, so it is ignored.
-    public PaginatedResult<AutoScalingGroup> describeAutoScalingGroups(String region, List<String> names,
-            List<Map.Entry<String, List<String>>> filters, Integer maxRecords, String nextToken) {
-        int limit = checkMaxRecords(maxRecords);
-        List<AutoScalingGroup> matches = describeAutoScalingGroups(region, names).stream()
-                .filter(g -> filters.stream().allMatch(f -> matchesGroupFilter(g, f)))
-                .toList();
-        return Pagination.paginate(matches, AutoScalingGroup::getAutoScalingGroupName, limit, nextToken,
-                "autoscaling-groups",
-                token -> new AwsException("InvalidNextToken", "The token '" + token + "' was invalid", 400));
-    }
-
-    private static boolean matchesGroupFilter(AutoScalingGroup g, Map.Entry<String, List<String>> f) {
-        String name = f.getKey();
-        List<String> values = f.getValue();
-        if (name == null || values == null || values.isEmpty()) { return true; }
-        Map<String, String> tags = g.getTags();
-        if (name.startsWith("tag:")) { return values.contains(tags.get(name.substring(4))); }
-        return switch (name) {
-            case "tag-key" -> tags.keySet().stream().anyMatch(values::contains);
-            case "tag-value" -> tags.values().stream().anyMatch(values::contains);
-            default -> true;
-        };
-    }
-
-    // Shared by every Describe call that rejects an out-of-range MaxRecords; returns the page size.
-    private static int checkMaxRecords(Integer maxRecords) {
-        if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
-            throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
-        }
-        return maxRecords != null ? maxRecords : 50;
-    }
-
     public boolean saveAutoScalingGroupIfPresent(AutoScalingGroup asg) {
         String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
         synchronized (lockFor(key)) {
@@ -978,10 +945,13 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             normalizedFilters.add(Map.entry(name, values));
         }
-        int limit = checkMaxRecords(maxRecords);
+        if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
+            throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
+        }
         if (nextToken != null && nextToken.isBlank()) {
             throw new AwsException("ValidationError", "The NextToken value is not valid.", 400);
         }
+        int limit = maxRecords != null ? maxRecords : 50;
         List<TagDescription> matches = groups.values().stream()
                 .filter(Objects::nonNull) // group deleted between key snapshot and value read
                 .filter(g -> region.equals(g.getRegion()))
@@ -2444,7 +2414,7 @@ public class AutoScalingService implements PassedRoleLookup {
             ScalingPolicy policy = policies.computeIfAbsent(key, k -> new ScalingPolicy());
             policy.setPolicyName(policyName);
             policy.setPolicyArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                    AutoScalingResourceType.SCALING_POLICY.prefix() + asgName + ":" + policyName).toString());
+                    "scalingPolicy:" + asgName + ":" + policyName).toString());
             policy.setAutoScalingGroupName(asgName);
             policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
             policy.setAdjustmentType(adjustmentType);
@@ -2494,7 +2464,7 @@ public class AutoScalingService implements PassedRoleLookup {
             action.setScheduledActionName(actionName);
             action.setAutoScalingGroupName(asgName);
             action.setScheduledActionArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                    AutoScalingResourceType.SCHEDULED_UPDATE_GROUP_ACTION.prefix() + asgName + ":" + actionName).toString());
+                    "scheduledUpdateGroupAction:" + asgName + ":" + actionName).toString());
             action.setStartTime(startTime);
             action.setEndTime(endTime);
             action.setRecurrence(recurrence);
