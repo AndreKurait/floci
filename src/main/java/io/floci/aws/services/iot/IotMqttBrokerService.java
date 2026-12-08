@@ -45,6 +45,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.X509ExtendedTrustManager;
+
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
@@ -678,7 +679,7 @@ public class IotMqttBrokerService implements Resettable {
                 }
             }
             for (QueuedMessage message : resumed) {
-                if (!isAllowed(session, "iot:Receive", "topic/" + message.topic())) {
+                if (!isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + message.topic())) {
                     continue;
                 }
                 endpoint.publish(message.topic(), Buffer.buffer(message.payload()), MqttQoS.AT_LEAST_ONCE, false, false,
@@ -861,7 +862,7 @@ public class IotMqttBrokerService implements Resettable {
             return;
         }
         String topic = message.topicName();
-        if (!isAllowed(session, "iot:Publish", "topic/" + topic)) {
+        if (!isAllowed(session, "iot:Publish", IotResourceType.TOPIC.prefix() + topic)) {
             refusePublish(session, message);
             return;
         }
@@ -998,7 +999,7 @@ public class IotMqttBrokerService implements Resettable {
             List<Subscription> shared = subscriptions.values().stream()
                     .filter(subscription -> subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic))
                     .toList();
-            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + topic)) {
                 continue;
             }
             if (granted >= 0) {
@@ -1047,7 +1048,7 @@ public class IotMqttBrokerService implements Resettable {
                 continue;
             }
             int granted = grantedQos(subscriptions, retained.getTopic());
-            if (granted < 0 || !isAllowed(session, "iot:Receive", "topic/" + retained.getTopic())) {
+            if (granted < 0 || !isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + retained.getTopic())) {
                 continue;
             }
             byte[] payload = Base64.getDecoder().decode(retained.getPayload());

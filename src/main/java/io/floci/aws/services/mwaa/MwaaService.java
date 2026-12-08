@@ -1002,10 +1002,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("environment/")) {
+        if (!parsed.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())) {
             return Map.of();
         }
-        String name = parsed.resource().substring("environment/".length());
+        String name = parsed.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length());
         String account = parsed.accountId();
         String region = parsed.region();
         return AccountAwareStorageBackend.readInAccount(storage, account, environmentKey(region, name))

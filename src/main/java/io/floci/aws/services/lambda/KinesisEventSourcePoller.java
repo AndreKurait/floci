@@ -5,8 +5,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -68,11 +70,7 @@ public class KinesisEventSourcePoller implements Resettable {
     private volatile boolean quiesced;
     /** Mappings stopped since their last start; a delete stops the mapping before the store forgets it. */
     final Set<String> stopped = ConcurrentHashMap.newKeySet();
-    private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "kinesis-esm-poller");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService pollExecutor;
 
     @Inject
     public KinesisEventSourcePoller(Vertx vertx, KinesisService kinesisService,
@@ -94,6 +92,20 @@ public class KinesisEventSourcePoller implements Resettable {
                              PipesFilterMatcher filterMatcher,
                              StreamBatchFailures batchFailures,
                              LongSupplier clock) {
+        this(vertx, kinesisService, executorService, targetResolver, esmStore, config, objectMapper,
+                filterMatcher, batchFailures, clock, newPollExecutor());
+    }
+
+    /** Test seam: {@code pollExecutor} runs the polls, so a test can wait for them or run them inline. */
+    KinesisEventSourcePoller(Vertx vertx, KinesisService kinesisService,
+                             LambdaExecutorService executorService,
+                             LambdaTargetResolver targetResolver,
+                             EsmStore esmStore, EmulatorConfig config,
+                             ObjectMapper objectMapper,
+                             PipesFilterMatcher filterMatcher,
+                             StreamBatchFailures batchFailures,
+                             LongSupplier clock,
+                             ExecutorService pollExecutor) {
         this.vertx = vertx;
         this.kinesisService = kinesisService;
         this.executorService = executorService;
@@ -104,12 +116,22 @@ public class KinesisEventSourcePoller implements Resettable {
         this.filterMatcher = filterMatcher;
         this.batchFailures = batchFailures;
         this.clock = clock;
+        this.pollExecutor = pollExecutor;
+    }
+
+    private static ExecutorService newPollExecutor() {
+        return Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "kinesis-esm-poller");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":kinesis:")) {
+            if (esm.isEnabled() && esm.getEventSourceArn() != null
+                    && esm.getEventSourceArn().contains(":kinesis:")) {
                 startPolling(esm);
             }
         }
@@ -205,7 +227,11 @@ public class KinesisEventSourcePoller implements Resettable {
         }
 
         String iterator;
-        if (lastSeq == null) {
+        if (lastSeq == null && "AT_TIMESTAMP".equals(esm.getStartingPosition())
+                && esm.getStartingPositionTimestamp() != null) {
+            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+                    streamName, shardId, "AT_TIMESTAMP", null, esm.getStartingPositionTimestamp(), esm.getRegion());
+        } else if (lastSeq == null) {
             iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
                     streamName, shardId, "TRIM_HORIZON", null, esm.getRegion());
         } else {
@@ -432,7 +458,7 @@ public class KinesisEventSourcePoller implements Resettable {
                 record.put("eventID", shardId + ":" + rec.getSequenceNumber());
                 record.put("eventName", "aws:kinesis:record");
                 record.put("invokeIdentityArn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(esm.getRegion()), "iam",
-                        esm.getAccountId(), "role/lambda-role").toString());
+                        esm.getAccountId(), IamResourceType.ROLE.resource("lambda-role")).toString());
                 record.put("awsRegion", esm.getRegion());
                 record.put("eventSourceARN", esm.getEventSourceArn());
                 recordsArray.add(record);
@@ -541,12 +567,16 @@ public class KinesisEventSourcePoller implements Resettable {
 
     private void advanceCheckpoint(EventSourceMapping esm, String shardId, String newestSeq) {
         esm.getShardSequenceNumbers().put(shardId, newestSeq);
+        if (esmStore.getForAccount(esm.getAccountId(), esm.getUuid()).isEmpty()) {
+            // Deleted while its batch was with the function: saving it would bring the mapping back.
+            return;
+        }
         esmStore.saveForAccount(esm.getAccountId(), esm);
     }
 
     /** The stream ARN of a stream or stream-consumer ARN: an enhanced fan-out mapping reads its stream. */
     static String streamArnFromArn(String arn) {
-        int consumer = arn.indexOf("/consumer/");
+        int consumer = arn.indexOf(KinesisResourceType.CONSUMER.prefix());
         return consumer >= 0 ? arn.substring(0, consumer) : arn;
     }
 
@@ -557,12 +587,13 @@ public class KinesisEventSourcePoller implements Resettable {
      * malformed ARN names no stream rather than a real one.
      */
     static String streamNameFromArn(String arn) {
-        int streamIdx = arn.indexOf(":stream/");
+        String streamPrefix = ":" + KinesisResourceType.STREAM.prefix();
+        int streamIdx = arn.indexOf(streamPrefix);
         if (streamIdx < 0) {
             return arn.substring(arn.lastIndexOf("/") + 1);
         }
-        String after = arn.substring(streamIdx + ":stream/".length());
-        int consumer = after.indexOf("/consumer/");
+        String after = arn.substring(streamIdx + streamPrefix.length());
+        int consumer = after.indexOf(KinesisResourceType.CONSUMER.prefix());
         return consumer >= 0 ? after.substring(0, consumer) : after;
     }
 }

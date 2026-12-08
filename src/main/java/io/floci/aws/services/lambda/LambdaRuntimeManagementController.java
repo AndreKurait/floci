@@ -1,10 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -18,6 +13,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @Path("/2021-07-20/functions/{functionName}/runtime-management-config")
 @Produces(MediaType.APPLICATION_JSON)
@@ -51,7 +51,7 @@ public class LambdaRuntimeManagementController {
         try {
             request = body == null ? null
                     : mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
-        } catch (JsonProcessingException malformed) {
+        } catch (JacksonException malformed) {
             throw LambdaRuntimeManagementReference.invalid("Could not parse request body into JSON");
         }
         return response(service.put(regions.getRegion(), functionName, qualifier, request));

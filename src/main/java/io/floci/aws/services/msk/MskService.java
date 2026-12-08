@@ -645,7 +645,7 @@ public class MskService implements ResourceProvider {
      */
     private void requireTaggable(String arn) {
         if (!config.services().msk().configurationTags() && AwsArnUtils.isArnFor(arn, "kafka")
-                && AwsArnUtils.parse(arn).resource().startsWith("configuration/")) {
+                && AwsArnUtils.parse(arn).resource().startsWith(MskResourceType.CONFIGURATION.prefix())) {
             throw new AwsException("BadRequestException", "Invalid input resource arn", 400);
         }
     }

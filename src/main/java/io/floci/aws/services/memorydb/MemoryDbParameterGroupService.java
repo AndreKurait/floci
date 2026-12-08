@@ -1,8 +1,5 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,7 +9,12 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -35,6 +37,7 @@ import java.util.regex.Pattern;
 
 /** Standalone parameter groups; the contextual monitor protects every snapshot and publication. */
 @ApplicationScoped
+@Typed({MemoryDbParameterGroupService.class, Resettable.class})
 public class MemoryDbParameterGroupService implements Resettable, StoredResourceArns {
     private static final Pattern NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9-]{0,254}");
     private static final String GROUP_PREFIX = MemoryDbResourceType.PARAMETER_GROUP.prefix();
@@ -444,7 +447,7 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
             byte[] payload = mapper.writeValueAsBytes(List.of(operation, scope.partition(), scope.region(),
                     scope.account(), selected, size, catalog.version(), revision));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(payload));
-        } catch (IOException | GeneralSecurityException failure) {
+        } catch (JacksonException | GeneralSecurityException failure) {
             throw new IllegalStateException("Cannot fingerprint parameter group snapshot", failure);
         }
     }
@@ -471,7 +474,7 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
             byte[] payload = mapper.writeValueAsBytes(Map.of("fingerprint", fingerprint, "after", after));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(payload) + "."
                     + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(payload));
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot encode parameter group token", failure);
         }
     }
@@ -491,12 +494,12 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
                 throw invalid("NextToken is invalid.");
             }
             JsonNode decoded = mapper.readTree(payload);
-            if (!decoded.isObject() || decoded.size() != 2 || !decoded.path("fingerprint").isTextual()
-                    || !decoded.path("after").isTextual() || !fingerprint.equals(decoded.path("fingerprint").textValue())) {
+            if (!decoded.isObject() || decoded.size() != 2 || !decoded.path("fingerprint").isString()
+                    || !decoded.path("after").isString() || !fingerprint.equals(decoded.path("fingerprint").textValue())) {
                 throw invalid("NextToken belongs to a different or changed snapshot.");
             }
             return decoded.path("after").textValue();
-        } catch (IOException | IllegalArgumentException failure) {
+        } catch (JacksonException | IllegalArgumentException failure) {
             throw invalid("NextToken is invalid.");
         }
     }

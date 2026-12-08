@@ -93,7 +93,7 @@ public class IotPackageService {
             }
             Instant now = Instant.now();
             IotPackage created = new IotPackage(packageName,
-                    regionResolver.buildArn("iot", region, "package/" + packageName), description, null, now, now,
+                    regionResolver.buildArn("iot", region, IotResourceType.PACKAGE.resource(packageName)), description, null, now, now,
                     tags == null ? Map.of() : tags);
             packageStore.put(packageKey(region, packageName), created);
             return created;
@@ -170,7 +170,7 @@ public class IotPackageService {
             }
             Instant now = Instant.now();
             IotPackageVersion created = new IotPackageVersion(packageName, versionName,
-                    regionResolver.buildArn("iot", region, "package/" + packageName + "/version/" + versionName),
+                    regionResolver.buildArn("iot", region, IotResourceType.PACKAGE.resource(packageName) + "/version/" + versionName),
                     description, attributes == null ? Map.of() : attributes, artifact, recipe, DRAFT, now, now,
                     tags == null ? Map.of() : tags);
             versionStore.put(versionKey(region, packageName, versionName), created);
@@ -276,7 +276,7 @@ public class IotPackageService {
 
     /** Whether an ARN names a package or one of its versions. */
     static boolean isPackageArn(String arn) {
-        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith("package/");
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.PACKAGE.prefix());
     }
 
     public Map<String, String> listTagsForResource(String arn) {

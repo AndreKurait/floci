@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * The access denied message AWS returns when a policy refuses a call, and the end of it that names the
@@ -57,6 +58,13 @@ public final class AccessDeniedMessages {
     public static String notAuthorized(String callerArn, String action, String resource, String reason) {
         return "User: " + callerArn + " is not authorized to perform: " + action + " on resource: " + resource
                 + (reason == null ? "" : " " + reason);
+    }
+
+    /** Explains a policy-only request once, retaining the existing caller-facing helper. */
+    public static String firstRefusal(IamPolicyEvaluator evaluator, CallerContext caller,
+                                      HeldPolicies held, String action, String resource,
+                                      Map<String, List<String>> context) {
+        return reason(evaluator.explain(caller, action, resource, context).refusal(), caller, held, action);
     }
 
     /**

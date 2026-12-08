@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -18,6 +19,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -78,12 +80,13 @@ public class EventBridgeV2Service implements Resettable {
     private static final Pattern TAG_KEY = Pattern.compile("\\S([\\s\\S]*\\S)?");
     private static final Pattern TAG_VALUE = Pattern.compile("(\\S([\\s\\S]*\\S)?)?");
     private static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/[\\w+=,.@/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
     private static final List<String> PARAMETER_BLOCKS = List.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
     private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
-    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
+    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile(LambdaResourceType.FUNCTION.prefix() + "[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
@@ -182,7 +185,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
         bus.setName(name);
-        bus.setArn(regionResolver.buildArn("events", region, "event-busv2/" + name + "/" + newId()));
+        bus.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId()));
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -323,7 +326,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setName(name);
-        subscriber.setArn(regionResolver.buildArn("events", region, "subscriber/" + name + "/" + newId()));
+        subscriber.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.SUBSCRIBER.prefix() + name + "/" + newId()));
         subscriber.setEventBusArn(bus.getArn());
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
@@ -659,7 +662,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("RevokeResource", request);
         String arn = request.get("Arn").stringValue(null);
         eventSources.checkArn(arn, region, "Arn");
-        if (AwsArnUtils.parse(arn).resource().startsWith("subscriber/")) {
+        if (AwsArnUtils.parse(arn).resource().startsWith(EventBridgeV2ResourceType.SUBSCRIBER.prefix())) {
             revokeSubscriber(arn, region);
         } else {
             eventSources.revoke(arn, region);

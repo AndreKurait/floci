@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.SamlSignatures;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import org.w3c.dom.Document;
@@ -186,9 +187,9 @@ final class SAMLAssertionVerifier {
                     if (pair.length != 2) {
                         throw invalid("role pair format");
                     }
-                    if (AwsArnUtils.isArnFor(pair[0], "iam") && pair[1].contains(":saml-provider/")) {
+                    if (AwsArnUtils.isArnFor(pair[0], "iam") && pair[1].contains(":" + IamResourceType.SAML_PROVIDER.prefix())) {
                         roles.add(new RolePair(pair[0], pair[1]));
-                    } else if (AwsArnUtils.isArnFor(pair[1], "iam") && pair[0].contains(":saml-provider/")) {
+                    } else if (AwsArnUtils.isArnFor(pair[1], "iam") && pair[0].contains(":" + IamResourceType.SAML_PROVIDER.prefix())) {
                         roles.add(new RolePair(pair[1], pair[0]));
                     } else {
                         throw invalid("role pair ARN");

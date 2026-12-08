@@ -22,6 +22,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -250,7 +251,7 @@ public class IotDomainConfigurationService {
     /** The configuration an ARN names; the random suffix has to match too, as it does on AWS. */
     private Stored storedByArn(String resourceArn) {
         AwsArnUtils.Arn arn = parseDomainConfigurationArn(resourceArn);
-        String rest = arn.resource().substring("domainconfiguration/".length());
+        String rest = arn.resource().substring(IotResourceType.DOMAIN_CONFIGURATION.prefix().length());
         int slash = rest.indexOf('/');
         String storeKey = key(arn.region(), slash < 0 ? rest : rest.substring(0, slash));
         return store.get(storeKey)
@@ -268,7 +269,7 @@ public class IotDomainConfigurationService {
             throw invalid("Invalid resource ARN: " + resourceArn);
         }
         if (!"iot".equals(arn.service()) || arn.region().isBlank()
-                || !arn.resource().startsWith("domainconfiguration/")) {
+                || !arn.resource().startsWith(IotResourceType.DOMAIN_CONFIGURATION.prefix())) {
             throw invalid("Invalid resource ARN: " + resourceArn);
         }
         return arn;
@@ -325,7 +326,7 @@ public class IotDomainConfigurationService {
     /** AWS appends a short random id to every domain configuration ARN. */
     private String arn(String name, String region) {
         return regionResolver.buildArn("iot", region,
-                "domainconfiguration/" + name + "/" + UUID.randomUUID().toString().replace("-", "").substring(0, 5));
+                IotResourceType.DOMAIN_CONFIGURATION.prefix() + name + "/" + UUID.randomUUID().toString().replace("-", "").substring(0, 5));
     }
 
     private static AuthorizerConfig parseAuthorizerConfig(JsonNode node) {
@@ -478,10 +479,10 @@ public class IotDomainConfigurationService {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("domainconfiguration/")) {
+        if (!parsed.resource().startsWith(IotResourceType.DOMAIN_CONFIGURATION.prefix())) {
             return Map.of();
         }
-        String rest = parsed.resource().substring("domainconfiguration/".length());
+        String rest = parsed.resource().substring(IotResourceType.DOMAIN_CONFIGURATION.prefix().length());
         int slash = rest.indexOf('/');
         String name = slash < 0 ? rest : rest.substring(0, slash);
         return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))

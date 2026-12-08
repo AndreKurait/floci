@@ -70,6 +70,31 @@ public class GlueJsonHandler {
     private final GlueCatalogService catalogService;
     private final GlueJobConnectionResolver connectionResolver;
     private final ObjectMapper mapper;
+    private final GlueCustomEntityService customEntities;
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           ObjectMapper mapper) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                null, mapper, glueService.customEntities());
+    }
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           ObjectMapper mapper, GlueCustomEntityService customEntities) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                null, mapper, customEntities);
+    }
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           GlueJobConnectionResolver connectionResolver, ObjectMapper mapper) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                connectionResolver, mapper, glueService.customEntities());
+    }
 
     @Inject
     public GlueJsonHandler(GlueService glueService,
@@ -79,7 +104,8 @@ public class GlueJsonHandler {
                            GlueSchemaRegistryService schemaRegistryService,
                            GlueCatalogService catalogService,
                            GlueJobConnectionResolver connectionResolver,
-                           ObjectMapper mapper) {
+                           ObjectMapper mapper,
+                           GlueCustomEntityService customEntities) {
         this.glueService = glueService;
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
@@ -88,17 +114,7 @@ public class GlueJsonHandler {
         this.catalogService = catalogService;
         this.connectionResolver = connectionResolver;
         this.mapper = mapper;
-    }
-
-    public GlueJsonHandler(GlueService glueService,
-                           GlueJobRunService jobRunService,
-                           GlueCrawlerRunService crawlerRunService,
-                           GlueTriggerService triggerService,
-                           GlueSchemaRegistryService schemaRegistryService,
-                           GlueCatalogService catalogService,
-                           ObjectMapper mapper) {
-        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
-                null, mapper);
+        this.customEntities = customEntities;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -119,6 +135,11 @@ public class GlueJsonHandler {
     private Response dispatch(String action, JsonNode request, String region, String authorization) throws Exception {
         requireDefaultCatalogForUnsupportedActions(action, request, region);
         return switch (action) {
+            case "CreateCustomEntityType" -> Response.ok(customEntities.create(request, region)).build();
+            case "GetCustomEntityType" -> Response.ok(customEntities.get(request, region)).build();
+            case "DeleteCustomEntityType" -> Response.ok(customEntities.delete(request, region)).build();
+            case "BatchGetCustomEntityTypes" -> Response.ok(customEntities.batchGet(request, region)).build();
+            case "ListCustomEntityTypes" -> Response.ok(customEntities.list(request, region)).build();
             case "CreateDatabase" -> {
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
                 @SuppressWarnings("unchecked")
@@ -389,12 +410,6 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("JobRuns", page.items(), page.nextToken())).build();
             }
             case "BatchStopJobRun" -> handleBatchStopJobRun(request);
-            case "CreateCustomEntityType" -> Response.ok(glueService.customEntities().create(request, region)).build();
-            case "BatchGetCustomEntityTypes" ->
-                    Response.ok(glueService.customEntities().batchGet(request, region)).build();
-            case "GetCustomEntityType" -> Response.ok(glueService.customEntities().get(request, region)).build();
-            case "DeleteCustomEntityType" -> Response.ok(glueService.customEntities().delete(request, region)).build();
-            case "ListCustomEntityTypes" -> Response.ok(glueService.customEntities().list(request, region)).build();
             case "CreateClassifier" -> {
                 Classifier classifier = mapper.treeToValue(request, Classifier.class);
                 glueService.createClassifier(classifier);

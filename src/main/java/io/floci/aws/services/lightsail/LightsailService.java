@@ -37,10 +37,10 @@ import java.util.UUID;
 public class LightsailService implements ResourceProvider {
 
     private static final String SERVICE = "lightsail";
-    private static final String RESOURCE_INSTANCE = "Instance";
-    private static final String RESOURCE_DISK = "Disk";
-    private static final String RESOURCE_STATIC_IP = "StaticIp";
-    private static final String RESOURCE_KEY_PAIR = "KeyPair";
+    private static final String RESOURCE_INSTANCE = LightsailResourceType.INSTANCE.typeName();
+    private static final String RESOURCE_DISK = LightsailResourceType.DISK.typeName();
+    private static final String RESOURCE_STATIC_IP = LightsailResourceType.STATIC_IP.typeName();
+    private static final String RESOURCE_KEY_PAIR = LightsailResourceType.KEY_PAIR.typeName();
     private static final Set<String> RESOURCE_TYPES =
             Set.of(RESOURCE_INSTANCE, RESOURCE_DISK, RESOURCE_STATIC_IP, RESOURCE_KEY_PAIR);
 
@@ -72,7 +72,7 @@ public class LightsailService implements ResourceProvider {
             requireName(name, "instanceNames");
             ensureNotExists(region, RESOURCE_INSTANCE, name);
 
-            ObjectNode instance = baseResource(region, availabilityZone, RESOURCE_INSTANCE, name);
+            ObjectNode instance = baseResource(region, availabilityZone, LightsailResourceType.INSTANCE, name);
             instance.put("blueprintId", blueprintId);
             instance.put("blueprintName", blueprintName(blueprintId));
             instance.put("bundleId", bundleId);
@@ -205,7 +205,7 @@ public class LightsailService implements ResourceProvider {
         String availabilityZone = requireText(request, "availabilityZone");
         ensureNotExists(region, RESOURCE_DISK, name);
 
-        ObjectNode disk = baseResource(region, availabilityZone, RESOURCE_DISK, name);
+        ObjectNode disk = baseResource(region, availabilityZone, LightsailResourceType.DISK, name);
         disk.set("addOns", mapper.createArrayNode());
         disk.put("sizeInGb", JsonNodes.asInt(request.path("sizeInGb"), 8));
         disk.put("isSystemDisk", false);
@@ -282,7 +282,7 @@ public class LightsailService implements ResourceProvider {
     public ObjectNode allocateStaticIp(String region, String name) {
         requireName(name, "staticIpName");
         ensureNotExists(region, RESOURCE_STATIC_IP, name);
-        ObjectNode ip = baseResource(region, region + "a", RESOURCE_STATIC_IP, name);
+        ObjectNode ip = baseResource(region, region + "a", LightsailResourceType.STATIC_IP, name);
         ip.put("ipAddress", publicIpFor(name));
         ip.put("isAttached", false);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, name), ip);
@@ -601,7 +601,7 @@ public class LightsailService implements ResourceProvider {
         return tags;
     }
 
-    private ObjectNode baseResource(String region, String availabilityZone, String resourceType, String name) {
+    private ObjectNode baseResource(String region, String availabilityZone, LightsailResourceType resourceType, String name) {
         Instant now = Instant.now();
         ObjectNode resource = mapper.createObjectNode();
         resource.put("name", name);
@@ -609,7 +609,7 @@ public class LightsailService implements ResourceProvider {
         resource.put("supportCode", region + "/" + name);
         resource.put("createdAt", EpochSeconds.fromInstant(now));
         resource.set("location", location(region, availabilityZone));
-        resource.put("resourceType", resourceType);
+        resource.put("resourceType", resourceType.typeName());
         return resource;
     }
 
@@ -715,7 +715,7 @@ public class LightsailService implements ResourceProvider {
     }
 
     private ObjectNode keyPair(String region, String name, String publicKeyBase64, ArrayNode tags) {
-        ObjectNode keyPair = baseResource(region, region + "a", RESOURCE_KEY_PAIR, name);
+        ObjectNode keyPair = baseResource(region, region + "a", LightsailResourceType.KEY_PAIR, name);
         keyPair.set("tags", tags);
         keyPair.put("fingerprint", Base64.getEncoder().encodeToString(("fingerprint:" + name).getBytes(StandardCharsets.UTF_8)));
         keyPair.put("publicKeyBase64", publicKeyBase64 == null ? publicKeyBase64(name) : publicKeyBase64);
@@ -883,13 +883,17 @@ public class LightsailService implements ResourceProvider {
         return false;
     }
 
-    /**
-     * The ARN of a resource of the type, carrying the id Lightsail mints for it rather than its name, as AWS's do
-     * ({@code Instance/244ad76f-8aad-4741-809f-12345EXAMPLE}); a request names the resource by its name, and a tag call
-     * by either.
-     */
+    private String arn(String region, LightsailResourceType resourceType, String name) {
+        return regionResolver.buildArn("lightsail", region, resourceType.resource(name));
+    }
+
     private String arn(String region, String resourceType, String id) {
-        return regionResolver.buildArn("lightsail", region, resourceType + "/" + id);
+        for (LightsailResourceType type : LightsailResourceType.values()) {
+            if (type.typeName().equals(resourceType)) {
+                return arn(region, type, id);
+            }
+        }
+        throw new AwsException("InvalidInputException", "Unsupported resource type: " + resourceType, 400);
     }
 
     private static String requireText(JsonNode request, String field) {

@@ -123,7 +123,7 @@ public class MarketplaceDeploymentService implements Resettable {
         String id = create ? "dp-" + compactId() : JsonNodes.asText(record.path("deploymentParameterId"));
         String arn = create
                 ? AwsArnUtils.Arn.of("aws-marketplace", region, accountId,
-                    "DeploymentParameter:catalogs/" + catalog + "/products/" + productId + "/" + id).toString()
+                    MarketplaceResourceType.DEPLOYMENT_PARAMETER.resource("catalogs/") + catalog + "/products/" + productId + "/" + id).toString()
                 : JsonNodes.asText(record.path("resourceArn"));
 
         record.put("catalog", parameter.catalog());

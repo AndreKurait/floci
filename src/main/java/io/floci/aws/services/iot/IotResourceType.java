@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum IotResourceType implements ArnResourcePrefix {
+    THING_TYPE("thingtype/"),
     AUTHORIZER("authorizer/"),
     CERTIFICATE("cert/"),
     DOMAIN_CONFIGURATION("domainconfiguration/"),
@@ -12,6 +13,8 @@ public enum IotResourceType implements ArnResourcePrefix {
     THING("thing/"),
     THING_GROUP("thinggroup/"),
     JOB("job/"),
+    JOB_TEMPLATE("jobtemplate/"),
+    PACKAGE("package/"),
     CLIENT("client/"),
     TOPIC("topic/");
 

@@ -46,7 +46,7 @@ public final class LambdaArnUtils {
     /** The pattern AWS validates a durable execution ARN with, and quotes in its ValidationException. */
     public static final Pattern DURABLE_EXECUTION_ARN = Pattern.compile(
             "arn:([a-zA-Z0-9-]+):lambda:([a-zA-Z0-9-]+):(\\d{12}):" + LambdaResourceType.FUNCTION.prefix() + "([a-zA-Z0-9_-]+):"
-                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)/durable-execution/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
+                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)" + LambdaResourceType.DURABLE_EXECUTION.prefix() + "([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
 
     /** The live Lambda validation pattern, including the AWS-managed layer ARN form. */
     static final String LAYER_VERSION_ARN_PATTERN =

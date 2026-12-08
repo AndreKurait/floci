@@ -1,11 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -14,6 +10,12 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,8 +29,7 @@ import java.util.Set;
 @Produces(MediaType.APPLICATION_JSON)
 public class IssuedSessionController {
     private static final int MAX_BODY_BYTES = 16384;
-    private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private static final Set<String> VERIFY_FIELDS = Set.of(
             "correlationId", "accessKeyId", "sessionToken", "stringToSign", "signature");
     private static final Set<String> SELECTORS = Set.of("accessKeyId", "principalId", "principalArn");
@@ -69,7 +70,7 @@ public class IssuedSessionController {
         Map<String, String> request;
         try {
             request = parse(body, verify);
-        } catch (IOException | IllegalArgumentException error) {
+        } catch (IOException | JacksonException | IllegalArgumentException error) {
             return error(400, "InvalidIssuedSessionRequest");
         }
         try {
@@ -97,7 +98,7 @@ public class IssuedSessionController {
         }
         Map<String, String> result = new HashMap<>();
         for (Map.Entry<String, JsonNode> field : tree.properties()) {
-            if (!field.getValue().isTextual()) {
+            if (!field.getValue().isString()) {
                 throw new IllegalArgumentException();
             }
             result.put(field.getKey(), field.getValue().textValue());

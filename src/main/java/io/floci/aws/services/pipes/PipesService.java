@@ -10,6 +10,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
@@ -109,7 +110,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                     "Pipe " + name + " already exists.", 409);
         }
 
-        String arn = regionResolver.buildArn("pipes", region, "pipe/" + name);
+        String arn = regionResolver.buildArn("pipes", region, PipesResourceType.PIPE.prefix() + name);
         Instant now = Instant.now();
 
         Pipe pipe = new Pipe();
@@ -469,8 +470,8 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         List<ValidationField> errors = new ArrayList<>();
         String resource = AwsArnUtils.resourceIfArnFor(target, "kinesis").orElse("");
-        boolean plainStream = resource.startsWith("stream/") && resource.length() > "stream/".length()
-                && resource.indexOf('/', "stream/".length()) < 0;
+        boolean plainStream = resource.startsWith(KinesisResourceType.STREAM.prefix()) && resource.length() > KinesisResourceType.STREAM.prefix().length()
+                && resource.indexOf('/', KinesisResourceType.STREAM.prefix().length()) < 0;
         if (!plainStream) {
             errors.add(new ValidationField("Target", "Invalid pipe target ARN"));
         } else if (!AwsArnUtils.parse(target).accountId().equals(regionResolver.getAccountId())) {

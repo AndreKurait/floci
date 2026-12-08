@@ -150,7 +150,7 @@ public class NetworkFirewallService {
     public synchronized ObjectNode createFirewallPolicy(JsonNode request, String region, String accountId) {
         checkCreateTags(request);
         String name = requiredText(request, "FirewallPolicyName");
-        String arn = arn(region, accountId, "firewall-policy", name);
+        String arn = arn(region, accountId, NetworkFirewallResourceType.FIREWALL_POLICY, name);
         return createNamed(request, "FirewallPolicyName", "FirewallPolicy", "FirewallPolicyResponse",
                 "FirewallPolicyArn", "FirewallPolicyId", arn, firewallPolicies, region);
     }
@@ -187,7 +187,7 @@ public class NetworkFirewallService {
     public ObjectNode createFirewall(JsonNode request, String region, String accountId) {
         checkCreateTags(request);
         String name = requiredText(request, "FirewallName");
-        String firewallArn = arn(region, accountId, "firewall", name);
+        String firewallArn = arn(region, accountId, NetworkFirewallResourceType.FIREWALL, name);
         ensureUnique(firewalls, firewallArn, name, "Firewall", region);
 
         ObjectNode firewall = copyObject(request);
@@ -909,8 +909,9 @@ public class NetworkFirewallService {
     private String ruleGroupArn(JsonNode request, String region, String accountId) {
         String type = requiredText(request, "Type");
         requireEnum(type, RULE_GROUP_TYPES, "Type");
-        String prefix = "STATELESS".equals(type) ? "stateless-rulegroup" : "stateful-rulegroup";
-        return arn(region, accountId, prefix, requiredText(request, "RuleGroupName"));
+        NetworkFirewallResourceType resourceType = "STATELESS".equals(type)
+                ? NetworkFirewallResourceType.STATELESS_RULE_GROUP : NetworkFirewallResourceType.STATEFUL_RULE_GROUP;
+        return arn(region, accountId, resourceType, requiredText(request, "RuleGroupName"));
     }
 
     private static void requireEnum(String value, Set<String> allowed, String field) {
@@ -976,8 +977,8 @@ public class NetworkFirewallService {
         return region != null && AwsArnUtils.parseIfArnIn(arn, "network-firewall", region).isPresent();
     }
 
-    private static String arn(String region, String accountId, String type, String name) {
-        return AwsArnUtils.Arn.of("network-firewall", region, accountId, type + "/" + name).toString();
+    private static String arn(String region, String accountId, NetworkFirewallResourceType type, String name) {
+        return AwsArnUtils.Arn.of("network-firewall", region, accountId, type.resource(name)).toString();
     }
 
     static String textOrNull(JsonNode request, String field) {

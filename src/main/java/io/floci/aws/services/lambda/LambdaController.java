@@ -738,7 +738,7 @@ public class LambdaController {
         if (rc == null) return null;
         Object weights = rc.get("AdditionalVersionWeights");
         if (weights != null && !(weights instanceof Map)) {
-            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object", 400);
+            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object.", 400);
         }
         // A present RoutingConfig without weights is the SDK's spelling of "clear": it skips a nil map.
         Map<String, Object> raw = weights instanceof Map ? (Map<String, Object>) weights : Map.of();
@@ -946,7 +946,8 @@ public class LambdaController {
 
     private String runtimeVersionArn(LambdaFunction fn) {
         String region = regionResolver.regionOf(fn.getFunctionArn());
-        return AwsArnUtils.Arn.of("lambda", region, "", "runtime:" + runtimeVersionId(fn.getRuntime())).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "",
+                LambdaResourceType.RUNTIME_VERSION.prefix() + runtimeVersionId(fn.getRuntime())).toString();
     }
 
     /**
