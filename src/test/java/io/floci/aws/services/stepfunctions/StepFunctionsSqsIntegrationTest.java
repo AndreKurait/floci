@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
@@ -24,7 +25,7 @@ class StepFunctionsSqsIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String SQS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String queueUrl;
     private static String callbackQueueUrl;
@@ -56,8 +57,8 @@ class StepFunctionsSqsIntegrationTest {
         assertTrue(result.has("MD5OfMessageBody"));
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello optimized", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello optimized", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -75,8 +76,8 @@ class StepFunctionsSqsIntegrationTest {
         assertTrue(result.has("MD5OfMessageBody"));
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello aws-sdk", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello aws-sdk", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -96,16 +97,16 @@ class StepFunctionsSqsIntegrationTest {
         String execArn = startExecution(smArn, "{}");
 
         JsonNode message = receiveSingleMessage(callbackQueueUrl);
-        JsonNode body = mapper.readTree(message.path("Body").asText());
-        assertEquals("callback requested", body.path("Message").asText());
-        String taskToken = body.path("TaskToken").asText();
+        JsonNode body = mapper.readTree(message.path("Body").asString());
+        assertEquals("callback requested", body.path("Message").asString());
+        String taskToken = body.path("TaskToken").asString();
         assertFalse(taskToken.isBlank());
 
         sendTaskSuccess(taskToken, "{\"delivered\":true}");
         String output = waitForExecution(execArn);
         assertTrue(mapper.readTree(output).path("delivered").asBoolean());
 
-        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asText());
+        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -125,16 +126,16 @@ class StepFunctionsSqsIntegrationTest {
         String execArn = startExecution(smArn, "{}");
 
         JsonNode message = receiveSingleMessage(callbackQueueUrl);
-        JsonNode body = mapper.readTree(message.path("Body").asText());
-        assertEquals("aws sdk callback requested", body.path("Message").asText());
-        String taskToken = body.path("TaskToken").asText();
+        JsonNode body = mapper.readTree(message.path("Body").asString());
+        assertEquals("aws sdk callback requested", body.path("Message").asString());
+        String taskToken = body.path("TaskToken").asString();
         assertFalse(taskToken.isBlank());
 
         sendTaskSuccess(taskToken, "{\"delivered\":true}");
         String output = waitForExecution(execArn);
         assertTrue(mapper.readTree(output).path("delivered").asBoolean());
 
-        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asText());
+        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -177,7 +178,7 @@ class StepFunctionsSqsIntegrationTest {
         String execArn = startExecution(smArn, "{\"document_pids\":[\"doc-a\",\"doc-b\",\"doc-c\"]}");
 
         JsonNode message = receiveSingleMessage(callbackQueueUrl);
-        String taskToken = mapper.readTree(message.path("Body").asText()).path("task_token").asText();
+        String taskToken = mapper.readTree(message.path("Body").asString()).path("task_token").asString();
         assertFalse(taskToken.isBlank());
 
         sendTaskSuccess(taskToken, "{}");
@@ -186,7 +187,7 @@ class StepFunctionsSqsIntegrationTest {
                 [{"document_pid":"doc-a"},{"document_pid":"doc-b"},{"document_pid":"doc-c"}]
                 """), output);
 
-        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asText());
+        deleteMessage(callbackQueueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test

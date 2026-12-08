@@ -4,10 +4,10 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -32,6 +32,10 @@ public class Parameter {
 
     @JsonProperty("LastModifiedDate")
     private Instant lastModifiedDate;
+
+    /** The ARN of the caller whose PutParameter wrote this version, or null for a write Floci made itself. */
+    @JsonProperty("LastModifiedUser")
+    private String lastModifiedUser;
 
     @JsonProperty("Description")
     private String description;
@@ -101,6 +105,9 @@ public class Parameter {
 
     public Instant getLastModifiedDate() { return lastModifiedDate; }
     public void setLastModifiedDate(Instant lastModifiedDate) { this.lastModifiedDate = lastModifiedDate; }
+
+    public String getLastModifiedUser() { return lastModifiedUser; }
+    public void setLastModifiedUser(String lastModifiedUser) { this.lastModifiedUser = lastModifiedUser; }
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }

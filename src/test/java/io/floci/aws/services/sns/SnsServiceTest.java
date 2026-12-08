@@ -1,12 +1,10 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
@@ -17,12 +15,15 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -90,7 +91,7 @@ class SnsServiceTest {
         when(regionResolver.getAccountId()).thenReturn("111122223333", "444455556666", "111122223333");
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, null, null, null, BASE_URL, new ObjectMapper());
+                new InMemoryStorage<>(), regionResolver, null, null, null, BASE_URL, JacksonConfig.jsonMapper());
 
         service.setSmsAttributes(Map.of("DefaultSMSType", "Transactional", "MonthlySpendLimit", "10"), REGION);
 
@@ -202,11 +203,11 @@ class SnsServiceTest {
         ArgumentCaptor<String> deadLetterBody = ArgumentCaptor.forClass(String.class);
         verify(sqs).sendMessage(eq(dlqUrl), deadLetterBody.capture(), isNull(), isNull(), isNull(), anyMap(),
                 isNull(), eq(ServicePrincipals.of("sns")), eq(REGION));
-        JsonNode envelope = new ObjectMapper().readTree(deadLetterBody.getValue());
-        assertEquals("Notification", envelope.path("Type").asText());
-        assertEquals(topic.getTopicArn(), envelope.path("TopicArn").asText());
-        assertEquals("payload", envelope.path("Message").asText());
-        assertEquals("subject", envelope.path("Subject").asText());
+        JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetterBody.getValue());
+        assertEquals("Notification", envelope.path("Type").asString());
+        assertEquals(topic.getTopicArn(), envelope.path("TopicArn").asString());
+        assertEquals("payload", envelope.path("Message").asString());
+        assertEquals("subject", envelope.path("Subject").asString());
         assertTrue(envelope.hasNonNull("MessageId"));
     }
 
@@ -566,12 +567,19 @@ class SnsServiceTest {
         assertEquals("Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to",
                 e.getMessage());
         assertEquals(400, e.getHttpStatus());
+        assertFalse(SnsService.isPublishablePhoneNumber(phoneNumber));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"+447700900123", "+123456789012345"})
     void publish_toE164PhoneNumber_returnsMessageId(String phoneNumber) {
         assertNotNull(snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
+        assertTrue(SnsService.isPublishablePhoneNumber(phoneNumber));
+    }
+
+    @Test
+    void isPublishablePhoneNumber_refusesNoNumber() {
+        assertFalse(SnsService.isPublishablePhoneNumber(null));
     }
 
     @Test
@@ -748,7 +756,7 @@ class SnsServiceTest {
                     "http://example.com/hook", REGION, Map.of()));
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private Subscription subscriptionWithPolicy(String filterPolicy, String scope) {
         Subscription sub = new Subscription(
@@ -1533,12 +1541,12 @@ class SnsServiceTest {
         assertNotNull(captured.getData());
         String payload = new String(captured.getData(), StandardCharsets.UTF_8);
 
-        JsonNode json = new ObjectMapper().readTree(payload);
-        assertEquals("Notification", json.get("Type").asText());
-        assertEquals(messageId, json.get("MessageId").asText());
-        assertEquals(topic.getTopicArn(), json.get("TopicArn").asText());
-        assertEquals("Test Subject", json.get("Subject").asText());
-        assertEquals("Hello Firehose", json.get("Message").asText());
+        JsonNode json = JacksonConfig.jsonMapper().readTree(payload);
+        assertEquals("Notification", json.get("Type").asString());
+        assertEquals(messageId, json.get("MessageId").asString());
+        assertEquals(topic.getTopicArn(), json.get("TopicArn").asString());
+        assertEquals("Test Subject", json.get("Subject").asString());
+        assertEquals("Hello Firehose", json.get("Message").asString());
     }
 
     @Test

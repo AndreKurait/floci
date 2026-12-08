@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -48,7 +48,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -103,6 +103,165 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refused(user.query("sqs", "CreateQueue").formParam("QueueName", queue + "-untagged").post("/").then(),
                 "sqs:CreateQueue");
         deleteQueueLater(createQueue(user, queue + "-guarded", "blue"));
+    }
+
+    /**
+     * A tagging operation's own action is the one that tags, and the Service Reference gives it the request's tags:
+     * SQS's TagQueue is checked with the tags it adds, over the Query protocol and JSON, with nothing else to need.
+     */
+    @Test
+    void aTaggingOperationsOwnActionIsCheckedWithTheTagsItAdds() {
+        User user = user("tag-queue-own");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "tag-own-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"sqs:TagQueue\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+
+        refused(user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
+                .formParam("Tag.1.Value", "red").post("/").then(), "sqs:TagQueue");
+        refusedJson(user.json("sqs", "AmazonSQS.TagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"team\":\"red\"}}").post("/").then(), "sqs:TagQueue");
+        user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
+                .formParam("Tag.1.Value", "blue").post("/").then().statusCode(200);
+        user.json("sqs", "AmazonSQS.TagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"team\":\"blue\"}}").post("/").then().statusCode(200);
+    }
+
+    /**
+     * Auto Scaling's CreateOrUpdateTags gives each group it names tags of its own, so a key it gives a value for each
+     * is checked with every value, and a deny on one holds whichever its handler keeps last. Glue's TagResource is
+     * checked with the tags its {@code TagsToAdd} adds.
+     */
+    @Test
+    void aTaggingOperationIsCheckedWithEveryValueItGivesAKey() {
+        User user = user("tag-groups");
+        user.policy(allow("autoscaling:CreateOrUpdateTags") + "," + allow("glue:TagResource")
+                + ",{\"Effect\":\"Deny\",\"Action\":[\"autoscaling:CreateOrUpdateTags\",\"glue:TagResource\"],"
+                + "\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"prod\"}}}");
+
+        refused(groupTags(user, "prod", "dev").then(), "autoscaling:CreateOrUpdateTags");
+        refused(groupTags(user, "dev", "prod").then(), "autoscaling:CreateOrUpdateTags");
+        groupTags(user, "dev", "test").then().body(not(containsString("not authorized")));
+        String database = "arn:aws:glue:us-east-1:000000000000:database/tag-db-" + suffix();
+        refusedJson(glueTags(user, database, "prod").then(), "glue:TagResource");
+        glueTags(user, database, "dev").then().body(not(containsString("not authorized")));
+    }
+
+    /** CreateOrUpdateTags giving the key {@code env} the value {@code first} on one group, {@code second} on another. */
+    private static Response groupTags(User user, String first, String second) {
+        return user.query("autoscaling", "CreateOrUpdateTags").formParam("Version", "2011-01-01")
+                .formParam("Tags.member.1.ResourceId", "group-a")
+                .formParam("Tags.member.1.ResourceType", "auto-scaling-group")
+                .formParam("Tags.member.1.Key", "env").formParam("Tags.member.1.Value", first)
+                .formParam("Tags.member.2.ResourceId", "group-b")
+                .formParam("Tags.member.2.ResourceType", "auto-scaling-group")
+                .formParam("Tags.member.2.Key", "env").formParam("Tags.member.2.Value", second).post("/");
+    }
+
+    /** Glue's TagResource adding the tag {@code env} with {@code value} to {@code resource}. */
+    private static Response glueTags(User user, String resource, String value) {
+        return user.json("glue", "AWSGlue.TagResource", "1.1")
+                .body("{\"ResourceArn\":\"" + resource + "\",\"TagsToAdd\":{\"env\":\"" + value + "\"}}").post("/");
+    }
+
+    /**
+     * A request removing tags is checked with the keys it lists as {@code aws:TagKeys}, where the Service Reference
+     * gives its own action that key: SQS's UntagQueue over the Query protocol ({@code TagKey.N}) and JSON, and
+     * Lambda's UntagResource, whose keys are in its query string.
+     */
+    @Test
+    void anUntagRequestIsCheckedWithTheKeysItRemoves() {
+        User user = user("untag-keys");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "untag-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy(allow("sqs:UntagQueue") + "," + allow("lambda:UntagResource") + ",{\"Effect\":\"Deny\",\"Action\":["
+                + "\"sqs:UntagQueue\",\"lambda:UntagResource\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+
+        refused(user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env")
+                .formParam("TagKey.2", "owner").post("/").then(), "sqs:UntagQueue");
+        refusedJson(user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"owner\"]}").post("/").then(), "sqs:UntagQueue");
+        user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env").post("/").then()
+                .statusCode(200);
+        user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"env\"]}").post("/").then().statusCode(200);
+
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:untag-" + suffix();
+        refusedRest(user.rest("lambda").queryParam("tagKeys", "env").queryParam("tagKeys", "owner")
+                .delete("/2017-03-31/tags/" + function).then(), "lambda:UntagResource");
+        // Allowed, it reaches the handler, which finds no such function.
+        user.rest("lambda").queryParam("tagKeys", "env").delete("/2017-03-31/tags/" + function).then()
+                .statusCode(404);
+    }
+
+    /**
+     * The keys a handler removes are checked as one list, apart from keys it ignores: SQS's reads {@code TagKey.N}, so
+     * a key under another spelling cannot keep a deny on removing only {@code owner} from matching.
+     */
+    @Test
+    void theKeysAHandlerRemovesAreCheckedApartFromTheOnesItIgnores() {
+        User user = user("untag-apart");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "untag-apart-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy(allow("sqs:UntagQueue") + ",{\"Effect\":\"Deny\",\"Action\":\"sqs:UntagQueue\","
+                + "\"Resource\":\"*\",\"Condition\":{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+
+        refused(user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "owner")
+                .formParam("tagkey.1", "junk").post("/").then(), "sqs:UntagQueue");
+        user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "owner")
+                .formParam("TagKey.2", "env").post("/").then().statusCode(200);
+    }
+
+    /**
+     * A body listing the keys as an object is checked with its values, which the CloudWatch Logs and KMS handlers
+     * remove, and Athena's UntagResource with the keys its JSON protocol sends in the body.
+     */
+    @Test
+    void keysSentAsAnObjectOrInAJsonBodyAreChecked() {
+        User user = user("untag-body");
+        user.policy(allow("logs:UntagResource") + "," + allow("athena:UntagResource") + ",{\"Effect\":\"Deny\","
+                + "\"Action\":[\"logs:UntagResource\",\"athena:UntagResource\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+        String group = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:untag-" + suffix();
+
+        refusedJson(user.json("logs", "Logs_20140328.UntagResource", "1.1")
+                .body("{\"resourceArn\":\"" + group + "\",\"tagKeys\":{\"first\":\"owner\"}}").post("/").then(),
+                "logs:UntagResource");
+        user.json("logs", "Logs_20140328.UntagResource", "1.1")
+                .body("{\"resourceArn\":\"" + group + "\",\"tagKeys\":{\"first\":\"env\"}}").post("/").then()
+                .body(not(containsString("AccessDenied")));
+        String workGroup = "arn:aws:athena:us-east-1:" + ACCOUNT + ":workgroup/untag-" + suffix();
+        refusedJson(user.json("athena", "AmazonAthena.UntagResource", "1.1")
+                .body("{\"ResourceARN\":\"" + workGroup + "\",\"TagKeys\":[\"owner\"]}").post("/").then(),
+                "athena:UntagResource");
+        user.json("athena", "AmazonAthena.UntagResource", "1.1")
+                .body("{\"ResourceARN\":\"" + workGroup + "\",\"TagKeys\":[\"env\"]}").post("/").then()
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * A create the Service Reference lists with no tagging action, while its own action takes the request's tags, is
+     * checked with them: Elastic Beanstalk's CreateApplication.
+     */
+    @Test
+    void aCreateListingNoTaggingActionIsCheckedWithTheTagsItCarries() {
+        User user = user("tag-beanstalk");
+        String application = "tag-app-" + suffix();
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateApplication\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+
+        refused(createApplication(user, application, "red"), "elasticbeanstalk:CreateApplication");
+        createApplication(user, application, "blue").statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application).post("/"));
     }
 
     /**
@@ -254,6 +413,26 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
         refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:CreateTags");
         terminateLater(runInstances(user, "instance", "blue", "volume", "blue"));
+    }
+
+    /**
+     * EC2 checks RunInstances on the instance with the instance's tags and on the volume with the volume's, so a grant
+     * requiring a tag on instances alone is met by an instance carrying it, whatever its volume carries.
+     */
+    @Test
+    void runInstancesIsCheckedOnEachResourceWithItsOwnTags() {
+        User user = user("tag-instance-only");
+        String account = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+        // The EC2 User Guide's policy requiring tags on launch, its condition on instances alone.
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"arn:aws:ec2:us-east-1::image/*\",\"" + account + "subnet/*\","
+                + "\"" + account + "network-interface/*\",\"" + account + "security-group/*\","
+                + "\"" + account + "key-pair/*\",\"" + account + "volume/*\"]},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"" + account + "instance/*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}},"
+                + createTagsFor("RunInstances"));
+        terminateLater(runInstances(user, "instance", "blue", "volume", "red"));
+        refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:RunInstances");
     }
 
     /** The create's own action is checked with each resource's tags apart too. */
@@ -465,9 +644,9 @@ class IamTagOnCreateEnforcementIntegrationTest {
     /**
      * OpenSearch refuses a {@code TagList} that is not as its model has it, before it changes anything, so no reading
      * of one can differ from the tags a domain gets: under every grant and a deny on {@code team=red}, none of these
-     * creates a domain, among them a tag of the denied key with no value after it. An object whose structure's key is
-     * also its member's name is refused by the deny, its structure read as a tag. {@code AddTags} shares the reader,
-     * and tags at the model's limits are kept.
+     * creates a domain. A tag of the denied key with no value after it is refused by the deny, as every value a request
+     * gives a key is checked. An object whose structure's key is also its member's name is refused by the deny, its
+     * structure read as a tag. {@code AddTags} shares the reader, and tags at the model's limits are kept.
      */
     @ParameterizedTest
     @CsvSource({"/2021-01-01/opensearch/domain, es:CreateDomain",
@@ -486,7 +665,11 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refusedRest(user.rest("es").body(domainWithTagList(name, "[" + red + "]")).post(path).then(), "es:AddTags");
         refusedRest(user.rest("es").body(domainWithTagList(name, inObject)).post(path).then(), "es:AddTags");
         for (String tagList : List.of("[" + red + ",{\"Key\":\"team\"}]",
-                "[" + red + ",{\"Key\":\"team\",\"Value\":null}]", "[{\"Value\":\"blue\"}]",
+                "[" + red + ",{\"Key\":\"team\",\"Value\":null}]")) {
+            refusedRest(user.rest("es").body(domainWithTagList(name, tagList)).post(path).then(), "es:AddTags");
+            admin("es").get("/2021-01-01/opensearch/domain/{name}", name).then().statusCode(409);
+        }
+        for (String tagList : List.of("[{\"Value\":\"blue\"}]",
                 "[{\"Key\":\"\",\"Value\":\"blue\"}]", "[{\"Key\":123,\"Value\":\"blue\"}]",
                 "[{\"Key\":\"team\",\"Value\":{\"a\":1}}]", "[\"team\"]",
                 "[{\"Key\":\"" + "k".repeat(129) + "\",\"Value\":\"blue\"}]",
@@ -581,7 +764,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
         Response denied = user.cbor("monitoring").body(body)
                 .post("/service/GraniteServiceVersion20100801/operation/PutMetricAlarm");
         JsonNode error = CBOR_MAPPER.readTree(denied.then().statusCode(403).extract().asByteArray());
-        assertTrue(error.path("message").asText().contains("cloudwatch:TagResource"), error.toString());
+        assertTrue(error.path("message").asString().contains("cloudwatch:TagResource"), error.toString());
 
         user.policy(allow("cloudwatch:PutMetricAlarm") + "," + allow("cloudwatch:TagResource"));
         user.cbor("monitoring").body(body).post("/service/GraniteServiceVersion20100801/operation/PutMetricAlarm")
@@ -696,6 +879,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
             index++;
         }
         return request.post("/").then();
+    }
+
+    private static ValidatableResponse createApplication(User user, String name, String team) {
+        return user.query("elasticbeanstalk", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", name).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", team).post("/").then();
     }
 
     private static Response createQueue(User user, String name, String team) {

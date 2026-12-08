@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.*;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.IamResourceType;
@@ -41,6 +40,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -1603,10 +1603,20 @@ public class IamQueryHandler {
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
         IamService.PolicyEntities entities = iamService.listEntitiesForPolicy(getParam(params, "PolicyArn"));
-        // The three lists page as one, in the paginator's order: groups, users, roles.
-        List<Listed> items = new ArrayList<>(Listed.of(0, entities.groups(), IamGroup::getGroupName));
-        items.addAll(Listed.of(1, entities.users(), IamUser::getUserName));
-        items.addAll(Listed.of(2, entities.roles(), IamRole::getRoleName));
+        String entityFilter = getParam(params, "EntityFilter");
+        // The three lists page as one, in the paginator's order: groups, users, roles. An
+        // EntityFilter keeps the one list it names, so the other two are not read into the page;
+        // the two policy kinds the enum also holds name no list, and answer with no entity.
+        List<Listed> items = new ArrayList<>();
+        if (entityFilter == null || "Group".equals(entityFilter)) {
+            items.addAll(Listed.of(0, entities.groups(), IamGroup::getGroupName));
+        }
+        if (entityFilter == null || "User".equals(entityFilter)) {
+            items.addAll(Listed.of(1, entities.users(), IamUser::getUserName));
+        }
+        if (entityFilter == null || "Role".equals(entityFilter)) {
+            items.addAll(Listed.of(2, entities.roles(), IamRole::getRoleName));
+        }
         return pagedLists("ListEntitiesForPolicy", items, params, (xml, listed) -> {
             XmlBuilder member = switch (listed.item()) {
                 case IamGroup group -> new XmlBuilder().elem("GroupName", group.getGroupName())
@@ -2594,6 +2604,9 @@ public class IamQueryHandler {
      */
     private static List<IamPolicyEvaluator.MatchedStatement> reportedStatements(
             List<IamPolicyEvaluator.SimulationReport> reports, IamPolicyEvaluator.SimulationDecision decision) {
+        if (decision == IamPolicyEvaluator.SimulationDecision.IMPLICIT_DENY) {
+            return List.of();
+        }
         List<IamPolicyEvaluator.MatchedStatement> reported = new ArrayList<>();
         for (IamPolicyEvaluator.SimulationReport report : reports) {
             if (report.decision() != decision) {

@@ -319,9 +319,13 @@ jobs:
           name: floci-native-arm64-${{ needs.prepare.outputs.image-tag }}
           path: native/arm64/
 
-      - name: Make native binaries executable
+      - name: Stage native binaries under a fixed name
         if: inputs.publish-native
-        run: chmod +x native/amd64/*-runner native/arm64/*-runner
+        run: |
+          for arch in amd64 arm64; do
+            mv native/$arch/*-runner native/$arch/application
+            chmod +x native/$arch/application
+          done
 
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:

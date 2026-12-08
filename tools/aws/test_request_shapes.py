@@ -39,6 +39,7 @@ import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
 import regen_payment_cryptography_shapes
+import regen_pricing_shapes
 import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
@@ -475,6 +476,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_rekognition_shapes,
     regen_athena_shapes,
     regen_cur_shapes,
+    regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
@@ -600,18 +602,23 @@ def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     shapes = doc["shapes"]
 
     assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
-                                         "ListEventSources", "ListTagsForResource", "RevokeResource",
-                                         "RotateWebhookCredentials", "TagResource", "UntagResource",
-                                         "UpdateEventSource"]
+                                         "ListEventSources", "ListTagsForResource", "PutEvents",
+                                         "PutRawEvents", "RevokeResource", "RotateWebhookCredentials", "TagResource",
+                                         "UntagResource", "UpdateEventSource"]
     assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
     assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
     assert shapes["TagMap"]["max"] == 200
+    assert "Time" not in shapes["PutEventsRequestEntry"]["members"]
+    assert shapes["PutRawEventsRequestEntry"]["members"]["Data"] == "EventData"
+    assert shapes["EventData"] == {"type": "blob", "sensitive": True}
+    assert "sensitive" not in shapes["EventMetadataValue"]
     assert {name: shape["enum"] for name, shape in shapes.items() if "enum" in shape} == {
         "WebhookHmacAlgorithm": ["SHA1", "SHA256"],
         "WebhookHmacEncoding": ["BASE64", "HEX"],
         "WebhookSignedMessageComposition": ["TIMESTAMP_DOT_BODY", "BODY", "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY"],
         "WebhookSecretEncoding": ["RAW", "BASE64"],
         "WebhookDeduplicationType": ["CONTENT_BASED"],
+        "DeduplicationType": ["CONTENT_BASED"],
         "LogLevel": ["ERROR", "INFO", "OFF"],
         "IncludePayload": ["ON_ERROR_ONLY", "FULL"],
     }

@@ -1,11 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
@@ -13,6 +10,10 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -33,6 +34,16 @@ public class EventBridgeV2Handler {
      */
     public static final Set<String> TIMESTAMP_MEMBERS = Set.of("CreationTime", "LastModifiedTime",
             "RetentionWindowStartTime", "StartingPoint", "EndPoint");
+
+    public static final String ERROR_NAMESPACE = "com.amazon.nexus.v20250515.exceptions#";
+
+    /** The model's exception shapes, each with the one member {@code Message}. */
+    public static final Set<String> MODELED_ERRORS = Set.of("AccessDeniedException",
+            "ConcurrentModificationException", "ConflictException", "IdempotentParameterMismatchException",
+            "InternalException", "InvalidInputException", "InvalidStateException", "LimitExceededException",
+            "PolicyLengthExceededException", "PublicPolicyException", "ResourceAlreadyExistsException",
+            "ResourceInUseException", "ResourceNotFoundException", "SchemaRegistryUnavailableException",
+            "ThrottlingException");
 
     private final EventBridgeV2Service service;
     private final ObjectMapper objectMapper;
@@ -64,7 +75,8 @@ public class EventBridgeV2Handler {
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
-            case "PutEvents" -> handlePutEvents(request, region);
+            case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
+            case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
         };
@@ -177,7 +189,7 @@ public class EventBridgeV2Handler {
             summary.put("SubscriberArn", subscriber.getArn());
             summary.put("Name", subscriber.getName());
             summary.put("EventBusArn", subscriber.getEventBusArn());
-            summary.put("TargetArn", subscriber.getInvokeConfiguration().path("TargetArn").asText());
+            summary.put("TargetArn", JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")));
             summary.put("Type", subscriber.getType());
             if (subscriber.isRevoked()) {
                 summary.put("Revoked", true);
@@ -337,8 +349,7 @@ public class EventBridgeV2Handler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutEvents(JsonNode request, String region) {
-        List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(request, region);
+    private Response putEventsResponse(List<EventBridgeV2Service.PutEventsResult> results) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode entries = response.putArray("Entries");
         int failed = 0;
@@ -351,7 +362,7 @@ public class EventBridgeV2Handler {
             } else {
                 entry.put("EventId", result.eventId());
                 entry.put("SequenceNumber", result.sequenceNumber());
-                entry.put("SuccessCode", "PUBLISHED");
+                entry.put("SuccessCode", result.successCode());
             }
         }
         response.put("FailedEntryCount", failed);

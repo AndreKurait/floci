@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.CfnStackWaits;
@@ -10,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -47,7 +47,7 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
     @BeforeEach
     void stubHandler() {
         probe = CustomResourceProbe.stub(lambdaService, SERVICE_TOKEN, "stack-id-probe")
-                .data(event -> Map.of("EventStackId", event.get("StackId").asText()));
+                .data(event -> Map.of("EventStackId", event.get("StackId").asString()));
     }
 
     @Test
@@ -68,13 +68,13 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
         awaitStackStatus(stackId, "DELETE_COMPLETE");
 
         assertEquals(List.of("Create", "Update", "Delete"),
-                probe.events().stream().map(e -> e.get("RequestType").asText()).toList());
+                probe.events().stream().map(e -> e.get("RequestType").asString()).toList());
         for (JsonNode event : probe.events()) {
-            assertEquals(stackId, event.get("StackId").asText(), event.toString());
+            assertEquals(stackId, event.get("StackId").asString(), event.toString());
         }
         // What a handler compares: the property built from Ref AWS::StackId against the event.
-        assertEquals(probe.events().get(0).get("StackId").asText(),
-                probe.events().get(0).get("ResourceProperties").get("OwningStackArn").asText());
+        assertEquals(probe.events().get(0).get("StackId").asString(),
+                probe.events().get(0).get("ResourceProperties").get("OwningStackArn").asString());
     }
 
     @Test
@@ -109,7 +109,7 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
         String child = awaitStackStatus(childStackId, "CREATE_COMPLETE");
         assertEquals(childStackId, outputValue(child, "RefStackId"));
         assertEquals(1, probe.events().size());
-        assertEquals(childStackId, probe.events().get(0).get("StackId").asText());
+        assertEquals(childStackId, probe.events().get(0).get("StackId").asString());
     }
 
     private static String probeTemplate(String revision) {

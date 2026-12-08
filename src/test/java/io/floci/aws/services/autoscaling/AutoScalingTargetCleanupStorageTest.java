@@ -1,11 +1,9 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -14,9 +12,12 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.ScopedStorageBackend;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -135,7 +136,7 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private static void failNextTargetWrite(AccountAwareStorageBackend<?> store) throws Exception {
-        Object wal = field(AccountAwareStorageBackend.class, "delegate").get(store);
+        Object wal = field(ScopedStorageBackend.class, "delegate").get(store);
         Field writer = field(WalStorage.class, "walWriter");
         ((DataOutputStream) writer.get(wal)).close();
         writer.set(wal, new DataOutputStream(OutputStream.nullOutputStream()) {
@@ -147,10 +148,14 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private void closeWithoutCompaction() throws Exception {
-        List<?> stores = (List<?>) field(StorageFactory.class, "walBackends").get(factory);
+        Object base = field(StorageFactory.class, "base").get(factory);
+        // Qualified: floci-core's factory has the simple name of the AWS StorageFactory this file imports.
+        List<?> stores = (List<?>) field(io.floci.core.storage.StorageFactory.class, "walBackends").get(base);
         for (Object store : stores) {
             ((WalStorage<?, ?>) store).shutdown();
         }
+        // A crashed process leaves no lock behind: the OS drops it with the process.
+        factory.releaseDataDirectory();
         factory = null;
     }
 

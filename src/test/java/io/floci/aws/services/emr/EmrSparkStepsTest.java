@@ -1,6 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +37,7 @@ class EmrSparkStepsTest {
     // The pig.properties lines Floci gives every Pig after its exectype, ahead of the cluster's.
     private static final String FLOCIS_PIG_LINES = "mapreduce.job.working.dir = /user/${user.name}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aCommandRunnerSparkSubmitStepRunsLocallyWithoutItsMasterOrDeployMode() {
@@ -236,6 +237,34 @@ class EmrSparkStepsTest {
         }
         // "Pig and Oozie are not included" in a release of the AWS runtime for Apache Spark.
         assertFalse(EmrSparkSteps.installsPig("emr-spark-8.1.0", "[{\"Name\": \"Pig\"}]", objectMapper));
+    }
+
+    @Test
+    void aClusterInstallsLivyWhereItsApplicationsNameItOnANumberedRelease() {
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]",
+                objectMapper));
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"livy\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}]", objectMapper));
+        // The AWS runtime for Apache Spark, whose Spark's Scala Floci's Livy does not run on.
+        assertFalse(EmrSparkSteps.installsLivy("emr-spark-8.2.0", "[{\"Name\": \"Livy\"}]", objectMapper));
+    }
+
+    @Test
+    void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
+        String configurations = """
+                [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},
+                 {"Classification": "livy-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"LIVY_SERVER_JAVA_OPTS": "-Xmx1g"}}]},
+                 {"Classification": "livy-log4j", "Properties": {"log4j.rootCategory": "DEBUG, console"}},
+                 {"Classification": "spark-defaults", "Properties": {"spark.executor.memory": "1g"}}]""";
+
+        assertEquals(Map.of("livy.server.session.timeout", "2h"),
+                EmrSparkSteps.livyConf(configurations, objectMapper));
+        assertEquals(Map.of("LIVY_SERVER_JAVA_OPTS", "-Xmx1g"),
+                EmrSparkSteps.livyEnvironment(configurations, objectMapper));
+        assertEquals(Map.of("log4j.rootCategory", "DEBUG, console"),
+                EmrSparkSteps.livyLog4j(configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.livyConf(null, objectMapper));
     }
 
     @Test

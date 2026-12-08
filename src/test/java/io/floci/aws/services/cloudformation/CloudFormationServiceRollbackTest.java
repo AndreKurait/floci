@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -23,9 +21,11 @@ import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -341,7 +341,7 @@ class CloudFormationServiceRollbackTest {
                 Map.of("Child", resource("Child", "missing-child", "AWS::CloudFormation::Stack", "CREATE_COMPLETE")),
                 Map.of());
 
-        service.rollbackFailedExecution(stack, REGION, false, failed, snapshot, Set.of("Child", "Failed"));
+        service.rollbackFailedExecution(stack, REGION, false, failed, snapshot, Set.of("Child", "Failed"), null);
 
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
         assertEquals("UPDATE_FAILED", nested.getStatus());
@@ -388,7 +388,7 @@ class CloudFormationServiceRollbackTest {
         stack.setRegion(REGION);
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
         stack.replaceTags(Map.of("Environment", "prod"));
-        StackUpdateSnapshot snapshot = new ObjectMapper().readValue("""
+        StackUpdateSnapshot snapshot = JacksonConfig.jsonMapper().readValue("""
                 {"templateBody":"{}","originalTemplateBody":"previous-original",
                  "parameters":{},"resolvedParameters":{},"outputs":{},"exports":{},
                  "outputExportNames":{},"resources":{}%s}
@@ -399,7 +399,7 @@ class CloudFormationServiceRollbackTest {
         if (initialRollback) {
             StackResource failed = resource("Failed", null, "AWS::S3::Bucket", "CREATE_FAILED");
             stack.getResources().put("Failed", failed);
-            service.rollbackFailedExecution(stack, REGION, false, failed, snapshot, Set.of("Failed"));
+            service.rollbackFailedExecution(stack, REGION, false, failed, snapshot, Set.of("Failed"), null);
         } else {
             service.resumeUpdateRollback(stack, List.of(), false, REGION);
         }
@@ -425,7 +425,7 @@ class CloudFormationServiceRollbackTest {
         // What the registry and the real provisioners say of a type: an unregistered Custom:: type
         // goes to the generic custom-resource handler, Custom::DynamoDBReplica has its own, and the
         // provisioners of the types whose ids relate to a parent's say how.
-        CfnResourceDispatcher routing = new CfnResourceDispatcher(new ObjectMapper(),
+        CfnResourceDispatcher routing = new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
                 new CloudFormationResourceRegistry(List.of(
                         serving("AWS::CloudFormation::CustomResource"), serving("Custom::DynamoDBReplica"),
                         real(S3CfnProvisioner.class), real(SecretTargetAttachmentCfnProvisioner.class),
@@ -482,7 +482,7 @@ class CloudFormationServiceRollbackTest {
         doThrow(new AwsException("NotFoundException", "Invalid API id specified", 404))
                 .when(provisioner).delete(eq(created), eq(REGION));
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
         assertEquals("DELETE_COMPLETE", created.getStatus());
@@ -506,7 +506,7 @@ class CloudFormationServiceRollbackTest {
         failed.setStatusReason("simulated create failure");
         stack.getResources().put(failed.getLogicalId(), failed);
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals(List.of("ROLLBACK_IN_PROGRESS", "ROLLBACK_COMPLETE"), stack.statuses());
         assertEquals(List.of("ROLLBACK_IN_PROGRESS", "ROLLBACK_COMPLETE"), stackEventStatuses(stack));
@@ -535,7 +535,7 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), Map.of());
 
         service.rollbackFailedExecution(stack, REGION, false, added, previousState,
-                new LinkedHashSet<>(List.of("Dup")));
+                new LinkedHashSet<>(List.of("Dup")), null);
 
         assertEquals(List.of("UPDATE_ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS",
                 "UPDATE_ROLLBACK_COMPLETE"), stack.statuses());
@@ -561,7 +561,7 @@ class CloudFormationServiceRollbackTest {
         stack.getResources().put(failed.getLogicalId(), failed);
 
         service.rollbackFailedExecution(stack, REGION, false, failed, previousState,
-                new LinkedHashSet<>(List.of("Added")));
+                new LinkedHashSet<>(List.of("Added")), null);
 
         assertEquals(Map.of("team", "old"), stack.tagsSnapshot());
     }
@@ -586,7 +586,7 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), Map.of());
 
         service.rollbackFailedExecution(stack, REGION, false, failed, previousState,
-                new LinkedHashSet<>(List.of("MyDB")));
+                new LinkedHashSet<>(List.of("MyDB")), null);
 
         StackEvent rollbackEvent = stack.getEvents().stream()
                 .filter(event -> "UPDATE_ROLLBACK_IN_PROGRESS".equals(event.getResourceStatus()))
@@ -612,7 +612,7 @@ class CloudFormationServiceRollbackTest {
         failed.setStatusReason("simulated create failure");
         stack.getResources().put(failed.getLogicalId(), failed);
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
         assertEquals("simulated create failure", CloudFormationService.failureCause(stack));
@@ -631,7 +631,7 @@ class CloudFormationServiceRollbackTest {
         failed.setStatusReason("simulated create failure");
         stack.getResources().put(failed.getLogicalId(), failed);
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals("The following resource(s) failed to create: [Queue]. Rollback requested by user.",
                 stack.getStatusReason());
@@ -653,7 +653,7 @@ class CloudFormationServiceRollbackTest {
         stack.getEvents().add(resourceEvent(stack, "FailingResource", "CREATE_FAILED", "simulated create failure"));
         doThrow(new IllegalStateException("cannot delete")).when(provisioner).delete(eq(created), eq(REGION));
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals("ROLLBACK_FAILED", stack.getStatus());
         assertEquals("The following resource(s) failed to roll back: [Queue].", CloudFormationService.failureCause(stack));
@@ -676,7 +676,7 @@ class CloudFormationServiceRollbackTest {
         doThrow(new IllegalStateException("Cannot delete listener rule: target group floci-tg-1 not found"))
                 .when(provisioner).delete(eq(created), eq(REGION));
 
-        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of(), null);
 
         assertEquals("ROLLBACK_FAILED", stack.getStatus());
         assertEquals("DELETE_FAILED", created.getStatus());
@@ -1150,7 +1150,7 @@ class CloudFormationServiceRollbackTest {
                 Map.of());
 
         service.rollbackFailedExecution(stack, REGION, false, added, previousState,
-                new LinkedHashSet<>(List.of("LogGroup", "Dup")));
+                new LinkedHashSet<>(List.of("LogGroup", "Dup")), null);
 
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
         assertEquals("failed-template", stack.getTemplateBody());
@@ -1259,7 +1259,7 @@ class CloudFormationServiceRollbackTest {
                 .thenReturn(true);
 
         service.rollbackFailedExecution(stack, REGION, false, added, previousState,
-                new LinkedHashSet<>(List.of("Dashboard", "ZFail")));
+                new LinkedHashSet<>(List.of("Dashboard", "ZFail")), null);
 
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
         assertEquals("UPDATE_FAILED", dashboard.getStatus());
@@ -2346,9 +2346,7 @@ class CloudFormationServiceRollbackTest {
 
     /** The stack as {@code PersistentStorage} writes it and reads it back. */
     private static Stack persistedCopy(Stack stack) throws Exception {
-        ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        ObjectMapper mapper = StorageJson.mapper();
         return mapper.readValue(mapper.writeValueAsString(stack), Stack.class);
     }
 

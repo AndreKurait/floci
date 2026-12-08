@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Iterator;
 import java.util.List;
@@ -29,7 +30,7 @@ class SamTransformProcessorTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         processor = new SamTransformProcessor(objectMapper);
     }
 
@@ -124,21 +125,21 @@ class SamTransformProcessorTest {
         assertTrue(resources.has("MyFunc"));
         assertTrue(resources.has("MyFuncRole"));
 
-        assertEquals("AWS::Lambda::Function", resources.path("MyFunc").path("Type").asText());
-        assertEquals("AWS::IAM::Role", resources.path("MyFuncRole").path("Type").asText());
+        assertEquals("AWS::Lambda::Function", resources.path("MyFunc").path("Type").asString());
+        assertEquals("AWS::IAM::Role", resources.path("MyFuncRole").path("Type").asString());
 
         // Lambda should have ZipFile code from InlineCode
         JsonNode lambdaProps = resources.path("MyFunc").path("Properties");
-        assertEquals("index.handler", lambdaProps.path("Handler").asText());
-        assertEquals("nodejs20.x", lambdaProps.path("Runtime").asText());
+        assertEquals("index.handler", lambdaProps.path("Handler").asString());
+        assertEquals("nodejs20.x", lambdaProps.path("Runtime").asString());
         assertEquals("exports.handler = async () => ({});",
-                lambdaProps.path("Code").path("ZipFile").asText());
+                lambdaProps.path("Code").path("ZipFile").asString());
 
         // Role should reference the generated role via Fn::GetAtt
         JsonNode roleRef = lambdaProps.path("Role");
         assertTrue(roleRef.has("Fn::GetAtt"));
-        assertEquals("MyFuncRole", roleRef.path("Fn::GetAtt").get(0).asText());
-        assertEquals("Arn", roleRef.path("Fn::GetAtt").get(1).asText());
+        assertEquals("MyFuncRole", roleRef.path("Fn::GetAtt").get(0).asString());
+        assertEquals("Arn", roleRef.path("Fn::GetAtt").get(1).asString());
     }
 
     @Test
@@ -169,18 +170,18 @@ class SamTransformProcessorTest {
         // SAM's id: the first ten hex digits of the SHA-1 of {"ZipFile": ...} as sorted compact JSON.
         String versionId = "MyFuncVersion102360dfc3";
         assertTrue(resources.has(versionId), resources.toString());
-        assertEquals("AWS::Lambda::Version", resources.path(versionId).path("Type").asText());
+        assertEquals("AWS::Lambda::Version", resources.path(versionId).path("Type").asString());
         assertEquals("MyFunc",
-                resources.path(versionId).path("Properties").path("FunctionName").path("Ref").asText());
+                resources.path(versionId).path("Properties").path("FunctionName").path("Ref").asString());
 
         // Suffix is sanitize()d, so the logical id stays alphanumeric — see the alias-name case
         // below, where the raw name would otherwise leak a '-' into it.
         assertTrue(resources.has("MyFuncAliasProduction"));
         JsonNode aliasProps = resources.path("MyFuncAliasProduction").path("Properties");
-        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasProduction").path("Type").asText());
+        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasProduction").path("Type").asString());
         // The alias NAME itself is untouched — only the logical id is sanitized.
-        assertEquals("production", aliasProps.path("Name").asText());
-        assertEquals("MyFunc", aliasProps.path("FunctionName").path("Ref").asText());
+        assertEquals("production", aliasProps.path("Name").asString());
+        assertEquals("MyFunc", aliasProps.path("FunctionName").path("Ref").asString());
 
         assertEquals(objectMapper.readTree("[\"" + versionId + "\",\"Version\"]"),
                 aliasProps.path("FunctionVersion").path("Fn::GetAtt"));
@@ -219,11 +220,11 @@ class SamTransformProcessorTest {
 
         JsonNode expanded = processor.expandSamTemplate(template);
         assertEquals("FnAliasLive", expanded.path("Resources").path("FnPermission")
-                .path("Properties").path("FunctionName").path("Ref").asText());
+                .path("Properties").path("FunctionName").path("Ref").asString());
         assertEquals("FnAliasLive", expanded.path("Outputs").path("AliasArn")
-                .path("Value").path("Ref").asText());
+                .path("Value").path("Ref").asString());
         assertEquals("Fn", expanded.path("Outputs").path("FunctionName")
-                .path("Value").path("Ref").asText());
+                .path("Value").path("Ref").asString());
     }
 
     @Test
@@ -251,10 +252,10 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        assertEquals("AWS::S3::Bucket", resources.path("FnAliasLive").path("Type").asText());
-        assertEquals("AWS::Lambda::Alias", resources.path("FnAliasLive2").path("Type").asText());
+        assertEquals("AWS::S3::Bucket", resources.path("FnAliasLive").path("Type").asString());
+        assertEquals("AWS::Lambda::Alias", resources.path("FnAliasLive2").path("Type").asString());
         assertEquals("FnAliasLive2", resources.path("FnPermission").path("Properties")
-                .path("FunctionName").path("Ref").asText());
+                .path("FunctionName").path("Ref").asString());
     }
 
     /** The ids are the ones SAM gives the same function. */
@@ -655,7 +656,7 @@ class SamTransformProcessorTest {
         // Without AutoPublishAliasAllProperties the id is MyFuncVersion102360dfc3.
         assertEquals("[\"MyFuncVersionb6788accf2\",\"Version\"]", resources.path("MyFuncAliasLive")
                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").toString());
-        assertEquals("Delete", resources.path("MyFuncVersionb6788accf2").path("DeletionPolicy").asText());
+        assertEquals("Delete", resources.path("MyFuncVersionb6788accf2").path("DeletionPolicy").asString());
     }
 
     /** SAM's Globals do not take AutoPublishCodeSha256, which would name every function's version. */
@@ -708,7 +709,7 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(objectMapper.readTree(
                 template.formatted(alias, "\"first release\""))).path("Resources");
         assertEquals("first release",
-                resources.path("MyFuncVersion102360dfc3").path("Properties").path("Description").asText());
+                resources.path("MyFuncVersion102360dfc3").path("Properties").path("Description").asString());
         assertFalse(resources.path("MyFunc").path("Properties").has("Description"), "the function takes no description");
         assertEquals("{\"Fn::Sub\":\"release ${Release}\"}", versionProperties(template.formatted(alias,
                 "{\"Fn::Sub\": \"release ${Release}\"}")).path("Description").toString(),
@@ -780,7 +781,7 @@ class SamTransformProcessorTest {
         assertEquals("MyFuncVersion102360dfc3", publishedVersionId(template.formatted("", described)));
         assertEquals("first release", processor.expandSamTemplate(objectMapper.readTree(
                 template.formatted(codeSha256, described))).path("Resources").path("MyFuncVersionabc123")
-                .path("Properties").path("Description").asText());
+                .path("Properties").path("Description").asString());
     }
 
     /** SAM's Globals do not take VersionDescription either, which would describe every function's version. */
@@ -835,7 +836,7 @@ class SamTransformProcessorTest {
 
         JsonNode retained = processor.expandSamTemplate(objectMapper.readTree(template.formatted("", "")))
                 .path("Resources");
-        assertEquals("Retain", retained.path("MyFuncVersion102360dfc3").path("DeletionPolicy").asText());
+        assertEquals("Retain", retained.path("MyFuncVersion102360dfc3").path("DeletionPolicy").asString());
         assertTrue(retained.path("MyFuncAliasLive").path("DeletionPolicy").isMissingNode(),
                 "the alias takes only what the function declares");
         assertEquals("Delete", versionDeletionPolicy(template.formatted(
@@ -852,7 +853,7 @@ class SamTransformProcessorTest {
 
     private String versionDeletionPolicy(String template) throws Exception {
         return processor.expandSamTemplate(objectMapper.readTree(template)).path("Resources")
-                .path("MyFuncVersion102360dfc3").path("DeletionPolicy").asText();
+                .path("MyFuncVersion102360dfc3").path("DeletionPolicy").asString();
     }
 
     @Test
@@ -882,7 +883,7 @@ class SamTransformProcessorTest {
         // SAM writes the resolved value into the function's Code; floci keeps the Ref, which
         // CloudFormation resolves to the same value. Resolving for the hash must not rewrite it.
         assertEquals("CodeKey", resources.path("MyFunc").path("Properties").path("Code").path("S3Key")
-                .path("Ref").asText());
+                .path("Ref").asString());
     }
 
     /**
@@ -937,7 +938,7 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(objectMapper.readTree(template), parameterValues)
                 .path("Resources");
         return resources.path("MyFuncAliasLive").path("Properties").path("FunctionVersion")
-                .path("Fn::GetAtt").get(0).asText();
+                .path("Fn::GetAtt").get(0).asString();
     }
 
     /**
@@ -966,13 +967,13 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
         JsonNode versionRef = resources.path("MyFuncAlias").path("Properties")
                 .path("FunctionVersion").path("Fn::GetAtt");
-        String generatedVersion = versionRef.get(0).asText();
+        String generatedVersion = versionRef.get(0).asString();
         assertEquals("MyFuncVersion102360dfc32", generatedVersion);
-        assertEquals("AWS::S3::Bucket", resources.path("MyFuncVersion102360dfc3").path("Type").asText());
-        assertEquals("AWS::Lambda::Version", resources.path(generatedVersion).path("Type").asText());
-        assertEquals("Version", versionRef.get(1).asText());
+        assertEquals("AWS::S3::Bucket", resources.path("MyFuncVersion102360dfc3").path("Type").asString());
+        assertEquals("AWS::Lambda::Version", resources.path(generatedVersion).path("Type").asString());
+        assertEquals("Version", versionRef.get(1).asString());
         assertEquals("StageName", resources.path("MyFuncAlias").path("Properties")
-                .path("Name").path("Ref").asText());
+                .path("Name").path("Ref").asString());
     }
 
     @Test
@@ -995,10 +996,10 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
-        Iterator<String> names = resources.fieldNames();
+        Iterator<String> names = resources.propertyNames().iterator();
         while (names.hasNext()) {
             String name = names.next();
-            String type = resources.path(name).path("Type").asText();
+            String type = resources.path(name).path("Type").asString();
             assertNotEquals("AWS::Lambda::Version", type, name + " should not exist");
             assertNotEquals("AWS::Lambda::Alias", type, name + " should not exist");
         }
@@ -1031,7 +1032,7 @@ class SamTransformProcessorTest {
 
         assertTrue(resources.has("MyFuncAlias"));
         assertEquals("StageName",
-                resources.path("MyFuncAlias").path("Properties").path("Name").path("Ref").asText());
+                resources.path("MyFuncAlias").path("Properties").path("Name").path("Ref").asString());
     }
 
     @Test
@@ -1058,10 +1059,10 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
         String aliasId = null;
-        Iterator<String> names = resources.fieldNames();
+        Iterator<String> names = resources.propertyNames().iterator();
         while (names.hasNext()) {
             String name = names.next();
-            if ("AWS::Lambda::Alias".equals(resources.path(name).path("Type").asText())) {
+            if ("AWS::Lambda::Alias".equals(resources.path(name).path("Type").asString())) {
                 aliasId = name;
             }
         }
@@ -1071,7 +1072,7 @@ class SamTransformProcessorTest {
         assertEquals("MyFuncAliasBlueGreen2", aliasId);
 
         // The alias name reaching Lambda keeps its separators — only the logical id is sanitized.
-        assertEquals("blue-green_2", resources.path(aliasId).path("Properties").path("Name").asText());
+        assertEquals("blue-green_2", resources.path(aliasId).path("Properties").path("Name").asString());
     }
 
     @Test
@@ -1099,9 +1100,9 @@ class SamTransformProcessorTest {
         JsonNode expanded = processor.expandSamTemplate(template);
 
         JsonNode lambdaProps = expanded.path("Resources").path("MyFunc").path("Properties");
-        assertEquals("Image", lambdaProps.path("PackageType").asText());
+        assertEquals("Image", lambdaProps.path("PackageType").asString());
         assertEquals("000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest",
-                lambdaProps.path("Code").path("ImageUri").asText());
+                lambdaProps.path("Code").path("ImageUri").asString());
         // No Handler/Runtime were declared and none should be synthesized by the transform itself —
         // LambdaCfnProvisioner is responsible for not defaulting them once it sees
         // PackageType: Image (verified separately in CloudFormationIntegrationTest).
@@ -1139,14 +1140,14 @@ class SamTransformProcessorTest {
                 .path("Resources").path("MyFunc").path("Properties");
 
         assertEquals("subnet-0123456789abcdef0",
-                lambdaProps.path("VpcConfig").path("SubnetIds").get(0).asText());
+                lambdaProps.path("VpcConfig").path("SubnetIds").get(0).asString());
         assertEquals("sg-0123456789abcdef0",
-                lambdaProps.path("VpcConfig").path("SecurityGroupIds").get(0).asText());
+                lambdaProps.path("VpcConfig").path("SecurityGroupIds").get(0).asString());
         assertEquals("arn:aws:elasticfilesystem:us-east-1:000000000000:"
                         + "access-point/fsap-0123456789abcdef0",
-                lambdaProps.path("FileSystemConfigs").get(0).path("Arn").asText());
+                lambdaProps.path("FileSystemConfigs").get(0).path("Arn").asString());
         assertEquals("/mnt/shared",
-                lambdaProps.path("FileSystemConfigs").get(0).path("LocalMountPath").asText());
+                lambdaProps.path("FileSystemConfigs").get(0).path("LocalMountPath").asString());
     }
 
     @Test
@@ -1194,7 +1195,7 @@ class SamTransformProcessorTest {
 
         JsonNode plainProps = resources.path("PlainFn").path("Properties");
         assertTrue(plainProps.path("DurableConfig").isMissingNode());
-        assertEquals("JSON", plainProps.path("LoggingConfig").path("LogFormat").asText());
+        assertEquals("JSON", plainProps.path("LoggingConfig").path("LogFormat").asString());
         assertEquals(objectMapper.readTree("""
                 [{"Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"}]
                 """), resources.path("PlainFnRole").path("Properties").path("ManagedPolicyArns"));
@@ -1230,9 +1231,9 @@ class SamTransformProcessorTest {
         JsonNode expanded = processor.expandSamTemplate(template);
 
         JsonNode imageConfig = expanded.path("Resources").path("MyFunc").path("Properties").path("ImageConfig");
-        assertEquals("/bootstrap", imageConfig.path("EntryPoint").get(0).asText());
-        assertEquals("handler.main", imageConfig.path("Command").get(0).asText());
-        assertEquals("/var/task", imageConfig.path("WorkingDirectory").asText());
+        assertEquals("/bootstrap", imageConfig.path("EntryPoint").get(0).asString());
+        assertEquals("handler.main", imageConfig.path("Command").get(0).asString());
+        assertEquals("/var/task", imageConfig.path("WorkingDirectory").asString());
     }
 
     @Test
@@ -1259,7 +1260,7 @@ class SamTransformProcessorTest {
         JsonNode lambdaProps = resources.path("MyFunc").path("Properties");
 
         // Should use the explicit role ARN
-        assertEquals("arn:aws:iam::123456789012:role/my-role", lambdaProps.path("Role").asText());
+        assertEquals("arn:aws:iam::123456789012:role/my-role", lambdaProps.path("Role").asString());
         // Should NOT create a generated role resource
         assertFalse(resources.has("MyFuncRole"));
     }
@@ -1285,8 +1286,8 @@ class SamTransformProcessorTest {
         JsonNode expanded = processor.expandSamTemplate(template);
         JsonNode code = expanded.path("Resources").path("MyFunc").path("Properties").path("Code");
 
-        assertEquals("my-bucket", code.path("S3Bucket").asText());
-        assertEquals("code.zip", code.path("S3Key").asText());
+        assertEquals("my-bucket", code.path("S3Bucket").asString());
+        assertEquals("code.zip", code.path("S3Key").asString());
     }
 
     @Test
@@ -1312,8 +1313,8 @@ class SamTransformProcessorTest {
         JsonNode code = processor.expandSamTemplate(template)
                 .path("Resources").path("HotFunc").path("Properties").path("Code");
 
-        assertEquals("hot-reload", code.path("S3Bucket").asText());
-        assertEquals("/home/dev/project/dist", code.path("S3Key").asText());
+        assertEquals("hot-reload", code.path("S3Bucket").asString());
+        assertEquals("/home/dev/project/dist", code.path("S3Key").asString());
     }
 
     @Test
@@ -1340,7 +1341,7 @@ class SamTransformProcessorTest {
         // SAM CLI writes SamResourceId in Metadata for every AWS::Serverless::* resource it
         // transforms, not only state machines; copyResourceLevelAttributes is called from every
         // arm's switch case (Function, SimpleTable, Api, HttpApi, StateMachine) so each carries it.
-        assertEquals("OrdersFunction", function.path("Metadata").path("SamResourceId").asText(),
+        assertEquals("OrdersFunction", function.path("Metadata").path("SamResourceId").asString(),
                 "Metadata must survive the transform on the Function arm too");
     }
 
@@ -1369,9 +1370,9 @@ class SamTransformProcessorTest {
         JsonNode expanded = processor.expandSamTemplate(template);
         JsonNode code = expanded.path("Resources").path("MyFunc").path("Properties").path("Code");
 
-        assertEquals("my-bucket", code.path("S3Bucket").asText());
-        assertEquals("path/to/code.zip", code.path("S3Key").asText());
-        assertEquals("abc123", code.path("S3ObjectVersion").asText());
+        assertEquals("my-bucket", code.path("S3Bucket").asString());
+        assertEquals("path/to/code.zip", code.path("S3Key").asString());
+        assertEquals("abc123", code.path("S3ObjectVersion").asString());
     }
 
     @Test
@@ -1397,15 +1398,15 @@ class SamTransformProcessorTest {
         JsonNode expanded = processor.expandSamTemplate(template);
         JsonNode resources = expanded.path("Resources");
 
-        assertEquals("AWS::DynamoDB::Table", resources.path("MyTable").path("Type").asText());
+        assertEquals("AWS::DynamoDB::Table", resources.path("MyTable").path("Type").asString());
 
         JsonNode tableProps = resources.path("MyTable").path("Properties");
-        assertEquals("my-table", tableProps.path("TableName").asText());
-        assertEquals("pk", tableProps.path("KeySchema").get(0).path("AttributeName").asText());
-        assertEquals("HASH", tableProps.path("KeySchema").get(0).path("KeyType").asText());
-        assertEquals("pk", tableProps.path("AttributeDefinitions").get(0).path("AttributeName").asText());
-        assertEquals("S", tableProps.path("AttributeDefinitions").get(0).path("AttributeType").asText());
-        assertEquals("PAY_PER_REQUEST", tableProps.path("BillingMode").asText());
+        assertEquals("my-table", tableProps.path("TableName").asString());
+        assertEquals("pk", tableProps.path("KeySchema").get(0).path("AttributeName").asString());
+        assertEquals("HASH", tableProps.path("KeySchema").get(0).path("KeyType").asString());
+        assertEquals("pk", tableProps.path("AttributeDefinitions").get(0).path("AttributeName").asString());
+        assertEquals("S", tableProps.path("AttributeDefinitions").get(0).path("AttributeType").asString());
+        assertEquals("PAY_PER_REQUEST", tableProps.path("BillingMode").asString());
     }
 
     @Test
@@ -1428,8 +1429,8 @@ class SamTransformProcessorTest {
         JsonNode tableProps = expanded.path("Resources").path("MyTable").path("Properties");
 
         // Default key should be "id" of type "S"
-        assertEquals("id", tableProps.path("KeySchema").get(0).path("AttributeName").asText());
-        assertEquals("S", tableProps.path("AttributeDefinitions").get(0).path("AttributeType").asText());
+        assertEquals("id", tableProps.path("KeySchema").get(0).path("AttributeName").asString());
+        assertEquals("S", tableProps.path("AttributeDefinitions").get(0).path("AttributeType").asString());
     }
 
     @Test
@@ -1453,13 +1454,13 @@ class SamTransformProcessorTest {
         JsonNode resources = expanded.path("Resources");
 
         // Should create RestApi, Deployment, and Stage
-        assertEquals("AWS::ApiGateway::RestApi", resources.path("MyApi").path("Type").asText());
-        assertEquals("AWS::ApiGateway::Deployment", resources.path("MyApiDeployment").path("Type").asText());
-        assertEquals("AWS::ApiGateway::Stage", resources.path("MyApiStage").path("Type").asText());
+        assertEquals("AWS::ApiGateway::RestApi", resources.path("MyApi").path("Type").asString());
+        assertEquals("AWS::ApiGateway::Deployment", resources.path("MyApiDeployment").path("Type").asString());
+        assertEquals("AWS::ApiGateway::Stage", resources.path("MyApiStage").path("Type").asString());
 
         // Stage should have the specified name
         assertEquals("prod",
-                resources.path("MyApiStage").path("Properties").path("StageName").asText());
+                resources.path("MyApiStage").path("Properties").path("StageName").asString());
     }
 
     @Test
@@ -1488,10 +1489,10 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
         JsonNode api = resources.path("MyApi");
-        assertEquals("AWS::ApiGateway::RestApi", api.path("Type").asText());
+        assertEquals("AWS::ApiGateway::RestApi", api.path("Type").asString());
         JsonNode body = api.path("Properties").path("Body");
         assertFalse(body.isMissingNode(), "DefinitionBody must be preserved as the RestApi Body");
-        assertEquals("3.0.1", body.path("openapi").asText());
+        assertEquals("3.0.1", body.path("openapi").asString());
         assertTrue(body.path("paths").has("/hello"), "route definitions must survive the transform");
     }
 
@@ -1513,8 +1514,8 @@ class SamTransformProcessorTest {
                 .path("Resources").path("MyApi").path("Properties");
 
         assertTrue(properties.path("Body").isMissingNode(), "DefinitionUri must not become an inline Body");
-        assertEquals("api-specs", properties.path("BodyS3Location").path("Bucket").asText());
-        assertEquals("openapi.yaml", properties.path("BodyS3Location").path("Key").asText());
+        assertEquals("api-specs", properties.path("BodyS3Location").path("Bucket").asString());
+        assertEquals("openapi.yaml", properties.path("BodyS3Location").path("Key").asString());
     }
 
     @Test
@@ -1600,11 +1601,11 @@ class SamTransformProcessorTest {
         JsonNode resources = expanded.path("Resources");
 
         // Standard resource should be preserved
-        assertEquals("AWS::S3::Bucket", resources.path("MyBucket").path("Type").asText());
-        assertEquals("my-bucket", resources.path("MyBucket").path("Properties").path("BucketName").asText());
+        assertEquals("AWS::S3::Bucket", resources.path("MyBucket").path("Type").asString());
+        assertEquals("my-bucket", resources.path("MyBucket").path("Properties").path("BucketName").asString());
 
         // SAM resource should be expanded
-        assertEquals("AWS::Lambda::Function", resources.path("MyFunc").path("Type").asText());
+        assertEquals("AWS::Lambda::Function", resources.path("MyFunc").path("Type").asString());
         assertTrue(resources.has("MyFuncRole"));
     }
 
@@ -1655,7 +1656,7 @@ class SamTransformProcessorTest {
 
         assertEquals(30, lambdaProps.path("Timeout").asInt());
         assertEquals(512, lambdaProps.path("MemorySize").asInt());
-        assertEquals("my-table", lambdaProps.path("Environment").path("Variables").path("TABLE").asText());
+        assertEquals("my-table", lambdaProps.path("Environment").path("Variables").path("TABLE").asString());
     }
 
     @Test
@@ -1691,12 +1692,12 @@ class SamTransformProcessorTest {
         // Should create an EventSourceMapping
         assertTrue(resources.has("MyFuncSqsTrigger"));
         assertEquals("AWS::Lambda::EventSourceMapping",
-                resources.path("MyFuncSqsTrigger").path("Type").asText());
+                resources.path("MyFuncSqsTrigger").path("Type").asString());
 
         JsonNode esmProps = resources.path("MyFuncSqsTrigger").path("Properties");
-        assertEquals("MyFunc", esmProps.path("FunctionName").path("Ref").asText());
+        assertEquals("MyFunc", esmProps.path("FunctionName").path("Ref").asString());
         assertEquals("arn:aws:sqs:us-east-1:123456789012:my-queue",
-                esmProps.path("EventSourceArn").asText());
+                esmProps.path("EventSourceArn").asString());
         assertEquals(10, esmProps.path("BatchSize").asInt());
     }
 
@@ -1727,30 +1728,30 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
         // RestApi created, with the name from Globals.Api
-        assertEquals("AWS::ApiGateway::RestApi", resources.path("ServerlessRestApi").path("Type").asText());
-        assertEquals("MyServiceApi", resources.path("ServerlessRestApi").path("Properties").path("Name").asText());
+        assertEquals("AWS::ApiGateway::RestApi", resources.path("ServerlessRestApi").path("Type").asString());
+        assertEquals("MyServiceApi", resources.path("ServerlessRestApi").path("Properties").path("Name").asString());
 
         // Deployment + Prod stage
-        assertEquals("AWS::ApiGateway::Deployment", resources.path("ServerlessRestApiDeployment").path("Type").asText());
-        assertEquals("Prod", resources.path("ServerlessRestApiProdStage").path("Properties").path("StageName").asText());
+        assertEquals("AWS::ApiGateway::Deployment", resources.path("ServerlessRestApiDeployment").path("Type").asString());
+        assertEquals("Prod", resources.path("ServerlessRestApiProdStage").path("Properties").path("StageName").asString());
 
         // A /docs resource exists, and there is a Method with an AWS_PROXY integration + a Lambda permission
         boolean hasDocsResource = false;
         boolean hasProxyMethod = false;
         boolean hasPermission = false;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.fields();
+        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
         while (it.hasNext()) {
             JsonNode n = it.next().getValue();
-            String type = n.path("Type").asText();
-            if ("AWS::ApiGateway::Resource".equals(type) && "docs".equals(n.path("Properties").path("PathPart").asText())) {
+            String type = n.path("Type").asString();
+            if ("AWS::ApiGateway::Resource".equals(type) && "docs".equals(n.path("Properties").path("PathPart").asString())) {
                 hasDocsResource = true;
             }
             if ("AWS::ApiGateway::Method".equals(type)
-                    && "AWS_PROXY".equals(n.path("Properties").path("Integration").path("Type").asText())) {
+                    && "AWS_PROXY".equals(n.path("Properties").path("Integration").path("Type").asString())) {
                 hasProxyMethod = true;
             }
             if ("AWS::Lambda::Permission".equals(type)
-                    && "apigateway.amazonaws.com".equals(n.path("Properties").path("Principal").asText())) {
+                    && "apigateway.amazonaws.com".equals(n.path("Properties").path("Principal").asString())) {
                 hasPermission = true;
             }
         }
@@ -1808,33 +1809,33 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
-        JsonNode authorizer = resources.fields().next().getValue();
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.fields(); it.hasNext();) {
+        JsonNode authorizer = resources.properties().iterator().next().getValue();
+        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
             JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Authorizer".equals(candidate.path("Type").asText())) {
+            if ("AWS::ApiGateway::Authorizer".equals(candidate.path("Type").asString())) {
                 authorizer = candidate;
                 break;
             }
         }
-        assertEquals("REQUEST", authorizer.path("Properties").path("Type").asText());
-        assertEquals("MyAuth", authorizer.path("Properties").path("Name").asText());
+        assertEquals("REQUEST", authorizer.path("Properties").path("Type").asString());
+        assertEquals("MyAuth", authorizer.path("Properties").path("Name").asString());
         assertEquals("method.request.header.Authorization,method.request.header.X-Tenant,"
                         + "method.request.querystring.token",
-                authorizer.path("Properties").path("IdentitySource").asText());
+                authorizer.path("Properties").path("IdentitySource").asString());
         assertEquals(60, authorizer.path("Properties").path("AuthorizerResultTtlInSeconds").asInt());
 
         boolean customMethod = false;
         boolean authPermission = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.fields(); it.hasNext();) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
             JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asText())
-                    && "CUSTOM".equals(candidate.path("Properties").path("AuthorizationType").asText())
-                    && candidate.path("Properties").path("AuthorizerId").path("Ref").isTextual()) {
+            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())
+                    && "CUSTOM".equals(candidate.path("Properties").path("AuthorizationType").asString())
+                    && candidate.path("Properties").path("AuthorizerId").path("Ref").isString()) {
                 customMethod = true;
             }
-            if ("AWS::Lambda::Permission".equals(candidate.path("Type").asText())
+            if ("AWS::Lambda::Permission".equals(candidate.path("Type").asString())
                     && "AuthFn".equals(candidate.path("Properties").path("FunctionName")
-                            .path("Fn::GetAtt").path(0).asText())) {
+                            .path("Fn::GetAtt").path(0).asString())) {
                 authPermission = true;
             }
         }
@@ -1898,12 +1899,12 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
         int iam = 0;
         int none = 0;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.fields(); it.hasNext();) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
             JsonNode candidate = it.next().getValue();
-            if (!"AWS::ApiGateway::Method".equals(candidate.path("Type").asText())) {
+            if (!"AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
                 continue;
             }
-            String authorizationType = candidate.path("Properties").path("AuthorizationType").asText();
+            String authorizationType = candidate.path("Properties").path("AuthorizationType").asString();
             if ("AWS_IAM".equals(authorizationType)) iam++;
             if ("NONE".equals(authorizationType)) none++;
         }
@@ -1931,10 +1932,10 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
         boolean found = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.fields(); it.hasNext();) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
             JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asText())) {
-                assertEquals("AWS_IAM", candidate.path("Properties").path("AuthorizationType").asText());
+            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
+                assertEquals("AWS_IAM", candidate.path("Properties").path("AuthorizationType").asString());
                 found = true;
             }
         }
@@ -2089,9 +2090,9 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
         int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.fields();
+        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
         while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asText())) {
+            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
                 methods++;
             }
         }
@@ -2123,9 +2124,9 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
         int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.fields();
+        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
         while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asText())) {
+            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
                 methods++;
             }
         }
@@ -2162,10 +2163,10 @@ class SamTransformProcessorTest {
 
         JsonNode lambdaProps = expanded.path("Resources").path("MyFunc").path("Properties");
         assertEquals("AWS::Lambda::Function",
-                expanded.path("Resources").path("MyFunc").path("Type").asText());
+                expanded.path("Resources").path("MyFunc").path("Type").asString());
         // Handler/Runtime from Globals must be propagated onto the generated function
-        assertEquals("bootstrap", lambdaProps.path("Handler").asText());
-        assertEquals("provided.al2023", lambdaProps.path("Runtime").asText());
+        assertEquals("bootstrap", lambdaProps.path("Handler").asString());
+        assertEquals("provided.al2023", lambdaProps.path("Runtime").asString());
     }
 
     @Test
@@ -2197,8 +2198,8 @@ class SamTransformProcessorTest {
                 .path("Resources").path("MyFunc").path("Properties");
 
         // Function-level values win; Globals-only values still apply
-        assertEquals("index.handler", lambdaProps.path("Handler").asText());
-        assertEquals("nodejs20.x", lambdaProps.path("Runtime").asText());
+        assertEquals("index.handler", lambdaProps.path("Handler").asString());
+        assertEquals("nodejs20.x", lambdaProps.path("Runtime").asString());
         assertEquals(3, lambdaProps.path("Timeout").asInt());
     }
 
@@ -2225,8 +2226,8 @@ class SamTransformProcessorTest {
         JsonNode layers = processor.expandSamTemplate(template)
                 .path("Resources").path("MyFunc").path("Properties").path("Layers");
         assertEquals(2, layers.size());
-        assertEquals("arn:aws:lambda:us-east-1:123456789012:layer:shared:1", layers.get(0).asText());
-        assertEquals("arn:aws:lambda:us-east-1:123456789012:layer:local:1", layers.get(1).asText());
+        assertEquals("arn:aws:lambda:us-east-1:123456789012:layer:shared:1", layers.get(0).asString());
+        assertEquals("arn:aws:lambda:us-east-1:123456789012:layer:local:1", layers.get(1).asString());
     }
 
     @Test
@@ -2292,9 +2293,9 @@ class SamTransformProcessorTest {
                 .path("Resources").path("MyFunc").path("Properties")
                 .path("Environment").path("Variables");
 
-        assertEquals("g", vars.path("GLOBAL_VAR").asText());          // globals-only key preserved
-        assertEquals("l", vars.path("LOCAL_VAR").asText());           // function-only key added
-        assertEquals("from-function", vars.path("SHARED").asText());  // clash resolved in favor of function
+        assertEquals("g", vars.path("GLOBAL_VAR").asString());          // globals-only key preserved
+        assertEquals("l", vars.path("LOCAL_VAR").asString());           // function-only key added
+        assertEquals("from-function", vars.path("SHARED").asString());  // clash resolved in favor of function
     }
 
     @Test
@@ -2328,8 +2329,8 @@ class SamTransformProcessorTest {
         JsonNode variables = processor.expandSamTemplate(template)
                 .path("Resources").path("MyFunc").path("Properties")
                 .path("Environment").path("Variables");
-        assertEquals("global", variables.path("GLOBAL").asText());
-        assertEquals("local", variables.path("LOCAL").asText());
+        assertEquals("global", variables.path("GLOBAL").asString());
+        assertEquals("local", variables.path("LOCAL").asString());
         assertEquals(objectMapper.readTree("""
                 {"Fn::Join": ["", ["https://local.example", "/v1"]]}
                 """), variables.path("URL"));
@@ -2380,10 +2381,10 @@ class SamTransformProcessorTest {
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
         JsonNode api = resources.path("MyHttpApi");
-        assertEquals("AWS::ApiGatewayV2::Api", api.path("Type").asText());
+        assertEquals("AWS::ApiGatewayV2::Api", api.path("Type").asString());
         JsonNode body = api.path("Properties").path("Body");
         assertFalse(body.isMissingNode(), "DefinitionBody must be preserved as the API Body");
-        assertEquals("3.0.1", body.path("openapi").asText());
+        assertEquals("3.0.1", body.path("openapi").asString());
         assertTrue(body.path("paths").has("/hello"), "route definitions must survive the transform");
     }
 
@@ -2451,28 +2452,28 @@ class SamTransformProcessorTest {
         JsonNode authorizer = resources.path("MyHttpApi").path("Properties").path("Body")
                 .path("components").path("securitySchemes").path("JwtAuth");
 
-        assertEquals("ok", operation.path("responses").path("200").path("description").asText());
-        assertEquals("aws_proxy", integration.path("type").asText());
-        assertEquals("POST", integration.path("httpMethod").asText());
-        assertEquals("2.0", integration.path("payloadFormatVersion").asText());
+        assertEquals("ok", operation.path("responses").path("200").path("description").asString());
+        assertEquals("aws_proxy", integration.path("type").asString());
+        assertEquals("POST", integration.path("httpMethod").asString());
+        assertEquals("2.0", integration.path("payloadFormatVersion").asString());
         assertEquals("MyFunction", integration.path("uri").path("Fn::Sub").path(1)
-                .path("FnArn").path("Fn::GetAtt").path(0).asText());
-        assertEquals("oauth2", authorizer.path("type").asText());
-        assertEquals("jwt", authorizer.path("x-amazon-apigateway-authorizer").path("type").asText());
+                .path("FnArn").path("Fn::GetAtt").path(0).asString());
+        assertEquals("oauth2", authorizer.path("type").asString());
+        assertEquals("jwt", authorizer.path("x-amazon-apigateway-authorizer").path("type").asString());
         assertEquals("$request.header.Authorization", authorizer.path("x-amazon-apigateway-authorizer")
-                .path("identitySource").path(0).asText());
+                .path("identitySource").path(0).asString());
         assertEquals("https://issuer.example.com", authorizer.path("x-amazon-apigateway-authorizer")
-                .path("jwtConfiguration").path("issuer").asText());
+                .path("jwtConfiguration").path("issuer").asString());
         assertEquals("items-client", authorizer.path("x-amazon-apigateway-authorizer")
-                .path("jwtConfiguration").path("audience").path(0).asText());
-        assertEquals("read:items", operation.path("security").path(0).path("JwtAuth").path(0).asText());
+                .path("jwtConfiguration").path("audience").path(0).asString());
+        assertEquals("read:items", operation.path("security").path(0).path("JwtAuth").path(0).asString());
 
         int routeResources = 0;
         int integrationResources = 0;
         int permissionResources = 0;
-        Iterator<JsonNode> definitions = resources.elements();
+        Iterator<JsonNode> definitions = resources.values().iterator();
         while (definitions.hasNext()) {
-            String type = definitions.next().path("Type").asText();
+            String type = definitions.next().path("Type").asString();
             routeResources += "AWS::ApiGatewayV2::Route".equals(type) ? 1 : 0;
             integrationResources += "AWS::ApiGatewayV2::Integration".equals(type) ? 1 : 0;
             permissionResources += "AWS::Lambda::Permission".equals(type) ? 1 : 0;
@@ -2560,8 +2561,8 @@ class SamTransformProcessorTest {
                 .path("Resources").path("MyHttpApi").path("Properties");
 
         assertTrue(properties.path("Body").isMissingNode(), "DefinitionUri must not become an inline Body");
-        assertEquals("api-specs", properties.path("BodyS3Location").path("Bucket").asText());
-        assertEquals("openapi.yaml", properties.path("BodyS3Location").path("Key").asText());
+        assertEquals("api-specs", properties.path("BodyS3Location").path("Bucket").asString());
+        assertEquals("openapi.yaml", properties.path("BodyS3Location").path("Key").asString());
     }
 
     @Test
@@ -2583,9 +2584,9 @@ class SamTransformProcessorTest {
 
         // samUriToS3Location is shared with expandServerlessStateMachine (see its javadoc); a
         // versioned DefinitionUri must carry Version through on the HttpApi arm the same way.
-        assertEquals("api-specs", bodyS3Location.path("Bucket").asText());
-        assertEquals("openapi.yaml", bodyS3Location.path("Key").asText());
-        assertEquals("abc123", bodyS3Location.path("Version").asText());
+        assertEquals("api-specs", bodyS3Location.path("Bucket").asString());
+        assertEquals("openapi.yaml", bodyS3Location.path("Key").asString());
+        assertEquals("abc123", bodyS3Location.path("Version").asString());
     }
 
     @Test
@@ -2767,24 +2768,24 @@ class SamTransformProcessorTest {
         assertFalse(resources.path("OrdersStateMachine").isMissingNode(),
                 "SAM StateMachine must survive the transform under the same logical id, not vanish");
         JsonNode machine = resources.path("OrdersStateMachine");
-        assertEquals("AWS::StepFunctions::StateMachine", machine.path("Type").asText());
+        assertEquals("AWS::StepFunctions::StateMachine", machine.path("Type").asString());
         JsonNode props = machine.path("Properties");
-        assertEquals("orders-sm", props.path("StateMachineName").asText());
-        assertEquals("EXPRESS", props.path("StateMachineType").asText());
-        assertEquals("arn:aws:iam::000000000000:role/orders-sfn-role", props.path("RoleArn").asText());
-        assertEquals("asl-definitions", props.path("DefinitionS3Location").path("Bucket").asText());
-        assertEquals("orders.asl.json", props.path("DefinitionS3Location").path("Key").asText());
-        assertEquals("orders", props.path("DefinitionSubstitutions").path("OrdersTable").asText());
+        assertEquals("orders-sm", props.path("StateMachineName").asString());
+        assertEquals("EXPRESS", props.path("StateMachineType").asString());
+        assertEquals("arn:aws:iam::000000000000:role/orders-sfn-role", props.path("RoleArn").asString());
+        assertEquals("asl-definitions", props.path("DefinitionS3Location").path("Bucket").asString());
+        assertEquals("orders.asl.json", props.path("DefinitionS3Location").path("Key").asString());
+        assertEquals("orders", props.path("DefinitionSubstitutions").path("OrdersTable").asString());
         assertTrue(props.path("TracingConfiguration").path("Enabled").asBoolean());
-        assertEquals("ALL", props.path("LoggingConfiguration").path("Level").asText());
+        assertEquals("ALL", props.path("LoggingConfiguration").path("Level").asString());
 
         JsonNode tags = props.path("Tags");
         assertTrue(tags.isArray(), "SAM's Tags map must become the native list-of-{Key,Value} shape");
         assertEquals(2, tags.size());
-        assertEquals("stateMachine:createdBy", tags.get(0).path("Key").asText());
-        assertEquals("SAM", tags.get(0).path("Value").asText());
-        assertEquals("team", tags.get(1).path("Key").asText());
-        assertEquals("orders", tags.get(1).path("Value").asText());
+        assertEquals("stateMachine:createdBy", tags.get(0).path("Key").asString());
+        assertEquals("SAM", tags.get(0).path("Value").asString());
+        assertEquals("team", tags.get(1).path("Key").asString());
+        assertEquals("orders", tags.get(1).path("Value").asString());
     }
 
     @Test
@@ -2841,8 +2842,8 @@ class SamTransformProcessorTest {
 
         // S3 permits a literal '?' in a key; only a trailing '?versionId=' is a query separator,
         // so a key carrying an unrelated query string must still match, keeping the '?' in Key.
-        assertEquals("asl-definitions", location.path("Bucket").asText());
-        assertEquals("orders.asl.json?foo=1", location.path("Key").asText(),
+        assertEquals("asl-definitions", location.path("Bucket").asString());
+        assertEquals("orders.asl.json?foo=1", location.path("Key").asString(),
                 "a '?' not followed by 'versionId=' belongs to the key, not a stripped query string");
         assertTrue(location.path("Version").isMissingNode(), "no versionId means no Version field");
     }
@@ -3018,10 +3019,10 @@ class SamTransformProcessorTest {
         // Measured against real AWS, us-east-1: a versioned DefinitionUri splits into a
         // third field rather than folding the query string into Key:
         // {"Bucket": "...", "Key": "...", "Version": "abc123"}.
-        assertEquals("asl-definitions", location.path("Bucket").asText());
-        assertEquals("orders.asl.json", location.path("Key").asText(),
+        assertEquals("asl-definitions", location.path("Bucket").asString());
+        assertEquals("orders.asl.json", location.path("Key").asString(),
                 "the '?versionId=...' query string must not be folded into Key");
-        assertEquals("abc123", location.path("Version").asText());
+        assertEquals("abc123", location.path("Version").asString());
     }
 
     @Test
@@ -3054,9 +3055,9 @@ class SamTransformProcessorTest {
         // sibling of Type/Properties on the SAM resource node must survive the same way. This
         // measurement covers Metadata only; DependsOn survival is asserted below as the same
         // generic sibling-copy behaviour, not as a separately measured claim.
-        assertEquals("OrdersStateMachine", machine.path("Metadata").path("SamResourceId").asText(),
+        assertEquals("OrdersStateMachine", machine.path("Metadata").path("SamResourceId").asString(),
                 "Metadata must survive the transform with its literal value");
-        assertEquals("OrdersRole", machine.path("DependsOn").asText(),
+        assertEquals("OrdersRole", machine.path("DependsOn").asString(),
                 "a declared DependsOn must survive the transform");
     }
 
@@ -3090,12 +3091,12 @@ class SamTransformProcessorTest {
         // string instead of failing loudly.
         assertTrue(props.path("StateMachineName").isObject(),
                 "an intrinsic Name must survive as an object, not be stringified");
-        assertEquals("${Environment}-orders-sm", props.path("StateMachineName").path("Fn::Sub").asText());
+        assertEquals("${Environment}-orders-sm", props.path("StateMachineName").path("Fn::Sub").asString());
         assertTrue(props.path("RoleArn").isObject(),
                 "an intrinsic Role must survive as an object, not be stringified");
         JsonNode getAtt = props.path("RoleArn").path("Fn::GetAtt");
-        assertEquals("OrdersRole", getAtt.get(0).asText());
-        assertEquals("Arn", getAtt.get(1).asText());
+        assertEquals("OrdersRole", getAtt.get(0).asString());
+        assertEquals("Arn", getAtt.get(1).asString());
     }
 
     @Test
@@ -3121,8 +3122,8 @@ class SamTransformProcessorTest {
 
         assertTrue(tags.isArray());
         assertEquals(1, tags.size(), "an empty Tags map must not emit zero entries; SAM still adds its own");
-        assertEquals("stateMachine:createdBy", tags.get(0).path("Key").asText());
-        assertEquals("SAM", tags.get(0).path("Value").asText());
+        assertEquals("stateMachine:createdBy", tags.get(0).path("Key").asString());
+        assertEquals("SAM", tags.get(0).path("Value").asString());
     }
 
     @Test
@@ -3152,10 +3153,10 @@ class SamTransformProcessorTest {
         JsonNode projectIdTag = null;
         JsonNode environmentTag = null;
         for (JsonNode tag : tags) {
-            if ("project-id".equals(tag.path("Key").asText())) {
+            if ("project-id".equals(tag.path("Key").asString())) {
                 projectIdTag = tag;
             }
-            if ("environment".equals(tag.path("Key").asText())) {
+            if ("environment".equals(tag.path("Key").asString())) {
                 environmentTag = tag;
             }
         }
@@ -3165,7 +3166,7 @@ class SamTransformProcessorTest {
         assertEquals(12345678, projectIdTag.path("Value").asInt());
         assertTrue(environmentTag.path("Value").isObject(),
                 "an intrinsic tag value must survive as an object, not be stringified");
-        assertEquals("Environment", environmentTag.path("Value").path("Ref").asText());
+        assertEquals("Environment", environmentTag.path("Value").path("Ref").asString());
     }
 
     @Test
@@ -3191,12 +3192,12 @@ class SamTransformProcessorTest {
         JsonNode machine = processor.expandSamTemplate(template).path("Resources").path("OrdersStateMachine");
         JsonNode props = machine.path("Properties");
 
-        assertEquals("AWS::StepFunctions::StateMachine", machine.path("Type").asText(),
+        assertEquals("AWS::StepFunctions::StateMachine", machine.path("Type").asString(),
                 "a Definition-only machine must still be expanded to the native type");
         assertTrue(props.path("DefinitionS3Location").isMissingNode(),
                 "no DefinitionUri was given, so no DefinitionS3Location must appear");
-        assertEquals("Done", props.path("Definition").path("StartAt").asText());
-        assertEquals("Pass", props.path("Definition").path("States").path("Done").path("Type").asText());
+        assertEquals("Done", props.path("Definition").path("StartAt").asString());
+        assertEquals("Pass", props.path("Definition").path("States").path("Done").path("Type").asString());
     }
 
     @Test

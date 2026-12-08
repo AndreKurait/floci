@@ -122,7 +122,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void matchingTopicRuleRepublishesOnlyMatchingPublishes() throws Exception {
+    void matchingTopicRuleRepublishesOnlyMatchingPublishes() {
         given()
             .contentType("application/json")
             .body("""
@@ -335,7 +335,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void topicRuleMatchesOnlyPublishesInItsOwnRegion() throws Exception {
+    void topicRuleMatchesOnlyPublishesInItsOwnRegion() {
         createEuWest1RepublishRule("regionalMatchRule", "devices/regional/match", "devices/regional/match-republished");
 
         given()
@@ -364,7 +364,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void unsignedPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void unsignedPublishEvaluatesRulesInEveryRegion() {
         createEuWest1RepublishRule("regionalUnsignedRule", "devices/regional/unsigned", "devices/regional/unsigned-republished");
 
         given()
@@ -379,7 +379,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void regionlessPublishFiresEveryMatchingRegionsRule() throws Exception {
+    void regionlessPublishFiresEveryMatchingRegionsRule() {
         createRepublishRule("eu-west-1", "fanoutRuleEu", "devices/regional/fanout", "devices/regional/fanout-eu");
         createRepublishRule("ap-south-1", "fanoutRuleAp", "devices/regional/fanout", "devices/regional/fanout-ap");
 
@@ -396,7 +396,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() {
         createRepublishRule("eu-west-1", "bearerRule", "devices/regional/bearer", "devices/regional/bearer-republished");
 
         given()

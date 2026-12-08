@@ -2,7 +2,6 @@ package io.floci.aws.services.glue;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
@@ -18,8 +17,9 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
@@ -74,6 +74,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     private final ServiceRoleAuthorizer roleAuthorizer;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    private final GlueService glueService;
+    private final GlueJobConnectionResolver connectionResolver;
     private final EmulatorConfig config;
     private final Clock clock;
     private final Duration pollInterval;
@@ -85,9 +87,10 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                                   ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                                   LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
                                   ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
-                                  S3Service s3Service, EmulatorConfig config, Clock clock) {
+                                  S3Service s3Service, GlueService glueService,
+                                  GlueJobConnectionResolver connectionResolver, EmulatorConfig config, Clock clock) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, iamService, roleAuthorizer,
-                regionResolver, s3Service, config, clock, POLL_INTERVAL);
+                regionResolver, s3Service, glueService, connectionResolver, config, clock, POLL_INTERVAL);
     }
 
     DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -95,7 +98,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                            LambdaExecutionRoleCredentials roleCredentials, RegionResolver regionResolver,
                            S3Service s3Service, EmulatorConfig config, Clock clock, Duration pollInterval) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, null, null, regionResolver,
-                s3Service, config, clock, pollInterval);
+                s3Service, null, null, config, clock, pollInterval);
     }
 
     DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -103,6 +106,17 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                            LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
                            ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
                            S3Service s3Service, EmulatorConfig config, Clock clock, Duration pollInterval) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, iamService, roleAuthorizer,
+                regionResolver, s3Service, null, null, config, clock, pollInterval);
+    }
+
+    DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                           ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
+                           LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
+                           ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
+                           S3Service s3Service, GlueService glueService,
+                           GlueJobConnectionResolver connectionResolver, EmulatorConfig config, Clock clock,
+                           Duration pollInterval) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -112,6 +126,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         this.roleAuthorizer = roleAuthorizer;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
+        this.glueService = glueService;
+        this.connectionResolver = connectionResolver;
         this.config = config;
         this.clock = clock;
         this.pollInterval = pollInterval;
@@ -146,7 +162,11 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             S3Uri script = S3Uri.parse(run.scriptLocation());
             requireReadable(run, script);
+            requireConnectionsExist(run);
             credentials = resolveCredentials(run);
+            if (connectionResolver != null) {
+                credentials.ifPresent(session -> connectionResolver.registerSession(session.accessKeyId()));
+            }
             String network = containerBuilder.resolveDockerNetwork(Optional.ofNullable(run.dockerNetwork()))
                     .orElse(null);
             String scriptPath = WORKSPACE + scriptName(script);
@@ -209,7 +229,12 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                 // Floci's teardown claimed the container, but the log stream is still this run's to close.
                 lifecycleManager.closeLogStreamAfterContainerStop(logHandle);
             }
-            credentials.ifPresent(session -> roleCredentials.unregister(run.accountId(), session.accessKeyId()));
+            credentials.ifPresent(session -> {
+                if (connectionResolver != null) {
+                    connectionResolver.unregisterSession(session.accessKeyId());
+                }
+                roleCredentials.unregister(run.accountId(), session.accessKeyId());
+            });
         }
     }
 
@@ -250,6 +275,10 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                 "spark.hadoop.fs.s3a.path.style.access=true",
                 "spark.hadoop.fs.s3a.connection.ssl.enabled=" + flociEndpoint.startsWith("https"),
                 "spark.hadoop.fs.s3a.committer.magic.track.commits.in.memory.enabled=true",
+                "spark.hadoop.fs.s3a.aws.credentials.provider="
+                        + "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider,"
+                        + "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider,"
+                        + "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
                 "spark.hadoop.fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem",
                 "spark.hadoop.fs.AbstractFileSystem.s3.impl=org.apache.hadoop.fs.s3a.S3A",
                 "spark.hadoop.aws.glue.endpoint=" + flociEndpoint,
@@ -277,11 +306,11 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             if (enforcement) {
                 throw new IllegalArgumentException("Glue job " + run.jobName() + " has no IAM role.");
             }
-            return Optional.empty();
+            return connectionSession(run);
         }
         String roleArn = resolveRoleArn(run, roleRef, enforcement);
         if (roleArn == null) {
-            return Optional.empty();
+            return connectionSession(run);
         }
         if (enforcement) {
             requireUsableRole(run, roleArn);
@@ -293,8 +322,20 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             LOG.debugv("Glue job run {0} uses fallback credentials; role {1} was not found in IAM",
                     run.runId(), roleRef);
+            return connectionSession(run);
         }
         return session;
+    }
+
+    /**
+     * A run on fallback credentials would share its account's key with every other caller, so GetConnection could
+     * not tell the job's calls apart: a run that declares connections gets a session of its own, assuming no role.
+     */
+    private Optional<SessionCreds> connectionSession(Run run) {
+        if (connectionResolver == null || run.connections().isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(roleCredentials.forAccount(run.accountId()));
     }
 
     private String resolveRoleArn(Run run, String roleRef, boolean enforcement) {
@@ -375,7 +416,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
 
     private String launchImage(Run run) {
         String image = containerBuilder.resolveImage(run.image());
-        return lifecycleManager.resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, null).imageId();
+        return lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null).imageId();
     }
 
     private void requireReadable(Run run, S3Uri script) {
@@ -386,6 +427,22 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             throw new IllegalArgumentException(
                     "Could not read the script " + run.scriptLocation() + ": " + e.getMessage(), e);
         }
+    }
+
+    private void requireConnectionsExist(Run run) {
+        if (glueService == null || run.connections().isEmpty()) {
+            return;
+        }
+        RequestScopes.runAs(run.accountId(), run.region(), () -> {
+            for (String connectionName : run.connections()) {
+                try {
+                    glueService.getConnection(connectionName, true);
+                } catch (AwsException e) {
+                    throw new IllegalArgumentException(
+                            "Could not resolve Glue connection " + connectionName + ": " + e.getMessage(), e);
+                }
+            }
+        });
     }
 
     /** Puts the script in the created container, read from Floci's S3 as the run's account. */
