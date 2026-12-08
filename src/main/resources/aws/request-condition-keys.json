@@ -1,9 +1,9 @@
 {
   "_source": {
-    "botocore": "botocore 1.44.14 (local/aws/botocore)",
     "generator": "tools/aws/regen_request_condition_keys.py",
-    "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS.",
-    "reference": "https://servicereference.us-east-1.amazonaws.com/"
+    "reference": "https://servicereference.us-east-1.amazonaws.com/",
+    "botocore": "botocore 1.44.9 (local/aws/botocore)",
+    "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
     "account:DisableRegion": [
@@ -143,85 +143,6 @@
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
     ]
-  },
-  "memberShapes": {
-    "account:DisableRegion": {
-      "RegionName": "RegionName"
-    },
-    "account:EnableRegion": {
-      "RegionName": "RegionName"
-    },
-    "account:GetRegionOptStatus": {
-      "RegionName": "RegionName"
-    },
-    "eks:AssociateAccessPolicy": {
-      "accessScope.namespaces.*": "String",
-      "policyArn": "String"
-    },
-    "eks:CreateAccessEntry": {
-      "type": "String",
-      "kubernetesGroups.*": "String",
-      "principalArn": "String",
-      "username": "String"
-    },
-    "eks:CreateCluster": {
-      "accessConfig.authenticationMode": "AuthenticationMode",
-      "accessConfig.bootstrapClusterCreatorAdminPermissions": "BoxedBoolean",
-      "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
-      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
-    },
-    "eks:UpdateClusterConfig": {
-      "accessConfig.authenticationMode": "AuthenticationMode",
-      "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
-      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
-    },
-    "events:PutRule": {
-      "EventPattern#detail-type.*": "EventPattern",
-      "EventPattern#detail.eventTypeCode.*": "EventPattern",
-      "EventPattern#detail.service.*": "EventPattern",
-      "EventPattern#detail.userIdentity.principalId.*": "EventPattern",
-      "EventPattern#source.*": "EventPattern"
-    },
-    "events:PutTargets": {
-      "Targets.*.Arn": "TargetArn"
-    },
-    "lambda:CreateWebFunction": {
-      "endpointConfig.authType": "AuthType"
-    },
-    "lambda:CreateWebFunctionEndpoint": {
-      "authType": "AuthType"
-    },
-    "lambda:UpdateWebFunctionEndpoint": {
-      "authType": "AuthType"
-    },
-    "redshift:GetClusterCredentials": {
-      "DbUser": "String"
-    },
-    "route53:ChangeResourceRecordSets": {
-      "ChangeBatch.Changes.Change.Action": "ChangeAction",
-      "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
-      "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"
-    },
-    "ssm:CreateResourceDataSync": {
-      "SyncType": "ResourceDataSyncType"
-    },
-    "ssm:DeleteResourceDataSync": {
-      "SyncType": "ResourceDataSyncType"
-    },
-    "ssm:ListResourceDataSync": {
-      "SyncType": "ResourceDataSyncType"
-    },
-    "ssm:UpdateResourceDataSync": {
-      "SyncType": "ResourceDataSyncType"
-    },
-    "sts:AssumeRole": {
-      "ExternalId": "externalIdType",
-      "RoleSessionName": "roleSessionNameType",
-      "SourceIdentity": "sourceIdentityType"
-    },
-    "sts:AssumeRoleWithWebIdentity": {
-      "RoleSessionName": "roleSessionNameType"
-    }
   },
   "members": {
     "account:DisableRegion": {
@@ -415,6 +336,85 @@
       "sts:RoleSessionName": [
         "RoleSessionName"
       ]
+    }
+  },
+  "memberShapes": {
+    "account:DisableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:EnableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:GetRegionOptStatus": {
+      "RegionName": "RegionName"
+    },
+    "eks:AssociateAccessPolicy": {
+      "accessScope.namespaces.*": "String",
+      "policyArn": "String"
+    },
+    "eks:CreateAccessEntry": {
+      "type": "String",
+      "kubernetesGroups.*": "String",
+      "principalArn": "String",
+      "username": "String"
+    },
+    "eks:CreateCluster": {
+      "accessConfig.authenticationMode": "AuthenticationMode",
+      "accessConfig.bootstrapClusterCreatorAdminPermissions": "BoxedBoolean",
+      "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
+      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
+    },
+    "eks:UpdateClusterConfig": {
+      "accessConfig.authenticationMode": "AuthenticationMode",
+      "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
+      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
+    },
+    "events:PutRule": {
+      "EventPattern#detail-type.*": "EventPattern",
+      "EventPattern#detail.eventTypeCode.*": "EventPattern",
+      "EventPattern#detail.service.*": "EventPattern",
+      "EventPattern#detail.userIdentity.principalId.*": "EventPattern",
+      "EventPattern#source.*": "EventPattern"
+    },
+    "events:PutTargets": {
+      "Targets.*.Arn": "TargetArn"
+    },
+    "lambda:CreateWebFunction": {
+      "endpointConfig.authType": "AuthType"
+    },
+    "lambda:CreateWebFunctionEndpoint": {
+      "authType": "AuthType"
+    },
+    "lambda:UpdateWebFunctionEndpoint": {
+      "authType": "AuthType"
+    },
+    "redshift:GetClusterCredentials": {
+      "DbUser": "String"
+    },
+    "route53:ChangeResourceRecordSets": {
+      "ChangeBatch.Changes.Change.Action": "ChangeAction",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"
+    },
+    "ssm:CreateResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:DeleteResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:ListResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:UpdateResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "sts:AssumeRole": {
+      "ExternalId": "externalIdType",
+      "RoleSessionName": "roleSessionNameType",
+      "SourceIdentity": "sourceIdentityType"
+    },
+    "sts:AssumeRoleWithWebIdentity": {
+      "RoleSessionName": "roleSessionNameType"
     }
   },
   "protocols": {

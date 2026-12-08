@@ -38,6 +38,9 @@ public class ElbV2FrontendManager {
     private final Map<String, Node> nodes = new LinkedHashMap<>();
     private final Map<String, Listener> listeners = new LinkedHashMap<>();
     private final Map<String, RequestedListener> requested = new LinkedHashMap<>();
+    // DNS readers must not wait behind helper I/O performed by the lifecycle writer.
+    private volatile List<Node> dnsNodes = List.of();
+    private volatile Set<String> sharedBalancers = Set.of();
 
     public ElbV2FrontendManager(EmulatorConfig config, ContainerLifecycleManager lifecycle,
                                VpcRoutingManager routing, LoadBalancerProxySources sources) {
@@ -61,16 +64,17 @@ public class ElbV2FrontendManager {
         }
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
-                attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
-                "internet-facing".equals(balancer.getScheme()));
+                attachment, eni.getPrivateIpAddress(), "internet-facing".equals(balancer.getScheme()));
         if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
             throw new IllegalStateException("An ALB frontend already owns this interface");
         }
         if (node.publicFacing) {
-            routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
+            node.ipv6 = frontendIpv6(balancer, attachment);
+            node.publicAddress = routing.attachPublicFrontend(account, node.region, eni, attachment.helperId());
             node.publicTransport = routing.publicFrontendTransport(account, node.region, attachment.eniId())
                     .orElseThrow(() -> new IllegalStateException("ALB public frontend has no native transport"));
         }
+        dnsNodes = List.copyOf(nodes.values());
     }
 
     synchronized void reconcile(String eni) {
@@ -79,6 +83,20 @@ public class ElbV2FrontendManager {
             node.registered = true;
             synchronize(node);
         }
+    }
+
+    private static String frontendIpv6(LoadBalancer balancer, Attachment attachment) {
+        String address = attachment.transportIpv6Address();
+        return "dualstack".equals(balancer.getIpAddressType()) && address != null && !address.isBlank()
+                ? new Destination(address, 443).address() : null;
+    }
+
+    synchronized void reconcile(String eni, LoadBalancer balancer) {
+        Node node = nodes.get(eni);
+        if (node != null && node.publicFacing) {
+            node.ipv6 = frontendIpv6(balancer, node.attachment);
+        }
+        reconcile(eni);
     }
 
     /** Select the whole ALB before its asynchronous native sockets are published. */
@@ -90,6 +108,7 @@ public class ElbV2FrontendManager {
             return false;
         }
         invalidate(balancer);
+        updateSharedBalancers();
         if (usesSharedListener(balancer)) {
             LOG.infov("ALB {0} retains its shared listeners because port {1} belongs to its backend control socket",
                     balancer, String.valueOf(ElbV2VpcNetworkManager.PROXY_PORT));
@@ -101,14 +120,20 @@ public class ElbV2FrontendManager {
         RequestedListener previous = requested.remove(arn);
         if (previous != null) {
             invalidate(previous.balancer());
+            updateSharedBalancers();
             return previous.balancer();
         }
         return null;
     }
 
-    synchronized boolean usesSharedListener(String balancer) {
-        return requested.values().stream().anyMatch(listener -> listener.balancer().equals(balancer)
-                && listener.port() == ElbV2VpcNetworkManager.PROXY_PORT);
+    boolean usesSharedListener(String balancer) {
+        return sharedBalancers.contains(balancer);
+    }
+
+    private void updateSharedBalancers() {
+        sharedBalancers = requested.values().stream()
+                .filter(listener -> listener.port() == ElbV2VpcNetworkManager.PROXY_PORT)
+                .map(RequestedListener::balancer).collect(Collectors.toUnmodifiableSet());
     }
 
     private void invalidate(String balancer) {
@@ -181,7 +206,7 @@ public class ElbV2FrontendManager {
                     selected.clear();
                 }
                 for (int port : Set.copyOf(node.running)) {
-                    if (!selected.containsKey(port)) {
+                    if (!selected.containsKey(port) || !node.boundAddresses.equals(node.addresses())) {
                         stopListener(node, port);
                         node.running.remove(port);
                     }
@@ -192,6 +217,7 @@ public class ElbV2FrontendManager {
                         node.running.add(port);
                     }
                 }
+                node.boundAddresses = node.addresses();
                 Map<Destination, Backend> admitted = new LinkedHashMap<>();
                 for (Map.Entry<Integer, Listener> entry : selected.entrySet()) {
                     Backend target = entry.getValue().backend();
@@ -205,6 +231,7 @@ public class ElbV2FrontendManager {
                     sources.register(node, node.attachment.transportAddress(), admitted);
                 }
                 publishPorts(node, selected.keySet());
+                node.listeningIpv6 = selected.isEmpty() ? null : node.ipv6;
                 node.ready = complete;
             } catch (RuntimeException failure) {
                 sources.revoke(node);
@@ -221,7 +248,7 @@ public class ElbV2FrontendManager {
     private void publishPorts(Node node, Set<Integer> ports) {
         if (node.publicFacing && node.registered) {
             routing.publishFrontendListeners(node.account, node.region, node.attachment.eniId(),
-                    node.attachment.helperId(), ports, node.attachment.transportAddress());
+                    node.attachment.helperId(), ports, node.attachment.transportAddress(), node.ipv6);
         }
     }
 
@@ -241,40 +268,46 @@ public class ElbV2FrontendManager {
             }
         });
         nodes.remove(eni, node);
+        dnsNodes = List.copyOf(nodes.values());
     }
 
     void releaseRoute(String account, String region, String eni) {
         routing.unregister(account, region, eni);
     }
 
-    synchronized List<String> addresses(LoadBalancer balancer, ClientVpc origin) {
-        return addresses(balancer, origin, null);
+    List<String> externalIpv6Addresses(LoadBalancer balancer) {
+        if (!"dualstack".equals(balancer.getIpAddressType())) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (Node node : dnsNodes) {
+            if (node.balancer.equals(balancer.getLoadBalancerArn()) && node.ready && node.listeningIpv6 != null) {
+                routing.publicFrontendIpv6Transport(node.account, node.region, node.attachment.eniId(),
+                        node.attachment.helperId()).filter(ipv6 -> node.ready && ipv6.equals(node.listeningIpv6))
+                        .ifPresent(result::add);
+            }
+        }
+        return List.copyOf(result);
     }
 
-    synchronized List<String> addresses(LoadBalancer balancer, ClientVpc origin, String subnetId) {
+    List<String> addresses(LoadBalancer balancer, ClientVpc origin) {
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         if (!"internet-facing".equals(balancer.getScheme()) && (origin == null
                 || !new ClientVpc(account, balancer.getRegion(), balancer.getVpcId()).equals(origin))) {
             return List.of();
         }
         List<String> result = new ArrayList<>();
-        for (Node node : nodes.values()) {
-            if (!node.balancer.equals(balancer.getLoadBalancerArn()) || !node.ready
-                    || (subnetId != null && !subnetId.equals(node.subnetId))) {
+        for (Node node : dnsNodes) {
+            if (!node.balancer.equals(balancer.getLoadBalancerArn()) || !node.ready) {
                 continue;
             }
             if (!node.publicFacing) {
                 result.add(node.privateAddress);
             } else {
                 routing.publicFrontendTransport(node.account, node.region, node.attachment.eniId())
-                        .ifPresent(transport -> {
-                            if (origin == null) {
-                                result.add(transport);
-                            } else {
-                                routing.publicAddress(node.account, node.region, node.attachment.eniId())
-                                        .ifPresent(result::add);
-                            }
-                        });
+                        .filter(transport -> node.ready)
+                        .map(transport -> origin == null ? transport : node.publicAddress)
+                        .ifPresent(result::add);
             }
         }
         return List.copyOf(result);
@@ -289,7 +322,7 @@ public class ElbV2FrontendManager {
         execute(node, "sh", "-c", "setsid sh \"$1\" >\"$2\" 2>&1 </dev/null &",
                 "floci-alb-start", "/tmp/" + stem + ".sh", "/tmp/" + stem + ".log");
         String checks = node.addresses().stream().map(address -> "ss -H -ltn 'sport = :" + port
-                + "' | awk '{print $4}' | grep -Fx '" + address + ":" + port + "' >/dev/null")
+                + "' | awk '{print $4}' | grep -Fx '" + socketHost(address) + ":" + port + "' >/dev/null")
                 .collect(Collectors.joining(" && "));
         execute(node, "sh", "-c", "for i in $(seq 1 50); do "
                 + "test -s /tmp/" + stem + ".pid && " + checks + " && exit 0; sleep 0.1; done; exit 1");
@@ -333,12 +366,26 @@ public class ElbV2FrontendManager {
     }
 
     static String connector(String controller, String source, int port) {
-        new Destination(controller, port);
-        new Destination(source, port);
+        if (new Destination(controller, port).address().contains(":")
+                || new Destination(source, port).address().contains(":")) {
+            throw new IllegalArgumentException("The controller transport requires IPv4");
+        }
         return """
                 set -eu
+                peer=$SOCAT_PEERADDR
+                local=$SOCAT_SOCKADDR
+                family=TCP4
+                case "$local" in
+                    *:*)
+                        family=TCP6
+                        peer=${peer#\\[}
+                        peer=${peer%%\\]}
+                        local=${local#\\[}
+                        local=${local%%\\]}
+                        ;;
+                esac
                 {
-                    printf 'PROXY TCP4 %%s %%s %%s %%s\\r\\n' "$SOCAT_PEERADDR" "$SOCAT_SOCKADDR" \
+                    printf 'PROXY %%s %%s %%s %%s %%s\\r\\n' "$family" "$peer" "$local" \
                 "$SOCAT_PEERPORT" "$SOCAT_SOCKPORT"
                     cat
                 } | socat - TCP4:%s:%d,bind=%s
@@ -349,8 +396,10 @@ public class ElbV2FrontendManager {
         String stem = stem(port);
         StringBuilder script = new StringBuilder("set -eu\npids=''\n");
         for (String address : addresses.stream().sorted().toList()) {
-            new Destination(address, port);
-            script.append("socat -d -d TCP4-LISTEN:").append(port).append(",bind=").append(address)
+            String literal = new Destination(address, port).address();
+            boolean ipv6 = literal.contains(":");
+            script.append("socat -d -d ").append(ipv6 ? "TCP6-LISTEN:" : "TCP4-LISTEN:").append(port)
+                    .append(",bind=").append(socketHost(literal)).append(ipv6 ? ",ipv6only=1" : "")
                     .append(",reuseaddr,fork EXEC:'sh /tmp/").append(stem).append("-connect.sh',pipes &\n")
                     .append("pids=\"$pids $!\"\n");
         }
@@ -359,6 +408,10 @@ public class ElbV2FrontendManager {
                 .append("trap 'kill $pids 2>/dev/null || true' EXIT\n")
                 .append("while :; do for pid in $pids; do kill -0 \"$pid\" 2>/dev/null || exit 1; done; sleep 0.1; done\n")
                 .toString();
+    }
+
+    private static String socketHost(String address) {
+        return address.contains(":") ? "[" + address + "]" : address;
     }
 
     private static String stem(int port) {
@@ -389,22 +442,24 @@ public class ElbV2FrontendManager {
         final String balancer;
         final Attachment attachment;
         final String privateAddress;
-        final String subnetId;
         final boolean publicFacing;
         final Set<Integer> running = new LinkedHashSet<>();
         String publicTransport;
+        String publicAddress;
+        String ipv6;
+        volatile String listeningIpv6;
+        Set<String> boundAddresses = Set.of();
         boolean registered;
         volatile boolean ready;
 
         Node(String account, String region, String vpc, String balancer, Attachment attachment,
-             String privateAddress, String subnetId, boolean publicFacing) {
+             String privateAddress, boolean publicFacing) {
             this.account = account;
             this.region = region;
             this.vpc = vpc;
             this.balancer = balancer;
             this.attachment = attachment;
             this.privateAddress = privateAddress;
-            this.subnetId = subnetId;
             this.publicFacing = publicFacing;
         }
 
@@ -413,6 +468,9 @@ public class ElbV2FrontendManager {
             result.add(privateAddress);
             if (publicFacing) {
                 result.add(attachment.transportAddress());
+                if (ipv6 != null) {
+                    result.add(ipv6);
+                }
                 if (publicTransport != null) {
                     result.add(publicTransport);
                 }
