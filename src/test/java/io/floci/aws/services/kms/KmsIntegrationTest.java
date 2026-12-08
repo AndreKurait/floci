@@ -65,6 +65,33 @@ class KmsIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "true,true", "false,false", "\"yes\",true", "\"NO\",false",
+            "\"1\",true", "\"0\",false", "null,false"
+    })
+    void createKeyReadsMultiRegionThroughTheAwsBooleanDeserializer(String value, boolean expected) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "1.5", "[]", "{}", "\"maybe\"", "\" yes \""})
+    void createKeyRejectsMultiRegionValuesTheAwsBooleanDeserializerRefuses(String value) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
+
     @Test
     void replicateKeyReturnsMultiRegionMetadataThroughJsonHandler() {
         String keyId = given()
