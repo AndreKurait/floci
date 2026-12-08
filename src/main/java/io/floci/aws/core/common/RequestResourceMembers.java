@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -85,7 +86,7 @@ final class RequestResourceMembers {
     /** The keys of a resource read from a member holding its ARN. */
     private static final Set<String> ARN_KEYS = Set.of("types", "arn", "made", "endpoint");
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
-    private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "fixed",
+    private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
             "renames");
     /** The keys a resource whose one variable is a name after its path does not take: it is read no other way. */
@@ -139,10 +140,10 @@ final class RequestResourceMembers {
      * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Set<String> narrower) {
+                     String mintedSuffix, Pattern lowercase, Set<String> narrower) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, Set.of());
+            this(format, pattern, unqualified, minted, null, null, null, Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -164,6 +165,23 @@ final class RequestResourceMembers {
                 }
             }
             return arn.substring(0, at);
+        }
+
+        String named(String arn) {
+            if (lowercase == null) {
+                return checked(arn);
+            }
+            Matcher values = lowercase.matcher(arn);
+            if (!values.matches()) {
+                return checked(arn);
+            }
+            StringBuilder normalized = new StringBuilder();
+            int at = 0;
+            for (int group = 1; group <= values.groupCount(); group++) {
+                normalized.append(arn, at, values.start(group)).append(values.group(group).toLowerCase(Locale.ROOT));
+                at = values.end(group);
+            }
+            return checked(normalized.append(arn.substring(at)).toString());
         }
 
         private String normalizeIntegers(String arn) {
@@ -230,7 +248,9 @@ final class RequestResourceMembers {
      * it matches the type's format, or by members filling the variables of one type's format, the others open,
      * only {@code when} each member named has one of its values and {@code unless} it has one of those, an empty
      * one for the member absent or given a JSON null, in the account an {@code account} member gives (ECR's
-     * {@code registryId}), or else the request's. A member in {@code arnOf} may give an ARN of the type named for it
+     * {@code registryId}), or else the request's. With {@code accountOnly}, the account member names the resource's
+     * owner exclusively, so no caller-account alternative is checked. A member in {@code arnOf} may give an ARN
+     * of the type named for it
      * instead of its name, read as that type's one variable, the resource then in the ARN's account and Region, or the
      * caller's and the request's where the ARN leaves them empty. A member filling a variable may be a field of each
      * of a list's structures ({@code Entries[].EventBusName}), which names one resource for each structure, in the
@@ -278,7 +298,18 @@ final class RequestResourceMembers {
                     Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
                     boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
-                    Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis) {
+                    Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
+                    boolean accountOnly) {
+        Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
+                 Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
+                 Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
+                 boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
+                 Map<String, String> defaults, boolean partialArn, Member statement, String verb,
+                 Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis) {
+            this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
+                    whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
+                    apis, false);
+        }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -291,11 +322,18 @@ final class RequestResourceMembers {
                     List.of());
         }
 
+        /** A documented owner account names only that account's resource. */
+        Resource withAccountOnly(boolean only) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, only);
+        }
+
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read));
+                    signer, List.copyOf(read), accountOnly);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -569,7 +607,8 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
-        validateIntegerVariables(document.path("integerVariables"), document.path("arnFormats"));
+        validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
+        validateVariables("lowercaseVariables", document.path("lowercaseVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
         for (String section : List.of("arnFormats", "pathFormats")) {
@@ -586,12 +625,15 @@ final class RequestResourceMembers {
                     }
                     Set<String> integers = names(document.path("integerVariables").path(namespace.getKey())
                             .path(type.getKey()));
+                    Set<String> lowercase = names(document.path("lowercaseVariables").path(namespace.getKey())
+                            .path(type.getKey()));
                     List<String> alternates = document.path("alternateFormats").path(namespace.getKey())
                             .path(type.getKey()).valueStream().map(JsonNodes::asText).toList();
                     types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
                             unqualified.contains(type.getKey()), minted.contains(type.getKey()),
                             integers.isEmpty() ? null : pattern(format, integers),
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
+                            lowercase.isEmpty() ? null : pattern(format, lowercase),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
@@ -1270,6 +1312,12 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " takes " + type + "'s account for " + operation
                     + " from " + account.name() + ", no member of one account or a type of none");
         }
+        boolean accountOnly = resource.has("accountOnly");
+        if (accountOnly && (!resource.path("accountOnly").isBoolean()
+                || !resource.path("accountOnly").booleanValue() || account == null || fill.isEmpty() || !find.isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + type + " for " + operation
+                    + " with accountOnly, not true beside an account member and filled variables");
+        }
         boolean partialArn = resource.has("partialArn");
         if (partialArn && (!resource.path("partialArn").isBoolean() || !resource.path("partialArn").booleanValue()
                 || fill.isEmpty())) {
@@ -1288,7 +1336,7 @@ final class RequestResourceMembers {
         return new Resource(List.of(type), null, Map.copyOf(fill), when, unless, Map.copyOf(arnOf), account,
                 Map.copyOf(fixed), made, List.copyOf(find), endpoint, null, byDefault, whenDefault, unlessDefault,
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
-                path, renames, false);
+                path, renames, false).withAccountOnly(accountOnly);
     }
 
     /** The user who signs a request, of one of {@code types}, {@code when} the request gives those members' values. */
@@ -1483,17 +1531,17 @@ final class RequestResourceMembers {
         return new Member(outer.name(), outer.list(), arnMember(operation, path.substring(dot + 1)), outer.map());
     }
 
-    /** Reject integer metadata that does not identify a resource variable in a known ARN format. */
-    private static void validateIntegerVariables(JsonNode integers, JsonNode formats) {
+    /** Reject normalization metadata that does not identify a resource variable in a known ARN format. */
+    private static void validateVariables(String property, JsonNode integers, JsonNode formats) {
         if (integers.isMissingNode()) {
             return;
         }
         if (!integers.isObject()) {
-            throw new IllegalStateException(RESOURCE_NAME + " integerVariables must be an object");
+            throw new IllegalStateException(RESOURCE_NAME + " " + property + " must be an object");
         }
         integers.properties().forEach(namespace -> {
             if (!namespace.getValue().isObject() || !formats.has(namespace.getKey())) {
-                throw new IllegalStateException(RESOURCE_NAME + " integerVariables has no formats for " + namespace.getKey());
+                throw new IllegalStateException(RESOURCE_NAME + " " + property + " has no formats for " + namespace.getKey());
             }
             namespace.getValue().properties().forEach(type -> {
                 String format = JsonNodes.asText(formats.path(namespace.getKey()).path(type.getKey()), "");
@@ -1503,7 +1551,7 @@ final class RequestResourceMembers {
                 JsonNode names = type.getValue();
                 if (!names.isArray() || names.isEmpty() || !names.valueStream().allMatch(
                         name -> name.isString() && variables.contains(JsonNodes.asText(name)))) {
-                    throw new IllegalStateException(RESOURCE_NAME + " integerVariables names no variables for "
+                    throw new IllegalStateException(RESOURCE_NAME + " " + property + " names no variables for "
                             + namespace.getKey() + ":" + type.getKey());
                 }
             });

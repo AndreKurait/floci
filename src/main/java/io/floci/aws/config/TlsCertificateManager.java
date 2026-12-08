@@ -236,6 +236,7 @@ public class TlsCertificateManager implements Resettable {
         CertificateMetadata metadata = CertificateMetadata.create(configuredHostnames, FlociVersion.current());
         metadata.setLearnedHostnames(new ArrayList<>(learned));
         writeAtomically(dir.resolve(CERT_NAME), issued.certificatePem());
+        TlsCertificateBundle.write(dir, sans, ca, keyAlgorithm, keyPair);
         writeAtomically(dir.resolve(METADATA_NAME), OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata));
         // The learned list follows the files, so a name whose reload fails below is still carried
         // by every later reissue; the known set follows the listener, so that name is retried by

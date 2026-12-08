@@ -142,7 +142,10 @@ REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
+       SecurityGroupFirewallDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
+# Firewall fixtures also start lightweight network clients in this pinned Alpine image.
+starts SecurityGroupFirewallDockerNightlyIntegrationTest && pull alpine:3.21
 # DNS lifecycle guests use Python, including inherited protected/shared checks. Their network helpers build
 # from alpine:3.21 locally, so prefetch the base rather than pulling the locally built helper image.
 if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGuestDockerNightlyIntegrationTest \
@@ -277,9 +280,12 @@ starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 soc
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
 starts ElbV2AddressesInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # The template-database restore fixture selects its own PostgreSQL image.
-# Read that override so its first CreateDBInstance does not also have to pull PostGIS.
+# Read its inline override or named test profile so the first CreateDBInstance need not pull PostGIS.
 POSTGIS_TEST="$(find src/test/java -name RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest.java -print -quit)"
-POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4 }' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE_NAME="$(sed -nE 's/^@TestProfile\(([[:alnum:]_]+)\.class\).*$/\1/p' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE="$(find src/test/java -name "${POSTGIS_PROFILE_NAME:-__none__}.java" -print -quit)"
+POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4; exit }' \
+    "${POSTGIS_TEST:-/dev/null}" "${POSTGIS_PROFILE:-/dev/null}")"
 [ -n "$POSTGIS_IMAGE" ] \
     || echo "$(date -u +%H:%M:%S) prefetch skipped: RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest default-postgres-image not readable" >> "$PREFETCH_LOG"
 starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
@@ -309,6 +315,15 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
     for version in $MYSQL_VERSIONS; do
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
+fi
+# Snapshot coverage names MySQL and MariaDB versions in its parameterized fixture.
+# Prefetch those exact images so the first API call does not also pay for a cold pull.
+if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
+    SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
+    SNAPSHOT_IMAGES="$(awk -F'|' '/^[[:space:]]*"(mysql|mariadb)[[:space:]]*\|/ {
+        gsub(/[[:space:]"]/, "", $1); gsub(/[[:space:]]/, "", $2); print $1 ":" $2
+    }' "${SNAPSHOT_TEST:-/dev/null}")"
+    for image in $SNAPSHOT_IMAGES; do pull "$image"; done
 fi
 # The InfluxDB and k3s pins live in application.yml like the sidecars above.
 INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

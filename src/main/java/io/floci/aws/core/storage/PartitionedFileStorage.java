@@ -2,7 +2,6 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
-import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFiles;
 import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
@@ -73,7 +72,8 @@ import java.util.stream.Stream;
  *
  * @param <E> the type of one map entry's value
  */
-public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E> {
+public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>,
+        StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(PartitionedFileStorage.class);
 
@@ -406,7 +406,32 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     // ---
 
+    @Override
+    public boolean stopWorkers() {
+        if (scheduler != null && !StorageFiles.stop(scheduler)) {
+            return false;
+        }
+        compactionLock.writeLock().lock();
+        try {
+            if (journal != null) {
+                journal.close();
+            }
+            if (leftoverJournal != null) {
+                leftoverJournal.close();
+            }
+            return true;
+        } finally {
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    @Override
+    public boolean workersStopped() {
+        return scheduler == null || scheduler.isTerminated();
+    }
+
     /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
+    @Override
     public void shutdown() {
         if (scheduler != null) {
             StorageFiles.stop(scheduler);

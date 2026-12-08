@@ -2,7 +2,6 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.ScopeSupplier;
 import io.floci.core.storage.ScopedStorageBackend;
 import io.floci.core.storage.StorageBackend;
@@ -18,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -47,7 +47,9 @@ import java.util.stream.Collectors;
  * lookups and migrations (each {@code synchronized}, so they share the monitor core's migrate-on-read holds), the
  * index of the accounts that own keys, and the map-entry writes of partitioned stores.
  */
-public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
+// Qualified because the core backend import and the compatibility extension share a name.
+public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
+        implements io.floci.aws.core.storage.StorageBackend<String, V> {
 
     private static final Logger LOG = Logger.getLogger(AccountAwareStorageBackend.class);
 
@@ -232,6 +234,16 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         if (!prefixedPuts.isEmpty()) {
             scopeWritten(accountId);
         }
+    }
+
+    @Override
+    public void putAllAtomically(Map<String, V> entries) {
+        putAllAtomicallyForAccount(currentScope(), entries);
+    }
+
+    @Override
+    public void deleteAllAtomically(Set<String> keys) {
+        apply(StorageBatch.deletes(keys));
     }
 
     public void putAllAtomicallyForAccount(String accountId, Map<String, V> entries) {
@@ -673,7 +685,8 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
 
     /** Whether the delegate only retains values in memory, without persistence or serialization. */
     public boolean isInMemory() {
-        return delegate() instanceof InMemoryStorage<?, ?>;
+        return delegate() instanceof InMemoryStorage<?, ?>
+                || delegate() instanceof io.floci.core.storage.InMemoryStorage<?, ?>;
     }
 
     // --- Entry writes, for map-valued stores whose backend persists one entry at a time ---
@@ -881,4 +894,110 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
     public static boolean hasAccountPrefix(String key) {
         return AwsAccountKeys.hasAccountPrefix(key);
     }
+
+    @Override
+    public boolean persistIfCurrent(String key, V value) {
+        return persistIfCurrentForAccount(currentScope(), key, value);
+    }
+
+    public boolean persistIfCurrentForAccount(String accountId, String key, V value) {
+        return StorageOperations.persistIfCurrent(delegate(), accountId + "/" + key, value);
+    }
+
+    @Override
+    public void putAllDurably(Map<String, V> entries) {
+        putAllDurablyForAccount(currentScope(), entries);
+    }
+
+    public void putAllDurablyForAccount(String accountId, Map<String, V> entries) {
+        Map<String, V> prefixedEntries = new LinkedHashMap<>();
+        entries.forEach((key, value) -> prefixedEntries.put(accountId + "/" + key, value));
+        StorageOperations.putAllDurably(delegate(), prefixedEntries);
+        scopeWritten(accountId);
+    }
+
+    /**
+     * Publishes one batch across account partitions, without changing request identity.
+     */
+    public void putAllAccountsAtomically(List<AccountEntry<V>> entries) {
+        Map<String, V> prefixedEntries = new LinkedHashMap<>();
+        for (AccountEntry<V> entry : entries) {
+            prefixedEntries.put(entry.accountId() + "/" + entry.key(), entry.value());
+        }
+        delegate().putAllAtomically(prefixedEntries);
+        entries.forEach(entry -> scopeWritten(entry.accountId()));
+    }
+
+    @Override
+    public void applyAtomically(Map<String, V> entries, Set<String> keys) {
+        applyAtomicallyForAccount(currentScope(), entries, keys);
+    }
+
+    public void applyAtomicallyForAccount(String accountId, Map<String, V> entries, Set<String> keys) {
+        Map<String, V> replacements = Map.copyOf(entries);
+        Set<String> deletions = Set.copyOf(keys);
+        Map<String, V> prefixedEntries = new LinkedHashMap<>();
+        replacements.forEach((key, value) -> prefixedEntries.put(accountId + "/" + key, value));
+        Set<String> prefixedKeys = deletions.stream().map(key -> accountId + "/" + key).collect(Collectors.toSet());
+        StorageOperations.applyAtomically(delegate(), prefixedEntries, prefixedKeys);
+        scopeWritten(accountId);
+    }
+
+    @Override
+    public void flushOrThrow() {
+        StorageOperations.flushOrThrow(delegate());
+    }
+
+    /**
+     * A bounded page in raw-key order for background repair. The key-only scan rejects every
+     * value, retaining at most {@code limit} keys before loading that page's values. It does not
+     * copy the store's complete key set or materialize every account's resource inventory.
+     * A page can be short when selected rows disappear; callers resume after its last raw key.
+     */
+    public Map<String, AccountEntry<V>> scanAllAccountEntriesAfter(String afterRawKey, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("A repair page requires a positive limit");
+        }
+        TreeSet<String> selected = new TreeSet<>();
+        delegate().scan(rawKey -> {
+            if (afterRawKey == null || rawKey.compareTo(afterRawKey) > 0) {
+                if (selected.size() < limit) {
+                    selected.add(rawKey);
+                } else if (rawKey.compareTo(selected.last()) < 0) {
+                    selected.pollLast();
+                    selected.add(rawKey);
+                }
+            }
+            return false;
+        });
+        Map<String, AccountEntry<V>> page = new LinkedHashMap<>();
+        for (String rawKey : selected) {
+            boolean scoped = hasAccountPrefix(rawKey);
+            String owner = scoped ? rawKey.substring(0, 12) : defaultAccountId;
+            String logicalKey = scoped ? rawKey.substring(13) : rawKey;
+            delegate().get(rawKey).ifPresent(value -> page.put(rawKey, new AccountEntry<>(owner, logicalKey, value)));
+        }
+        return page;
+    }
+
+    /**
+     * Reads an explicitly scoped entry, or an owner-approved legacy entry, without migration.
+     *
+     * <p>A present scoped row takes precedence even if its value fails the caller's later
+     * ownership check. The monitor spans both reads so a concurrent legacy migration cannot
+     * move the row between them. No owner registration or storage write occurs.
+     */
+    public synchronized Optional<V> getForAccountIncludingLegacyReadOnly(String accountId, String key, Predicate<V> legacyOwner) {
+        Optional<V> scoped = getForAccount(accountId, key);
+        return scoped.isPresent() ? scoped : getLegacyMatching(key, legacyOwner);
+    }
+
+    /**
+     * Reads an unprefixed entry without migration when its stored metadata proves ownership.
+     */
+    public synchronized Optional<V> getLegacyMatching(String key, Predicate<V> legacyOwner) {
+        return hasAccountPrefix(key) ? Optional.empty() : delegate().get(key).filter(legacyOwner);
+    }
+
+
 }

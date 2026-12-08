@@ -34,7 +34,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 ## Pagination
 
 `DescribeScalableTargets` accepts `MaxResults` from 1 to 50 and defaults to 50.
-`DescribeScalingPolicies` accepts `MaxResults` from 1 to 10 and defaults to 10.
+`DescribeScalingPolicies` accepts positive integer `MaxResults` values and defaults to 10.
 `DescribeScheduledActions` accepts `MaxResults` from 1 to 50 and defaults to 50.
 It filters by resource, dimension, and up to 50 action names. A dimension requires a resource ID.
 When more results remain, pass the returned `NextToken` with the same operation,
@@ -69,10 +69,43 @@ PolicyARN          arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:r
 Under IAM enforcement, a request naming a target by its triple is checked on that ARN, and a
 `RegisterScalableTarget` registering a new one on `scalable-target/*`, as its id is not assigned yet.
 
+## DynamoDB capacity at registration
+
+With Floci's built-in DynamoDB backend, `RegisterScalableTarget` reconciles the
+selected provisioned capacity for all four DynamoDB dimensions:
+
+- `dynamodb:table:ReadCapacityUnits`
+- `dynamodb:table:WriteCapacityUnits`
+- `dynamodb:index:ReadCapacityUnits`
+- `dynamodb:index:WriteCapacityUnits`
+
+Use `table/<name>` for a table and `table/<name>/index/<index>` for a global secondary
+index. Both bounds are required for a new target. Updating a target preserves each
+omitted bound. Bounds must be positive and the minimum cannot exceed the maximum.
+The table must exist and use `PROVISIONED` billing; an index target must also name an
+existing index. Missing resources and on-demand tables return `ValidationException`.
+
+For an active table, capacity below the minimum rises to that minimum and capacity
+above the maximum falls to that maximum. Capacity already in range stays unchanged.
+The opposite read/write capacity and sibling indexes stay unchanged. An inactive
+table accepts the target metadata without changing capacity; registration does not
+schedule a later retry. Index activity follows the built-in backend's table status,
+since it does not model a separate asynchronous index lifecycle.
+
+The target and capacity belong to the request's account and Region. IAM checks the
+new-target wildcard or the stored target ARN, plus the existing explicit `RoleARN`
+and tagging permissions. Registration does not require the caller to receive a
+separate `dynamodb:UpdateTable` grant.
+
+A successful capacity change retains the table or index's prior warm throughput
+peak. See [DynamoDB warm throughput](dynamodb.md#warm-throughput).
+DynamoDB scaling-policy execution, utilization metric publication, and scheduled
+capacity changes are not implemented by this registration path.
+
 ## CloudWatch alarms
 
-A `TargetTrackingScaling` policy creates a real pair of CloudWatch alarms, exactly as AWS
-does on your behalf:
+Other target-tracking configurations create two CloudWatch alarms.
+DynamoDB uses the four alarms described below:
 
 ```
 TargetTracking-<resourceId>-AlarmHigh-<uuid>
@@ -96,7 +129,7 @@ Each alarm watches the CloudWatch metric it scales on, as real AWS's alarms do:
   the `LoadBalancer`/`TargetGroup` dimensions encoded in the policy's `ResourceLabel`.
   The alarm reads the `Sum` statistic, the only valid one for that metric on CloudWatch
   (its data points are already the per-minute average across the group's targets).
-- Any other predefined type keeps the service namespace's CloudWatch namespace under the
+- Except for the DynamoDB types below, other predefined types keep the service namespace's CloudWatch namespace under the
   type's own name, since that type's metric identity is not one Floci derives; push the
   metric under that name to exercise such a policy.
 
@@ -105,7 +138,28 @@ dimensions real AWS attaches to the metric, so a metric you push with
 `cloudwatch:PutMetricData` using those dimensions is what the control loop below
 evaluates against.
 
-## Control loop (ECS services and EMR instance groups)
+## Lambda provisioned capacity
+
+Registering `lambda:function:ProvisionedConcurrency` reconciles the alias or published
+version's requested capacity into `MinCapacity` and `MaxCapacity`. Updating the target
+does the same even when the request omits the bounds. This also applies to
+`AWS::ApplicationAutoScaling::ScalableTarget` resources in CloudFormation.
+
+The existing Lambda provisioned-concurrency pool owns initialization and reports
+`IN_PROGRESS`, `READY`, or `FAILED` through the Lambda API. Registration does not imply
+that initialization has finished. Inactive resources can be registered without changing
+capacity. Deregistering the scalable target removes its policies and alarms but preserves
+the Lambda allocation; delete that allocation or function separately when it is no longer
+needed.
+
+Lambda target tracking uses `LambdaProvisionedConcurrencyUtilization`, mapped to
+`AWS/Lambda`'s `ProvisionedConcurrencyUtilization` metric with the `FunctionName` and
+qualified `Resource` dimensions. Policies use the existing pool to change real
+provisioned environments. A zero capacity removes the allocation. Lambda supports
+target tracking, and rejects step-scaling policies. The lower alarm uses 90 percent
+of the target utilization, matching Lambda's scale-in threshold.
+
+## Control loop (ECS, Lambda and EMR)
 
 A background evaluator (ticking every ~10s) evaluates every CloudWatch alarm with
 metric-math configuration, the two alarms above, and any hand-created alarm behind a
@@ -116,10 +170,11 @@ current period is never counted, matching real CloudWatch). While an alarm is in
 its policy fires on every tick, not only the first transition. A scale-out blocked by
 cooldown on one tick is retried on a later one instead of being dropped. For
 `ScalableDimension=ecs:service:DesiredCount`, Floci calls the ECS `UpdateService` action
-to actually change `desiredCount`, and for `elasticmapreduce:instancegroup:InstanceCount`,
-the dimension of the targets an EMR cluster's automatic scaling policies register (see
-[EMR](emr.md)), the EMR `ModifyInstanceGroups` action, both respecting
-`MinCapacity`/`MaxCapacity` and `SuspendedState`.
+to change `desiredCount`. For `lambda:function:ProvisionedConcurrency`, it changes the
+Lambda provisioned-capacity request. For `elasticmapreduce:instancegroup:InstanceCount`,
+it calls EMR `ModifyInstanceGroups`; see [EMR](emr.md). These paths respect `MinCapacity`/`MaxCapacity` and
+`SuspendedState`. Background evaluation reads metrics and dispatches actions in each
+alarm's stored account and region.
 
 - `TargetTrackingScaling` computes the new capacity as
   `ceil(current * metricValue / TargetValue)`. `DisableScaleIn` suppresses the scale-in
@@ -135,15 +190,11 @@ the dimension of the targets an EMR cluster's automatic scaling policies registe
   number is rounded as the guide lists: toward zero, except that a change between 0 and 1
   is 1 and one between 0 and -1 is -1.
 - **Cooldown** (`ScaleInCooldown`/`ScaleOutCooldown` for target tracking, `Cooldown` for
-  step scaling) defaults to AWS's documented 300s ECS default when unset, not `0`. Per
-  AWS's own cooldown semantics, a target tracking scale-out blocked by cooldown still
-  proceeds immediately if the newly computed capacity is *larger* than what the last
-  scale-out already applied. For step scaling, "the capacity added by the initiating
-  scale-out activity is calculated as part of the desired capacity for the next scale-out
-  activity": while the cooldown lasts, the step counts from the capacity the scale-out
-  that started it counted from, so the same step again adds nothing and a larger one only
-  the difference, as in the guide's example, where a step of 2 and then one of 3 add 2
-  and then 1.
+  step scaling) defaults to 300 seconds for ECS and zero for Lambda. Per
+  AWS's own cooldown semantics, a scale-out blocked by cooldown still proceeds immediately
+  if the newly computed capacity is *larger* than what the last scale-out already applied.
+  During step-scaling cooldown, a subsequent step uses the initiating activity
+  as its capacity baseline: a repeated step adds nothing and a larger step adds only the difference.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
   blocked for the full cooldown window, same as AWS. An EMR instance group's policies,
@@ -162,10 +213,113 @@ the dimension of the targets an EMR cluster's automatic scaling policies registe
   Floci does not synthesize ECS CPU/memory metrics itself, so an operator (or a compat
   test) has to push them to exercise the loop, the same way a real CloudWatch agent
   would against real AWS.
-- Scalable dimensions other than `ecs:service:DesiredCount` and
-  `elasticmapreduce:instancegroup:InstanceCount` (MSK broker storage,
-  DynamoDB capacity, Lambda provisioned concurrency, ...) remain stored but inert, as
-  described below.
+- Other scalable dimensions such as MSK broker storage are not driven by this
+  generic policy path. DynamoDB uses the separate native target-tracking path below.
+
+## Native DynamoDB target tracking
+
+With the native DynamoDB backend, a matching `DynamoDBReadCapacityUtilization` or
+`DynamoDBWriteCapacityUtilization` predefined target-tracking policy adjusts the
+registered table or GSI read/write capacity. Ordinary native item requests produce
+its consumed-capacity metrics; see [the covered request paths](dynamodb.md#cloudwatch-capacity-metrics).
+Transactions, PartiQL and external DynamoDB Local workloads do not supply this producer.
+
+Each policy owns four CloudWatch alarms, or three when scale-in is disabled.
+An unchanged complete target-tracking configuration retains its alarm identities.
+A changed configuration creates new alarms and removes the old managed alarms
+once the policy is stored. Policy identity and creation time remain unchanged.
+Its consumed-capacity
+alarms use `Sum`, 60-second periods, two high periods and fifteen low periods.
+The high threshold is provisioned capacity times 60 times target percent / 100;
+the low threshold uses a 20 percentage-point buffer with a 5 percent floor. The other two alarms use
+provisioned capacity, `Average`, 300-second periods and three periods to detect
+capacity changes and refresh thresholds. They do not apply the consumed-capacity formula.
+
+A consumed `Sum` is divided by 60 before the utilization calculation. For example,
+9,000 units in one minute is 150 units per second; target 70 requires
+`ceil(150 * 100 / 70) = 215` provisioned units. The result is clamped to the current
+registered bounds. A finite zero sample can scale in to the minimum. Missing,
+negative and non-finite values do not substitute an invented capacity adjustment.
+The selected capacity is re-read while its table is locked, and stale thresholds
+are checked against that current capacity before mutation. The opposite capacity
+and sibling indexes remain unchanged. Existing warm-throughput peaks are retained.
+
+The actual clamped direction controls `DisableScaleIn`, dynamic suspension and
+cooldown. Omitted DynamoDB cooldowns execute with a zero-second default and remain
+omitted in policy responses. Successful changes record scaling activities. The
+capacity write and later policy/activity records are separate operations; a later
+metadata failure does not roll back an already applied capacity change.
+
+Owned thresholds refresh after a successful policy action or policy update, and a
+worker checks them every ten seconds after external capacity changes. It re-reads
+the current target and policy under their owner and target lock before publication,
+so a deleted policy is not restored by a stale sweep. The worker drains for reset
+and shutdown. Table status, billing mode and separate index lifecycle limitations
+follow the native backend. Inactive or on-demand resources do not receive adjustments.
+
+This internal adjustment path does not assume the stored service-linked role or
+enforce a background `dynamodb:UpdateTable` resource policy. Request authorization
+for registration and policy management remains separate. Registration and capacity
+decisions reject a configured external backend before native metadata is accessed.
+
+DynamoDB policy creation requires `PolicyType` and a target-tracking configuration.
+An update may omit the policy type or whole configuration to retain that value.
+Within a supplied configuration, an omitted predefined metric retains the previous
+metric; omitted cooldowns and `DisableScaleIn` reset to absent. Explicit zero
+cooldowns and `false` remain present. Read and write utilization targets must be
+between 10 and 90 inclusive. Unsupported policy types, customized metrics, missing
+required inputs and mismatched predefined metrics are refused before mutation.
+Scheduled DynamoDB throughput scaling is refused by this path.
+
+Native managed alarms use the policy ARN directly in their action and description.
+AWS appends a stable `:createdBy/` identifier to those references; that opaque
+identifier is not reproduced here. Alarm definitions are not an exact AWS wire copy.
+
+## Scheduled scaling (ECS and Lambda)
+
+`PutScheduledAction` stores `at()`, `rate()` and `cron()` schedules and IANA timezones.
+Only one-off `at(yyyy-MM-ddTHH:mm:ss)` actions execute, for
+`ecs:service:DesiredCount` and `lambda:function:ProvisionedConcurrency`. Lambda resource IDs
+use `function:<name>:<alias-or-version>`; `$LATEST` is not supported. A new action requires a schedule and a nonempty
+`ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
+preserves omitted whole fields except `StartTime` and `EndTime`: omitting either clears it.
+A supplied end time must not precede the supplied start time. Supplying `ScalableTargetAction` replaces its configured
+bounds, so a minimum-only update removes any previously configured maximum.
+
+When due, an action changes its configured bounds and preserves the target's other bound.
+Requested capacity is clamped into the resulting range. An in-range count stays unchanged.
+For Lambda, positive capacity initializes real provisioned environments through the existing
+pool; zero removes the allocation. The Lambda API reports initialization readiness separately
+from the scheduled activity. Alias and version identities are preserved.
+Every successful occurrence records a `Successful` scaling activity, including unchanged
+bounds. Failed attempts record a `Failed` activity with the error message.
+A conflicting effective range fails without changing the target.
+
+Completed actions remain visible. An explicit future schedule rearms an action while
+preserving its ARN and creation time. A capacity-only update does not rearm it.
+Deleting an action cancels it. Deregistering a target removes its actions.
+`ScheduledScalingSuspended` skips due occurrences independently of dynamic suspension
+and cooldowns. Resuming does not replay missed actions.
+
+The worker runs every `floci.services.applicationautoscaling.scheduled-action-interval-seconds`
+seconds, default `1`. The environment variable is
+`FLOCI_SERVICES_APPLICATIONAUTOSCALING_SCHEDULED_ACTION_INTERVAL_SECONDS`.
+Past schedules are accepted and retained inactive. Floci compares the deadline with the
+current whole second: the current second is eligible, earlier seconds are inactive.
+This cutoff approximates AWS timing. It does not model an AWS scheduling grace period.
+
+Pending future actions survive restart in persistent, hybrid, and WAL modes. On startup,
+overdue pending actions are skipped. Claimed and terminal occurrences are never replayed.
+Execution claims are stored before effects. If the capacity adapter fails after bounds are stored, the new
+bounds remain and that occurrence fails without retry. Stores do not share a transaction,
+so execution has no exactly-once guarantee across crashes. Hybrid durability depends on
+flush. The scheduler drains before lifecycle storage flush and reset.
+
+Scheduled action ARNs use the `autoscaling` service and this resource path:
+`scheduledAction:<uuid>:resource/<namespace>/<resource-id>:scheduledActionName/<name>`.
+
+See the public [Lambda integration contract](https://docs.aws.amazon.com/autoscaling/application/userguide/services-that-can-integrate-lambda.html)
+and [PutScheduledAction API](https://docs.aws.amazon.com/autoscaling/application/APIReference/API_PutScheduledAction.html).
 
 ## Scheduled scaling
 
@@ -218,16 +372,15 @@ arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling
 
 ## Limitations
 
-- **Only `ecs:service:DesiredCount` is driven by the control loop above.** Every other
-  scalable dimension (MSK broker storage, DynamoDB capacity, Lambda provisioned
-  concurrency, EC2 Spot Fleet, ...) is stored and described faithfully, but nothing
-  evaluates its policies or adjusts its capacity. This matches the existing behavior of
-  EC2 Auto Scaling's `PutScalingPolicy` in Floci for those dimensions. The control plane
-  is faithful for all dimensions; the control loop is only emulated for ECS.
-- Scheduled scaling stores `at()`, `rate()` and `cron()` schedules, `Timezone` and
-  `StartTime`/`EndTime` on every dimension, but only `at()` actions on
-  `ecs:service:DesiredCount` fire. Cron and rate expressions are checked by field shape,
-  not by full range or step arithmetic.
+- **The control loop drives ECS desired count, Lambda provisioned concurrency and EMR instance counts.**
+  Native DynamoDB also supports the four predefined target-tracking dimensions below.
+  Other scalable dimensions have no policy-driven capacity executor here.
+  ECS registration retains its existing control-plane behavior; registration
+  reconciliation is implemented for Lambda and DynamoDB.
+- The loop consumes CloudWatch metric data; it does not synthesize Lambda utilization
+  from invocations. Tests or applications must publish the metric to exercise target
+  tracking.
+- Scheduled scaling supports one-off UTC schedules for ECS desired count, Lambda provisioned concurrency and EMR instance counts. `Timezone` accepts `UTC` or omission. Recurring schedules, other timezones, `StartTime`, and `EndTime` return `ValidationException`.
 - `PredictiveScalingPolicyConfiguration` is accepted only insofar as `PolicyType` is
   validated; the configuration block is not stored.
 - **The evaluation range's exact width is an approximation.** Alarm evaluation follows

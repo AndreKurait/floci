@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,7 +24,7 @@ final class RpcV2CborTimestamps {
 
     static final String RESOURCE_NAME = "aws/rpc-v2-cbor-timestamps.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final Map<String, Set<String>> SERVICES = VendoredResources.read(RESOURCE_NAME,
             "Smithy RPC v2 CBOR timestamp members", RpcV2CborTimestamps::parse);
@@ -48,7 +48,7 @@ final class RpcV2CborTimestamps {
                 throw new IllegalStateException(RESOURCE_NAME + " lists no members for " + service.getKey());
             }
             Set<String> names = new LinkedHashSet<>();
-            service.getValue().forEach(name -> names.add(name.asText()));
+            service.getValue().forEach(name -> names.add(name.asString()));
             members.put(service.getKey(), Set.copyOf(names));
         }
         return Map.copyOf(members);

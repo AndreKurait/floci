@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.AuthConfig;
+
 /**
  * Makes the images containers are created from present on the Docker daemon.
  */
@@ -20,10 +22,27 @@ public interface ImageProvider {
      */
     String ensureImageExists(String imageUri, String platform);
 
+    /** A provider must explicitly support supplied credentials before it may reuse local layers. */
+    default String ensureImageExists(String imageUri, String platform, AuthConfig credentials) {
+        if (credentials != null) {
+            throw new UnsupportedOperationException("This image provider does not support supplied registry credentials");
+        }
+        return ensureImageExists(imageUri, platform);
+    }
+
     /**
      * Resolves the image a container launch runs, pulling it as the policy says.
      *
      * @param platform the Docker platform the launch runs, or null for the daemon's own
      */
     LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform);
+
+    /** A provider must explicitly support supplied credentials before resolving a credentialed launch. */
+    default LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform,
+                                         AuthConfig credentials) {
+        if (credentials != null) {
+            throw new UnsupportedOperationException("This image provider does not support supplied registry credentials");
+        }
+        return resolveForLaunch(imageUri, policy, platform);
+    }
 }

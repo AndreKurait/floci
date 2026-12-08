@@ -90,6 +90,10 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>acmpca</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>amp</artifactId>
         </dependency>
         <dependency>
@@ -414,6 +418,11 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesis</artifactId>
+        </dependency>
+        <!-- Sync HTTP client: explicit local RDS response deadline -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>apache-client</artifactId>
         </dependency>
         <!-- Kinesis Video Streams client -->
         <dependency>

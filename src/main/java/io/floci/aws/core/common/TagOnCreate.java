@@ -1,10 +1,12 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -109,6 +111,30 @@ final class TagOnCreate {
         if (entry == null) {
             return Optional.empty();
         }
+        // CloudFront's XML handlers read every modeled Tag element, including outside the Tags wrapper.
+        // Read exactly that set before the controller can attach any of it.
+        if (operation.startsWith("cloudfront:")) {
+            byte[] body = IamConditionContextResolver.bufferEntity(ctx);
+            Map<String, String> tags = new LinkedHashMap<>();
+            if (body != null) {
+                String xml = new String(body, StandardCharsets.UTF_8);
+                for (TagOnCreateMembers.Member member : entry.members()) {
+                    PassedRoleMembers.Step last = member.steps().getLast();
+                    if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
+                        for (Map<String, String> tag : XmlParser.extractGroups(xml, last.key())) {
+                            String key = tag.get(member.key());
+                            if (key != null) {
+                                tags.put(key, tag.getOrDefault(member.value(), ""));
+                            }
+                        }
+                    }
+                }
+            }
+            return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(),
+                    List.of(new TagSet(null, Collections.unmodifiableMap(tags))), List.of(),
+                    entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                    entry.anyTagging(), List.of()));
+        }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
@@ -138,6 +164,13 @@ final class TagOnCreate {
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
                                         JsonNode body, Map<String, List<String>> query) {
+        // Trust conditions and issuance must see the same consumed STS tags.
+        if ("sts:AssumeRole".equals(operation) && !form.isEmpty()) {
+            Map<String, String> tags = StsSessionTags.readForm(form);
+            return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(),
+                    List.of(new TagSet(null, tags)), List.of(), entry.createAction(), entry.requestTags(),
+                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
+        }
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
@@ -824,7 +857,22 @@ final class TagOnCreate {
         if (tagging.anyResource()) {
             return List.of("*");
         }
-        if (set.resourceType() == null) {
+        return resources(operation, set, partition, region, accountId, resources);
+    }
+
+    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
+                                  List<String> resources) {
+        String createdType = switch (operation) {
+            case "appconfig:CreateApplication" -> "application";
+            case "appconfig:CreateDeploymentStrategy" -> "deploymentstrategy";
+            case null, default -> null;
+        };
+        if (createdType != null) {
+            return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
+                    createdType + "/*").toString());
+        }
+        if (set.resourceType() == null
+                || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {
             return resources;
         }
         String arn = TagOnCreateMembers.table().resourceArns()

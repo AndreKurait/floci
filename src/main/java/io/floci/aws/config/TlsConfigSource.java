@@ -6,6 +6,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
+import io.floci.aws.services.iot.IotTlsHostnameContributor;
 import org.bouncycastle.asn1.x509.Extension;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -13,18 +14,24 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * A MicroProfile {@link ConfigSource} that dynamically provides Quarkus TLS/SSL
@@ -165,6 +172,17 @@ public class TlsConfigSource implements ConfigSource {
 
             certPath = certFile.toAbsolutePath().toString();
             keyPath = keyFile.toAbsolutePath().toString();
+            try {
+                X509Certificate inventory = Pem.parseCertificate(Files.readString(certFile));
+                KeyPair pair = new KeyPair(inventory.getPublicKey(), Pem.parsePrivateKey(Files.readString(keyFile)));
+                Path bundle = TlsCertificateBundle.write(tlsDir, servedSans(certFile), ca,
+                        new TlsCertificateGenerator().keyAlgorithmOf(inventory.getPublicKey()), pair);
+                properties.put("quarkus.tls.key-store.p12.path", bundle.toString());
+                properties.put("quarkus.tls.key-store.p12.password", TlsCertificateBundle.PASSWORD);
+                properties.put("quarkus.tls.key-store.sni", "true");
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot prepare the managed TLS certificate bundle", e);
+            }
         } else {
             throw new IllegalStateException(
                     "TLS enabled but no certificate provided and self-signed generation disabled. "
@@ -175,8 +193,10 @@ public class TlsConfigSource implements ConfigSource {
 
         // The default entry of the Quarkus TLS registry. The HTTP server reads it when no
         // quarkus.http.tls-configuration-name is set, and the registry can reload it at runtime.
-        properties.put("quarkus.tls.key-store.pem.0.cert", certPath);
-        properties.put("quarkus.tls.key-store.pem.0.key", keyPath);
+        if (!properties.containsKey("quarkus.tls.key-store.p12.path")) {
+            properties.put("quarkus.tls.key-store.pem.0.cert", certPath);
+            properties.put("quarkus.tls.key-store.pem.0.key", keyPath);
+        }
         // When TLS is enabled, Quarkus HTTP and HTTPS run on internal ports.
         // A TlsProxyServer (NetServer) listens on the public Floci port (4566)
         // and does protocol detection to route HTTP and HTTPS to the correct backend.
@@ -184,6 +204,7 @@ public class TlsConfigSource implements ConfigSource {
         properties.put("quarkus.http.host", "127.0.0.1");
         properties.put("quarkus.http.port", String.valueOf(HTTP_INTERNAL_PORT));
         properties.put("quarkus.http.ssl-port", String.valueOf(HTTPS_INTERNAL_PORT));
+        properties.put("quarkus.http.proxy.use-proxy-protocol", "true");
 
         LOG.infov("TLS: HTTPS enabled, proxy will listen on port {0} (HTTP+HTTPS), cert={1}",
                 resolveProperty("floci.port", "4566"), certPath);
@@ -191,8 +212,9 @@ public class TlsConfigSource implements ConfigSource {
 
     @Override
     public int getOrdinal() {
-        // Higher than application.yml (250) so TLS properties take precedence
-        return 300;
+        // Above system properties (400): internal listeners must stay behind the public proxy.
+        // NetworkExposureGuard.publicHost resolves the user-configured host from other sources.
+        return 500;
     }
 
     @Override
@@ -250,6 +272,14 @@ public class TlsConfigSource implements ConfigSource {
         return "true".equalsIgnoreCase(resolveProperty("floci.tls.enabled", "false"));
     }
 
+    public static boolean spoofAwsEndpointsVisibleToTls() {
+        return AwsEndpointSpoofing.visibleToTls();
+    }
+
+    static String iotEndpointHost(String endpointAddress) throws URISyntaxException {
+        return IotTlsHostnameContributor.endpointHost(endpointAddress);
+    }
+
     /**
      * The full SAN list the server certificate must cover for the current configuration:
      * defaults, custom hostnames (including each contributor's endpoint hosts), then each
@@ -264,8 +294,43 @@ public class TlsConfigSource implements ConfigSource {
         for (TlsHostnameContributor contributor : contributors) {
             sans.addAll(contributor.certificateSans(TlsConfigSource::propertyVisibleToTls));
         }
+        if ("true".equalsIgnoreCase(resolveProperty("floci.services.ec2.guest-tls-endpoint", "false"))) {
+            interfaceAddresses().stream().filter(address -> !sans.contains(address)).forEach(sans::add);
+        }
         return sans;
     }
+    /** Interface addresses retained for EC2 guests that reach the TLS endpoint by address. */
+    static List<String> interfaceAddresses() {
+        Set<String> addresses = new TreeSet<>();
+        try {
+            for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nic.isUp() || nic.isLoopback()) {
+                    continue;
+                }
+                for (InetAddress address : Collections.list(nic.getInetAddresses())) {
+                    if (address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isAnyLocalAddress()) {
+                        continue;
+                    }
+                    String text = address.getHostAddress();
+                    int scope = text.indexOf('%');
+                    addresses.add(scope < 0 ? text : text.substring(0, scope));
+                }
+            }
+        } catch (SocketException e) {
+            LOG.warnv("TLS: could not list interface addresses for the server certificate: {0}", e.getMessage());
+        }
+        return List.copyOf(addresses);
+    }
+
+    /** AWS partition suffixes shared with the endpoint spoofing contributor. */
+    public static Set<String> awsEndpointSuffixes() {
+        return AwsEndpointSpoofing.endpointSuffixes();
+    }
+
+    private List<String> awsSpoofSans() {
+        return new AwsEndpointSpoofing().certificateSans(TlsConfigSource::propertyVisibleToTls);
+    }
+
 
     private void generateServerCert(Path tlsDir, Path certFile, Path keyFile, FlociCertificateAuthority ca) {
         try {
@@ -341,20 +406,32 @@ public class TlsConfigSource implements ConfigSource {
 
     /**
      * Containers Floci launches get this bundle copied in (Docker) or mounted (Kubernetes), and
-     * those whose workload is Java its trust store too. A failure here must not stop Floci: log it,
-     * and containers simply will not trust Floci HTTPS until a boot manages to write it.
+     * those whose workload is Java its trust store too. Explicit extra trust must load successfully;
+     * without that option, a bundle failure retains the existing warning-only behavior.
      */
     private static void writeContainerCaBundle(Path tlsDir, Path trustAnchor) {
+        String extraCaCerts = resolveProperty("floci.tls.extra-ca-certs", "");
+        List<Path> anchors = new ArrayList<>(List.of(trustAnchor));
+        if (!extraCaCerts.isBlank()) {
+            validateFileExists(extraCaCerts, "Additional TLS trust");
+            anchors.add(Path.of(extraCaCerts));
+        }
         Path bundle;
         try {
-            bundle = ContainerCaBundle.write(tlsDir, trustAnchor);
+            bundle = ContainerCaBundle.write(tlsDir, anchors);
         } catch (Exception e) {
+            if (!extraCaCerts.isBlank()) {
+                throw new IllegalStateException("Cannot build container trust with floci.tls.extra-ca-certs", e);
+            }
             LOG.warnv(e, "TLS: could not write the container CA bundle under {0}: {1}", tlsDir, e.getMessage());
             return;
         }
         try {
             ContainerCaBundle.writeJavaTrustStore(bundle);
         } catch (Exception e) {
+            if (!extraCaCerts.isBlank()) {
+                throw new IllegalStateException("Cannot build Java trust with floci.tls.extra-ca-certs", e);
+            }
             LOG.warnv(e, "TLS: could not write the containers'' Java trust store under {0}: {1}", tlsDir,
                     e.getMessage());
         }

@@ -11,9 +11,9 @@ S3 Tables requests are signed as `s3tables` and use REST JSON routes such as
 
 ## Scope
 
-Floci stores table buckets, namespaces, tables, policies, maintenance and metrics
-configurations, and metadata locations. Each table has its own warehouse bucket,
-named like the ones AWS creates (`<id>--table-s3`), which
+This service stores table-bucket, namespace, table, policy, maintenance
+configuration, bucket metrics configuration, and metadata-location state, and gives every table a warehouse:
+a bucket of its own, named like the ones AWS creates (`<id>--table-s3`), which
 `GetTable` and `GetTableMetadataLocation` report as `warehouseLocation`. An
 Iceberg client such as Spark's `S3TablesCatalog` writes the table's data and
 metadata files there through Floci's S3 and commits each new metadata file
@@ -41,6 +41,7 @@ after a restart too.
 | Area | Operations |
 |---|---|
 | Table buckets | CreateTableBucket, GetTableBucket, ListTableBuckets, DeleteTableBucket |
+| Storage classes | GetTableBucketStorageClass, PutTableBucketStorageClass, GetTableStorageClass |
 | Bucket encryption | GetTableBucketEncryption |
 | Bucket policy | PutTableBucketPolicy, GetTableBucketPolicy, DeleteTableBucketPolicy |
 | Bucket storage class | GetTableBucketStorageClass |
@@ -71,13 +72,23 @@ snapshots, report `AES256`. This is configuration readback; Floci does not
 encrypt table data or perform KMS cryptographic operations. Updating or
 deleting a bucket's encryption configuration is not implemented.
 
-`PutTableBucketMetricsConfiguration` enables metrics configuration on a table
-bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID
-`EntireBucket`. A new bucket starts with metrics disabled. After
-`DeleteTableBucketMetricsConfiguration`, reads return `NotFoundException` until
-you enable the configuration again. Snapshots store the setting only for enabled
-buckets. Before downgrading Floci, delete active metrics configurations and
-stop Floci cleanly so the file-backed stores flush the updated records.
+Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
+`PutTableBucketStorageClass` changes the default for new tables. Each table
+retains the class selected at creation, either its explicit configuration or
+the bucket's default at that time. Bucket settings and table classes survive
+restarts in persistent storage modes. These settings are metadata; Floci does
+not move table data between storage tiers.
+
+Bucket metrics configuration is disabled by default. `PutTableBucketMetricsConfiguration`
+enables it, and `GetTableBucketMetricsConfiguration` returns the bucket ARN and the
+fixed configuration ID `EntireBucket`. Repeated puts preserve that configuration.
+Deleting a configuration is idempotent; subsequent reads return `NotFoundException`
+until it is enabled again. This state uses the bucket's configured storage mode
+and is removed with the bucket. The three metrics APIs authorize their individual
+IAM actions against the exact table-bucket ARN.
+
+Snapshots store the metrics setting only for enabled buckets. Before downgrading Floci,
+delete active metrics configurations and stop Floci cleanly so file-backed stores flush the updated records.
 
 ## Example
 
