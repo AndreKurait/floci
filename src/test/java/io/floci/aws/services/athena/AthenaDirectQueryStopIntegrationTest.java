@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -8,8 +9,8 @@ import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.WorkGroup;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LegacyStorageProbe;
 import io.floci.aws.testing.PartitionCleanup;

@@ -1,7 +1,7 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
