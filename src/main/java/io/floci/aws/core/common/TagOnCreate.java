@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -78,6 +79,13 @@ final class TagOnCreate {
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                    List<List<String>> tagKeys, List<Scoped> scoped) {
 
+        Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
+                List<List<String>> tagKeys) {
+            this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
+                    tagKeys, List.of());
+        }
+
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
             List<TagSet> checked = new ArrayList<>(sets);
@@ -116,7 +124,7 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
-        return of(operation, ctx, false);
+        return of(operation, ctx, operation.startsWith("cloudfront:"));
     }
 
     /**
@@ -164,6 +172,13 @@ final class TagOnCreate {
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
                                         JsonNode body, Map<String, List<String>> query, String xml) {
+        // Trust conditions and issuance must see the same consumed STS tags.
+        if ("sts:AssumeRole".equals(operation) && !form.isEmpty()) {
+            Map<String, String> tags = StsSessionTags.readForm(form);
+            return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(),
+                    List.of(new TagSet(null, tags)), List.of(), entry.createAction(), entry.requestTags(),
+                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
+        }
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
@@ -181,7 +196,10 @@ final class TagOnCreate {
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
-                byType.forEach((type, tags) -> add(read, type, tags));
+                // MemoryDB's JSON handlers replace exact duplicate keys on one resource. Case-distinct
+                // keys remain separate; multi-resource readers such as Auto Scaling still check every value.
+                boolean includeReplaced = !operation.startsWith("memorydb:");
+                byType.forEach((type, tags) -> read.addAll(setsOf(type, tags, includeReplaced)));
                 if (own) {
                     // AWS checks the member's own action whenever the request includes the member, empty too.
                     byType.forEach((type, tags) -> {
@@ -190,7 +208,7 @@ final class TagOnCreate {
                         }
                     });
                 }
-                spelled.addAll(anySpellingInBody(body, member));
+                spelled.addAll(anySpellingInBody(body, member, includeReplaced));
             }
             if (own) {
                 withoutRepeats(spelled, read);
@@ -447,7 +465,8 @@ final class TagOnCreate {
      * spelling, and for a tag specification each resource type; an object gives two, its elements read as tags
      * and its members read as a map.
      */
-    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member) {
+    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member,
+                                                boolean includeReplaced) {
         List<TagSet> found = new ArrayList<>();
         body.properties().forEach(top -> {
             if (!top.getKey().equalsIgnoreCase(member.steps().getFirst().name())) {
@@ -457,7 +476,7 @@ final class TagOnCreate {
             Map<String, Map<String, String>> asMap = new LinkedHashMap<>();
             anySpelling(top.getValue(), member, 0, null, asTags, asMap);
             for (Map<String, Map<String, String>> byType : List.of(asTags, asMap)) {
-                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags)));
+                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags, includeReplaced)));
             }
         });
         return found;
@@ -529,11 +548,15 @@ final class TagOnCreate {
 
     /** The sets {@code tags} gives the resources of {@code type}: its own, and each of the values it replaced. */
     private static List<TagSet> setsOf(String type, Map<String, String> tags) {
+        return setsOf(type, tags, true);
+    }
+
+    private static List<TagSet> setsOf(String type, Map<String, String> tags, boolean includeReplaced) {
         List<TagSet> sets = new ArrayList<>();
         if (!tags.isEmpty()) {
             sets.add(new TagSet(type, Collections.unmodifiableMap(tags)));
         }
-        if (tags instanceof ReadTags read) {
+        if (includeReplaced && tags instanceof ReadTags read) {
             read.replaced().forEach(replaced -> sets.add(new TagSet(type, Collections.unmodifiableMap(replaced))));
         }
         return sets;
@@ -936,7 +959,22 @@ final class TagOnCreate {
         if (tagging.anyResource()) {
             return List.of("*");
         }
-        if (set.resourceType() == null) {
+        return resources(operation, set, partition, region, accountId, resources);
+    }
+
+    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
+                                  List<String> resources) {
+        String createdType = switch (operation) {
+            case "appconfig:CreateApplication" -> "application";
+            case "appconfig:CreateDeploymentStrategy" -> "deploymentstrategy";
+            case null, default -> null;
+        };
+        if (createdType != null) {
+            return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
+                    createdType + "/*").toString());
+        }
+        if (set.resourceType() == null
+                || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {
             return resources;
         }
         String arn = TagOnCreateMembers.table().resourceArns()
