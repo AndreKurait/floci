@@ -321,6 +321,11 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>inspector2</artifactId>
         </dependency>
+        <!-- Amazon Inspector Scan client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>inspectorscan</artifactId>
+        </dependency>
         <!-- AWS Security Hub client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
