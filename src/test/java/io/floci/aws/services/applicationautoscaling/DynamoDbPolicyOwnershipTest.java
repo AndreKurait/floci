@@ -1,10 +1,14 @@
 package io.floci.aws.services.applicationautoscaling;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.EmulatorStorageSettings;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageFactoryProducer;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingActivity;
@@ -34,7 +38,6 @@ import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -82,10 +85,12 @@ class DynamoDbPolicyOwnershipTest {
 
     @BeforeEach
     void useOwnedRealPolicyAndAlarmStores() throws ReflectiveOperationException {
-        factory = StorageFactories.open(directory, "memory", ACCOUNT);
-        Field requestContextField = StorageFactory.class.getDeclaredField("requestContextInstance");
-        requestContextField.setAccessible(true);
-        requestContextField.set(factory, requestContexts);
+        EmulatorConfig config = StorageFactories.config(directory, ACCOUNT);
+        ServiceConfigAccess access = mock(ServiceConfigAccess.class);
+        when(access.storageMode(anyString())).thenReturn("memory");
+        when(access.storageFlushInterval(anyString())).thenReturn(3_600_000L);
+        factory = new StorageFactory(StorageFactoryProducer.accountScoped(
+                new EmulatorStorageSettings(config, access), requestContexts, ACCOUNT), requestContexts, config);
         targets = factory.create("applicationautoscaling", "application-autoscaling-targets.json",
                 new TypeReference<Map<String, ScalableTarget>>() {});
         policies = spy(factory.create("applicationautoscaling", "application-autoscaling-policies.json",
@@ -337,7 +342,7 @@ class DynamoDbPolicyOwnershipTest {
                     identities.put(account + "/" + region, identities(region));
                     assertTrue(identities(region).values().stream().allMatch(arn ->
                             arn.contains(":" + region + ":" + account + ":alarm:")),
-                            "Setup must retain alarm identities for the actual request owner and Region");
+                            "Setup must retain alarm identities for " + account + "/" + region + ": " + identities(region));
                 });
                 capacities.put(account + "/" + region, 17L);
             }
