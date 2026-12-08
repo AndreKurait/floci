@@ -1730,10 +1730,6 @@ public class SsmJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private static final int DESCRIBE_INSTANCE_INFORMATION_MIN_RESULTS = 5;
-    private static final int DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS = 50;
-    private static final String DESCRIBE_INSTANCE_INFORMATION_TOKEN = "DescribeInstanceInformation:";
-
     private Response handleDescribeInstanceInformation(JsonNode request, String region) {
         PaginatedResult<InstanceInformation> page = managedNodeDiscovery.describe(request, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -1744,127 +1740,6 @@ public class SsmJsonHandler {
         response.set("InstanceInformationList", list);
         putNextToken(response, page);
         return Response.ok(response).build();
-    }
-
-    /**
-     * The selection of a DescribeInstanceInformation call: the values each key it can match on asks
-     * for, and whether it also names a key Floci has no value for, which no instance matches.
-     */
-    private record InstanceFilters(Map<String, List<String>> values, boolean matchesNothing) { }
-
-    /**
-     * Reads the current {@code Filters} or the legacy {@code InstanceInformationFilterList}, keyed by
-     * the same attributes under different spellings, and refuses what AWS refuses: both together, a
-     * tag filter beside another key, a key it does not know, a platform outside the enum and a
-     * malformed instance id. A key AWS accepts and Floci keeps no value for (an IAM role, an
-     * activation, tags) selects no instance rather than every one.
-     */
-    private static InstanceFilters instanceInformationFilters(JsonNode request) {
-        JsonNode current = request.path("Filters");
-        JsonNode legacy = request.path("InstanceInformationFilterList");
-        if (current.size() > 0 && legacy.size() > 0) {
-            throw SmithyValidationErrors.validationException("Cannot use both legacy and new filter simultaneously.");
-        }
-        Map<String, List<String>> filters = new HashMap<>();
-        boolean tagged = false;
-        boolean matchesNothing = false;
-        boolean other = false;
-        List<JsonNode> declared = new ArrayList<>();
-        current.forEach(declared::add);
-        legacy.forEach(declared::add);
-        Set<String> seen = new HashSet<>();
-        for (int i = 0; i < declared.size(); i++) {
-            JsonNode filter = declared.get(i);
-            boolean isLegacy = i >= current.size();
-            String path = (isLegacy ? "instanceInformationFilterList." + (i - current.size() + 1)
-                    : "filters." + (i + 1)) + ".member.";
-            String given = JsonNodes.asText(filter.path(isLegacy ? "key" : "Key"), null);
-            if (given == null) {
-                throw SmithyValidationErrors.validationException(
-                        SmithyValidationErrors.notNullWithoutValue(path + "key"));
-            }
-            JsonNode values = filter.path(isLegacy ? "valueSet" : "Values");
-            if (!values.isArray()) {
-                throw SmithyValidationErrors.validationException(
-                        SmithyValidationErrors.notNullWithoutValue(path + (isLegacy ? "valueSet" : "values")));
-            }
-            String key = isLegacy && !given.isEmpty()
-                    ? Character.toUpperCase(given.charAt(0)) + given.substring(1) : given;
-            boolean tag = key.equals("tag-key") || key.startsWith("tag:");
-            if (!tag && !INSTANCE_FILTER_KEYS.contains(key) && !VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
-                throw SmithyValidationErrors.validationException(given + " filter Key is invalid.");
-            }
-            if (!seen.add(key)) {
-                throw SmithyValidationErrors.validationException("Cannot specify duplicate filter " + key);
-            }
-            List<String> texts = textValues(values);
-            String sizeViolation = SmithyValidationErrors.sizeOutOfRange(
-                    path + (isLegacy ? "valueSet" : "values"), texts.size(), 1, INSTANCE_FILTER_MAX_VALUES);
-            if (sizeViolation != null) {
-                throw SmithyValidationErrors.validationException(sizeViolation);
-            }
-            tagged |= tag;
-            other |= !tag;
-            requireValidInstanceFilterValues(key, texts);
-            if (tag || VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
-                matchesNothing = true;
-                continue;
-            }
-            filters.put(key, texts);
-        }
-        if (tagged && other) {
-            throw SmithyValidationErrors.validationException(
-                    "Cannot mix tag or inventory filter with any other filter.");
-        }
-        return new InstanceFilters(filters, matchesNothing);
-    }
-
-    private static void requireValidInstanceFilterValues(String key, List<String> values) {
-        List<String> allowed = INSTANCE_FILTER_VALUES.get(key);
-        for (String value : values) {
-            if (allowed != null && !allowed.contains(value)) {
-                throw new AwsException("InvalidInstanceInformationFilterValue",
-                        key + " filter is invalid, valid values are " + String.join(", ", allowed), 400);
-            }
-            if ("ActivationIds".equals(key) && !ACTIVATION_ID_PATTERN.matcher(value).matches()) {
-                throw new AwsException("InvalidActivationId", "Invalid Activation Ids " + value, 400);
-            }
-            if ("InstanceIds".equals(key) && !INSTANCE_ID_PATTERN.matcher(value).matches()) {
-                throw new AwsException("InvalidInstanceId", "Value at 'instanceId' failed to satisfy constraint: "
-                        + "Member must satisfy regular expression pattern: " + INSTANCE_ID_PATTERN.pattern(), 400);
-            }
-        }
-        if ("AgentVersion".equals(key) && values.size() > 1) {
-            throw new AwsException("InvalidInstanceInformationFilterValue",
-                    "AgentVersion filter may contain only one value.", 400);
-        }
-    }
-
-    private static final Set<String> INSTANCE_FILTER_KEYS =
-            Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType");
-    private static final Set<String> VALUELESS_INSTANCE_FILTER_KEYS =
-            Set.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes");
-    private static final int INSTANCE_FILTER_MAX_VALUES = 100;
-    /** The keys whose values are a closed set, each in the order AWS lists them in its refusal. */
-    private static final Map<String, List<String>> INSTANCE_FILTER_VALUES = Map.of(
-            "PlatformTypes", List.of("Windows", "Linux", "MacOS"),
-            "PingStatus", List.of("Online", "ConnectionLost", "Inactive"),
-            "ResourceType", List.of("EC2Instance", "ManagedInstance"),
-            "AssociationStatus", List.of("Pending", "Success", "Failed"));
-    private static final Pattern ACTIVATION_ID_PATTERN =
-            Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-    private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
-
-    private static boolean matchesInstanceFilters(InstanceInformation info, Map<String, List<String>> filters) {
-        return matches(filters.get("InstanceIds"), info.getInstanceId())
-                && matches(filters.get("AgentVersion"), info.getAgentVersion())
-                && matches(filters.get("PingStatus"), info.getPingStatus())
-                && matches(filters.get("PlatformTypes"), info.getPlatformType())
-                && matches(filters.get("ResourceType"), info.getResourceType());
-    }
-
-    private static boolean matches(List<String> wanted, String actual) {
-        return wanted == null || (actual != null && wanted.contains(actual));
     }
 
     // ── Serialisation helpers ──────────────────────────────────────────────

@@ -1,10 +1,16 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.S3Listings.keys;
@@ -17,6 +23,11 @@ class S3ServerAccessLogsIntegrationTest {
 
     @Inject
     S3AccessLogs accessLogs;
+
+    @Inject
+    RegionResolver regionResolver;
+
+    private final Map<String, List<String>> loggingSources = new HashMap<>();
 
     @Test
     void aLoggingBucketsRequestsAreDeliveredToItsTargetInTheLogFormat() {
@@ -123,7 +134,20 @@ class S3ServerAccessLogsIntegrationTest {
         Stream.of(buckets).forEach(bucket -> given().put("/" + bucket).then().statusCode(200));
     }
 
-    private static void enableLogging(String bucket, String target, String prefix, String keyFormat) {
+    private void enableLogging(String bucket, String target, String prefix, String keyFormat) {
+        List<String> sources = loggingSources.computeIfAbsent(target, ignored -> new ArrayList<>());
+        sources.add(regionResolver.buildGlobalArn("s3", "", bucket));
+        String policy = JacksonConfig.jsonMapper().writeValueAsString(Map.of(
+                "Version", "2012-10-17",
+                "Statement", List.of(Map.of(
+                        "Effect", "Allow",
+                        "Principal", Map.of("Service", ServicePrincipals.of("logging.s3")),
+                        "Action", "s3:PutObject",
+                        "Resource", regionResolver.buildGlobalArn("s3", "", target + "/*"),
+                        "Condition", Map.of(
+                                "ArnEquals", Map.of("aws:SourceArn", sources),
+                                "StringEquals", Map.of("aws:SourceAccount", regionResolver.getAccountId()))))));
+        given().queryParam("policy", "").body(policy).put("/" + target).then().statusCode(200);
         given().queryParam("logging", "")
                 .body("<BucketLoggingStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LoggingEnabled>"
                         + "<TargetBucket>" + target + "</TargetBucket><TargetPrefix>" + prefix + "</TargetPrefix>"

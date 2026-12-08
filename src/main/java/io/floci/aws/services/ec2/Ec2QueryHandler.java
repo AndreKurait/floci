@@ -1137,8 +1137,7 @@ public class Ec2QueryHandler {
                 sgIds = new ArrayList<>(launchTemplateData.effectiveSecurityGroupIds());
             }
             instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
-            networkInterfaceTags = withTemplateTags(launchTemplateData.tagsForResource("network-interface"),
-                    networkInterfaceTags);
+            // Template interface tags are validated and applied only to a newly created primary below.
             volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
 

@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.services.account.AccountRegionActions;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
 import io.floci.aws.services.batch.BatchSchedulingPolicyTarget;
 import io.floci.aws.services.cloudformation.CloudFormationDriftHandler;
@@ -1187,6 +1188,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String region, String accountId, String akid) {
         Denial first = null;
         for (String tagAction : tagging.actions()) {
+            if ("mq:CreateConfiguration".equals(operation) && "mq:CreateTags".equals(tagAction)
+                    && resourceInfo != null
+                    && resourceInfo.getResourceClass() == AmazonMqConfigurationController.class
+                    && resourceInfo.getResourceMethod() != null
+                    && "createConfiguration".equals(resourceInfo.getResourceMethod().getName())) {
+                // This controller checks the exact allocated ARN before publishing the configuration.
+                // A wildcard check here would reject a grant scoped to that ARN; primary authorization
+                // and every other dependent action are still checked by this filter.
+                continue;
+            }
             // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
             List<String> created = RequestResources.created(operation, tagAction, ctx,
                     requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));

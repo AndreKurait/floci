@@ -21,8 +21,8 @@ fails on any difference, added pairs included: a key missing from the context st
 conditioned Allow matching and a conditioned Deny applying, and checks the vendored pages still say what the file
 copied. --source reads a saved reference.
 
-A key the reference publishes on a resource type rather than on the action is the stored resource's
-value, and MEASURED names the member of that type's record it is read from, which neither botocore nor
+A key read from a stored resource may be published on its resource type or on the action.
+MEASURED names the member of that type's record it is read from, which neither botocore nor
 the reference says; its pairs go in fromResource with the type, that member and the type's ARN format,
 and the reader asks the type's service for what the record holds there.
 
@@ -105,8 +105,9 @@ NOT_IN_REQUEST = {
 #      results in a Floci pull request, an AWS response recorded verbatim, or AWS's documentation saying it in
 #      so many words, the sentence quoted. An analogy with another key, the request's shape and what a Floci
 #      handler does are NOT evidence.
-#   2. Absent from the metadata. The reference publishes the key on a resource type rather than on the action,
-#      so no action list names it, and botocore names no request member after it.
+#   2. The source member is absent from the metadata. The reference lists the key on a resource type or
+#      an action naming one unambiguous resource type, but does not identify its stored record member.
+#      Request members still take precedence over stored values during classification.
 #   3. Named by botocore. The type's record holds the member, as a string, so the value the reader asks for is
 #      one botocore says the record carries.
 #   4. Linked. The evidence carries an https link to itself.
@@ -118,8 +119,8 @@ MEASURED: dict[str, tuple[str, str]] = {
         'AWS\'s IAM User Guide says the key "Filters access based on the AWS identity or principal that owns '
         'the delegation request", and that "The owner of a delegation request is the AWS identity or principal '
         'in the customer account that initiated or received the delegation request", which is what botocore\'s '
-        "record of the type holds in OwnerId; the Service Reference publishes the key on the delegation-request "
-        "type without saying which member carries it "
+        "record of the type holds in OwnerId; the Service Reference associates the key with delegation-request "
+        "resources without saying which member carries it "
         "(https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)"),
 }
 
@@ -214,16 +215,20 @@ def member_type(model, operation, path):
     return shape["type"]
 
 def measured_resources(reference):
-    """For each pair a resource type carries a MEASURED key on, that type and its ARN format."""
+    """Each measured key's unambiguous resource type, whether published on the type or action."""
     resources = {r["Name"]: (set(r.get("ConditionKeys") or []), (r.get("ARNFormats") or [None])[0])
                  for r in reference["Resources"]}
     found = {}
     for action in reference["Actions"]:
-        listed = set(action.get("ActionConditionKeys") or [])
+        listed = set(action.get("ActionConditionKeys") or []) & set(MEASURED)
         for named in action.get("Resources", []):
             keys, arn = resources.get(named["Name"], (set(), None))
-            for key in set(named.get("ConditionKeys", keys)) & set(MEASURED) - listed:
-                found[("iam:" + action["Name"], key)] = (named["Name"], arn)
+            for key in (set(named.get("ConditionKeys", keys)) | listed) & set(MEASURED):
+                pair = ("iam:" + action["Name"], key)
+                target = (named["Name"], arn)
+                if pair in found and found[pair] != target:
+                    raise ValueError(f"{pair[0]}: more than one resource type could supply {key}")
+                found[pair] = target
     return dict(sorted(found.items()))
 
 def record_shape(model, resource_type):

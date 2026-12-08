@@ -56,9 +56,13 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
     private final int maxRecordsPerObject;
     private final LogDeliveryBuffer<Log, S3AccessLogRecord> buffer;
 
-    @Inject
     public S3AccessLogs(S3Service s3Service, EmulatorConfig config) {
-        this(s3Service, config, Clock.systemUTC(), MAX_RECORDS_PER_OBJECT, MAX_PENDING_RECORDS);
+        this(s3Service, config, Clock.systemUTC());
+    }
+
+    @Inject
+    public S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock) {
+        this(s3Service, config, clock, MAX_RECORDS_PER_OBJECT, MAX_PENDING_RECORDS);
     }
 
     S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock, int maxRecordsPerObject,

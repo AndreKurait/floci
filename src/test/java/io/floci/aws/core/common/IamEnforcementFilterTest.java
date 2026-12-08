@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
@@ -40,7 +41,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -163,6 +166,67 @@ class IamEnforcementFilterTest {
                 conditionContextResolver, mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
                 catalog, sessionAccountLookup, null, null, clock, resourceInfo);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void mqExactTagAdmissionIsDeferredOnlyForItsPublisherAndNeverSkipsPrimaryAuthorization(
+            boolean publisher, boolean allowPrimary) throws Exception {
+        String action = "mq:CreateConfiguration";
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20261208/us-east-1/mq/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uri = mock(UriInfo.class);
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/configurations"));
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(uri.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.hasEntity()).thenReturn(true);
+        when(uri.getPath()).thenReturn("v1/configurations");
+        when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(request.getEntityStream()).thenAnswer(ignored -> new ByteArrayInputStream(
+                "{\"name\":\"owned\",\"engineType\":\"RABBITMQ\",\"tags\":{\"team\":\"blue\"}}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(catalog.byResourceClass(AmazonMqConfigurationController.class)).thenReturn(Optional.of(
+                descriptor("mq", ServiceProtocol.JSON, Set.of("mq"), AmazonMqConfigurationController.class)));
+        when(actionRegistry.resolveRoute("mq", request)).thenReturn(action);
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq(action), any(), any()))
+                .thenReturn(allowPrimary ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("mq:CreateTags"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        ResourceInfo info = resourceInfo(AmazonMqConfigurationController.class);
+        when(info.getResourceMethod()).thenReturn(publisher
+                ? AmazonMqConfigurationController.class.getMethod("createConfiguration", JsonNode.class,
+                        String.class, UriInfo.class)
+                : AmazonMqConfigurationController.class.getMethod("describeConfiguration", String.class));
+
+        newFilter(info).filter(request);
+
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq(action), any(), any());
+        if (!allowPrimary) {
+            verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        } else if (!publisher) {
+            verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        }
+        if (publisher && allowPrimary) {
+            verify(request, never()).abortWith(any());
+            verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        } else {
+            verify(request).abortWith(any(Response.class));
+        }
     }
 
     @ParameterizedTest

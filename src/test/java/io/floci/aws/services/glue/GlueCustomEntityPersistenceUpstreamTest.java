@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.StorageTestBackends;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,9 @@ class GlueCustomEntityPersistenceUpstreamTest {
 
     @TempDir
     Path directory;
+
+    @TempDir
+    Path recoveryDirectory;
 
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
@@ -136,8 +140,9 @@ class GlueCustomEntityPersistenceUpstreamTest {
             } finally {
                 Files.delete(blocked);
             }
-            // Read the disk state before the original service flushes on shutdown.
-            try (Stores reloaded = open("persistent")) {
+            // Copy committed files before the original service flushes on shutdown.
+            try (Stores reloaded = open(Map.of("floci.storage.mode", "persistent"),
+                    StorageTestBackends.copySnapshot(directory, recoveryDirectory))) {
                 assertPriorState(reloaded, deleting);
             }
         }
@@ -164,9 +169,13 @@ class GlueCustomEntityPersistenceUpstreamTest {
     }
 
     private Stores open(Map<String, String> storageModes) {
+        return open(storageModes, directory);
+    }
+
+    private Stores open(Map<String, String> storageModes, Path storageDirectory) {
         Map<String, String> settings = new HashMap<>(storageModes);
         settings.put("floci.default-account-id", ACCOUNT);
-        settings.put("floci.storage.persistent-path", directory.toString());
+        settings.put("floci.storage.persistent-path", storageDirectory.toString());
         EmulatorConfig config = new SmallRyeConfigBuilder()
                 .withSources(new PropertiesConfigSource(settings, "storage test", 300))
                 .withMapping(EmulatorConfig.class)

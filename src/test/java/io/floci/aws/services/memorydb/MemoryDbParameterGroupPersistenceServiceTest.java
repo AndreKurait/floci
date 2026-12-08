@@ -198,5 +198,13 @@ class MemoryDbParameterGroupPersistenceServiceTest {
             }
             super.deleteAllAtomically(keys);
         }
+
+        @Override
+        public synchronized void applyAtomically(Map<String, MemoryDbParameterGroup> values, Set<String> keys) {
+            if (reject) {
+                throw new IllegalStateException("injected batch publication refusal");
+            }
+            super.applyAtomically(values, keys);
+        }
     }
 }

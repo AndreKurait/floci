@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.EmulatorStorageSettings;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageFactoryProducer;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -20,7 +22,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -510,10 +511,8 @@ class Ec2SharedCapacityReservationServiceTest {
             // CDI Instance clashes with the imported EC2 Instance model.
             jakarta.enterprise.inject.Instance<RequestContext> contexts = mock(jakarta.enterprise.inject.Instance.class);
             when(contexts.get()).thenReturn(context);
-            factory = new StorageFactory(config, access);
-            Field field = StorageFactory.class.getDeclaredField("requestContextInstance");
-            field.setAccessible(true);
-            field.set(factory, contexts);
+            factory = new StorageFactory(StorageFactoryProducer.accountScoped(
+                    new EmulatorStorageSettings(config, access), contexts, OWNER), contexts, config);
             store = spy(factory.create("ec2", "ec2-capacity-reservations.json", new TypeReference<>() {}));
             StorageFactory serviceFactory = spy(factory);
             doReturn(store).when(serviceFactory).create(eq("ec2"), eq("ec2-capacity-reservations.json"), any());

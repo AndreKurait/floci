@@ -166,11 +166,10 @@
   "fromResource": [
     {"action": "iam:AcceptDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
     {"action": "iam:AssociateDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
-    {"action": "iam:CreateDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
     {"action": "iam:GetDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
-    {"action": "iam:GetHumanReadableSummary", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
     {"action": "iam:RejectDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
-    {"action": "iam:SendDelegationToken", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}
+    {"action": "iam:SendDelegationToken", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"},
+    {"action": "iam:UpdateDelegationRequest", "key": "iam:DelegationRequestOwner", "type": "delegation-request", "member": "OwnerId", "arn": "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}
   ],
   "fromResourceTags": [
     {"action": "iam:AddClientIDToOpenIDConnectProvider", "key": "aws:ResourceTag/${TagKey}", "resources": ["oidc-provider"]},
@@ -300,6 +299,10 @@
     {"action": "iam:CreateWorkloadIdentityTemplate", "key": "iam:WorkloadIdentityPathPattern", "reason": "no member named after the key"},
     {"action": "iam:CreateWorkloadIdentityTemplate", "key": "iam:WorkloadIdentityPathPrefix", "reason": "no member named after the key"},
     {"action": "iam:CreateWorkloadIdentityTemplate", "key": "iam:WorkloadIdentityResourceScope", "reason": "no member named after the key"},
+    {"action": "iam:DeleteOpenIDConnectProvider", "key": "iam:ResourceIdentityCenterInstanceArn", "reason": "no member named after the key"},
+    {"action": "iam:DeleteOpenIDConnectProvider", "key": "iam:ResourceIdentityProviderIssuers", "reason": "no member named after the key"},
+    {"action": "iam:DeleteSAMLProvider", "key": "iam:ResourceIdentityCenterInstanceArn", "reason": "no member named after the key"},
+    {"action": "iam:DeleteSAMLProvider", "key": "iam:ResourceIdentityProviderIssuers", "reason": "no member named after the key"},
     {"action": "iam:DeleteServiceSpecificCredential", "key": "iam:ServiceSpecificCredentialServiceName", "reason": "the value is the named credential's service"},
     {"action": "iam:DeleteWorkloadIdentityProvider", "key": "iam:WorkloadIdentityProviderDomain", "reason": "no member named after the key"},
     {"action": "iam:DeleteWorkloadIdentityProvider", "key": "iam:WorkloadIdentityProviderScope", "reason": "no member named after the key"},

@@ -1101,6 +1101,22 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
     assert account_operations == {"GetSnapshot", "RestoreFromSnapshot"}
 
 
+def test_documented_delegation_request_type_keeps_native_identifier_extraction():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    operation = "iam:UpdateDelegationRequest"
+    retained = document["operations"][operation]
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["iam"]))
+    derived = r.with_read_apis(r.entry_for(
+        operation, {"action": retained["action"], "types": ["delegation-request"]},
+        document["arnFormats"]["iam"], models, None, document["forwardedActions"]), operation, models)
+
+    assert derived["types"] == ["delegation-request"]
+    assert derived["resources"] == retained["resources"]
+
+
 def test_a_format_whose_account_is_an_account_id_variable_takes_the_account_every_other_format_does():
     documents = [reference("svc", {}, {"agent": "arn:${Partition}:svc:${Region}:${AccountId}:agent/${AgentId}",
                                        "account": "arn:${Partition}:svc:::account/${AccountId}",

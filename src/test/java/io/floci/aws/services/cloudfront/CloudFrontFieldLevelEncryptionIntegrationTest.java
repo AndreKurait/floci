@@ -1,10 +1,21 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -20,7 +31,50 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
 
     private static final String API = "/2020-05-31/";
 
-    private static String configBody(String callerReference, String comment, String queryProfileId) {
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    private CloudFrontClient client;
+    private CloudFrontFieldEncryptionFixtures fixture;
+    private final Map<String, String> profileIds = new LinkedHashMap<>();
+    private final List<String> additionalProfiles = new ArrayList<>();
+
+    @BeforeEach
+    void createOwnedKeysAndProfiles() throws Exception {
+        client = AwsTestClients.create(CloudFrontClient.builder(), "test", Region.US_EAST_1, endpoint);
+        fixture = new CloudFrontFieldEncryptionFixtures(client);
+        profileIds.put("P1", fixture.profile);
+        for (String name : List.of("P2", "P3")) {
+            String id = client.createFieldLevelEncryptionProfile(request -> request.fieldLevelEncryptionProfileConfig(
+                    fixture.profileConfig(fixture.reference + "-" + name, "provider-1", "card", "ssn*")))
+                    .fieldLevelEncryptionProfile().id();
+            profileIds.put(name, id);
+            additionalProfiles.add(id);
+        }
+    }
+
+    @AfterEach
+    void removeOwnedDependencies() {
+        try {
+            if (fixture != null) {
+                for (String id : List.copyOf(fixture.configs)) {
+                    fixture.delete(id);
+                }
+                for (String id : additionalProfiles) {
+                    client.deleteFieldLevelEncryptionProfile(request -> request.id(id)
+                            .ifMatch(client.getFieldLevelEncryptionProfile(get -> get.id(id)).eTag()));
+                }
+                fixture.close();
+            }
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+        }
+    }
+
+    private String configBody(String callerReference, String comment, String queryProfileId) {
+        String actualProfileId = profileIds.getOrDefault(queryProfileId, queryProfileId);
         return """
                 <FieldLevelEncryptionConfig xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
                   <CallerReference>%s</CallerReference>
@@ -42,10 +96,10 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                     </ContentTypeProfiles>
                   </ContentTypeProfileConfig>
                 </FieldLevelEncryptionConfig>
-                """.formatted(callerReference, comment, queryProfileId, queryProfileId);
+                """.formatted(callerReference, comment, actualProfileId, actualProfileId);
     }
 
-    private static String profileBody(String name, String callerReference, String comment) {
+    private String profileBody(String name, String callerReference, String comment) {
         return """
                 <FieldLevelEncryptionProfileConfig xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
                   <Name>%s</Name>
@@ -54,17 +108,25 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                   <EncryptionEntities>
                     <Quantity>1</Quantity>
                     <Items><EncryptionEntity>
-                      <PublicKeyId>K2ABCDEFGHIJKL</PublicKeyId>
+                      <PublicKeyId>%s</PublicKeyId>
                       <ProviderId>provider-1</ProviderId>
                       <FieldPatterns><Quantity>2</Quantity><Items><FieldPattern>card</FieldPattern><FieldPattern>ssn*</FieldPattern></Items></FieldPatterns>
                     </EncryptionEntity></Items>
                   </EncryptionEntities>
                 </FieldLevelEncryptionProfileConfig>
-                """.formatted(name, callerReference, comment);
+                """.formatted(name, callerReference, comment, fixture.key);
     }
 
-    private static Response post(String path, String body) {
-        return given().contentType("application/xml").body(body).post(API + path);
+    private Response post(String path, String body) {
+        Response response = given().contentType("application/xml").body(body).post(API + path);
+        if (response.statusCode() == 201) {
+            if ("field-level-encryption".equals(path)) {
+                fixture.configs.add(response.xmlPath().getString("FieldLevelEncryption.Id"));
+            } else if ("field-level-encryption-profile".equals(path)) {
+                additionalProfiles.add(response.xmlPath().getString("FieldLevelEncryptionProfile.Id"));
+            }
+        }
+        return response;
     }
 
     @Test
@@ -73,7 +135,7 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
         Response created = post("field-level-encryption", configBody(ref, "first", "P1"));
         created.then().statusCode(201)
                 .body("FieldLevelEncryption.FieldLevelEncryptionConfig.QueryArgProfileConfig"
-                        + ".QueryArgProfiles.Items.QueryArgProfile.ProfileId", equalTo("P1"));
+                        + ".QueryArgProfiles.Items.QueryArgProfile.ProfileId", equalTo(profileIds.get("P1")));
         String id = created.xmlPath().getString("FieldLevelEncryption.Id");
         String etag = created.header("ETag");
 
@@ -98,7 +160,7 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                 .body("FieldLevelEncryptionConfig.QueryArgProfileConfig.QueryArgProfiles.Items"
                         + ".QueryArgProfile.QueryArg", equalTo("secret"))
                 .body("FieldLevelEncryptionConfig.ContentTypeProfileConfig.ContentTypeProfiles.Items"
-                        + ".ContentTypeProfile.ProfileId", equalTo("P1"));
+                        + ".ContentTypeProfile.ProfileId", equalTo(profileIds.get("P1")));
     }
 
     @Test
@@ -148,7 +210,7 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                 .header("ETag", not(equalTo(etag)))
                 .body("FieldLevelEncryptionConfig.Comment", equalTo("after"))
                 .body("FieldLevelEncryptionConfig.QueryArgProfileConfig.QueryArgProfiles.Items"
-                        + ".QueryArgProfile.ProfileId", equalTo("P2"));
+                        + ".QueryArgProfile.ProfileId", equalTo(profileIds.get("P2")));
     }
 
     @Test
@@ -163,7 +225,7 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
         list.then().statusCode(200)
                 .body("FieldLevelEncryptionList.Items.FieldLevelEncryptionSummary.find { it.Id == '" + id
                         + "' }.QueryArgProfileConfig.QueryArgProfiles.Items.QueryArgProfile.ProfileId",
-                        equalTo("P3"))
+                        equalTo(profileIds.get("P3")))
                 .body("FieldLevelEncryptionList.Items.FieldLevelEncryptionSummary.find { it.Id == '" + id
                         + "' }.Comment", equalTo("listed"));
         // the summary shape has no CallerReference
@@ -188,7 +250,7 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                 .header("ETag", equalTo(etag))
                 .body("FieldLevelEncryptionProfile.FieldLevelEncryptionProfileConfig.Name", equalTo(name))
                 .body("FieldLevelEncryptionProfile.FieldLevelEncryptionProfileConfig.EncryptionEntities"
-                        + ".Items.EncryptionEntity.PublicKeyId", equalTo("K2ABCDEFGHIJKL"))
+                        + ".Items.EncryptionEntity.PublicKeyId", equalTo(fixture.key))
                 .body("FieldLevelEncryptionProfile.FieldLevelEncryptionProfileConfig.EncryptionEntities"
                         + ".Items.EncryptionEntity.FieldPatterns.Items.FieldPattern",
                         contains("card", "ssn*"));

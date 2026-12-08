@@ -739,7 +739,7 @@ class Ec2DeregisterAndCopyImageIntegrationTest {
 
         synchronized (service.imageRegistryLock()) {
             launcher.start();
-            awaitBlockedIn(launcher, Ec2Service.class, "runInstances", Duration.ofSeconds(30));
+            awaitBlockedIn(launcher, Ec2Service.class, "launchInstances", Duration.ofSeconds(30));
             service.deregisterImage(EAST, image.getImageId(), false);
         }
         launcher.join(TimeUnit.SECONDS.toMillis(30));
