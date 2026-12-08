@@ -370,6 +370,10 @@ services:
     doc: docs/services/inspector2.md
     sources:
       - { path: services/inspector2/Inspector2Controller.java, mode: rest }
+  - service: inspector-scan
+    doc: docs/services/inspector-scan.md
+    sources:
+      - { path: services/inspectorscan/InspectorScanController.java, mode: rest }
   - service: neptune
     doc: docs/services/neptune.md
     sources:
