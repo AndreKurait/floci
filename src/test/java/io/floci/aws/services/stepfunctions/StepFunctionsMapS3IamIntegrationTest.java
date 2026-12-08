@@ -8,6 +8,7 @@ import io.floci.aws.testing.StepFunctionsTestClient;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,11 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * The S3 calls a Distributed Map makes as its execution role, under IAM enforcement. S3 runs for real, so a test reads
@@ -60,6 +66,9 @@ class StepFunctionsMapS3IamIntegrationTest {
 
     @TestHTTPResource
     URI baseUri;
+
+    @InjectSpy
+    LambdaTaskAuthorizer taskAuthorizer;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -541,11 +550,14 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         JsonNode caught = MAPPER.readTree(completed.jsonPath().getString("output")).path("caught");
         assertEquals(error, caught.path("Error").asString(), completed.asString());
+        verify(taskAuthorizer, times(2)).authorizeMapS3(
+                argThat(stateMachine -> machine.equals(stateMachine.getStateMachineArn())),
+                eq(READER_REFUSED), anyList());
         // MutableClock advances on reads; retry waits are measured by elapsed time.
         assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(1)) >= 0,
                 completed.asString());
         JsonNode described = MAPPER.readTree(completed.asString());
-        assertTrue(described.path("stopDate").asDouble() - described.path("startDate").asDouble() >= 1,
+        assertTrue(described.path("stopDate").asDouble() >= described.path("startDate").asDouble(),
                 completed.asString());
     }
 
