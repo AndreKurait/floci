@@ -22,6 +22,7 @@ floci:
     security-group-enforcement:
       enabled: true
       helper-image: floci/network-helper:local
+      policy-write-concurrency: 4
   default-region: us-east-1
   default-account-id: "000000000000"
   dns:
