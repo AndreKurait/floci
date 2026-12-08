@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.PublicApiProxySources;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -762,7 +763,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
-                identity.controlListeners(), directApi, frontends, instanceIngress);
+                identity.controlListeners(), directApi, frontends, instanceIngress, localIpv6Routes(region, vpc));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
@@ -899,6 +900,20 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
                 ec2.describeNatGateways(region, List.of(), Map.of()),
                 ec2.describeInternetGateways(region, List.of(), Map.of()));
+    }
+
+    /** The VPC's associated IPv6 CIDR blocks, which its local route covers; none for an IPv4-only VPC. */
+    private List<String> localIpv6Routes(String region, String vpc) {
+        if (!config.services().ec2().guestIpv6()) {
+            return List.of();
+        }
+        return ec2.describeVpcs(region, List.of(vpc), Map.of()).stream()
+                .flatMap(found -> found.getIpv6CidrBlockAssociationSet().stream())
+                .filter(association -> "associated".equals(association.getIpv6CidrBlockState()))
+                .map(association -> association.getIpv6CidrBlock())
+                .filter(block -> block != null && block.contains(":"))
+                .map(block -> CidrCanonicalizer.canonicalize(block).orElseThrow())
+                .distinct().sorted().toList();
     }
 
     private Cidr4 vpcCidr(String account, String region, String vpc) {

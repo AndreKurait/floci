@@ -877,4 +877,60 @@ class SecurityGroupNftCompilerTest {
         assertEquals(List.of("2600:1f18::10"), refreshed.logicalIpv6Addresses());
         assertEquals(Set.of("sg-current"), refreshed.groupIds());
     }
+
+    private static SecurityGroup selfReferencingTransportGroup() {
+        SecurityGroup group = new SecurityGroup();
+        group.setVpcId("vpc-1");
+        group.setOwnerId("000000000000");
+        IpPermission transport = new IpPermission();
+        transport.setIpProtocol("tcp");
+        transport.setFromPort(9300);
+        transport.setToPort(9300);
+        UserIdGroupPair self = new UserIdGroupPair();
+        self.setGroupId("sg-1");
+        transport.getUserIdGroupPairs().add(self);
+        group.getIpPermissions().add(transport);
+        return group;
+    }
+
+    private static SecurityGroupNftCompiler.Endpoint nativeVpcGuest(String eni, String vpcAddress, String ipv6,
+                                                                    String transport, SecurityGroup group) {
+        return new SecurityGroupNftCompiler.Endpoint("000000000000", "us-east-1", "vpc-1", eni, vpcAddress,
+                List.of(ipv6), transport, null, Set.of("sg-1"), List.of(group), List.of(), true,
+                Set.of(vpcAddress));
+    }
+
+    // Catches: a guest on its native VPC interface that carries its own IPv6 (guest IPv6) dialing a member of its
+    // group on that IPv6, and the member's policy admitting only the group's IPv4 addresses, so a self-referencing
+    // rule (OpenSearch transport 9300 between two node groups) dropped the connection.
+    @Test
+    void aGroupRuleAdmitsANativeVpcPeerOnItsOwnIpv6() {
+        SecurityGroup group = selfReferencingTransportGroup();
+        SecurityGroupNftCompiler.Endpoint target = nativeVpcGuest("eni-a", "10.0.48.11",
+                "2600:1f18:0:a600::11", "172.17.5.47", group);
+        SecurityGroupNftCompiler.Endpoint peer = nativeVpcGuest("eni-b", "10.0.48.12",
+                "2600:1f18:0:a600::12", "172.17.5.49", group);
+
+        String nft = SecurityGroupNftCompiler.compile(target, List.of(peer), Map.of(), List.of(), true);
+
+        assertTrue(nft.contains("ingress ip saddr 10.0.48.12 tcp dport 9300 accept"));
+        assertTrue(nft.contains("ingress ip6 saddr 2600:1f18:0:a600::12 tcp dport 9300 accept"));
+        // The IPv6 identity is the guest's own VPC address, never paired with its IPv4 Docker transport.
+        assertFalse(nft.contains("ip saddr 2600:1f18:0:a600::12"));
+    }
+
+    // Catches: the native VPC IPv6 identity leaking to a peer that has no native VPC attachment, whose traffic
+    // reaches the target only through its Docker transport.
+    @Test
+    void aPeerWithoutANativeVpcAttachmentGetsNoIpv6IdentityOfItsOwn() {
+        SecurityGroup group = selfReferencingTransportGroup();
+        SecurityGroupNftCompiler.Endpoint target = nativeVpcGuest("eni-a", "10.0.48.11",
+                "2600:1f18:0:a600::11", "172.17.5.47", group);
+        SecurityGroupNftCompiler.Endpoint bridged = dualStack("eni-b", "10.0.48.12",
+                List.of("2600:1f18:0:a600::12"), "172.17.5.49", null, group);
+
+        String nft = SecurityGroupNftCompiler.compile(target, List.of(bridged), Map.of(), List.of(), true);
+
+        assertFalse(nft.contains("ip6 saddr 2600:1f18:0:a600::12 tcp dport 9300 accept"));
+    }
 }
