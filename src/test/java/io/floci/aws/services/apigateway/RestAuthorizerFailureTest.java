@@ -117,7 +117,7 @@ class RestAuthorizerFailureTest {
         } else {
             when(lambda.invokeTarget(anyString(), anyString(), any(byte[].class), any())).thenThrow(failure);
         }
-        List<LogRecord> records = LogCapture.captureFromThisThread(ApiGatewayExecuteController.class,
+        List<LogRecord> records = LogCapture.capture(ApiGatewayExecuteController.class,
                 () -> assertEquals(500, invoke()));
         verify(lambda, times("service-policy".equals(failureStage) ? 0 : 1)).invokeTarget(
                 eq("us-east-1"), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse));
@@ -133,7 +133,7 @@ class RestAuthorizerFailureTest {
         authorizer.setAuthorizerCredentials(null);
         when(direct.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
-        List<LogRecord> records = LogCapture.captureFromThisThread(ApiGatewayExecuteController.class,
+        List<LogRecord> records = LogCapture.capture(ApiGatewayExecuteController.class,
                 () -> assertEquals(500, invoke()));
         verifyNoInteractions(lambda);
         assertTrue(records.stream().noneMatch(record -> "Authorizer failure: {0}".equals(record.getMessage())));

@@ -63,7 +63,30 @@ class VpcNextHopRecoveryTest {
         assertEquals("", result.rules());
     }
 
+    @Test
+    void keepsDesiredRoutesAndDeletesOnlyObsoleteManagedDestinations() throws Exception {
+        Run result = run(List.of(new VpcRoutingCommands.Hop("192.0.2.1", "10.0.1.10", "eth1", false)),
+                List.of("192.0.2.2"), 0, 0);
+        assertEquals(0, result.exit());
+        assertFalse(result.calls().contains("ip -4 route flush proto 186"));
+        assertEquals(List.of("ip -4 route del 192.0.2.3 proto 186"), result.calls().stream()
+                .filter(call -> call.startsWith("ip -4 route del ")).toList());
+        assertTrue(result.calls().contains("ip -4 route replace 192.0.2.2/32 dev eth1 src 10.0.2.10 proto 186"));
+    }
+
+    @Test
+    void staleRouteRemovalFailureLeavesTheDenyGuardInPlace() throws Exception {
+        Run result = run(List.of(), List.of(), 0, 42);
+        assertEquals(42, result.exit());
+        assertFalse(result.calls().contains("nft -f -"));
+    }
+
     private Run run(List<VpcRoutingCommands.Hop> hops, int neighborExit) throws Exception {
+        return run(hops, List.of(), neighborExit, 0);
+    }
+
+    private Run run(List<VpcRoutingCommands.Hop> hops, List<String> denied, int neighborExit,
+                    int deleteExit) throws Exception {
         Path calls = directory.resolve("calls");
         Path rules = directory.resolve("rules");
         Path output = directory.resolve("output");
@@ -73,6 +96,13 @@ class VpcNextHopRecoveryTest {
                     if [ "$1" = -4 ] && [ "$2" = neigh ]; then
                         return "$FLOCI_TEST_NEIGHBOR_EXIT"
                     fi
+                    case "$*" in
+                        "-4 route show table main proto 186")
+                            printf '%s\\n' '192.0.2.1 via 10.0.1.9 dev eth1 proto 186' \
+                '192.0.2.2/32 dev eth1 proto 186' '192.0.2.3 dev eth1 proto 186'
+                            ;;
+                        "-4 route del "*) return "$FLOCI_TEST_DELETE_EXIT" ;;
+                    esac
                 }
                 nft() {
                     printf 'nft %s\\n' "$*" >> "$FLOCI_TEST_CALLS"
@@ -80,12 +110,13 @@ class VpcNextHopRecoveryTest {
                 }
                 """;
         String script = VpcRoutingCommands.endpoint("10.0.2.10", "eth1", List.of(), hops,
-                List.of(), List.of(), List.of(), false, null, List.of());
+                denied, List.of(), List.of(), false, null, List.of());
         ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", stubs + script)
                 .redirectErrorStream(true).redirectOutput(output.toFile());
         builder.environment().put("FLOCI_TEST_CALLS", calls.toString());
         builder.environment().put("FLOCI_TEST_RULES", rules.toString());
         builder.environment().put("FLOCI_TEST_NEIGHBOR_EXIT", Integer.toString(neighborExit));
+        builder.environment().put("FLOCI_TEST_DELETE_EXIT", Integer.toString(deleteExit));
         Process process = builder.start();
         try {
             assertTrue(process.waitFor(5, TimeUnit.SECONDS), "The route command did not finish");

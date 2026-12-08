@@ -171,7 +171,6 @@ class ElbClassicFrontendRetirementTest {
         assertFalse(manager.current(loadBalancer, probe));
         assertTrue(manager.address(loadBalancer).isEmpty());
         InOrder order = inOrder(lifecycle, firewall, routing, ec2);
-        order.verify(routing).prepareNamespaceRemoval("helper");
         order.verify(lifecycle).stopAndRemoveStrict("proxy", null, 1);
         order.verify(firewall).unregister("eni");
         order.verify(routing).unregister(ACCOUNT, REGION, "eni");

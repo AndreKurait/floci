@@ -98,7 +98,7 @@ class SecurityGroupFirewallInspectionBatchTest extends SecurityGroupFirewallPeer
     }
 
     @Test
-    void sharedPhysicalHelperIsInspectedOncePerPhaseAndRetiresEveryOwnedOrigin() {
+    void sharedPhysicalHelperIsInspectedOnceAndRetiresEveryOwnedOrigin() {
         SecurityGroupFirewallManager manager = spy(manager());
         doNothing().when(manager).admit(anyString(), anyBoolean());
         SecurityGroupNftCompiler.Endpoint first = endpoint(0);
@@ -116,11 +116,11 @@ class SecurityGroupFirewallInspectionBatchTest extends SecurityGroupFirewallPeer
 
         manager.refreshPolicies("222222222222", "us-east-1", Map.of(), Map.of());
 
-        assertEquals(2, reads.get(), "one shared observation in the batch and one fresh check before quarantine");
+        assertEquals(1, reads.get(), "both endpoint references use the same physical observation");
         assertTrue(manager.vpcForClient(first.transportAddress()).isEmpty());
         assertTrue(manager.vpcForClient(second.transportAddress()).isEmpty());
         manager.refreshPolicies("222222222222", "us-east-1", Map.of(), Map.of());
-        assertEquals(2, reads.get(), "neither retired endpoint remains to trigger another inspection");
+        assertEquals(1, reads.get(), "neither retired endpoint remains to trigger another inspection");
     }
 
     private SecurityGroupFirewallManager readyPeers(int count) {

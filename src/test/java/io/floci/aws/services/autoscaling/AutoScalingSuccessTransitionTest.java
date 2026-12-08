@@ -1,7 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
@@ -41,7 +40,7 @@ class AutoScalingSuccessTransitionTest {
         reservation.setInstances(List.of(instance));
         when(ec2.describeInstances("us-east-1", List.of(member.getInstanceId()), null))
                 .thenReturn(List.of(reservation));
-        when(ec2.instanceContainerLiveness(member.getInstanceId())).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.isInstanceContainerRunning(member.getInstanceId())).thenReturn(true);
         when(scaling.saveAutoScalingGroupIfPresent(group)).thenReturn(!"not-stored".equals(phase));
         ScalingActivity activity = new ScalingActivity();
         when(scaling.recordActivity(anyString(), anyString(), anyString(), anyString(), eq("Successful")))

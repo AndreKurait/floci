@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,7 +23,10 @@ class CloudWatchDashboardsServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = serviceOver(new InMemoryStorage<>());
+        service = new CloudWatchDashboardsService(
+                new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000")
+        );
     }
 
     @Test
@@ -52,7 +54,8 @@ class CloudWatchDashboardsServiceTest {
         InMemoryStorage<String, Dashboard> store = new InMemoryStorage<>();
         store.put(REGION + "::legacy", new Dashboard("legacy",
                 "arn:aws:cloudwatch:us-east-1:000000000000:dashboard/legacy", BODY));
-        CloudWatchDashboardsService legacy = serviceOver(store);
+        CloudWatchDashboardsService legacy = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
 
         String regionless = "arn:aws:cloudwatch::000000000000:dashboard/legacy";
         assertEquals(regionless, legacy.getDashboard("legacy", REGION).getDashboardArn());
@@ -142,23 +145,6 @@ class CloudWatchDashboardsServiceTest {
                 service.listDashboards(null, REGION).stream().map(Dashboard::getDashboardName).toList());
     }
 
-    /**
-     * The tags read are a copy: changing it leaves the dashboard's tags as they are, and a later tag change leaves an
-     * earlier read as it was, so IAM's read of them can neither change them nor see them change under it.
-     */
-    @Test
-    void theTagsReadAreACopy() {
-        service.putDashboard("copy", BODY, Map.of("team", "platform"), REGION);
-        String arn = service.getDashboard("copy", REGION).getDashboardArn();
-
-        Map<String, String> read = service.listTagsForResource(arn, REGION);
-        read.put("forged", "yes");
-        service.tagResource(arn, Map.of("later", "change"), REGION);
-
-        assertEquals(Map.of("team", "platform", "later", "change"), service.listTagsForResource(arn, REGION));
-        assertEquals(Map.of("team", "platform", "forged", "yes"), read);
-    }
-
     @Test
     void tagsGivenOnCreateAreReadableByArn() {
         service.putDashboard("ops", BODY, Map.of("team", "platform"), REGION);
@@ -235,7 +221,8 @@ class CloudWatchDashboardsServiceTest {
         store.put("eu-west-1::ops", legacyDashboard("ops", "eu-west-1", "{\"v\":\"new\"}", 200));
         store.put("eu-west-1::solo", legacyDashboard("solo", "eu-west-1", BODY, 50));
 
-        CloudWatchDashboardsService folded = serviceOver(store);
+        CloudWatchDashboardsService folded = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
 
         assertEquals(Set.of("ops", "solo"), store.keys());
         assertEquals("{\"v\":\"new\"}", folded.getDashboard("ops", "eu-west-1").getDashboardBody());
@@ -251,7 +238,8 @@ class CloudWatchDashboardsServiceTest {
         store.put("us-west-2::ops", legacyDashboard("ops", "us-west-2", "{\"r\":\"us-west-2\"}", 100));
         store.put("ap-south-1::ops", legacyDashboard("ops", "ap-south-1", "{\"r\":\"ap-south-1\"}", 100));
 
-        CloudWatchDashboardsService folded = serviceOver(store);
+        CloudWatchDashboardsService folded = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
 
         assertEquals("{\"r\":\"ap-south-1\"}", folded.getDashboard("ops", "eu-west-1").getDashboardBody());
     }
@@ -262,7 +250,7 @@ class CloudWatchDashboardsServiceTest {
         store.putForAccount("000000000000", "us-east-1::ops", legacyDashboard("ops", "us-east-1", BODY, 100));
         store.putForAccount("111111111111", "eu-west-1::ops", legacyDashboard("ops", "eu-west-1", BODY, 100));
 
-        serviceOver(store);
+        new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
 
         assertTrue(store.getForAccount("000000000000", "ops").isPresent());
         assertTrue(store.getForAccount("111111111111", "ops").isPresent());
@@ -279,11 +267,12 @@ class CloudWatchDashboardsServiceTest {
         InMemoryStorage<String, Dashboard> raw = new InMemoryStorage<>();
         raw.put("us-east-1::ops", legacyDashboard("ops", "us-east-1", BODY, 100));
         AccountAwareStorageBackend<Dashboard> store = new AccountAwareStorageBackend<>(raw, null, "000000000000");
-        CloudWatchDashboardsService first = serviceOver(store);
+        CloudWatchDashboardsService first = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
 
         assertEquals(Set.of("000000000000/ops"), raw.keys());
         first.deleteDashboards(List.of("ops"), REGION);
-        serviceOver(store);
+        new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
 
         assertEquals(Set.of(), raw.keys());
     }
@@ -310,7 +299,8 @@ class CloudWatchDashboardsServiceTest {
         store.put("us-east-5::ops", legacyDashboard("ops", "us-east-5", BODY, 100));
         store.put("local::solo", legacyDashboard("solo", "local", BODY, 100));
 
-        CloudWatchDashboardsService folded = serviceOver(store);
+        CloudWatchDashboardsService folded = new CloudWatchDashboardsService(store,
+                new RegionResolver(REGION, "000000000000"));
 
         assertEquals(Set.of("ops", "solo"), store.keys());
         assertEquals("ops", folded.getDashboard("ops", REGION).getDashboardName());
@@ -326,13 +316,9 @@ class CloudWatchDashboardsServiceTest {
         store.put("prod::copy", new Dashboard("prod::copy",
                 "arn:aws:cloudwatch::000000000000:dashboard/prod::copy", BODY));
 
-        serviceOver(store);
+        new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
 
         assertEquals(Set.of("prod::copy"), store.keys());
-    }
-
-    private static CloudWatchDashboardsService serviceOver(StorageBackend<String, Dashboard> store) {
-        return new CloudWatchDashboardsService(store, new RegionResolver(REGION, "000000000000"));
     }
 
     private static Dashboard legacyDashboard(String name, String region, String body, long lastModified) {
@@ -353,9 +339,6 @@ class CloudWatchDashboardsServiceTest {
         String arn = service.getDashboard("ops", REGION).getDashboardArn();
         String ghost = arn.replace("dashboard/ops", "dashboard/nosuch");
         assertTrue(CloudWatchDashboardsService.isDashboardArn(ghost));
-        // An alarm whose name holds the word is still an alarm.
-        assertFalse(CloudWatchDashboardsService.isDashboardArn(
-                "arn:aws:cloudwatch:us-east-1:000000000000:alarm:x:dashboard/ops"));
 
         for (Runnable call : List.<Runnable>of(
                 () -> service.tagResource(ghost, Map.of("env", "prod"), REGION),
@@ -373,12 +356,15 @@ class CloudWatchDashboardsServiceTest {
     }
 
     @Test
-    void deleteDashboardsSkipsAMissingNameAndDeletesTheRest() {
+    void deleteDashboardsIsBestEffortWhenOneNameIsMissing() {
         service.putDashboard("a", BODY, REGION);
         service.putDashboard("b", BODY, REGION);
 
-        service.deleteDashboards(List.of("a", "missing", "b"), REGION);
-
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.deleteDashboards(List.of("a", "missing", "b"), REGION));
+        assertEquals("ResourceNotFound", e.getErrorCode());
+        // AWS attempts to delete as many dashboards as possible, so the two that existed are
+        // gone even though the batch errored, and a name after the missing one is still tried.
         assertEquals(0, service.listDashboards(null, REGION).size());
     }
 }

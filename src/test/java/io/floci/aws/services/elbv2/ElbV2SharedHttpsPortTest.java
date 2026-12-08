@@ -86,7 +86,7 @@ class ElbV2SharedHttpsPortTest {
         when(pendingServer.listen()).thenReturn(pendingBind.future());
         when(replacement.listen()).thenReturn(Future.succeededFuture(replacement));
         when(replacement.actualPort()).thenReturn(44444);
-        ElbV2MergeTestFixtures.serverFactory(plane.vertx, pendingServer, replacement);
+        when(plane.vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(pendingServer, replacement);
         try {
             publishRuntime(plane, listener, "us-west-2", 443, List.of());
             if (shutdown) {
@@ -129,7 +129,7 @@ class ElbV2SharedHttpsPortTest {
         when(server.close()).thenReturn(Future.succeededFuture());
         when(server.listen()).thenReturn(Future.succeededFuture(server));
         when(server.actualPort()).thenReturn(44444);
-        ElbV2MergeTestFixtures.serverFactory(plane.vertx, server);
+        when(plane.vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(server);
         try {
             publishRuntime(plane, listener, "us-west-2", 443, List.of(fixedResponse("native-alb")));
             ArgumentCaptor<ToIntFunction<String>> publicAlb = ArgumentCaptor.captor();
@@ -336,7 +336,6 @@ class ElbV2SharedHttpsPortTest {
         when(tls.enabled()).thenReturn(true);
         when(tls.awsHttpsPort()).thenReturn(sharedPort);
         when(config.services()).thenReturn(services);
-        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
         when(services.elbv2()).thenReturn(elbv2);
         when(elbv2.mock()).thenReturn(false);
         when(config.security()).thenReturn(mock(EmulatorConfig.SecurityConfig.class));

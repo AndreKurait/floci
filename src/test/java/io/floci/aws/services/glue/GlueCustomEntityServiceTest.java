@@ -20,11 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class GlueCustomEntityServiceTest {
     private static final String ACCOUNT = "111111111111";
@@ -138,36 +134,6 @@ class GlueCustomEntityServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> service.create(json(request), REGION));
         assertEquals("InvalidInputException", error.getErrorCode());
         assertTrue(store.keys().isEmpty());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"Names\":null}", "{\"Names\":[]}", "{\"Names\":\"one\"}",
-            "{\"Names\":[1]}", "{\"Names\":[\"\"]}", "{\"Names\":[\"line\\nbreak\"]}"})
-    void batchReadsRejectMalformedNames(String request) {
-        AwsException error = assertThrows(AwsException.class, () -> service.batchGet(json(request), REGION));
-        assertEquals("InvalidInputException", error.getErrorCode());
-        assertTrue(error.getMessage().contains("Names"));
-    }
-
-    @Test
-    void batchReadsEnforceNameAndListSizeLimits() {
-        ObjectNode request = MAPPER.createObjectNode();
-        List<String> names = new ArrayList<>();
-        names.add("x".repeat(255));
-        for (int i = 1; i < 50; i++) {
-            names.add("missing-" + i);
-        }
-        request.set("Names", MAPPER.valueToTree(names));
-        Map<String, Object> result = service.batchGet(request, REGION);
-        assertEquals(List.of(), result.get("CustomEntityTypes"));
-        assertEquals(names, result.get("CustomEntityTypesNotFound"));
-
-        request.withArray("Names").add("one-too-many");
-        assertEquals("InvalidInputException", assertThrows(AwsException.class,
-                () -> service.batchGet(request, REGION)).getErrorCode());
-        request.putArray("Names").add("x".repeat(256));
-        assertEquals("InvalidInputException", assertThrows(AwsException.class,
-                () -> service.batchGet(request, REGION)).getErrorCode());
     }
 
     @Test

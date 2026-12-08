@@ -2,7 +2,6 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -88,7 +87,7 @@ class AutoScalingServiceTest {
         selected.regionResolver = service.regionResolver;
         selected.groups = service.groups;
         selected.ec2Service = mock(Ec2Service.class);
-        when(selected.ec2Service.instanceContainerLiveness("i-owned")).thenReturn(ContainerLiveness.RUNNING);
+        when(selected.ec2Service.isInstanceContainerRunning("i-owned")).thenReturn(true);
         Instance running = new Instance();
         running.setInstanceId("i-owned");
         running.setState(new InstanceState(16, "running"));
@@ -838,7 +837,7 @@ class AutoScalingServiceTest {
     void attachedInstancesRetryBothLoadBalancerRegistrationsBeforeBecomingInService(String failingService) {
         service.ec2Service = mock(Ec2Service.class);
         stubRunningAttachments("i-attached");
-        when(service.ec2Service.instanceContainerLiveness("i-attached")).thenReturn(ContainerLiveness.RUNNING);
+        when(service.ec2Service.isInstanceContainerRunning("i-attached")).thenReturn(true);
         AutoScalingGroup group = service.requireGroup(REGION, "test-asg");
         group.setDesiredCapacity(0);
         group.setTargetGroupARNs(List.of("attached-targets"));

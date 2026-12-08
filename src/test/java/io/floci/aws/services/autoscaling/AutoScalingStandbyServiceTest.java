@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -77,7 +76,7 @@ class AutoScalingStandbyServiceTest {
         }
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.isInstanceContainerRunning(anyString())).thenReturn(true);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
             List<String> ids = invocation.getArgument(1);
             Reservation reservation = new Reservation();
@@ -139,11 +138,11 @@ class AutoScalingStandbyServiceTest {
         verify(classic).deregisterInstances(REGION, "classic-lb", List.of(INSTANCE));
         assertCompleted(enterId);
 
-        when(ec2.instanceContainerLiveness(INSTANCE)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2.isInstanceContainerRunning(INSTANCE)).thenReturn(false);
         clearInvocations(ec2);
         reconciler.reconcile(group);
         assertEquals("Standby", member().getLifecycleState());
-        verify(ec2, never()).instanceContainerLiveness(INSTANCE);
+        verify(ec2, never()).isInstanceContainerRunning(INSTANCE);
         verify(ec2, never()).terminateInstances(anyString(), anyList());
 
         XmlPath exited = xml(call("ExitStandby", List.of(INSTANCE), Map.of()), 200);
@@ -153,7 +152,7 @@ class AutoScalingStandbyServiceTest {
                 "ExitStandbyResponse.ExitStandbyResult.Activities.member.StatusCode"));
         assertEquals(30, exited.getInt("ExitStandbyResponse.ExitStandbyResult.Activities.member.Progress"));
         assertEquals(2, group.getDesiredCapacity());
-        when(ec2.instanceContainerLiveness(INSTANCE)).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.isInstanceContainerRunning(INSTANCE)).thenReturn(true);
 
         reconciler.reconcile(group);
 

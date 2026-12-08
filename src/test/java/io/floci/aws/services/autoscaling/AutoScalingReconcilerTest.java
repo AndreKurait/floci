@@ -1,7 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
@@ -289,7 +288,7 @@ class AutoScalingReconcilerTest {
         AutoScalingGroup group = cleanupGroup("scale-in", ec2);
         group.getInstances().add(instance("i-draining", "InService"));
         group.setLoadBalancerNames(List.of("classic"));
-        when(ec2.instanceContainerLiveness("i-draining")).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.isInstanceContainerRunning("i-draining")).thenReturn(true);
         when(ec2.describeInstances("us-east-1", List.of("i-draining"), null))
                 .thenReturn(List.of(reservation(runningEc2Instance("i-draining"))));
         when(classic.deregisteringInstances("us-east-1", "classic")).thenReturn(Set.of("i-draining"));
@@ -320,8 +319,8 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances("us-east-1", List.of("i-cleanup"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.instanceContainerLiveness("i-cleanup")).thenAnswer(invocation ->
-                "running".equals(ec2Instance.getState().getName()) ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-cleanup")).thenAnswer(invocation ->
+                "running".equals(ec2Instance.getState().getName()));
         doAnswer(invocation -> {
             ec2Instance.setState(InstanceState.terminated());
             return List.of();
@@ -943,7 +942,7 @@ class AutoScalingReconcilerTest {
             asg.setDesiredCapacity(1);
             asg.setTargetGroupARNs(List.of(targetGroup));
             asg.getInstances().add(instance(id, "InService"));
-            when(ec2Service.instanceContainerLiveness(id)).thenReturn(ContainerLiveness.RUNNING);
+            when(ec2Service.isInstanceContainerRunning(id)).thenReturn(true);
 
             reconciler.reconcile(asg);
 
@@ -971,7 +970,7 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances("us-east-1", List.of("i-pending"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.instanceContainerLiveness("i-pending")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-pending")).thenReturn(false);
 
         reconciler.reconcile(asg);
 
@@ -1076,7 +1075,6 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(1);
         asg.setSuspendedProcesses(List.of("Launch"));
         asg.getInstances().add(instance("i-exited", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-exited")).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(ec2Service.describeInstances("us-east-1", List.of("i-exited"), null))
                 .thenReturn(List.of(reservation(runningEc2Instance("i-exited"))));
         when(ec2Service.terminateInstances("us-east-1", List.of("i-exited")))
@@ -1110,7 +1108,6 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(1);
         asg.setSuspendedProcesses(List.of("Launch", suspendedProcess));
         asg.getInstances().add(instance("i-exited", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-exited")).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(ec2Service.describeInstances("us-east-1", List.of("i-exited"), null))
                 .thenReturn(List.of(reservation(runningEc2Instance("i-exited"))));
 
@@ -1134,12 +1131,14 @@ class AutoScalingReconcilerTest {
         asg.getInstances().add(instance("i-probe", "InService"));
         when(ec2Service.describeInstances("us-east-1", List.of("i-probe"), null))
                 .thenReturn(List.of(reservation(runningEc2Instance("i-probe"))));
-        when(ec2Service.instanceContainerLiveness("i-probe"))
-                .thenReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-probe"))
+                .thenThrow(new IllegalStateException("Docker probe unavailable")).thenReturn(true);
 
-        reconciler.reconcile(asg);
+        assertThrows(IllegalStateException.class, () -> reconciler.reconcile(asg));
         assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
         assertEquals(1, asg.getDesiredCapacity());
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+        verify(elbV2Service, never()).deregisterTargets(anyString(), anyString(), anyList());
 
         reconciler.reconcile(asg);
         assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
@@ -1161,7 +1160,7 @@ class AutoScalingReconcilerTest {
         asg.setDesiredCapacity(0);
         asg.setLoadBalancerNames(List.of("classic-lb"));
         asg.getInstances().add(instance("i-dead", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-dead")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-dead")).thenReturn(false);
 
         reconciler.reconcile(asg);
 
@@ -1187,7 +1186,7 @@ class AutoScalingReconcilerTest {
         AsgInstance node = instance("i-0123456789abcdef0", "InService");
         asg.getInstances().add(node);
         // EC2 does not run the node's container, so the stale check of an ordinary group would drop it.
-        when(ec2Service.instanceContainerLiveness("i-0123456789abcdef0")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-0123456789abcdef0")).thenReturn(false);
 
         reconciler.reconcile(asg);
 
@@ -1218,7 +1217,7 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.describeInstances(asg.getRegion(), List.of("i-pending"), null))
                 .thenReturn(List.of(reservation));
-        when(ec2Service.instanceContainerLiveness("i-pending")).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2Service.isInstanceContainerRunning("i-pending")).thenReturn(true);
 
         reconciler.reconcile(asg);
 
@@ -1674,7 +1673,7 @@ class AutoScalingReconcilerTest {
     }
 
     private static void stubRunningEc2Instance(Ec2Service ec2, String instanceId) {
-        when(ec2.instanceContainerLiveness(instanceId)).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.isInstanceContainerRunning(instanceId)).thenReturn(true);
         when(ec2.describeInstances("us-east-1", List.of(instanceId), null))
                 .thenReturn(List.of(reservation(runningEc2Instance(instanceId))));
     }
