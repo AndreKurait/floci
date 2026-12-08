@@ -1,12 +1,10 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -80,13 +78,6 @@ final class TagOnCreate {
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                    List<List<String>> tagKeys, List<Scoped> scoped) {
 
-        Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
-                List<List<String>> tagKeys) {
-            this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
-                    tagKeys, List.of());
-        }
-
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
             List<TagSet> checked = new ArrayList<>(sets);
@@ -125,46 +116,27 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
-        return of(operation, ctx, operation.startsWith("cloudfront:"));
+        return of(operation, ctx, false);
     }
 
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a request to a service speaking REST-XML when
+     * {@code restXml}, whose body is read as XML: CloudFront's tags are at {@code Tags/Items/Tag} below its document
+     * element, Route 53's at {@code AddTags/Tag}.
+     */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx, boolean restXml) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         if (entry == null) {
             return Optional.empty();
         }
+        Map<String, List<String>> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
         if (restXml) {
-            return fromXml(entry, IamConditionContextResolver.bufferEntity(ctx));
+            String xml = entry.members().isEmpty() && entry.tagKeys().isEmpty() ? null
+                    : IamConditionContextResolver.bodyText(ctx);
+            return of(operation, entry, Map.of(), null, query, xml == null || xml.isBlank() ? null : xml);
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
-                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
-    }
-
-    /** Read modeled XML tag elements with the same parser as the owning controller. */
-    private static Optional<Tagging> fromXml(TagOnCreateMembers.Entry entry, byte[] body) {
-        if (body == null) {
-            return Optional.empty();
-        }
-        String xml = new String(body, StandardCharsets.UTF_8);
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (TagOnCreateMembers.Member member : entry.members()) {
-            PassedRoleMembers.Step last = member.steps().getLast();
-            if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
-                tags.putAll(XmlTags.parse(xml, last.key(), member.key(), member.value()));
-            }
-        }
-        Set<List<String>> tagKeys = new LinkedHashSet<>();
-        for (TagOnCreateMembers.KeyList list : entry.tagKeys()) {
-            List<String> keys = XmlParser.extractAll(xml, list.step().key());
-            if (!keys.isEmpty()) {
-                tagKeys.add(keys);
-            }
-        }
-        return tags.isEmpty() && tagKeys.isEmpty() ? Optional.empty()
-                : Optional.of(new Tagging(entry.tagging(), setsOf(null, tags),
-                        List.of(), entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                        entry.anyTagging(), List.copyOf(tagKeys), List.of()));
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, query, null);
     }
 
     /**
@@ -173,7 +145,7 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofBody(String operation, JsonNode body) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null, null);
     }
 
     /**
@@ -182,22 +154,16 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, form, null, null);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null);
     }
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, from the request's form, its body where the form is empty, and
-     * its query string, null where it has none of its own (a state machine's task, whose body holds every member).
+     * its query string, null where it has none of its own (a state machine's task, whose body holds every member);
+     * {@code xml} the text of a REST-XML request's body, or null for any other.
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
-                                        JsonNode body, Map<String, List<String>> query) {
-        // Trust conditions and issuance must see the same consumed STS tags.
-        if ("sts:AssumeRole".equals(operation) && !form.isEmpty()) {
-            Map<String, String> tags = StsSessionTags.readForm(form);
-            return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(),
-                    List.of(new TagSet(null, tags)), List.of(), entry.createAction(), entry.requestTags(),
-                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
-        }
+                                        JsonNode body, Map<String, List<String>> query, String xml) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
@@ -210,13 +176,12 @@ final class TagOnCreate {
                     read.addAll(fromForm(form, operation, member));
                 }
                 spelled.addAll(anySpellingInForm(form, member));
+            } else if (xml != null) {
+                read.addAll(anyElement(xml, member));
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
-                // MemoryDB's JSON handlers replace exact duplicate keys on one resource. Case-distinct
-                // keys remain separate; multi-resource readers such as Auto Scaling still check every value.
-                boolean includeReplaced = !operation.startsWith("memorydb:");
-                byType.forEach((type, tags) -> read.addAll(setsOf(type, tags, includeReplaced)));
+                byType.forEach((type, tags) -> add(read, type, tags));
                 if (own) {
                     // AWS checks the member's own action whenever the request includes the member, empty too.
                     byType.forEach((type, tags) -> {
@@ -225,7 +190,7 @@ final class TagOnCreate {
                         }
                     });
                 }
-                spelled.addAll(anySpellingInBody(body, member, includeReplaced));
+                spelled.addAll(anySpellingInBody(body, member));
             }
             if (own) {
                 withoutRepeats(spelled, read);
@@ -250,6 +215,9 @@ final class TagOnCreate {
             if (body != null && body.isObject()) {
                 tagKeys.addAll(keysInBody(body, list.step()));
             }
+            if (xml != null) {
+                tagKeys.addAll(keysAt(xml, list.step()));
+            }
         }
         List<Scoped> scopedSets = new ArrayList<>();
         scoped.forEach((action, read) -> {
@@ -262,6 +230,34 @@ final class TagOnCreate {
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
                         entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets)));
+    }
+
+    /**
+     * The tags of every element anywhere in a REST-XML body named as the member's list names its elements, as the
+     * handlers read them ({@link XmlTags#parse}): CloudFront's and Route 53's apply each {@code Tag} they find,
+     * wherever it sits, its {@code Key} and its {@code Value}, empty when it has none, a key given again keeping its
+     * last value, and CloudFront's refuses one with no key as {@code InvalidTagging}, as this does. None for a member
+     * whose list names no elements, which {@code regen_iam_tag_on_create.py} gives no XML body.
+     */
+    private static List<TagSet> anyElement(String xml, TagOnCreateMembers.Member member) {
+        PassedRoleMembers.Step last = member.steps().getLast();
+        if (last.into() != PassedRoleMembers.Into.LIST || last.key().isEmpty() || member.key() == null) {
+            return List.of();
+        }
+        return setsOf(null, XmlTags.parse(xml, last.key(), member.key(), member.value()));
+    }
+
+    /**
+     * The keys a REST-XML body lists at the list's path below its document element, read as the handlers removing them
+     * read them ({@link XmlParser#valuesAt}): CloudFront's at {@code Items/Key}, Route 53's at
+     * {@code RemoveTagKeys/Key}. None where the body lists none or does not parse.
+     */
+    private static List<List<String>> keysAt(String xml, PassedRoleMembers.Step list) {
+        return PassedRoles.xmlPath(List.of(list)).map(path -> {
+            Map<String, List<String>> values = XmlParser.valuesAt(xml, List.of(path));
+            List<String> keys = values == null ? List.of() : values.getOrDefault(path, List.of());
+            return keys.isEmpty() ? List.<List<String>>of() : List.of(distinct(keys));
+        }).orElse(List.of());
     }
 
     /** Drops each of {@code spelled} a set of {@code read} of the same resource type holds: it adds nothing to check. */
@@ -451,8 +447,7 @@ final class TagOnCreate {
      * spelling, and for a tag specification each resource type; an object gives two, its elements read as tags
      * and its members read as a map.
      */
-    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member,
-                                                boolean includeReplaced) {
+    private static List<TagSet> anySpellingInBody(JsonNode body, TagOnCreateMembers.Member member) {
         List<TagSet> found = new ArrayList<>();
         body.properties().forEach(top -> {
             if (!top.getKey().equalsIgnoreCase(member.steps().getFirst().name())) {
@@ -462,7 +457,7 @@ final class TagOnCreate {
             Map<String, Map<String, String>> asMap = new LinkedHashMap<>();
             anySpelling(top.getValue(), member, 0, null, asTags, asMap);
             for (Map<String, Map<String, String>> byType : List.of(asTags, asMap)) {
-                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags, includeReplaced)));
+                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags)));
             }
         });
         return found;
@@ -534,15 +529,11 @@ final class TagOnCreate {
 
     /** The sets {@code tags} gives the resources of {@code type}: its own, and each of the values it replaced. */
     private static List<TagSet> setsOf(String type, Map<String, String> tags) {
-        return setsOf(type, tags, true);
-    }
-
-    private static List<TagSet> setsOf(String type, Map<String, String> tags, boolean includeReplaced) {
         List<TagSet> sets = new ArrayList<>();
         if (!tags.isEmpty()) {
             sets.add(new TagSet(type, Collections.unmodifiableMap(tags)));
         }
-        if (includeReplaced && tags instanceof ReadTags read) {
+        if (tags instanceof ReadTags read) {
             read.replaced().forEach(replaced -> sets.add(new TagSet(type, Collections.unmodifiableMap(replaced))));
         }
         return sets;
@@ -945,22 +936,7 @@ final class TagOnCreate {
         if (tagging.anyResource()) {
             return List.of("*");
         }
-        return resources(operation, set, partition, region, accountId, resources);
-    }
-
-    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
-                                  List<String> resources) {
-        String createdType = switch (operation) {
-            case "appconfig:CreateApplication" -> "application";
-            case "appconfig:CreateDeploymentStrategy" -> "deploymentstrategy";
-            case null, default -> null;
-        };
-        if (createdType != null) {
-            return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
-                    createdType + "/*").toString());
-        }
-        if (set.resourceType() == null
-                || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {
+        if (set.resourceType() == null) {
             return resources;
         }
         String arn = TagOnCreateMembers.table().resourceArns()
