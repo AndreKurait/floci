@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
+import io.floci.aws.services.ec2.Ec2RequestContext;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.DocumentedAccessDenied;
 import io.floci.aws.services.iam.IamActionRegistry;
@@ -839,7 +840,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     targetContexts, region, accountId, akid);
         }
         if ("ec2:RunInstances".equals(action)) {
-            requestContext.setAuthorizedEc2LaunchTemplate(Ec2LaunchAuthorization.capturedTemplate(ctx));
+            Ec2RequestContext.setAuthorizedLaunchTemplate(requestContext, Ec2LaunchAuthorization.capturedTemplate(ctx));
         }
     }
 

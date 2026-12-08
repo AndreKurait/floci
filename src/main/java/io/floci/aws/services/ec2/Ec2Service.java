@@ -14768,7 +14768,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         LaunchTemplate captured = null;
         if (requestContextInstance != null) {
             try {
-                captured = requestContextInstance.get().getAuthorizedEc2LaunchTemplate();
+                captured = Ec2RequestContext.authorizedLaunchTemplate(requestContextInstance.get());
             } catch (ContextNotActiveException expected) {
                 // Internal callers without an HTTP authorization pass use ordinary template resolution.
             }

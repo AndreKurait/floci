@@ -5,9 +5,9 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinitionToken;
-import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
@@ -156,7 +156,7 @@ class CloudWatchLogsQueryDefinitionResetTest {
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
         return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, null,
-                (DynamoDbBackendSelector) null);
+                (Instance<InfoContributor>) null);
     }
 
     private static void await(CountDownLatch latch) {

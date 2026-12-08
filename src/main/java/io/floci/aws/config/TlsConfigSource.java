@@ -6,7 +6,6 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
-import io.floci.aws.services.iot.IotTlsHostnameContributor;
 import org.bouncycastle.asn1.x509.Extension;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -274,10 +273,6 @@ public class TlsConfigSource implements ConfigSource {
 
     public static boolean spoofAwsEndpointsVisibleToTls() {
         return AwsEndpointSpoofing.visibleToTls();
-    }
-
-    static String iotEndpointHost(String endpointAddress) throws URISyntaxException {
-        return IotTlsHostnameContributor.endpointHost(endpointAddress);
     }
 
     /**

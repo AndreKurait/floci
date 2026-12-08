@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.VerifiedIamSession;
 import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -65,7 +66,7 @@ public class CodeDeployAgentJsonHandler {
         if (!instanceAuthentication || !config.services().iam().enforcementEnabled()) {
             return null;
         }
-        SessionCredential verified = context.getVerifiedSession();
+        SessionCredential verified = VerifiedIamSession.from(context);
         if (verified == null || iam.ec2InstanceProfileSession(context.getAccessKeyId())
                 .filter(current -> current == verified).isEmpty()
                 || !AwsArnUtils.isArn(verified.getEc2InstanceArn())) {

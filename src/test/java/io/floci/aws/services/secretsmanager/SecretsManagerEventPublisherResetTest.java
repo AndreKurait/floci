@@ -6,7 +6,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
-import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.testing.LockWaits;
 import io.floci.core.storage.StorageFactory;
@@ -229,8 +228,7 @@ class SecretsManagerEventPublisherResetTest {
                 ? List.of(Resettable.class.cast(publisher)).iterator() : List.<Resettable>of().iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null,
-                new Ec2NativePeerDependencies("[]"), null);
+        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null);
     }
 
 

@@ -730,17 +730,6 @@ public class TlsProxyServer {
         } catch (IllegalArgumentException e) {
             LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
         }
-        config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
-            try {
-                String iotHost = TlsConfigSource.iotEndpointHost(address);
-                if (iotHost != null) {
-                    endpointHosts.add(normalizeHost(iotHost));
-                }
-            } catch (URISyntaxException e) {
-                LOG.debugv("TLS proxy: cannot read the hostname from floci.services.iot.endpoint-address: {0}",
-                        e.getReason());
-            }
-        });
         config.effectiveDockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
         for (TlsHostnameContributor contributor : TlsHostnameContributor.discover()) {
             contributor.endpointHosts(configLookup).stream().map(TlsProxyServer::normalizeHost)

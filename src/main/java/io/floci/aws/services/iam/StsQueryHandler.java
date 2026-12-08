@@ -273,7 +273,7 @@ public class StsQueryHandler {
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
                 sessionName, assumedRoleId,
                 !sessionPolicy.managedArns().isEmpty(),
-                requestContext.getVerifiedSession(), effectiveTags,
+                VerifiedIamSession.from(requestContext), effectiveTags,
                 StsSessionTags.transitive(sessionTags, transitiveKeys, inheritedTags), sourceIdentity,
                 sessionPolicy.managedArns());
         List<String> carriedTransitiveKeys = new ArrayList<>(inheritedTags.keySet());

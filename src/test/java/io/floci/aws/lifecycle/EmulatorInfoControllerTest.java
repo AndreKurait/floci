@@ -10,6 +10,7 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
 import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
+import io.floci.aws.services.ec2.Ec2NativePeerInfoContributor;
 import io.floci.aws.services.floci.ui.UiInfoContributor;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
@@ -79,7 +80,9 @@ class EmulatorInfoControllerTest {
         EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(serviceRegistry.getServices()).thenReturn(Map.of());
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, manifestConfig, dynamoDbBackendSelector, policy)
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector),
+                        new Ec2NativePeerInfoContributor(policy)))
                 .info().getEntity();
         assertEquals(policy.attestation(), info.get("ec2_native_peer_dependencies"));
         assertEquals(1, ((Map<?, ?>) info.get("ec2_native_peer_dependencies")).get("count"));
@@ -213,8 +216,12 @@ class EmulatorInfoControllerTest {
 
     @SuppressWarnings("unchecked")
     private static Instance<InfoContributor> contributors(InfoContributor... contributors) {
+        List<InfoContributor> configured = new ArrayList<>(List.of(contributors));
+        if (configured.stream().noneMatch(Ec2NativePeerInfoContributor.class::isInstance)) {
+            configured.add(new Ec2NativePeerInfoContributor(new Ec2NativePeerDependencies("[]")));
+        }
         Instance<InfoContributor> instance = mock(Instance.class);
-        when(instance.iterator()).thenAnswer(invocation -> new ArrayList<>(List.of(contributors)).iterator());
+        when(instance.iterator()).thenAnswer(invocation -> new ArrayList<>(configured).iterator());
         return instance;
     }
 
