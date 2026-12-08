@@ -1311,6 +1311,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         converge(true);
     }
 
+    private int policyWriteConcurrency() {
+        return config.network().securityGroupEnforcement().policyWriteConcurrency();
+    }
+
     private void retireStoppedHelpers() {
         List<Map.Entry<String, ProtectedEndpoint>> snapshot = new ArrayList<>(endpoints.entrySet());
         Map<String, Boolean> running = new ConcurrentHashMap<>();
@@ -1329,7 +1333,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 });
             }
         }
-        PolicyApplyBatch.run(inspections);
+        PolicyApplyBatch.run(inspections, policyWriteConcurrency());
         List<String> helpers = new ArrayList<>();
         for (Map.Entry<String, ProtectedEndpoint> entry : snapshot) {
             if (!running.get(entry.getValue().helperId()) && endpoints.get(entry.getKey()) == entry.getValue()) {
@@ -1432,7 +1436,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 for (Installation plan : batch) {
                     apply(plan.state().helperId(), plan.state().rules());
                 }
-            }).toList());
+            }).toList(), policyWriteConcurrency());
             for (Installation plan : plans) {
                 applied.put(plan.eniId(), plan.state());
                 retiredDevices.remove(plan.eniId());
