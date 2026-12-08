@@ -6,7 +6,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.ClientVpcs;
-import io.floci.aws.services.eks.model.AccessPolicy;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
@@ -22,7 +22,6 @@ import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
-import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
@@ -47,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * EKS REST-JSON controller.
@@ -65,7 +65,7 @@ public class EksController {
      * ARN after {@code access-policies} makes a DELETE a disassociate, so an entry whose IAM path holds an
      * {@code access-policies} segment can still be deleted.
      */
-    public static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
+    private static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
             + "aws(?::|%3[aA])cluster-access-policy(?:/|%2[fF])[^/]+";
 
 
@@ -145,10 +145,23 @@ public class EksController {
     }
 
     /**
+     * The endpoint the current caller is given ({@link EksService#reportedEndpoint(Cluster, ClientVpc, Predicate)}):
+     * the private one in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection.
+     */
+    private String reportedEndpoint(Cluster cluster) {
+        if (clientVpcs == null) {
+            return EksService.reportedEndpoint(cluster, Optional.empty());
+        }
+        Optional<String> address = clientVpcs.currentRequestAddress();
+        return EksService.reportedEndpoint(cluster, clientVpcs.ofCurrentRequest().orElse(null),
+                caller -> address.isPresent() && eksService.reachesNodeThroughPeering(cluster, caller, address.get()));
+    }
+
+    /**
      * Sanitizes the cluster model before emitting it as an AWS API response.
-     * The endpoint is the one the caller is given ({@link EksService#reportedEndpoint(Cluster, Optional)}): the
-     * private endpoint for a caller in the cluster's VPC, found from the request's source address, while Floci's DNS
-     * resolves its name there.
+     * The endpoint is the one the caller is given ({@link #reportedEndpoint(Cluster)}): the private endpoint for a
+     * caller in the cluster's VPC, or in a peered VPC whose routes reach the node, found from the request's source
+     * address, while Floci's DNS resolves its name there.
      * explicitVersion is internal Floci metadata used for container image resolution
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
@@ -157,8 +170,7 @@ public class EksController {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
                 || clusterManager == null || !clusterManager.privateEndpointResolves() ? null
-                : EksService.reportedEndpoint(cluster, clientVpcs == null ? Optional.empty()
-                        : clientVpcs.ofCurrentRequest());
+                : reportedEndpoint(cluster);
         if (cluster != null && reported != null && !Objects.equals(cluster.getEndpoint(), reported)) {
             cluster = cluster.copy();
             cluster.setEndpoint(reported);
@@ -295,14 +307,6 @@ public class EksController {
     @Path("/clusters/{name}/access-entries/{principalArn: .+}")
     public Response describeAccessEntry(@PathParam("name") String name, @PathParam("principalArn") String principalArn) {
         return Response.ok(Map.of("accessEntry", accessEntries.describe(eksService.requireClusterInRequestRegion(name), principalArn))).build();
-    }
-
-    @POST
-    @Path("/clusters/{name}/access-entries/{principalArn: .+}")
-    public Response updateAccessEntry(@PathParam("name") String name, @PathParam("principalArn") String principalArn,
-                                      JsonNode request) {
-        return Response.ok(Map.of("accessEntry", eksService.updateAccessEntryInRequestRegion(
-                name, principalArn, UpdateAccessEntryRequest.fromJson(request)))).build();
     }
 
     @DELETE
