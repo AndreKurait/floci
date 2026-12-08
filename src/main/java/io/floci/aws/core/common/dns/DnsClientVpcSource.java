@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Tells {@link EmbeddedDnsServer} which VPC a query came from, so rules associated with that VPC
@@ -34,5 +35,23 @@ public interface DnsClientVpcSource {
      */
     default Optional<DnsAnswer> controlDependency(String name, int type, String clientAddress) {
         return Optional.empty();
+    }
+
+    /**
+     * The Gateway endpoint services ({@code s3}, {@code dynamodb}) whose endpoint serves the subnet of the
+     * live namespace at {@code clientAddress}, as its route table association stands now. Empty keeps the
+     * ordinary routed public API address for those names.
+     */
+    default Set<String> gatewayEndpointServices(String clientAddress) {
+        return Set.of();
+    }
+
+    /**
+     * The private DNS names, lower case and possibly {@code *.}-prefixed, of the {@code available} Interface
+     * endpoints with private DNS enabled in the VPC of the live namespace at {@code clientAddress}. Empty
+     * keeps the ordinary routed public API address for those names.
+     */
+    default Set<String> interfaceEndpointNames(String clientAddress) {
+        return Set.of();
     }
 }

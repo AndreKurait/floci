@@ -580,14 +580,19 @@ public final class SecurityGroupNftCompiler {
 
     private static void appendTranslatedPublicApiPolicy(StringBuilder rules, Endpoint target,
                                                          Map<String, List<String>> prefixLists) {
-        String address = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
-        SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
-        for (int port : List.of(80, 443)) {
-            boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,
-                    destination, prefixLists);
-            rules.append("add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat")
-                    .append(" ct original ip daddr ").append(address).append(" ct original proto-dst ").append(port)
-                    .append(allowed ? " counter accept\n" : " counter drop\n");
+        // Gateway endpoint destinations are translated in the caller's namespace the same way.
+        for (String address : List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS)) {
+            SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
+            for (int port : List.of(80, 443)) {
+                boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,
+                        destination, prefixLists);
+                rules.append("add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat")
+                        .append(" ct original ip daddr ").append(address).append(" ct original proto-dst ").append(port)
+                        .append(allowed ? " counter accept\n" : " counter drop\n");
+            }
         }
     }
 
