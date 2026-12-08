@@ -430,6 +430,7 @@ viewer field encryption and profile-reference deletion constraints are outside t
   redirected requests do not reach the origin. Local delivery URLs retain explicit ports other
   than the default HTTP port 80.
 - All distributions are immediately set to `Deployed` state (no async `InProgress` delay).
+- `UntagResource` removes the keys at `TagKeys/Items/Key`, as the API reference models them.
 - Distribution IDs are 14 uppercase alphanumeric characters starting with `E` (e.g. `E1Z2X3C4V5B6N7`).
 - Distribution domain names follow the pattern `{id}.cloudfront.net`, with the id lower-cased as AWS
   writes it in a host name. A `tenant-only` distribution's is `-` (see [Distribution Tenants](#distribution-tenants)).
