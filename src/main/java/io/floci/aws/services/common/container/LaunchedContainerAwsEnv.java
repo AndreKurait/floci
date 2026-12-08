@@ -1,5 +1,6 @@
-package io.floci.aws.core.common.docker;
+package io.floci.aws.services.common.container;
 
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.iam.model.SessionCreds;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -77,9 +78,13 @@ public class LaunchedContainerAwsEnv {
         return reachableEndpoint.baseUrl(useEmbeddedDns);
     }
 
-    /** Uses the configured TLS transport for a workload receiving Floci's CA trust bundle. */
-    public String flociEndpointWithTls(boolean useEmbeddedDns) {
-        return reachableEndpoint.baseUrlWithTls(useEmbeddedDns);
+    /**
+     * {@link #flociEndpoint(boolean)} over https, when Floci serves TLS under a certificate that names its host:
+     * what {@code ContainerBuilder.Builder.withHttpsFlociEndpoint} takes for a container that trusts Floci's CA.
+     * Empty with TLS off, or for a host the certificate does not name.
+     */
+    public Optional<String> httpsFlociEndpoint(boolean useEmbeddedDns) {
+        return reachableEndpoint.httpsBaseUrl(useEmbeddedDns);
     }
 
     /**

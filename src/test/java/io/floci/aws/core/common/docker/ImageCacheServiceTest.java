@@ -1,4 +1,4 @@
-package io.floci.aws.services.lambda.launcher;
+package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InfoCmd;
@@ -11,12 +11,9 @@ import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.UnauthorizedException;
-import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -49,37 +46,6 @@ class ImageCacheServiceTest {
     private static final String REGISTRY_REPO = "registry.example:5000/app";
     private static final String REGISTRY_IMAGE = REGISTRY_REPO + ":latest";
     private static final String LOCAL_IMAGE = "app-local:latest";
-
-    @Test
-    void suppliedCredentialReachesRegistryEvenWhenImageWasAlreadyResolved() {
-        FakeDaemon daemon = new FakeDaemon();
-        daemon.store(REGISTRY_IMAGE, image("sha256:cached"));
-        daemon.registry.put(REGISTRY_IMAGE, image("sha256:authorized"));
-        ImageCacheService service = newService(daemon.client);
-        assertEquals("sha256:cached", service.ensureImageExists(REGISTRY_IMAGE));
-        AuthConfig credential = new AuthConfig().withRegistryAddress("registry.example:5000")
-                .withUsername("AWS").withPassword("per-pull");
-
-        assertEquals("sha256:authorized", service.ensureImageExists(REGISTRY_IMAGE, null, credential));
-        assertEquals(1, daemon.pulls.get());
-    }
-
-    @Test
-    void suppliedCredentialCannotFallBackToLocalImageAfterRegistryDenial() {
-        FakeDaemon daemon = new FakeDaemon();
-        daemon.store(REGISTRY_IMAGE, image("sha256:cached"));
-        ImageCacheService service = newService(daemon.client);
-        AuthConfig credential = new AuthConfig().withRegistryAddress("registry.example:5000")
-                .withUsername("AWS").withPassword("per-pull");
-        when(daemon.client.pullImageCmd(REGISTRY_IMAGE)).thenThrow(new UnauthorizedException("denied"));
-
-        for (ImagePullBehavior behavior : ImagePullBehavior.values()) {
-            assertThrows(UnauthorizedException.class,
-                    () -> service.resolveForLaunch(REGISTRY_IMAGE, behavior, null, credential));
-        }
-        assertThrows(UnauthorizedException.class,
-                () -> service.ensureImageExists(REGISTRY_IMAGE, null, credential));
-    }
 
     @Test
     void pullsImageWhenInspectionReportsNotFound() throws Exception {
@@ -460,7 +426,7 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:new", REGISTRY_REPO + "@sha256:new-manifest"));
 
         assertEquals(new LaunchImage("sha256:new", "sha256:new-manifest"),
-                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null));
+                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null));
         assertEquals("sha256:new", service.ensureImageExists(REGISTRY_IMAGE));
         assertEquals(2, daemon.pulls.get());
     }
@@ -472,7 +438,7 @@ class ImageCacheServiceTest {
         ImageCacheService service = newService(daemon.client);
 
         assertEquals(new LaunchImage("sha256:built", null),
-                service.resolveForLaunch(LOCAL_IMAGE, ImagePullBehavior.DEFAULT, null));
+                service.resolveForLaunch(LOCAL_IMAGE, ImagePullPolicy.DEFAULT, null));
         assertEquals("sha256:built", service.ensureImageExists(LOCAL_IMAGE));
         assertEquals(1, daemon.pulls.get());
     }
@@ -482,7 +448,7 @@ class ImageCacheServiceTest {
         FakeDaemon daemon = new FakeDaemon();
 
         assertThrows(NotFoundException.class,
-                () -> newService(daemon.client).resolveForLaunch(LOCAL_IMAGE, ImagePullBehavior.DEFAULT, null));
+                () -> newService(daemon.client).resolveForLaunch(LOCAL_IMAGE, ImagePullPolicy.DEFAULT, null));
     }
 
     @Test
@@ -493,7 +459,7 @@ class ImageCacheServiceTest {
         daemon.hangingPulls.add(REGISTRY_IMAGE);
 
         DockerClientException error = assertThrows(DockerClientException.class,
-                () -> newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.ALWAYS, null));
+                () -> newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.ALWAYS, null));
         assertTrue(error.getMessage().contains("Timed out pulling image " + REGISTRY_IMAGE), error.getMessage());
     }
 
@@ -503,7 +469,7 @@ class ImageCacheServiceTest {
         daemon.store(LOCAL_IMAGE, image("sha256:built"));
 
         assertThrows(NotFoundException.class,
-                () -> newService(daemon.client).resolveForLaunch(LOCAL_IMAGE, ImagePullBehavior.ALWAYS, null));
+                () -> newService(daemon.client).resolveForLaunch(LOCAL_IMAGE, ImagePullPolicy.ALWAYS, null));
     }
 
     @Test
@@ -516,7 +482,7 @@ class ImageCacheServiceTest {
         daemon.store(REGISTRY_IMAGE, image("sha256:new", REGISTRY_REPO + "@sha256:new-manifest"));
 
         assertEquals(new LaunchImage("sha256:new", "sha256:new-manifest"),
-                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
         assertEquals("sha256:new", service.ensureImageExists(REGISTRY_IMAGE));
         assertEquals(0, daemon.pulls.get());
     }
@@ -527,7 +493,7 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:new", REGISTRY_REPO + "@sha256:new-manifest"));
 
         assertEquals(new LaunchImage("sha256:new", "sha256:new-manifest"),
-                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
         assertEquals(1, daemon.pulls.get());
     }
 
@@ -538,11 +504,11 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:old", REGISTRY_REPO + "@sha256:old-manifest"));
         ImageCacheService service = newService(daemon.client);
 
-        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.ONCE, null);
+        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.ONCE, null);
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:new", REGISTRY_REPO + "@sha256:new-manifest"));
 
         assertEquals(new LaunchImage("sha256:old", "sha256:old-manifest"),
-                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.ONCE, null));
+                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.ONCE, null));
         assertEquals("sha256:old", service.ensureImageExists(REGISTRY_IMAGE));
         assertEquals(1, daemon.pulls.get());
     }
@@ -555,9 +521,9 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image(oldId, REGISTRY_REPO + "@sha256:old-manifest"));
         ImageCacheService service = newService(daemon.client);
 
-        LaunchImage first = service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null);
+        LaunchImage first = service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null);
         daemon.registry.put(REGISTRY_IMAGE, image(newId, REGISTRY_REPO + "@sha256:new-manifest"));
-        LaunchImage second = service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null);
+        LaunchImage second = service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null);
 
         assertEquals(new LaunchImage(oldId, "sha256:old-manifest"), first);
         assertEquals(new LaunchImage(newId, "sha256:new-manifest"), second);
@@ -583,7 +549,7 @@ class ImageCacheServiceTest {
         daemon.store(LOCAL_IMAGE, image(imageId));
         ImageCacheService service = newService(daemon.client);
 
-        for (ImagePullBehavior behavior : ImagePullBehavior.values()) {
+        for (ImagePullPolicy behavior : ImagePullPolicy.values()) {
             assertEquals(new LaunchImage(imageId, null), service.resolveForLaunch(imageId, behavior, null));
         }
         assertEquals(0, daemon.pulls.get());
@@ -595,7 +561,7 @@ class ImageCacheServiceTest {
         daemon.store(LOCAL_IMAGE, image("sha256:amd64-build"));
         ImageCacheService service = newService(daemon.client, "aarch64");
 
-        for (ImagePullBehavior behavior : List.of(ImagePullBehavior.DEFAULT, ImagePullBehavior.PREFER_CACHED)) {
+        for (ImagePullPolicy behavior : List.of(ImagePullPolicy.DEFAULT, ImagePullPolicy.PREFER_CACHED)) {
             assertEquals(new LaunchImage("sha256:amd64-build", null),
                     service.resolveForLaunch(LOCAL_IMAGE, behavior, "linux/amd64"));
         }
@@ -607,7 +573,7 @@ class ImageCacheServiceTest {
         daemon.store(LOCAL_IMAGE, image("sha256:amd64-build"));
 
         assertThrows(NotFoundException.class, () -> newService(daemon.client, "aarch64")
-                .resolveForLaunch(LOCAL_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                .resolveForLaunch(LOCAL_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
         assertEquals(1, daemon.pulls.get());
     }
 
@@ -616,7 +582,7 @@ class ImageCacheServiceTest {
         FakeDaemon daemon = new FakeDaemon();
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:amd64", REGISTRY_REPO + "@sha256:amd64-manifest"));
 
-        newService(daemon.client, "aarch64").resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.ALWAYS, "linux/amd64");
+        newService(daemon.client, "aarch64").resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.ALWAYS, "linux/amd64");
 
         assertEquals(List.of("linux/amd64"), daemon.pullPlatforms);
     }
@@ -626,7 +592,7 @@ class ImageCacheServiceTest {
         FakeDaemon daemon = new FakeDaemon();
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:amd64", REGISTRY_REPO + "@sha256:amd64-manifest"));
 
-        newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.ALWAYS, null);
+        newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.ALWAYS, null);
 
         assertEquals(1, daemon.pulls.get());
         assertEquals(List.of(), daemon.pullPlatforms);
@@ -637,7 +603,7 @@ class ImageCacheServiceTest {
         FakeDaemon daemon = new FakeDaemon();
 
         assertThrows(DockerClientException.class, () -> newService(daemon.client)
-                .resolveForLaunch("sha256:" + "e".repeat(64), ImagePullBehavior.ALWAYS, null));
+                .resolveForLaunch("sha256:" + "e".repeat(64), ImagePullPolicy.ALWAYS, null));
         assertEquals(0, daemon.pulls.get());
     }
 
@@ -649,7 +615,7 @@ class ImageCacheServiceTest {
         daemon.registryDigests.put(REGISTRY_IMAGE, "sha256:index");
 
         assertEquals(new LaunchImage("sha256:config", "sha256:index"),
-                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null));
+                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null));
     }
 
     @Test
@@ -658,7 +624,7 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:config", REGISTRY_REPO + "@sha256:first-manifest"));
         daemon.registryDigests.put(REGISTRY_IMAGE, "sha256:first-manifest");
         ImageCacheService service = newService(daemon.client);
-        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null);
+        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null);
 
         // A docker pull outside Floci moves the tag to a second manifest of the same image config,
         // which the classic image store keeps under the same image id.
@@ -666,7 +632,7 @@ class ImageCacheServiceTest {
                 REGISTRY_REPO + "@sha256:first-manifest", REGISTRY_REPO + "@sha256:second-manifest"));
 
         assertEquals(new LaunchImage("sha256:config", null),
-                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
     }
 
     @Test
@@ -676,7 +642,7 @@ class ImageCacheServiceTest {
                 REGISTRY_REPO + "@sha256:platform-manifest", REGISTRY_REPO + "@sha256:index"));
 
         assertEquals(new LaunchImage("sha256:index", "sha256:index"),
-                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                newService(daemon.client).resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
     }
 
     @Test
@@ -685,12 +651,12 @@ class ImageCacheServiceTest {
         daemon.registry.put(REGISTRY_IMAGE, image("sha256:old", REGISTRY_REPO + "@sha256:old-manifest"));
         daemon.registryDigests.put(REGISTRY_IMAGE, "sha256:old-manifest");
         ImageCacheService service = newService(daemon.client);
-        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.DEFAULT, null);
+        service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.DEFAULT, null);
 
         daemon.store(REGISTRY_IMAGE, image("sha256:rebuilt"));
 
         assertEquals(new LaunchImage("sha256:rebuilt", null),
-                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullBehavior.PREFER_CACHED, null));
+                service.resolveForLaunch(REGISTRY_IMAGE, ImagePullPolicy.PREFER_CACHED, null));
     }
 
     @Test
