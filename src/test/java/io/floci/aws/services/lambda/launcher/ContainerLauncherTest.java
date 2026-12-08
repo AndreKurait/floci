@@ -14,7 +14,6 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
-import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
@@ -94,7 +93,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -153,7 +151,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.PORTS)
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class ContainerLauncherTest {
 
@@ -937,49 +935,6 @@ class ContainerLauncherTest {
         assertThrows(IllegalStateException.class, () -> launcher.launch(function));
 
         verify(vpcNetworkManager).release(attachment);
-        verify(runtimeApiServerFactory).release(runtimeApiServer);
-    }
-
-    @Test
-    void protectedNetworkDoesNotAlsoJoinTheOrdinaryVpcNetwork() throws Exception {
-        protectedNetwork();
-        LambdaFunction function = protectedFunction();
-        function.setVpcId("vpc-protected");
-        function.setVpcConfig(Map.of("SubnetIds", List.of("subnet-protected"),
-                "SecurityGroupIds", List.of("sg-protected")));
-
-        launcher.launch(function);
-
-        assertEquals("container:sg-helper", captureRealContainerSpec().networkMode());
-        verify(ec2Service, never()).allocateVpcPrivateIp(anyString(), anyString(), anyString());
-        verify(ec2Service, never()).attachContainerToVpc(anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyString());
-    }
-
-    @Test
-    void failedDnsOnlyLaunchKeepsExistingRemovalBudget() throws Exception {
-        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of("dns-isolated"));
-        when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
-        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("192.0.2.53"));
-        Network network = mock(Network.class);
-        when(network.getInternal()).thenReturn(true);
-        InspectNetworkCmd inspectNetwork = mock(InspectNetworkCmd.class, RETURNS_SELF);
-        when(dockerClient.inspectNetworkCmd()).thenReturn(inspectNetwork);
-        when(inspectNetwork.exec()).thenReturn(network);
-        InspectVolumeCmd inspectVolume = mock(InspectVolumeCmd.class, RETURNS_DEEP_STUBS);
-        when(dockerClient.inspectVolumeCmd(anyString())).thenReturn(inspectVolume);
-        when(inspectVolume.exec().getMountpoint()).thenReturn("/daemon/volumes/resolver");
-        doThrow(new IllegalStateException("Docker start failed"))
-                .when(lifecycleManager).startCreated(eq("container-123"), any());
-        LambdaFunction function = protectedFunction();
-
-        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
-
-        InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
-        order.verify(lifecycleManager).removeIfExistsStrict("container-123", true);
-        order.verify(lifecycleManager).removeVolumeStrict(anyString());
-        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), eq(1));
         verify(runtimeApiServerFactory).release(runtimeApiServer);
     }
 

@@ -125,8 +125,6 @@ class Route53WeightedDnsRecordSourceTest {
         alias.setHostedZoneId("ZONE");
         record.setAliasTarget(alias);
         EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
-        when(dns.resolveAliasTarget("target.example.test.", "ZONE", 1, (String) null))
-                .thenReturn(Optional.of(DnsAnswer.noData()));
         when(dns.resolvePublicAliasTarget(NAME, "target.example.test.", "ZONE", 1, null, null))
                 .thenReturn(Optional.of(DnsAnswer.records(List.of("192.0.2.20"), 73).viaUpstream()));
         DnsAnswer answer = source(List.of(record), draw(1, 0), dns)

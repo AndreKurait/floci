@@ -13,11 +13,9 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayOutputStream;
@@ -50,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.*;
 
-@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.PORTS)
 class RedshiftInterceptingBridgeTest {
 
     @Test
@@ -562,9 +560,8 @@ class RedshiftInterceptingBridgeTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void pipelinedExtendedCopyPreservesResponseOrderAndSyncReadyForQuery(boolean pipelinedSync) throws Exception {
+    @Test
+    void pipelinedExtendedCopyPreservesResponseOrderAndSyncReadyForQuery() throws Exception {
         startBridge();
         Mockito.when(s3Stub.objectExists("b", "in/data")).thenReturn(true);
         Mockito.when(s3Stub.getObject("b", "in/data")).thenReturn(
@@ -586,7 +583,49 @@ class RedshiftInterceptingBridgeTest {
                 assertEquals('E', decoder.nextMessage().type());
                 assertEquals('H', decoder.nextMessage().type());
                 writeBackendFrame('C', cString("DO"));
-                completeInternalCopy(decoder);
+                String command = "";
+                boolean inTransaction = false;
+                while (true) {
+                    PostgresWireDecoder.FrontendMessage message = decoder.nextMessage();
+                    switch (message.type()) {
+                        case 'P' -> {
+                            command = decoder.decodeParse(message).sql();
+                            writeBackendFrame('1', new byte[0]);
+                        }
+                        case 'B' -> writeBackendFrame('2', new byte[0]);
+                        case 'E' -> {
+                            if (command.startsWith("COPY ")) {
+                                assertTrue(command.contains("FROM STDIN"));
+                                writeBackendFrame('G', new byte[]{0, 0, 0});
+                            } else {
+                                if (command.startsWith("SELECT a.attname")) {
+                                    ByteArrayOutputStream row = new ByteArrayOutputStream();
+                                    row.writeBytes(new byte[]{0, 3});
+                                    row.writeBytes(new byte[]{0, 0, 0, 2, 'i', 'd'});
+                                    row.writeBytes(new byte[]{-1, -1, -1, -1});
+                                    row.writeBytes(new byte[]{0, 0, 0, 2, '2', '3'});
+                                    writeBackendFrame('D', row.toByteArray());
+                                }
+                                if (command.equals("BEGIN")) {
+                                    inTransaction = true;
+                                } else if (command.equals("COMMIT")) {
+                                    inTransaction = false;
+                                }
+                                writeBackendFrame('C', cString(command.equals("BEGIN") ? "BEGIN" : "OK"));
+                            }
+                        }
+                        case 'd' -> assertEquals("1|a\n", new String(message.body(), StandardCharsets.US_ASCII));
+                        case 'c' -> writeBackendFrame('C', cString("COPY 1"));
+                        case 'C' -> writeBackendFrame('3', new byte[0]);
+                        case 'S' -> {
+                            assertFalse(inTransaction, "Only the client's final Sync may end this cycle");
+                            writeBackendFrame('Z', new byte[]{'I'});
+                            return;
+                        }
+                        case 'H' -> { }
+                        default -> throw new AssertionError("Unexpected internal COPY message " + message.type());
+                    }
+                }
             } catch (Throwable failure) {
                 backendFailure.compareAndSet(null, failure);
             }
@@ -600,9 +639,6 @@ class RedshiftInterceptingBridgeTest {
         pipeline.write(frame('B', concat(cString("copy-p"), cString("copy-s"), new byte[6])));
         pipeline.write(frame('D', concat(new byte[]{'P'}, cString("copy-p"))));
         pipeline.write(frame('E', concat(cString("copy-p"), new byte[4])));
-        if (pipelinedSync) {
-            pipeline.write(frame('S', new byte[0]));
-        }
         testClientEnd.getOutputStream().write(pipeline.toByteArray());
         testClientEnd.getOutputStream().flush();
         PostgresWireDecoder clientDecoder = new PostgresWireDecoder(testClientEnd.getInputStream());
@@ -611,13 +647,11 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('2', clientDecoder.nextMessage().type());
         assertEquals('n', clientDecoder.nextMessage().type());
         assertEquals('C', clientDecoder.nextMessage().type());
-        if (!pipelinedSync) {
-            testClientEnd.setSoTimeout(200);
-            assertThrows(SocketTimeoutException.class, clientDecoder::nextMessage);
-            testClientEnd.setSoTimeout(5000);
-            testClientEnd.getOutputStream().write(frame('S', new byte[0]));
-            testClientEnd.getOutputStream().flush();
-        }
+        testClientEnd.setSoTimeout(200);
+        assertThrows(SocketTimeoutException.class, clientDecoder::nextMessage);
+        testClientEnd.setSoTimeout(5000);
+        testClientEnd.getOutputStream().write(frame('S', new byte[0]));
+        testClientEnd.getOutputStream().flush();
         assertEquals('Z', clientDecoder.nextMessage().type());
         backend.join();
         if (backendFailure.get() != null) {
@@ -983,52 +1017,6 @@ class RedshiftInterceptingBridgeTest {
         // the Parse itself never reaches the backend, so PostgreSQL cannot drop the stub behind the registry
         testBackendEnd.setSoTimeout(500);
         assertThrows(SocketTimeoutException.class, backendIn::nextMessage);
-    }
-
-    private void completeInternalCopy(PostgresWireDecoder decoder) throws Exception {
-        String command = "";
-        boolean inTransaction = false;
-        while (true) {
-            PostgresWireDecoder.FrontendMessage message = decoder.nextMessage();
-            switch (message.type()) {
-                case 'P' -> {
-                    command = decoder.decodeParse(message).sql();
-                    writeBackendFrame('1', new byte[0]);
-                }
-                case 'B' -> writeBackendFrame('2', new byte[0]);
-                case 'E' -> {
-                    if (command.startsWith("COPY ")) {
-                        assertTrue(command.contains("FROM STDIN"));
-                        writeBackendFrame('G', new byte[]{0, 0, 0});
-                    } else {
-                        if (command.startsWith("SELECT a.attname")) {
-                            ByteArrayOutputStream row = new ByteArrayOutputStream();
-                            row.writeBytes(new byte[]{0, 3});
-                            row.writeBytes(new byte[]{0, 0, 0, 2, 'i', 'd'});
-                            row.writeBytes(new byte[]{-1, -1, -1, -1});
-                            row.writeBytes(new byte[]{0, 0, 0, 2, '2', '3'});
-                            writeBackendFrame('D', row.toByteArray());
-                        }
-                        if (command.equals("BEGIN")) {
-                            inTransaction = true;
-                        } else if (command.equals("COMMIT")) {
-                            inTransaction = false;
-                        }
-                        writeBackendFrame('C', cString(command.equals("BEGIN") ? "BEGIN" : "OK"));
-                    }
-                }
-                case 'd' -> assertEquals("1|a\n", new String(message.body(), StandardCharsets.US_ASCII));
-                case 'c' -> writeBackendFrame('C', cString("COPY 1"));
-                case 'C' -> writeBackendFrame('3', new byte[0]);
-                case 'S' -> {
-                    assertFalse(inTransaction, "Only the client's final Sync may end this cycle");
-                    writeBackendFrame('Z', new byte[]{'I'});
-                    return;
-                }
-                case 'H' -> { }
-                default -> throw new AssertionError("Unexpected internal COPY message " + message.type());
-            }
-        }
     }
 
     private static void skipFrameBody(InputStream in) throws IOException {

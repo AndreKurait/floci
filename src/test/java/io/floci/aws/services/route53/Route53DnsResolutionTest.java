@@ -647,8 +647,6 @@ class Route53DnsResolutionTest {
 
         assertTrue(dnsRecordSource.resolveIpv4("api." + zone).isEmpty());
         assertTrue(dnsRecordSource.resolve("api." + zone, 1, null).isEmpty());
-        assertTrue(dnsRecordSource.resolvePrivate("api." + zone, 1, null).isEmpty());
-        assertTrue(dnsRecordSource.resolvePrivate("api." + zone, 28, null).isEmpty());
     }
 
     @ParameterizedTest

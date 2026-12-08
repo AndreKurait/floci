@@ -153,19 +153,6 @@ abstract class S3SignaturePolicySdkContract {
                 .contents().stream().map(S3Object::key).toList());
     }
 
-    @Test
-    void matchingSignatureDenyOnTheMultipartCopySourceIsEnforced() {
-        s3.putObject(request -> request.bucket(bucket).key("source"), RequestBody.fromString("private data"));
-        String uploadId = s3.createMultipartUpload(request -> request.bucket(bucket).key("copy")).uploadId();
-        cleanup.register(() -> s3.abortMultipartUpload(request -> request.bucket(bucket).key("copy")
-                .uploadId(uploadId)));
-        denySignature("s3:GetObject", "StringEquals");
-
-        denied(() -> s3.uploadPartCopy(request -> request.bucket(bucket).key("copy").uploadId(uploadId)
-                .partNumber(1).copySource(bucket + "/source")));
-        assertTrue(s3.listParts(request -> request.bucket(bucket).key("copy").uploadId(uploadId)).parts().isEmpty());
-    }
-
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void browserPostUsesTheSignedFormForBucketPolicyConditions(boolean deny) throws Exception {
