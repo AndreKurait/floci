@@ -13,6 +13,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -156,7 +157,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
     private static final Pattern IAM_ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:"
+                    + IamResourceType.ROLE.prefix() + "[A-Za-z0-9+=,.@_/-]+");
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";

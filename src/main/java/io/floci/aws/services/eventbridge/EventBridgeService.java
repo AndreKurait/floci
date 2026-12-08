@@ -46,6 +46,7 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -254,7 +255,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return busStore.get(key).orElseGet(() -> {
             EventBus bus = new EventBus(
                     "default",
-                    regionResolver.buildArn("events", region, "event-bus/default"),
+                    regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.resource("default")),
                     null,
                     clock.instant()
             );
@@ -950,7 +951,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         validateTagResourceArn(resourceArn, region);
         String resource = AwsArnUtils.parse(resourceArn).resource();
-        if ("event-bus/default".equals(resource)) {
+        if (EventBridgeResourceType.EVENT_BUS.resource("default").equals(resource)) {
             getOrCreateDefaultBus(region);
         }
         return requireTagResource(resourceArn, region, resource).tags();
@@ -2150,7 +2151,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setInvocationConnectivityParameters(invocationConnectivityParameters);
         connection.setKmsKeyIdentifier(kmsKeyIdentifier);
         connection.setSecretArn(regionResolver.buildArn("secretsmanager", region,
-                "secret:events!connection/" + name + "/" + connectionId));
+                SecretsManagerResourceType.SECRET.resource("events!connection/" + name + "/" + connectionId)));
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setCreationTime(now);
         connection.setLastModifiedTime(now);
@@ -2208,7 +2209,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /** The Region's default event bus, which a request naming no bus acts on. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "event-bus".equals(type) ? Optional.of(regionResolver.buildArn("events", region, "event-bus/default"))
+        return "event-bus".equals(type) ? Optional.of(regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.resource("default")))
                 : Optional.empty();
     }
 
