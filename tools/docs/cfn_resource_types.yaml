@@ -22,6 +22,7 @@ order:
   - AWS::IAM
   - AWS::Organizations
   - AWS::SSM
+  - AWS::SSO
   - AWS::KMS
   - AWS::SecretsManager
   - AWS::ECR
@@ -195,6 +196,7 @@ service_labels:
   AWS::SES: SES
   AWS::SQS: SQS
   AWS::SSM: SSM
+  AWS::SSO: IAM Identity Center
   AWS::Scheduler: EventBridge Scheduler
   AWS::SecretsManager: Secrets Manager
   AWS::ServiceDiscovery: Cloud Map

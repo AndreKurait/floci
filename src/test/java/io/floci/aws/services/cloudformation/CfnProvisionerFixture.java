@@ -142,6 +142,7 @@ import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmDocumentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmPatchBaselineCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
@@ -225,6 +226,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -326,6 +328,7 @@ final class CfnProvisionerFixture {
         private Route53Service route53Service;
         private CloudTrailService cloudTrailService;
         private SchedulerService schedulerService;
+        private SsoAdminService ssoAdminService;
         private CodeDeployService codeDeployService;
         private EmrService emrService;
         private EmrHandler emrHandler;
@@ -663,6 +666,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new SchedulerScheduleGroupCfnProvisioner(schedulerService));
                 discovered.add(new SchedulerScheduleCfnProvisioner(schedulerService));
             }
+            if (ssoAdminService != null) {
+                discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService));
+            }
             if (codeDeployService != null) {
                 discovered.add(new CodeDeployCfnProvisioner(codeDeployService));
             }
@@ -927,6 +933,11 @@ final class CfnProvisionerFixture {
 
         public Builder scheduler(SchedulerService v) {
             this.schedulerService = v;
+            return this;
+        }
+
+        public Builder ssoAdmin(SsoAdminService v) {
+            this.ssoAdminService = v;
             return this;
         }
 

@@ -195,6 +195,7 @@ AWS::SSM::Document	compares native name/type/content and UpdateMethod; selects r
 AWS::SSM::Parameter	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::SSM::PatchBaseline	compares native operating system; replaces request fields and reconciles owned tags, groups and default registration
 AWS::SSM::ResourceDataSync	compares persisted create-only inputs; rejects changed inputs under an existing name and owns replacement cleanup
+AWS::SSO::Instance	compares the live instance name and tags; no create-only property, so every update reconciles in place
 AWS::Scheduler::Schedule	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Scheduler::ScheduleGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::SecretsManager::Secret	reads only droppedProperties; not yet on ctx.changes
