@@ -1,6 +1,5 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -25,6 +24,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

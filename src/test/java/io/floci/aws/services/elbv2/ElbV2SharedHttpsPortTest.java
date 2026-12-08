@@ -8,8 +8,8 @@ import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -301,7 +301,7 @@ class ElbV2SharedHttpsPortTest {
 
     private static HttpServerRequest nativeRequest(String host, String address) {
         HttpServerRequest request = mock(HttpServerRequest.class);
-        when(request.host()).thenReturn(host);
+        when(request.getHeader("Host")).thenReturn(host);
         when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(443, address));
         when(request.response()).thenReturn(mock(HttpServerResponse.class, RETURNS_SELF));
         return request;

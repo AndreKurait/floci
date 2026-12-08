@@ -186,6 +186,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
         // AWS still returns the member, as an empty list, once every metric is disabled.
         describe(GROUP)
                 .body(containsString("<EnabledMetrics>"))
+                .body(containsString("<EnabledMetrics></EnabledMetrics>"))
                 .body(MEMBER + "EnabledMetrics.member.size()", equalTo(0));
     }
 
@@ -225,7 +226,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
 
     @Test
     @Order(7)
-    void aGroupThatSetsNoneOfThemOmitsThemFromDescribe() {
+    void aGroupThatSetsNoneOfThemOmitsThemFromDescribeExceptAnEmptyEnabledMetrics() {
         given()
                 .formParam("Action", "CreateAutoScalingGroup")
                 .formParam("AutoScalingGroupName", BARE_GROUP)
@@ -247,6 +248,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
                 .body(not(containsString("<CapacityReservationSpecification>")))
                 // EnabledMetrics is a list, which AWS always returns: empty for a group with no metrics enabled.
                 .body(containsString("<EnabledMetrics>"))
+                .body(containsString("<EnabledMetrics></EnabledMetrics>"))
                 .body(MEMBER + "EnabledMetrics.member.size()", equalTo(0));
     }
 

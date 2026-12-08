@@ -23,8 +23,12 @@ public class ChangeSet {
     private String processedTemplateBody;
     /** A requested execution-role change is applied only when this change set executes. */
     private String roleArn;
+    private String includedTemplateBody;
     private Map<String, String> parameters;
     private List<String> capabilities;
+    // The resource types the request said it works with (ResourceTypes): a template resource of any other type fails
+    // the stack when the change set executes. Empty for every type, as when the request names none.
+    private List<String> resourceTypes;
     private Map<String, String> tags;
     private String changeSetType; // CREATE, UPDATE or IMPORT
     private List<ResourceToImport> resourcesToImport = List.of();
@@ -54,10 +58,21 @@ public class ChangeSet {
     public void setProcessedTemplateBody(String processedTemplateBody) { this.processedTemplateBody = processedTemplateBody; }
     public String getRoleArn() { return roleArn; }
     public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
+    public String getIncludedTemplateBody() { return includedTemplateBody; }
+    public void setIncludedTemplateBody(String includedTemplateBody) { this.includedTemplateBody = includedTemplateBody; }
+
+    public String templateForExecution() {
+        return includedTemplateBody != null ? includedTemplateBody : templateBody;
+    }
+
     public Map<String, String> getParameters() { return parameters; }
     public void setParameters(Map<String, String> parameters) { this.parameters = parameters; }
     public List<String> getCapabilities() { return capabilities; }
     public void setCapabilities(List<String> capabilities) { this.capabilities = capabilities; }
+    public List<String> getResourceTypes() { return resourceTypes == null ? List.of() : resourceTypes; }
+    public void setResourceTypes(List<String> resourceTypes) {
+        this.resourceTypes = resourceTypes == null ? null : List.copyOf(resourceTypes);
+    }
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? null : new LinkedHashMap<>(tags); }
     public String getChangeSetType() { return changeSetType; }

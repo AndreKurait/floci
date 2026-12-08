@@ -1,6 +1,6 @@
 package io.floci.aws.services.acmpca;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
@@ -38,6 +38,7 @@ import software.amazon.awssdk.services.acmpca.model.CreateCertificateAuthorityRe
 import software.amazon.awssdk.services.acmpca.model.GetCertificateResponse;
 import software.amazon.awssdk.services.acmpca.model.IssueCertificateRequest;
 import software.amazon.awssdk.services.acmpca.model.ListCertificateAuthoritiesResponse;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -74,7 +75,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(120)
 class AcmPcaIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void receiptFailurePreservesEarlierCleanupFailure() {

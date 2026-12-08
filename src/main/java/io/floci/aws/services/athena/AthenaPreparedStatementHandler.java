@@ -1,9 +1,9 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.athena.model.PreparedStatement;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -48,10 +48,10 @@ final class AthenaPreparedStatementHandler {
                 }
                 List<String> names = new ArrayList<>();
                 for (JsonNode value : values) {
-                    if (!value.isTextual()) {
+                    if (!value.isString()) {
                         throw invalid("PreparedStatementNames must contain only strings.");
                     }
-                    names.add(value.textValue());
+                    names.add(value.stringValue());
                 }
                 AthenaPreparedStatementService.BatchResult result = service.batchGet(region, workGroup, names);
                 yield Response.ok(Map.of("PreparedStatements", result.statements().stream()
@@ -85,10 +85,10 @@ final class AthenaPreparedStatementHandler {
             }
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(name + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static AwsException invalid(String message) {

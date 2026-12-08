@@ -6,12 +6,13 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -25,13 +26,14 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 @Path("{prefix:(_floci|_localstack)}")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EmulatorInfoController {
 
     private static final Logger LOG = Logger.getLogger(EmulatorInfoController.class);
@@ -43,7 +45,7 @@ public class EmulatorInfoController {
     private final InitLifecycleState initLifecycleState;
     private final String version;
 
-    private final StorageFactory storageFactory;
+    private final Runnable clearStorage;
     private final Instance<Resettable> resettables;
     private final Instance<ContainerTeardown> containerTeardowns;
     private final FlociCertificateAuthority certificateAuthority;
@@ -62,6 +64,59 @@ public class EmulatorInfoController {
         this(serviceRegistry, initLifecycleState, storageFactory, resettables, containerTeardowns,
                 certificateAuthority, config, dynamoDbBackendSelector, new Ec2NativePeerDependencies("[]"));
     }
+    private final Instance<InfoContributor> infoContributors;
+
+    public EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  StorageFactory storageFactory,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  DynamoDbBackendSelector dynamoDbBackendSelector,
+                                  Ec2NativePeerDependencies nativePeerDependencies) {
+        this(serviceRegistry, initLifecycleState, storageFactory, resettables, containerTeardowns,
+                certificateAuthority, config, dynamoDbBackendSelector, nativePeerDependencies, null);
+    }
+
+    public EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  StorageFactory storageFactory,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  Instance<InfoContributor> infoContributors) {
+        this(serviceRegistry, initLifecycleState, storageFactory, resettables, containerTeardowns,
+                certificateAuthority, config, null, new Ec2NativePeerDependencies("[]"), infoContributors);
+    }
+
+    // Qualified factory names distinguish the AWS facade from floci-core's factory imported above.
+    public EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  io.floci.aws.core.storage.StorageFactory storageFactory,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  DynamoDbBackendSelector dynamoDbBackendSelector) {
+        this(serviceRegistry, initLifecycleState, storageFactory == null ? null : storageFactory::clearAll, resettables, containerTeardowns,
+                certificateAuthority, config, dynamoDbBackendSelector, new Ec2NativePeerDependencies("[]"), null);
+    }
+
+    // Qualified factory names distinguish the AWS facade from floci-core's factory imported above.
+    public EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  io.floci.aws.core.storage.StorageFactory storageFactory,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  DynamoDbBackendSelector dynamoDbBackendSelector,
+                                  Ec2NativePeerDependencies nativePeerDependencies) {
+        this(serviceRegistry, initLifecycleState, storageFactory == null ? null : storageFactory::clearAll, resettables, containerTeardowns,
+                certificateAuthority, config, dynamoDbBackendSelector, nativePeerDependencies, null);
+    }
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
@@ -72,16 +127,32 @@ public class EmulatorInfoController {
                                   FlociCertificateAuthority certificateAuthority,
                                   EmulatorConfig config,
                                   DynamoDbBackendSelector dynamoDbBackendSelector,
-                                  Ec2NativePeerDependencies nativePeerDependencies) {
+                                  Ec2NativePeerDependencies nativePeerDependencies,
+                                  Instance<InfoContributor> infoContributors) {
+        this(serviceRegistry, initLifecycleState, storageFactory == null ? null : storageFactory::clearAll, resettables, containerTeardowns,
+                certificateAuthority, config, dynamoDbBackendSelector, nativePeerDependencies, infoContributors);
+    }
+
+    private EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  Runnable clearStorage,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  DynamoDbBackendSelector dynamoDbBackendSelector,
+                                  Ec2NativePeerDependencies nativePeerDependencies,
+                                  Instance<InfoContributor> infoContributors) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
-        this.storageFactory = storageFactory;
+        this.clearStorage = clearStorage;
         this.resettables = resettables;
         this.containerTeardowns = containerTeardowns;
         this.certificateAuthority = certificateAuthority;
         this.config = config;
         this.dynamoDbBackendSelector = dynamoDbBackendSelector;
         this.nativePeerDependencies = nativePeerDependencies;
+        this.infoContributors = infoContributors;
         this.version = FlociVersion.current();
     }
 
@@ -116,7 +187,8 @@ public class EmulatorInfoController {
     /**
      * The emulator manifest of the Floci Console Contract v2: what a web console, or a script, needs to
      * know about this emulator. Additive over the original {@code version}, {@code edition},
-     * {@code original_edition} and {@code dynamodb_backend} keys, which stay as they were.
+     * {@code original_edition} and {@code dynamodb_backend} keys, which stay as they were. Services add
+     * their own fields through {@link InfoContributor}s, each at its section's place in the object.
      */
     @GET
     @Path("/info")
@@ -129,7 +201,10 @@ public class EmulatorInfoController {
         body.put("version", version);
         body.put("edition", "community");
         body.put("original_edition", "floci-always-free");
-        body.put("dynamodb_backend", dynamoDbBackendSelector.selected());
+        if (dynamoDbBackendSelector != null) {
+            body.put("dynamodb_backend", dynamoDbBackendSelector.selected());
+        }
+        contribute(InfoContributor.Section.IDENTITY, body);
         body.put("ec2_native_peer_dependencies", nativePeerDependencies.attestation());
         body.put("endpoint", config.effectiveBaseUrl());
         body.put("health_url", "/_floci/health");
@@ -141,11 +216,26 @@ public class EmulatorInfoController {
         defaults.put("account_id", config.defaultAccountId());
         body.put("defaults", defaults);
 
-        Map<String, Object> ui = new LinkedHashMap<>();
-        ui.put("enabled", config.services().ui().enabled());
-        ui.put("port", config.services().ui().port());
-        body.put("ui", ui);
+        contribute(InfoContributor.Section.TRAILING, body);
         return Response.ok(body).build();
+    }
+
+    /**
+     * Calls the contributors of one section, sorted by class name: CDI hands them over in no fixed order,
+     * and the manifest's field order must not change from one start to the next.
+     */
+    private void contribute(InfoContributor.Section section, Map<String, Object> body) {
+        if (infoContributors == null) {
+            return;
+        }
+        List<InfoContributor> contributors = new ArrayList<>();
+        for (InfoContributor contributor : infoContributors) {
+            if (contributor.section() == section) {
+                contributors.add(contributor);
+            }
+        }
+        contributors.sort(Comparator.comparing(contributor -> contributor.getClass().getName()));
+        contributors.forEach(contributor -> contributor.contribute(body));
     }
 
     /**
@@ -194,7 +284,7 @@ public class EmulatorInfoController {
      */
     @GET
     @Path("/tls-cert")
-    @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
+    @Produces({PEM_FILE, MediaTypes.APPLICATION_JSON_UTF8})
     public Response tlsCert() {
         if (!config.tls().enabled()) {
             return tlsCertUnavailable(false, "TLS is not enabled",
@@ -274,7 +364,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            clearStorage.run();
             for (Resettable service : services) {
                 service.clear();
             }

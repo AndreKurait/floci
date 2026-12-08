@@ -1,11 +1,9 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ImportJob;
@@ -13,6 +11,8 @@ import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -90,12 +90,12 @@ class SesImportJobServiceTest {
 
     private SesImportJobService newService(Executor workers) {
         return new SesImportJobService(jobStore, s3Service, suppressionService, contactService,
-                new ObjectMapper().findAndRegisterModules(), Clock.systemUTC(), workers);
+                JacksonConfig.jsonMapper(), Clock.systemUTC(), workers);
     }
 
     private SesImportJobService newService(Executor workers, SesResetWait resetWait) {
         return new SesImportJobService(jobStore, s3Service, suppressionService, contactService,
-                new ObjectMapper().findAndRegisterModules(), Clock.systemUTC(), workers, resetWait);
+                JacksonConfig.jsonMapper(), Clock.systemUTC(), workers, resetWait);
     }
 
     private void stubObject(String key, String content) {
@@ -355,7 +355,7 @@ class SesImportJobServiceTest {
         stubObject("a.csv", "alice@example.com,BOUNCE\n");
         // A ticking clock separates the creation stamps, so creation order can beat job-id order.
         SesImportJobService ticking = new SesImportJobService(jobStore, s3Service, suppressionService,
-                contactService, new ObjectMapper().findAndRegisterModules(), new MutableClock(), Runnable::run);
+                contactService, JacksonConfig.jsonMapper(), new MutableClock(), Runnable::run);
         List<String> created = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             created.add(ticking.createSuppressionListImportJob(REGION, ACCOUNT, url("a.csv"), "CSV", "PUT").getJobId());
@@ -483,10 +483,13 @@ class SesImportJobServiceTest {
         create.start();
         assertEquals(RESET_ADMISSION_WAIT, resetWait.awaitPark(), "a create arriving while the drain runs waits");
         assertEquals(0, created.get());
+        assertEquals(0, created.get(), "a create arriving while the drain runs waits");
         assertTrue(reset.isAlive());
+        assertTrue(reset.isAlive(), "beforeReset must wait for the running worker");
 
         releaseS3.countDown();
         assertTrue(reset.join(STUCK), "beforeReset returns once the worker has left");
+        assertFalse(reset.isAlive(), "beforeReset returns once the worker has left");
         // Nothing but afterReset or the end of the admission wait releases the create: it is still
         // parked on its first wait however close the timeline comes to that deadline.
         time.advance(RESET_ADMISSION_WAIT.minus(ONE_NANO));
@@ -610,7 +613,7 @@ class SesImportJobServiceTest {
             }
         };
         SesImportJobService service = new SesImportJobService(recording, s3Service, suppressionService,
-                contactService, new ObjectMapper().findAndRegisterModules(), Clock.systemUTC(), Runnable::run);
+                contactService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run);
 
         ImportJob job = service.createSuppressionListImportJob(REGION, ACCOUNT, url("bulk.csv"), "CSV", "PUT");
 
@@ -656,7 +659,7 @@ class SesImportJobServiceTest {
                     throw new AwsException("NotFoundException", "List " + LIST + " not found.", 404);
                 });
         SesImportJobService racing = new SesImportJobService(jobStore, s3Service, suppressionService,
-                deletingService, new ObjectMapper().findAndRegisterModules(), Clock.systemUTC(), Runnable::run);
+                deletingService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run);
 
         ImportJob job = racing.createContactListImportJob(REGION, ACCOUNT, url("contacts.csv"), "CSV", LIST, "PUT");
 
@@ -709,7 +712,7 @@ class SesImportJobServiceTest {
         persisted.putForAccount(ACCOUNT, SesImportJobService.key(REGION, "done"), done);
 
         SesImportJobService restarted = new SesImportJobService(persisted, s3Service, suppressionService,
-                contactService, new ObjectMapper().findAndRegisterModules(), Clock.systemUTC(), Runnable::run);
+                contactService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run);
 
         ImportJob recovered = restarted.getImportJob(REGION, "stuck");
         assertEquals(ImportJob.STATUS_FAILED, recovered.getJobStatus());

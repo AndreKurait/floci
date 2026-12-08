@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudwatch.insights;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -29,7 +31,7 @@ import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.un
 /** Both public CloudWatch protocols use the same validation and response members. */
 @ApplicationScoped
 public class CloudWatchInsightRulesHandler {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> OPERATIONS = Set.of("PutInsightRule", "DescribeInsightRules",
             "DeleteInsightRules", "EnableInsightRules", "DisableInsightRules", "GetInsightRuleReport");
     private static final Set<String> TAG_OPERATIONS = Set.of("TagResource", "UntagResource", "ListTagsForResource");
@@ -179,10 +181,10 @@ public class CloudWatchInsightRulesHandler {
         if (value == null) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static Integer integer(JsonNode request, String field) {
@@ -233,10 +235,10 @@ public class CloudWatchInsightRulesHandler {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : array) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw invalid(field + " entries must be strings.");
             }
-            values.add(value.textValue());
+            values.add(value.stringValue());
         }
         return values;
     }
@@ -301,7 +303,7 @@ public class CloudWatchInsightRulesHandler {
     }
 
     private static void xml(XmlBuilder xml, String name, JsonNode value) {
-        if (value.isContainerNode()) {
+        if ((value.isObject() || value.isArray())) {
             xml.start(name);
             if (value.isArray()) {
                 value.forEach(member -> xml(xml, "member", member));
@@ -313,7 +315,7 @@ public class CloudWatchInsightRulesHandler {
             xml.elem(name, Instant.ofEpochMilli(value.decimalValue()
                     .multiply(BigDecimal.valueOf(1000)).longValueExact()).toString());
         } else {
-            xml.elem(name, value.asText());
+            xml.elem(name, JsonNodes.asText(value));
         }
     }
 }

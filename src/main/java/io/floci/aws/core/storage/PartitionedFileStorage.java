@@ -1,14 +1,18 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.ObjectWriter;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.core.storage.StorageFiles;
+import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.ObjectWriter;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -68,7 +72,8 @@ import java.util.stream.Stream;
  *
  * @param <E> the type of one map entry's value
  */
-public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E> {
+public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>,
+        StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(PartitionedFileStorage.class);
 
@@ -184,8 +189,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.legacy = legacy;
         this.shardCount = shardCount;
         this.mode = mode;
-        this.mapper = new ObjectMapper();
-        this.mapper.registerModule(new JavaTimeModule());
+        this.mapper = JacksonConfig.jsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
         this.entriesReader = mapper.readerFor(entriesType);
         this.entriesWriter = mapper.writerFor(entriesType);
@@ -402,7 +406,32 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     // ---
 
+    @Override
+    public boolean stopWorkers() {
+        if (scheduler != null && !StorageFiles.stop(scheduler)) {
+            return false;
+        }
+        compactionLock.writeLock().lock();
+        try {
+            if (journal != null) {
+                journal.close();
+            }
+            if (leftoverJournal != null) {
+                leftoverJournal.close();
+            }
+            return true;
+        } finally {
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    @Override
+    public boolean workersStopped() {
+        return scheduler == null || scheduler.isTerminated();
+    }
+
     /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
+    @Override
     public void shutdown() {
         if (scheduler != null) {
             StorageFiles.stop(scheduler);
@@ -465,7 +494,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             beforeJournalTruncate.run();
             journal.truncate();
             return 0;
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.errorv(e, "Failed to truncate the journal of {0}", directory);
             return 1;
         } finally {
@@ -680,7 +709,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 beforeShardWrite.run();
                 StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), part));
                 return true;
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 dirty.add(id);
                 LOG.errorv(e, "Failed to persist shard {0} of {1} to {2}", id.shard(), id.key(), file);
                 return false;
@@ -694,10 +723,10 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private void writeShardContent(Path file, String key, Map<String, E> part) throws IOException {
         try (OutputStream out = Files.newOutputStream(file);
-             JsonGenerator generator = mapper.getFactory().createGenerator(out)) {
+             JsonGenerator generator = mapper.createGenerator(out)) {
             generator.writeStartObject();
-            generator.writeStringField(KEY_FIELD, key);
-            generator.writeFieldName(ENTRIES_FIELD);
+            generator.writeStringProperty(KEY_FIELD, key);
+            generator.writeName(ENTRIES_FIELD);
             entriesWriter.writeValue(generator, part);
             generator.writeEndObject();
         }
@@ -755,11 +784,11 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private String readFile(Path file) {
         String key = null;
         Map<String, E> entries = null;
-        try (JsonParser parser = mapper.getFactory().createParser(file.toFile())) {
+        try (JsonParser parser = mapper.createParser(file.toFile())) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw new IOException("not a JSON object");
             }
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = parser.currentName();
                 parser.nextToken();
                 switch (field) {
@@ -771,8 +800,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             if (key == null || entries == null) {
                 throw new IOException("missing \"" + KEY_FIELD + "\" or \"" + ENTRIES_FIELD + "\"");
             }
-        } catch (IOException e) {
-            StorageQuarantine.quarantine(file, e, LOG);
+        } catch (JacksonException | IOException e) {
+            StorageQuarantine.quarantine(file, JacksonExceptions.asIOException(e), LOG);
             return null;
         }
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
@@ -826,12 +855,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 Files.delete(directory);
             }
             Files.move(staging, directory, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             deleteRecursively(staging);
             // Starting empty would let new writes fill the directory, after which the legacy
             // files are ignored for good: refuse to start instead.
             throw new UncheckedIOException("Failed to migrate " + sources + " into " + directory
-                    + "; the legacy files are untouched", e);
+                    + "; the legacy files are untouched", JacksonExceptions.asIOException(e));
         }
         for (Path source : sources) {
             Path migrated = source.resolveSibling(source.getFileName() + ".migrated");
@@ -890,8 +919,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
         /** The plain JSON file of a {@code persistent} or {@code hybrid} store. */
         static <E> LegacyStore<E> jsonFile(Path file, Class<E> entryType) {
-            ObjectMapper mapper = new ObjectMapper();
-            mapper.registerModule(new JavaTimeModule());
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             JavaType type = mapper.getTypeFactory().constructMapType(Map.class,
                     mapper.getTypeFactory().constructType(String.class),
                     mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType));

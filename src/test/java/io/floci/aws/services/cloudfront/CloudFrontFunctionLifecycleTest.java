@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
@@ -13,14 +12,16 @@ import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
+import io.floci.aws.core.common.docker.LaunchImage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -83,7 +84,7 @@ class CloudFrontFunctionLifecycleTest {
         when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
         when(inspect.exec()).thenThrow(new NotFoundException("not present yet"));
         frame(FRAME, 0);
-        runtime = new DockerCloudFrontFunctionRuntime(builder, lifecycle, config, new ObjectMapper());
+        runtime = new DockerCloudFrontFunctionRuntime(builder, lifecycle, config, JacksonConfig.jsonMapper());
     }
 
     @Test

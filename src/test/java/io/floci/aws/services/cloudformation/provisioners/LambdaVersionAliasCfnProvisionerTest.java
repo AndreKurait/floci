@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -23,6 +21,9 @@ import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -66,7 +67,7 @@ class LambdaVersionAliasCfnProvisionerTest {
     private final TestTime time = TestTime.create();
     private final LambdaVersionAliasCfnProvisioner timed = new LambdaVersionAliasCfnProvisioner(
             lambda, concurrency, deployments, time::nanoTime, time::sleepAdvancing);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
@@ -368,7 +369,7 @@ class LambdaVersionAliasCfnProvisionerTest {
     @Test
     void removingTheDeclaredPropertyDeletesItsAllocation() throws Exception {
         JsonNode prior = provisionedProperties();
-        ObjectNode next = prior.deepCopy();
+        ObjectNode next = (ObjectNode) prior.deepCopy();
         next.remove("ProvisionedConcurrencyConfig");
         ProvisionContext create = ctx();
         ProvisionContext update = new ProvisionContext(create.engine(), create.region(), create.accountId(),
@@ -384,7 +385,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void anUndeclaredPropertyDoesNotDeleteAnExternalAllocation() throws Exception {
-        ObjectNode props = provisionedProperties().deepCopy();
+        ObjectNode props = (ObjectNode) provisionedProperties().deepCopy();
         props.remove("ProvisionedConcurrencyConfig");
         provisioner.provision(resource("AWS::Lambda::Alias", "Alias"), props, ctx());
         verifyNoInteractions(concurrency);
@@ -545,7 +546,7 @@ class LambdaVersionAliasCfnProvisionerTest {
                 mock(WarmPool.class), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(),
                 null, new RegionResolver("us-east-1", "000000000000"), null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), null, null, null, null, null,
-                storageFactory, null, null, null, null, new ObjectMapper(), null);
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null);
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));

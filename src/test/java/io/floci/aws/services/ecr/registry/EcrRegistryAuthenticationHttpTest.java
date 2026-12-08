@@ -1,7 +1,7 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ecr.EcrService;
@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.util.List;
@@ -78,7 +79,7 @@ class EcrRegistryAuthenticationHttpTest {
         when(iam.resolveCallerContext("ISSUED")).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerContext(eq("ISSUED"), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         auth = new EcrRegistryAuthorization(AccountAwareStorageBackend.inMemory("111111111111"),
-                iam, new IamPolicyEvaluator(new ObjectMapper()), request, config, Clock.systemUTC());
+                iam, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, Clock.systemUTC());
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepositoryName(anyString(), anyString(), anyString())).thenAnswer(call ->
                 call.getArgument(1) + "/" + call.getArgument(2) + "/" + call.getArgument(0));

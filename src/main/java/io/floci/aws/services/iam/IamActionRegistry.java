@@ -323,11 +323,31 @@ public class IamActionRegistry {
                 && "updateOriginAccessControl".equals(resourceInfo.getResourceMethod().getName())) {
             return "cloudfront:UpdateOriginAccessControl";
         }
-        IamOperation iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
-        if (iamOperation == null || !credentialScope.equals(iamOperation.namespace())) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null
+                : IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, of a request JAX-RS matched to a route whose method or
+     * controller names the generated IAM operation it serves; null when neither does, or names another namespace.
+     */
+    public String matchedRouteOperation(String credentialScope, ResourceInfo resourceInfo) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null : iamOperation.namespace() + ":" + iamOperation.operation();
+    }
+
+    private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
+        if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
             return null;
         }
-        return IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+        IamOperation iamOperation = resourceInfo.getResourceMethod() == null ? null
+                : resourceInfo.getResourceMethod().getAnnotation(IamOperation.class);
+        if (iamOperation == null) {
+            iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
+
+        }
+        return iamOperation == null || !credentialScope.equals(iamOperation.namespace()) ? null : iamOperation;
     }
 
     /**
@@ -429,6 +449,19 @@ public class IamActionRegistry {
         IamRestRoutes routes = IamRestRoutes.vendored();
         return credentialScope != null && routes.documents(credentialScope)
                 && matchedRoute(routes, credentialScope, ctx).map(IamRestRoutes.Match::documented).orElse(false);
+    }
+
+    /**
+     * The botocore operation whose vendored route a REST request of the credential scope matches, as
+     * {@link #resolveRoute} matches it, whether or not an action maps it: S3's {@code DeleteObjects}, which AWS checks
+     * as {@code s3:DeleteObject} on each object it names, maps none. Empty when the request matches no route.
+     */
+    public static Optional<String> routeOperation(String credentialScope, ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).map(IamRestRoutes.Match::operation);
     }
 
     /**

@@ -1,8 +1,8 @@
 package io.floci.aws.services.eks.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,10 +24,10 @@ public record UpdateAccessEntryRequest(String username, List<String> kubernetesG
             }
             groups = new ArrayList<>();
             for (JsonNode group : groupNode) {
-                if (!group.isTextual()) {
+                if (!group.isString()) {
                     throw invalid("kubernetesGroups must contain strings");
                 }
-                groups.add(group.textValue());
+                groups.add(group.stringValue());
             }
             groups = List.copyOf(groups);
         }
@@ -39,10 +39,10 @@ public record UpdateAccessEntryRequest(String username, List<String> kubernetesG
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(field + " must be a string");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static AwsException invalid(String message) {

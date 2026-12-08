@@ -96,7 +96,8 @@ class S3ControllerClockTest {
         String key = "dest-key";
         S3Service s3Service = mock(S3Service.class);
         when(s3Service.uploadPartCopy(anyString(), anyString(), anyString(), anyInt(), anyString(), anyString(),
-                any(), any(), any(), any(), any())).thenReturn(new Part(1, "\"etag\"", 5L));
+                any(), any(), any(), any(), any()))
+                .thenReturn(new S3Service.CopiedPart(new Part(1, "\"etag\"", 5L), null));
         when(s3Service.listParts(bucket, key, "upload-1")).thenReturn(new MultipartUpload(bucket, key, null));
         when(s3Service.signedPrincipalResourcePolicyDecision(anyString(), anyString(), anyString(), any()))
                 .thenReturn(new S3Service.SignedPrincipalResourcePolicyEvaluation(

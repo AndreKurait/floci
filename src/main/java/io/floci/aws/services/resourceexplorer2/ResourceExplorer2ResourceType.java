@@ -5,6 +5,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** ARN resource prefixes owned by this service. */
 public enum ResourceExplorer2ResourceType implements ArnResourcePrefix {
     VIEW("view/"),
+    MANAGED_VIEW("managed-view/"),
     INDEX("index/");
 
     private final String prefix;

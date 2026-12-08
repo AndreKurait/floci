@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +17,8 @@ import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigateway.model.TestInvokeMethodRequest;
 import software.amazon.awssdk.services.apigateway.model.TestInvokeMethodResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class ApiGatewayTestInvokeMethodSdkIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -152,13 +153,13 @@ class ApiGatewayTestInvokeMethodSdkIntegrationTest {
         JsonNode body = JSON.readTree(first.body());
         assertEquals(201, first.status());
         assertEquals(JSON.readTree(payload), body.get("body"));
-        assertEquals("simulated-header", body.path("header").asText());
-        assertEquals("simulated query", body.path("query").asText());
-        assertEquals("first", body.path("path").asText());
-        assertEquals("simulated-stage", body.path("stage").asText());
-        assertEquals("000000000000", body.path("accountId").asText());
-        assertNotEquals(outerId, body.path("requestId").asText());
-        UUID.fromString(body.path("requestId").asText());
+        assertEquals("simulated-header", body.path("header").asString());
+        assertEquals("simulated query", body.path("query").asString());
+        assertEquals("first", body.path("path").asString());
+        assertEquals("simulated-stage", body.path("stage").asString());
+        assertEquals("000000000000", body.path("accountId").asString());
+        assertNotEquals(outerId, body.path("requestId").asString());
+        UUID.fromString(body.path("requestId").asString());
 
         TestInvokeMethodResponse second = client.testInvokeMethod(request(child)
                 .body("{\"next\":2}").pathWithQueryString("/probe/second?q=second-query")
@@ -167,10 +168,10 @@ class ApiGatewayTestInvokeMethodSdkIntegrationTest {
         JsonNode secondBody = JSON.readTree(second.body());
         assertEquals(200, second.status());
         assertEquals(JSON.readTree("{\"next\":2}"), secondBody.get("body"));
-        assertEquals("second-header", secondBody.path("header").asText());
-        assertEquals("second-query", secondBody.path("query").asText());
-        assertEquals("second", secondBody.path("path").asText());
-        assertEquals("second-stage", secondBody.path("stage").asText());
+        assertEquals("second-header", secondBody.path("header").asString());
+        assertEquals("second-query", secondBody.path("query").asString());
+        assertEquals("second", secondBody.path("path").asString());
+        assertEquals("second-stage", secondBody.path("stage").asString());
         assertNotEquals(body.path("requestId"), secondBody.path("requestId"));
         assertTrue(client.getStages(r -> r.restApiId(apiId)).item().isEmpty());
     }

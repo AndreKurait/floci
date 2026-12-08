@@ -1,12 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -22,6 +18,11 @@ import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -86,12 +87,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
         JsonNode resolved = context.engine().resolveNodeStrict(properties.path("ApiId"));
-        if (resolved == null || !resolved.isTextual() || resolved.asText().isBlank()
-                || resolved.asText().contains("{{resolve:")) {
+        if (resolved == null || !resolved.isString() || JsonNodes.asText(resolved).isBlank()
+                || JsonNodes.asText(resolved).contains("{{resolve:")) {
             throw new AwsException("ValidationError", "Cannot recover ApiId for " + resource.getLogicalId()
                     + " from its previous stack template", 400);
         }
-        resource.getAttributes().put("ApiId", resolved.asText());
+        resource.getAttributes().put("ApiId", JsonNodes.asText(resolved));
     }
 
     @Override
@@ -399,17 +400,17 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode previous = objectMapper.readTree(raw);
-            if (!previous.path("apiId").asText().equals(resource.getPhysicalId())) {
+            if (!JsonNodes.asText(previous.path("apiId")).equals(resource.getPhysicalId())) {
                 return;
             }
             for (String key : List.of(BODY_ROUTE_IDS_ATTR, BODY_INTEGRATION_IDS_ATTR, BODY_AUTHORIZER_IDS_ATTR)) {
                 resource.getAttributes().remove(key);
                 if (previous.has(key)) {
-                    resource.getAttributes().put(key, previous.path(key).asText());
+                    resource.getAttributes().put(key, JsonNodes.asText(previous.path(key)));
                 }
             }
             resource.getAttributes().remove(API_REPLACEMENT_BODY_IDS_ATTR);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Could not read replacement API body ownership", failure);
         }
     }
@@ -480,13 +481,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 return new BodyResources(routeIds, integrationIds, authorizerIds);
             }
 
-            Iterator<Map.Entry<String, JsonNode>> pathEntries = paths.fields();
+            Iterator<Map.Entry<String, JsonNode>> pathEntries = paths.properties().iterator();
             while (pathEntries.hasNext()) {
                 Map.Entry<String, JsonNode> pathEntry = pathEntries.next();
                 if (!pathEntry.getValue().isObject()) {
                     continue;
                 }
-                Iterator<Map.Entry<String, JsonNode>> operations = pathEntry.getValue().fields();
+                Iterator<Map.Entry<String, JsonNode>> operations = pathEntry.getValue().properties().iterator();
                 while (operations.hasNext()) {
                     Map.Entry<String, JsonNode> operation = operations.next();
                     String method = operation.getKey();
@@ -554,7 +555,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return bindings;
         }
 
-        Iterator<Map.Entry<String, JsonNode>> entries = schemes.fields();
+        Iterator<Map.Entry<String, JsonNode>> entries = schemes.properties().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             String schemeName = entry.getKey();
@@ -652,7 +653,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
         String unsupportedScheme = null;
         for (JsonNode requirement : security) {
-            Iterator<Map.Entry<String, JsonNode>> schemes = requirement.fields();
+            Iterator<Map.Entry<String, JsonNode>> schemes = requirement.properties().iterator();
             while (schemes.hasNext()) {
                 Map.Entry<String, JsonNode> scheme = schemes.next();
                 OpenApiAuthorizerBinding binding = authorizers.get(scheme.getKey());
@@ -683,8 +684,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (identitySource == null || identitySource.isNull()) {
             return;
         }
-        if (identitySource.isTextual()) {
-            request.put("identitySource", identitySource.asText());
+        if (identitySource.isString()) {
+            request.put("identitySource", JsonNodes.asText(identitySource));
             return;
         }
         request.put("identitySource", openApiStringList(identitySource, "authorizer identitySource"));
@@ -696,12 +697,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (value == null || value.isNull()) {
             return;
         }
-        if (value.isTextual()) {
-            request.put(requestKey, value.asText());
+        if (value.isString()) {
+            request.put(requestKey, JsonNodes.asText(value));
         } else if (value.isBoolean()) {
             request.put(requestKey, value.booleanValue());
         } else if (value.isIntegralNumber()) {
-            request.put(requestKey, value.intValue());
+            request.put(requestKey, JsonNodes.intValue(value));
         } else {
             throw invalidOpenApiSecurity(definitionKey + " has an invalid value");
         }
@@ -716,10 +717,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode element : value) {
-            if (!element.isTextual()) {
+            if (!element.isString()) {
                 throw invalidOpenApiSecurity(fieldName + " must be an array of strings");
             }
-            values.add(element.asText());
+            values.add(JsonNodes.asText(element));
         }
         return values;
     }
@@ -957,7 +958,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!resolved.isObject()) {
             return out;
         }
-        resolved.properties().forEach(e -> out.put(e.getKey(), e.getValue().asText("")));
+        resolved.properties().forEach(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue(), "")));
         return out;
     }
 
@@ -978,14 +979,14 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             JsonNode v = e.getValue();
             if (v.isArray()) {
                 List<String> list = new ArrayList<>();
-                v.forEach(item -> list.add(item.asText()));
+                v.forEach(item -> list.add(JsonNodes.asText(item)));
                 out.put(camel, list);
             } else if (v.isBoolean()) {
                 out.put(camel, v.booleanValue());
             } else if (v.isNumber()) {
                 out.put(camel, v.numberValue());
             } else if (!v.isNull()) {
-                out.put(camel, v.asText());
+                out.put(camel, JsonNodes.asText(v));
             }
         });
         return out;
@@ -1001,14 +1002,14 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (resolved == null) {
             return List.of();
         }
-        if (resolved.isTextual()) {
-            return List.of(resolved.asText());
+        if (resolved.isString()) {
+            return List.of(JsonNodes.asText(resolved));
         }
         if (!resolved.isArray()) {
             return List.of();
         }
         List<String> values = new ArrayList<>();
-        resolved.forEach(v -> values.add(v.asText()));
+        resolved.forEach(v -> values.add(JsonNodes.asText(v)));
         return values;
     }
 
@@ -1051,10 +1052,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String authorizerId;
         if (ctx.isUpdate() && !replacingChild(r, apiId, ctx)) {
             authorizerId = ctx.priorPhysicalId();
-            Set<String> dropped = ctx.droppedProperties(props);
+            Set<String> dropped = ctx.changes(AUTHORIZER, props).dropped();
             rememberAuthorizer(r, region, apiId, authorizerId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackAuthorizerUpdate(r),
                     () -> updateAuthorizer(region, apiId, authorizerId, req, dropped));
+
         } else {
             authorizerId = apiGatewayV2Service.createAuthorizer(region, apiId, req).getAuthorizerId();
         }
@@ -1105,8 +1107,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
-        apiGatewayV2Service.restoreAuthorizer(snapshot.required("region").asText(),
-                snapshot.required("apiId").asText(), prior);
+        apiGatewayV2Service.restoreAuthorizer(JsonNodes.asText(snapshot.required("region")),
+                JsonNodes.asText(snapshot.required("apiId")), prior);
         resource.getAttributes().remove(snapshotKey);
         return true;
     }
@@ -1130,7 +1132,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             route = apiGatewayV2Service.createRoute(region, apiId, req);
         } else {
             route = apiGatewayV2Service.updateRoute(region, apiId, r.getPhysicalId(), req);
-            Set<String> dropped = ctx.droppedProperties(props);
+            Set<String> dropped = ctx.changes(ROUTE, props).dropped();
             if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
                 // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
                 // other keeps what the update left, a value set outside the stack included.
@@ -1165,6 +1167,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String connectionId = ctx.resolveOptional(props, "ConnectionId");
         req.put("connectionType", connectionType);
         req.put("connectionId", connectionId);
+        req.put("description", ctx.resolveOptional(props, "Description"));
+        req.put("passthroughBehavior", ctx.resolveOptional(props, "PassthroughBehavior"));
+        req.put("contentHandlingStrategy", ctx.resolveOptional(props, "ContentHandlingStrategy"));
         req.put("integrationMethod", ctx.resolveOrDefault(props, "IntegrationMethod", null));
         req.put("templateSelectionExpression",
                 ctx.resolveOrDefault(props, "TemplateSelectionExpression", null));
@@ -1199,7 +1204,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
             r.getAttributes().put(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR,
-                    integrationConnectionSnapshot(region, apiId, prior, req));
+                    integrationConnectionSnapshot(region, apiId, prior, req,
+                            ctx.changes(INTEGRATION, props).dropped()));
             // Restore the tracked fields if a later part of this update fails.
             try {
                 // A connection removed from the template is removed here too. INTERNET is the AWS default.
@@ -1215,8 +1221,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
                 }
                 integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                if (ctx.droppedProperties(props).contains("CredentialsArn")) {
+                Set<String> dropped = ctx.changes(INTEGRATION, props).dropped();
+                if (dropped.contains("CredentialsArn")) {
                     apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
+                }
+                boolean websocketMember = dropped.contains("PassthroughBehavior")
+                        || dropped.contains("ContentHandlingStrategy");
+                boolean websocket = websocketMember && isWebSocket(region, apiId);
+                if (dropped.contains("Description") || websocket) {
+                    apiGatewayV2Service.clearIntegrationMembers(region, apiId, r.getPhysicalId(),
+                            dropped.contains("Description"),
+                            websocket && dropped.contains("PassthroughBehavior"),
+                            websocket && dropped.contains("ContentHandlingStrategy"));
                 }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
@@ -1244,10 +1260,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * leaves out, so only a value that is set and differs counts as a change.
      */
     private String integrationConnectionSnapshot(String region, String apiId, Integration prior,
-                                                 Map<String, Object> req) {
+                                                 Map<String, Object> req, Set<String> dropped) {
         boolean otherFieldChanged = changes(req.get("integrationType"), prior.getIntegrationType())
+                || removes(dropped, "Description", prior.getDescription())
+                || removes(dropped, "PassthroughBehavior", prior.getPassthroughBehavior())
+                || removes(dropped, "ContentHandlingStrategy", prior.getContentHandlingStrategy())
                 || changes(req.get("integrationUri"), prior.getIntegrationUri())
-                || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion());
+                || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion())
+                || changes(req.get("description"), prior.getDescription())
+                || ((req.get("passthroughBehavior") != null || req.get("contentHandlingStrategy") != null)
+                    && isWebSocket(region, apiId)
+                    && (changes(req.get("passthroughBehavior"), prior.getPassthroughBehavior())
+                        || changes(req.get("contentHandlingStrategy"), prior.getContentHandlingStrategy())));
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("apiId", apiId);
@@ -1263,6 +1287,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("credentialsArn", prior.getCredentialsArn());
         snapshot.put("otherFieldChanged", otherFieldChanged);
         return snapshot.toString();
+    }
+
+    // UpdateIntegration applies PassthroughBehavior and ContentHandlingStrategy on WebSocket APIs only.
+    private boolean isWebSocket(String region, String apiId) {
+        return "WEBSOCKET".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
+    }
+
+    private static boolean removes(Set<String> dropped, String property, String current) {
+        return current != null && dropped.contains(property);
     }
 
     private static boolean changes(Object requested, String current) {
@@ -1282,33 +1315,33 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.errorv("Could not parse integration connection snapshot for {0}: {1}",
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
-        apiGatewayV2Service.replaceIntegrationConnection(snapshot.path("region").asText(),
-                snapshot.path("apiId").asText(), resource.getPhysicalId(),
+        apiGatewayV2Service.replaceIntegrationConnection(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                 textOrNull(snapshot, "connectionType"), textOrNull(snapshot, "connectionId"));
-        apiGatewayV2Service.replaceIntegrationSettings(snapshot.path("region").asText(),
-                snapshot.path("apiId").asText(), resource.getPhysicalId(),
+        apiGatewayV2Service.replaceIntegrationSettings(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                 textOrNull(snapshot, "integrationMethod"), textOrNull(snapshot, "templateSelectionExpression"),
-                snapshot.path("timeoutInMillis").asInt(), stringMapOrNull(snapshot.path("requestParameters")),
+                JsonNodes.asInt(snapshot.path("timeoutInMillis"), 0), stringMapOrNull(snapshot.path("requestParameters")),
                 responseParametersOrNull(snapshot.path("responseParameters")),
                 stringMapOrNull(snapshot.path("requestTemplates")));
         if (snapshot.has("integrationSubtype")) {
-            apiGatewayV2Service.replaceIntegrationSubtype(snapshot.path("region").asText(),
-                    snapshot.path("apiId").asText(), resource.getPhysicalId(),
+            apiGatewayV2Service.replaceIntegrationSubtype(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                     textOrNull(snapshot, "integrationSubtype"));
         }
         if (snapshot.has("credentialsArn")) {
-            apiGatewayV2Service.replaceIntegrationCredentials(snapshot.path("region").asText(),
-                    snapshot.path("apiId").asText(), resource.getPhysicalId(),
+            apiGatewayV2Service.replaceIntegrationCredentials(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(snapshot.path("apiId")), resource.getPhysicalId(),
                     textOrNull(snapshot, "credentialsArn"));
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
-        return !snapshot.path("otherFieldChanged").asBoolean();
+        return !JsonNodes.asBoolean(snapshot.path("otherFieldChanged"), false);
     }
 
     private static Map<String, String> stringMapOrNull(JsonNode node) {
@@ -1316,7 +1349,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+        node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
@@ -1339,7 +1372,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("stageName", stageName);
         req.put("autoDeploy", ctx.resolveOrDefault(props, "AutoDeploy", "false"));
         Map<String, String> stageVariables = parseStageVariables(props, engine);
-        if (stageVariables == null && ctx.droppedProperties(props).contains("StageVariables")) {
+        if (stageVariables == null && ctx.changes(STAGE, props).dropped().contains("StageVariables")) {
             // The service replaces the variables on a non-null map, so an empty one clears them.
             stageVariables = new LinkedHashMap<>();
         }
@@ -1495,17 +1528,17 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.errorv("Could not parse VPC link update snapshot for {0}: {1}",
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
-        String region = snapshot.path("region").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(e -> tags.put(e.getKey(), e.getValue().asText()));
-        if (snapshot.path("name").isTextual()) {
+        snapshot.path("tags").properties().forEach(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
+        if (snapshot.path("name").isString()) {
             apiGatewayV2Service.updateVpcLink(region, resource.getPhysicalId(),
-                    Map.of("name", snapshot.path("name").asText()));
+                    Map.of("name", JsonNodes.asText(snapshot.path("name"))));
         }
         reconcileVpcLinkTags(region, resource.getPhysicalId(), tags);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
@@ -1520,7 +1553,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     // ── Local copies of shared utilities (still used by staying monolith types) ──
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 
     private List<String> resolveStringListOrEmpty(JsonNode props, String source,
@@ -1533,7 +1566,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return List.of();
         }
         List<String> values = new ArrayList<>();
-        resolved.forEach(v -> values.add(v.asText()));
+        resolved.forEach(v -> values.add(JsonNodes.asText(v)));
         return values;
     }
 
@@ -1555,7 +1588,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, String> out = new LinkedHashMap<>();
-        resolved.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return out;
     }
 
@@ -1574,10 +1607,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         Map<String, Map<String, String>> out = new LinkedHashMap<>();
-        resolved.fields().forEachRemaining(statusCode -> {
+        resolved.properties().iterator().forEachRemaining(statusCode -> {
             Map<String, String> mappings = new LinkedHashMap<>();
             statusCode.getValue().path("ResponseParameters").forEach(parameter ->
-                    mappings.put(parameter.path("Destination").asText(), parameter.path("Source").asText()));
+                    mappings.put(JsonNodes.asText(parameter.path("Destination")), JsonNodes.asText(parameter.path("Source"))));
             out.put(statusCode.getKey(), mappings);
         });
         return out;

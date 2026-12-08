@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -15,6 +15,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.SfnException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -59,7 +60,7 @@ class StepFunctionsExecutionConfigurationIamIntegrationTest {
                     if ("deny".equals(mode)) {
                         statements.add(statement("Deny", execution));
                     }
-                    String policy = new ObjectMapper().writeValueAsString(
+                    String policy = JacksonConfig.jsonMapper().writeValueAsString(
                             Map.of("Version", "2012-10-17", "Statement", statements));
                     try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "config-reader-", "read", policy);
                          SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {

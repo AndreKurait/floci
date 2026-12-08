@@ -1,7 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -16,6 +14,8 @@ import software.amazon.awssdk.services.cognitoidentity.model.ListIdentitiesRespo
 import software.amazon.awssdk.services.cognitoidentity.model.LookupDeveloperIdentityResponse;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Base64;
@@ -79,8 +79,8 @@ class CognitoIdentityDataPlaneSdkIntegrationTest {
                 assertNotNull(admin.describeIdentity(r -> r.identityId(guest)).creationDate());
                 assertTrue(admin.describeIdentity(r -> r.identityId(guest)).logins().isEmpty());
                 String guestToken = publicClient.getOpenIdToken(r -> r.identityId(guest)).token();
-                assertEquals("RS512", decode(guestToken, 0).path("alg").asText());
-                assertEquals("unauthenticated", decode(guestToken, 1).path("amr").get(0).asText());
+                assertEquals("RS512", decode(guestToken, 0).path("alg").asString());
+                assertEquals("unauthenticated", decode(guestToken, 1).path("amr").get(0).asString());
                 ListIdentitiesResponse page = admin.listIdentities(r -> r.identityPoolId(pool).maxResults(1));
                 assertEquals(1, page.identities().size());
                 assertNotNull(page.nextToken());
@@ -108,7 +108,7 @@ class CognitoIdentityDataPlaneSdkIntegrationTest {
                 admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(guest)
                         .developerProviderName(PROVIDER).developerUserIdentifier("bob"));
                 assertThrows(CognitoIdentityException.class, () -> publicClient.getOpenIdToken(r -> r.identityId(guest)));
-                String issuer = decode(developer.token(), 1).path("iss").asText();
+                String issuer = decode(developer.token(), 1).path("iss").asString();
                 assertThrows(CognitoIdentityException.class, () -> publicClient.getCredentialsForIdentity(r ->
                         r.identityId(guest).logins(Map.of(issuer, developer.token()))));
                 assertFalse(admin.listIdentities(r -> r.identityPoolId(pool).maxResults(60).hideDisabled(true))

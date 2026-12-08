@@ -60,6 +60,11 @@ return the numeric `ConfigurationVersion` and the selected version's `VersionLab
 Each deployment retains its captured label across restart, version deletion and later label reuse.
 Older stored deployments without a captured label continue to omit it.
 
+Both `CreateHostedConfigurationVersion` and `GetHostedConfigurationVersion` return a `VersionNumber`.
+Pass that number as the optional `LatestVersionNumber` on your next `CreateHostedConfigurationVersion`
+call for the same profile. If another writer has since created a version, Floci rejects the write
+with `ConflictException` (HTTP 409).
+
 ### Supported Operations
 
 - `CreateApplication`
@@ -174,6 +179,17 @@ no role. Environment and strategy resource-tag conditions are not implemented by
 `CreateEnvironment` keeps up to five `Monitors`, each a CloudWatch `AlarmArn` with an optional IAM role
 `AlarmRoleArn`, and environment reads return them; an environment created without monitors returns none.
 More than five monitors, or an `AlarmRoleArn` that is not an IAM role ARN, returns `BadRequestException`.
+
+Applications, environments, configuration profiles and deployment strategies retain their tags.
+Create-time tags and later `TagResource`/`UntagResource` changes are returned by
+`ListTagsForResource` and supplied to IAM resource-tag conditions. Tags must be a map of strings.
+Unsupported resource types are not silently accepted as tag stores.
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
+deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
+application and environment, as the Service Reference gives it; a number written with leading zeroes names the same
+deployment.
+
 `StartDeployment` and `GetDeployment` return the deployed profile's name and location URI as
 `ConfigurationName` and `ConfigurationLocationUri`. Deployments stored by earlier Floci versions did not
 record them, so on those neither is set.

@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -48,7 +48,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class), mock(ServiceCallAuthorizer.class), mock(RegionResolver.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class));
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", exchange -> {
@@ -116,7 +116,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         WebSocketIntegrationInvoker pinnedInvoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class), mock(ServiceCallAuthorizer.class), mock(RegionResolver.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
                 host -> {
                     if (lookups.incrementAndGet() == 1) {

@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -28,7 +29,7 @@ class ElbV2CfnLoadBalancerAttributesTest {
     private final ElbV2CfnLoadBalancerAttributes attributes = new ElbV2CfnLoadBalancerAttributes(service);
     private final StackResource resource = new StackResource();
     private final Map<String, String> live = new HashMap<>(Map.of(HOST, "false", "idle_timeout.timeout_seconds", "60"));
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setup() {
@@ -117,8 +118,27 @@ class ElbV2CfnLoadBalancerAttributesTest {
         AwsException failure = new AwsException("InternalFailure", "write failed", 500);
         doThrow(failure).when(service).modifyLoadBalancerAttributes(eq(REGION), eq(ARN), anyMap());
         doThrow(failure).when(service).restoreLoadBalancerAttributes(eq(REGION), eq(ARN), anyMap());
+        AtomicBoolean restoredSubnets = new AtomicBoolean();
         assertSame(failure, assertThrows(AwsException.class, () -> attributes.apply(resource, Map.of(HOST, "true"),
-                context(true), false, () -> fail("Restore must retry attributes first"))));
+                context(true), false, () -> restoredSubnets.set(true))));
+        assertTrue(restoredSubnets.get(), "An attribute restore failure must still allow subnet recovery");
+        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void failuresRestoringAttributesAndSubnetsRetainBothReasons() {
+        AwsException write = new AwsException("InternalFailure", "write failed", 500);
+        AwsException attributesFailure = new AwsException("InternalFailure", "attribute restore failed", 500);
+        AwsException subnetsFailure = new AwsException("InternalFailure", "subnet restore failed", 500);
+        doThrow(write).when(service).modifyLoadBalancerAttributes(eq(REGION), eq(ARN), anyMap());
+        doThrow(attributesFailure).when(service).restoreLoadBalancerAttributes(eq(REGION), eq(ARN), anyMap());
+
+        assertSame(write, assertThrows(AwsException.class, () -> attributes.apply(resource, Map.of(HOST, "true"),
+                context(true), false, () -> { throw subnetsFailure; })));
+
+        assertArrayEquals(new Throwable[]{attributesFailure}, write.getSuppressed());
+        assertArrayEquals(new Throwable[]{subnetsFailure}, attributesFailure.getSuppressed());
         assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
         assertTrue(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }

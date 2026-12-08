@@ -1,7 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.codedeploy.model.Deployment;
@@ -16,6 +16,7 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -68,7 +69,7 @@ class CodeDeployEcsTrafficShiftTest {
         when(elbV2Service.getTargetGroupByName(REGION, "blue")).thenReturn(targetGroup(BLUE));
         when(elbV2Service.getTargetGroupByName(REGION, "green")).thenReturn(targetGroup(GREEN));
         service = new CodeDeployService(mock(LambdaService.class), ecsService, elbV2Service,
-                mock(SsmCommandService.class), mock(Ec2Service.class), new ObjectMapper(),
+                mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, Duration.ofHours(1), time.clock(),
                 mock(CodeDeployAgentDeployment.class), mock(ServiceRoleCallAuthorizer.class), null,
                 new TimelineTimer(time));

@@ -1,9 +1,10 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.util.OptionalInt;
 
@@ -41,7 +42,7 @@ class NativeVpcAttachedDeviceTest {
 
     @Test
     void theMainTableTakesTheVpcRangeOnlyWhenNoOtherDevicesRouteOverlapsIt() throws Exception {
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         JsonNode overlapping = json.readTree("""
                 [{"dst":"default","gateway":"172.18.0.1","dev":"eth0"},
                  {"dst":"172.18.0.0/16","dev":"eth0"},
@@ -83,7 +84,7 @@ class NativeVpcAttachedDeviceTest {
 
     @Test
     void anAddressKeepsTheTableItsRuleNamesAndANewOneTakesTheLowestFree() throws Exception {
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         // As `ip -j -4 rule show` prints them: a /32 source carries no srclen.
         JsonNode kernel = json.readTree("""
                 [{"priority":0,"src":"all","table":"local"},
@@ -107,7 +108,7 @@ class NativeVpcAttachedDeviceTest {
 
     @Test
     void aFullPoolRefusesAnotherAddressAndATableFreedOnDetachIsTakenAgain() {
-        ArrayNode rules = new ObjectMapper().createArrayNode();
+        ArrayNode rules = JacksonConfig.jsonMapper().createArrayNode();
         for (int table = 10_001; table <= 32_765; table++) {
             rules.addObject().put("priority", table).put("src", "10.0.%d.%d".formatted(table / 256, table % 256))
                     .put("table", Integer.toString(table));

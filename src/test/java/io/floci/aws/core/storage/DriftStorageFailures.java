@@ -1,7 +1,7 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.services.cloudformation.model.StackDriftRecord;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.nio.file.Path;

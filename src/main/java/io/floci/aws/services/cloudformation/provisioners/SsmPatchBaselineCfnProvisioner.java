@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -25,7 +26,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     private static final String UPDATE_SNAPSHOT = "__FlociSsmPatchBaselineUpdate";
     private static final String TAG_KEYS = CfnRollback.USES_ATTR_PREFIX + "SsmPatchBaselineTagKeys";
     private static final String DEFAULT_DECLARED = CfnRollback.USES_ATTR_PREFIX + "SsmPatchBaselineDefault";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> CONFIGURATION = List.of(
             "Name", "OperatingSystem", "GlobalFilters", "ApprovalRules", "ApprovedPatches",
             "ApprovedPatchesComplianceLevel", "ApprovedPatchesEnableNonSecurity", "RejectedPatches",
@@ -57,8 +58,8 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> before = new HashMap<>(resource.getAttributes());
         boolean existing = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), before);
         ObjectNode current = existing ? baselines.get(address(ctx.priorPhysicalId()), ctx.region()) : null;
-        String os = props.path("OperatingSystem").asText("WINDOWS");
-        boolean update = existing && os.equals(current.path("OperatingSystem").asText());
+        String os = props.path("OperatingSystem").asString("WINDOWS");
+        boolean update = existing && os.equals(current.path("OperatingSystem").asString());
         boolean desiredDefault = props.path("DefaultBaseline").asBoolean(false);
         boolean previousDefault = before.containsKey(DEFAULT_DECLARED)
                 ? Boolean.parseBoolean(before.get(DEFAULT_DECLARED))
@@ -81,7 +82,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
             if (props.has("Tags")) {
                 request.set("Tags", props.get("Tags"));
             }
-            id = baselines.create(request, ctx.region()).path("BaselineId").asText();
+            id = baselines.create(request, ctx.region()).path("BaselineId").asString();
             resource.setPhysicalId(id);
             resource.getAttributes().put("Id", id);
             String created = id;
@@ -125,7 +126,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
 
     private static Set<String> strings(JsonNode values) {
         Set<String> result = new LinkedHashSet<>();
-        values.forEach(value -> result.add(value.asText()));
+        values.forEach(value -> result.add(value.asString()));
         return result;
     }
 
@@ -135,7 +136,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
             if (!tag.hasNonNull("Key") || !tag.hasNonNull("Value")) {
                 throw new AwsException("InvalidRequest", "Each tag requires both Key and Value.", 400);
             }
-            result.put(tag.get("Key").asText(), tag.get("Value").asText());
+            result.put(tag.get("Key").asString(), tag.get("Value").asString());
         }
         return result;
     }
@@ -147,7 +148,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return strings(MAPPER.readTree(raw));
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read the SSM patch baseline's template tag keys.", error);
         }
     }
@@ -183,7 +184,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     private void snapshot(StackResource resource, ObjectNode current, Map<String, String> before,
                           Set<String> desiredTagKeys, boolean previousDefault, boolean desiredDefault,
                           String region) {
-        String id = current.path("BaselineId").asText();
+        String id = current.path("BaselineId").asString();
         ObjectNode snapshot = address(id).put("region", region);
         snapshot.set("configuration", current);
         snapshot.put("previousDefault", previousDefault).put("desiredDefault", desiredDefault);
@@ -235,21 +236,21 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        String id = snapshot.path("BaselineId").asText();
-        String region = snapshot.path("region").asText();
+        String id = snapshot.path("BaselineId").asString();
+        String region = snapshot.path("region").asString();
         ObjectNode current = baselines.get(address(id), region);
         JsonNode prior = snapshot.path("configuration");
         baselines.update(updateRequest(prior, id), region);
         reconcileGroups(id, strings(current.path("PatchGroups")), strings(prior.path("PatchGroups")), region);
         Map<String, String> priorTags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(entry -> priorTags.put(entry.getKey(), entry.getValue().asText()));
+        snapshot.path("tags").properties().forEach(entry -> priorTags.put(entry.getKey(), entry.getValue().asString()));
         reconcileTags(id, strings(snapshot.path("tagKeys")), priorTags, region);
         if (snapshot.path("previousDefault").asBoolean() && !snapshot.path("desiredDefault").asBoolean()) {
             baselines.registerDefault(address(id), region);
         }
         resource.getAttributes().keySet().removeIf(SsmPatchBaselineCfnProvisioner::restorable);
         snapshot.path("attributes").properties().forEach(
-                entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+                entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
         resource.getAttributes().remove(UPDATE_SNAPSHOT);
         return true;
     }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,6 +10,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;

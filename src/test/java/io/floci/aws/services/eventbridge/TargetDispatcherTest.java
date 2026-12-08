@@ -1,8 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -67,7 +67,7 @@ class TargetDispatcherTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), new ObjectMapper(), config);
+                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
         time = TestTime.startingAt(T0);
         clock = time.clock();
         dispatcher = new TargetDispatcher(invoker, sqsService, mock(ServiceCallAuthorizer.class),

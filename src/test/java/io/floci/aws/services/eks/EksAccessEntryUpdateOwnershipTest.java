@@ -1,9 +1,8 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -12,10 +11,13 @@ import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -87,7 +89,7 @@ class EksAccessEntryUpdateOwnershipTest {
         CountDownLatch release = new CountDownLatch(1);
         InMemoryStorage<String, EksAccessEntryService.StoredEntry> rawEntries = new InMemoryStorage<>() {
             @Override
-            public void putAllAtomically(Map<String, EksAccessEntryService.StoredEntry> values) {
+            public void apply(StorageBatch<String, EksAccessEntryService.StoredEntry> batch) {
                 entered.countDown();
                 try {
                     if (!release.await(5, TimeUnit.SECONDS)) {
@@ -97,7 +99,7 @@ class EksAccessEntryUpdateOwnershipTest {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException(error);
                 }
-                super.putAllAtomically(values);
+                super.apply(batch);
             }
         };
         Fixture fixture = fixture(rawEntries, "aws", "us-east-1");
@@ -132,7 +134,7 @@ class EksAccessEntryUpdateOwnershipTest {
         @SuppressWarnings("unchecked")
         Instance<EksService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(owner);
-        ResourceArnBuilder builder = new ResourceArnBuilder(new ObjectMapper(), null, null, null, instance);
+        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, instance);
         ContainerRequestContext context = mock(ContainerRequestContext.class);
         UriInfo uriInfo = mock(UriInfo.class);
         String path = "/clusters/" + entry.clusterName() + "/access-entries/" + entry.principalArn();

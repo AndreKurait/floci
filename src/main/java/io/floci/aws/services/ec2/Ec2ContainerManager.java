@@ -12,7 +12,6 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
@@ -29,8 +28,10 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -42,6 +43,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.core.docker.LabelAliases;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
@@ -54,6 +56,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -107,8 +110,12 @@ public class Ec2ContainerManager {
     // Inside containers, systemd's generators read PID 1's arguments instead of /proc/cmdline,
     // so these arguments apply runtime unit masks when container=docker is set.
     // https://github.com/systemd/systemd/blob/v252/src/basic/proc-cmdline.c#L17-L36
-    private static final List<String> SYSTEMD_INIT_COMMAND = List.of(
-            "/sbin/init",
+    // On an instance, systemd makes every mount shared at boot; in a container it doesn't, and the /run tmpfs stays
+    // private, so a pod asking for mount propagation from under it (istio-cni's /var/run/netns, a CSI node plugin)
+    // fails on a node whose own kubelet runs there. `mount --make-rshared /` runs first, as it does on an EKS cluster's
+    // node, and init then takes over PID 1 with its arguments. POSIX sh, as in every image systemd runs in.
+    static final List<String> SYSTEMD_INIT_COMMAND = List.of(
+            "sh", "-c", SharedMounts.thenExec("/sbin/init", "mount propagation from the guest may not work"), "init",
             "systemd.mask=getty@.service",
             "systemd.mask=autovt@.service",
             "systemd.mask=console-getty.service",
@@ -168,7 +175,7 @@ public class Ec2ContainerManager {
      * Containers created before this label existed carry no owner and are therefore never swept.
      */
     static final String LABEL_OWNER = ContainerStorageHelper.OWNER_LABEL;
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
     static final String METADATA_HELPER_LABEL = "io.floci.ec2.metadata-helper";
 
     /**
@@ -235,6 +242,7 @@ public class Ec2ContainerManager {
     private final Clock clock;
     private final LongSupplier nanoTime;
     private volatile Consumer<Instance> guestShutdownHandler = instance -> { };
+    private volatile NamespaceListener namespaceListener;
     /** Containers Floci itself is stopping or restarting while their instance stays running. */
     private final Set<String> flociStoppedContainers = ConcurrentHashMap.newKeySet();
     /** Instances whose service-network lookup failed and is retried on the next address read. */
@@ -307,6 +315,11 @@ public class Ec2ContainerManager {
         if (helperId == null) {
             return null;
         }
+        return protectedHelper(instance, helperId);
+    }
+
+    /** The network helper once its labels show Floci made it for this instance. */
+    private OwnedNamespace protectedHelper(Instance instance, String helperId) {
         InspectContainerResponse helper = dockerClient.inspectContainerCmd(helperId).exec();
         Map<String, String> labels = helper.getConfig().getLabels();
         boolean securityGroupsEnforced = ALIASES.matches(
@@ -319,6 +332,36 @@ public class Ec2ContainerManager {
             throw new IllegalStateException("EC2 workload network namespace is not Floci protected");
         }
         return new OwnedNamespace(helperId, helper, securityGroupsEnforced);
+    }
+
+    /**
+     * Starts again the firewall helper of a protected instance that a Docker or host restart stopped, with its
+     * default-deny table, so its workload can start in the helper's namespace and its policy can be registered: the
+     * helper outlives a workload stop, so a stopped instance keeps it running too. Nothing happens when security-group
+     * enforcement is off, the instance isn't protected, or its helper runs.
+     *
+     * @throws RuntimeException when the helper can't be inspected or started
+     */
+    void restartStoppedFirewallHelper(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (firewallManager == null || !firewallManager.enabled() || containerId == null) {
+            return;
+        }
+        String helperId = namespaceOwnerId(dockerClient.inspectContainerCmd(containerId).exec());
+        if (helperId == null) {
+            return;
+        }
+        OwnedNamespace namespace = protectedHelper(instance, helperId);
+        if (!namespace.securityGroupsEnforced()) {
+            return;
+        }
+        InspectContainerResponse helper = namespace.inspection();
+        if (Boolean.TRUE.equals(helper.getState().getRunning())) {
+            return;
+        }
+        LOG.infov("Starting again the firewall helper of EC2 instance {0}, stopped while Floci was down",
+                instance.getInstanceId());
+        firewallManager.restartNamespace(helperId);
     }
 
     private record OwnedNamespace(String helperId, InspectContainerResponse inspection,
@@ -981,6 +1024,10 @@ public class Ec2ContainerManager {
                 LOG.infov("EC2 instance {0} running in container {1} (SSH host port {2})",
                         instanceId, containerId, String.valueOf(sshHostPort));
 
+                if (!image.systemdV1()) {
+                    networkReady(instance, false);
+                }
+
                 installInstanceConnectTrustAnchor(containerId, instanceId);
 
                 // Publish security-group TCP ingress ports on the host via socat sidecars.
@@ -1174,7 +1221,7 @@ public class Ec2ContainerManager {
                 // and EMR launch theirs: a worker image rebuilt under the same tag is what the next instance runs,
                 // and a pull that moves the tag meanwhile can't change what this one does.
                 ResolvedAmiImage launchImage = new ResolvedAmiImage(lifecycleManager.resolveImageForLaunch(
-                        containerBuilder.resolveImage(image.dockerImage()), ImagePullBehavior.PREFER_CACHED,
+                        containerBuilder.resolveImage(image.dockerImage()), ImagePullPolicy.PREFER_CACHED,
                         image.dockerPlatform()).imageId(), image.guestRuntime(), image.cloudInit(),
                         image.dockerPlatform(), image.volumeMounts());
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
@@ -1200,6 +1247,7 @@ public class Ec2ContainerManager {
                 recorded = true;
                 lifecycleManager.startCreated(containerId, spec);
                 if (image.systemdV1()) {
+                    networkReady(instance, false);
                     nativeReleaseStarted = true;
                     releaseNativeGuest(instance, containerId);
                 }
@@ -1464,6 +1512,93 @@ public class Ec2ContainerManager {
 
     void setPersister(Consumer<Instance> persister) {
         this.persister = persister;
+    }
+
+    /** Told when an instance's network namespace comes up and when it goes. */
+    interface NamespaceListener {
+
+        /**
+         * The namespace is up: at launch, before user data runs; when the instance starts again; after a reboot.
+         *
+         * @param mayHoldRoutes whether the namespace may hold routes Floci set before (a firewall helper's, which
+         *     outlives the workload), rather than being new
+         */
+        void namespaceReady(Instance instance, boolean mayHoldRoutes);
+
+        /** The instance stopped (its state stored), so it no longer runs in its namespace. */
+        void namespaceGone(Instance instance);
+    }
+
+    void setNamespaceListener(NamespaceListener namespaceListener) {
+        this.namespaceListener = namespaceListener;
+    }
+
+    private void networkReady(Instance instance, boolean mayHoldRoutes) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceReady(instance, mayHoldRoutes);
+        } catch (Exception e) {
+            LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkGone(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceGone(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    /** Whether {@code containerId} runs in a firewall helper's namespace; true when that can't be told. */
+    private boolean isProtected(String containerId) {
+        try {
+            return namespaceOwnerId(dockerClient.inspectContainerCmd(containerId).exec()) != null;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /**
+     * The host names (or addresses) at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's
+     * address on the Docker host, and its AWS service endpoint's host, as the instance's own environment names them.
+     * They are resolved in the instance's namespace, where they may mean something else than in Floci's.
+     */
+    List<String> flociHosts(Instance instance) {
+        Set<String> hosts = new LinkedHashSet<>();
+        hosts.add(dockerHostResolver.resolve());
+        try {
+            hosts.add(URI.create(reachableEndpoint.baseUrl()).getHost());
+        } catch (RuntimeException e) {
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            hosts.add("");
+        }
+        if (instance.getDockerContainerId() != null) {
+            hosts.add(metadataHost(instance, instance.getDockerContainerId()));
+        }
+        return hosts.stream().map(host -> host == null ? "" : host).toList();
+    }
+
+    /**
+     * Runs {@code script} in {@code instance}'s network namespace (its firewall helper's, when security groups are
+     * enforced), through {@link SecurityGroupFirewallManager#runInNamespace}.
+     *
+     * @return the result, or empty for an instance without a container, or when Floci has no firewall manager
+     */
+    Optional<ContainerExec.Result> runInNetworkNamespace(Instance instance, String script, int timeoutSeconds) {
+        if (firewallManager == null || instance.getDockerContainerId() == null) {
+            return Optional.empty();
+        }
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        String owner = namespace != null ? namespace.helperId() : instance.getDockerContainerId();
+        return Optional.of(firewallManager.runInNamespace(owner, script, timeoutSeconds));
     }
 
     /**
@@ -2461,6 +2596,7 @@ public class Ec2ContainerManager {
             refreshPublicRouting(instance, null);
             if (instance.compareAndSetState(stopping, InstanceState.stopped())) {
                 persist(instance);
+                networkGone(instance);
             }
         }, callbackCompleted);
     }
@@ -2471,6 +2607,26 @@ public class Ec2ContainerManager {
      */
     public void start(Instance instance) {
         start(instance, null);
+    }
+
+    /**
+     * Whether Docker confirms the instance's container exists and is stopped: false when it runs, is gone, or Docker
+     * can't say. {@link ContainerLifecycleManager#probeContainer} reads a container that is gone as stopped too.
+     */
+    boolean containerStopped(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        try {
+            return Boolean.FALSE.equals(dockerClient.inspectContainerCmd(containerId).exec().getState().getRunning());
+        } catch (NotFoundException e) {
+            return false;
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not tell whether EC2 instance {0}''s container is stopped: {1}", instance.getInstanceId(),
+                    e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -2511,6 +2667,8 @@ public class Ec2ContainerManager {
             boolean setUpMetadataEndpoint = false;
             Set<String> addedMetadataAddresses = new LinkedHashSet<>();
             ProtectedNamespace namespace = null;
+            // A firewall helper keeps its namespace and existing routes across workload restarts.
+            boolean helperNamespace = false;
             boolean confirmedRunning = false;
             DnsSuspension dnsSuspension;
             try {
@@ -2519,6 +2677,7 @@ public class Ec2ContainerManager {
                 }
                 dnsSuspension = metadataServer.suspendDns(instance);
                 namespace = protectedNamespace(instance);
+                helperNamespace = namespace != null;
                 if (namespace != null) {
                     if (firewallManager != null && firewallManager.enabled() && !namespace.securityGroupsEnforced()) {
                         throw new IllegalStateException("Recreate the EC2 instance to enable security-group enforcement");
@@ -2575,6 +2734,7 @@ public class Ec2ContainerManager {
             }
             persist(instance);
             watchForGuestShutdown(instance, containerId);
+            networkReady(instance, helperNamespace);
             if (postStart != null) {
                 try {
                     postStart.run();
@@ -3652,6 +3812,12 @@ public class Ec2ContainerManager {
                 startAfterFailedReboot(instance, containerId, expected);
             } finally {
                 watchForGuestShutdown(instance, containerId);
+                // Even a restart that reported an error may have given the container a new namespace; it is
+                // programmed again. The instance stays running throughout, so others keep their routes through it,
+                // as on AWS.
+                if (namespaceListener != null) {
+                    networkReady(instance, isProtected(containerId));
+                }
             }
         }), callbackCompleted).whenComplete((ignored, failure) ->
                 apiReboots.computeIfPresent(containerId, (id, count) -> count > 1 ? count - 1 : null));

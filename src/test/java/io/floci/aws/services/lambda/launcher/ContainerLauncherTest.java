@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda.launcher;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.AttachContainerCmd;
@@ -41,6 +40,7 @@ import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -56,11 +56,13 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -104,6 +106,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -453,7 +456,7 @@ class ContainerLauncherTest {
     @ValueSource(booleans = {false, true})
     void fastRuntimeExitKeepsItsFinalOutputAndExitStatusBeforeDaemonRemoval(boolean exitBeforeOutput) {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer actualStreamer = new ContainerLogStreamer(dockerClient, logs);
+        ContainerLogStreamer actualStreamer = new ContainerLogStreamer(dockerClient, new CloudWatchLogsContainerLogSink(logs));
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
@@ -847,10 +850,15 @@ class ContainerLauncherTest {
 
     private ContainerLauncher newLauncher(ImageResolver selectedResolver,
                                           CurrentContainerNetworkResolver networkResolver) {
+        return newLauncher(selectedResolver, networkResolver,
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
+    }
+
+    private ContainerLauncher newLauncher(ImageResolver selectedResolver,
+                                          CurrentContainerNetworkResolver networkResolver,
+                                          ContainerReachableEndpoint endpoint) {
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
                 networkResolver, new ContainerEngineDetector(dockerClient));
-        ContainerReachableEndpoint endpoint =
-                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
         return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
                 runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
                 layerService, new LaunchedContainerAwsEnv(endpoint),
@@ -1187,6 +1195,73 @@ class ContainerLauncherTest {
 
         assertEquals(javaTrustStore, captureRealContainerSpec().javaTrustStore());
         assertTrue(captureRealContainerSpec().init(), "Runtime must receive normal Unix shutdown signals");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"python3.12, true", "nodejs22.x, true", "java21, true", "ruby3.3, true", "dotnet8, true",
+            "provided.al2023, false", "provided.al2, false"})
+    void launchFunction_namesFlociOverHttpsUnderTlsForAManagedRuntime(String runtime, boolean https)
+            throws Exception {
+        TlsCertificateManager certificates = enableTlsServing();
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(presigningFunction(runtime));
+
+        ContainerSpec spec = captureRealContainerSpec();
+        // The fork's configured transport applies to the baseline, including custom runtimes.
+        // Managed runtimes additionally retain upstream's certificate-checked endpoint metadata.
+        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=https://127.0.0.1:4566"));
+        assertEquals(https ? "https://127.0.0.1:4566" : null, spec.httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsAContainerImageOnFlociOverHttpUnderTls() {
+        TlsCertificateManager certificates = enableTlsServing();
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(imageFunction());
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsFlociOverHttpWhenTheCertificateDoesNotNameItsHost() throws Exception {
+        TlsCertificateManager certificates = enableTlsServing();
+        when(certificates.serves("127.0.0.1")).thenReturn(false);
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(presigningFunction("python3.12"));
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsFlociOverHttpWithTlsOff() throws Exception {
+        launcher.launch(presigningFunction("python3.12"));
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    // A zip function on runtime, with an empty code directory: one whose SDK presigns URLs naming Floci.
+    private LambdaFunction presigningFunction(String runtime) throws IOException {
+        Path codePath = Files.createDirectory(tempDir.resolve("code"));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("presigning-fn");
+        fn.setRuntime(runtime);
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        return fn;
+    }
+
+    // TLS on, Floci on port 4566, under a certificate that names every host.
+    private TlsCertificateManager enableTlsServing() {
+        EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
+        lenient().when(tls.enabled()).thenReturn(true);
+        lenient().when(config.tls()).thenReturn(tls);
+        lenient().when(config.port()).thenReturn(4566);
+        TlsCertificateManager certificates = mock(TlsCertificateManager.class);
+        lenient().when(certificates.serves(anyString())).thenReturn(true);
+        return certificates;
     }
 
     @Test
@@ -1998,7 +2073,13 @@ class ContainerLauncherTest {
         Path codePath = Files.createDirectory(tempDir.resolve("endpoint-port"));
         // lenient: the fixed code never reads base-url here; the stub sets up the mismatch.
         lenient().when(config.baseUrl()).thenReturn("http://localhost:4811");
-        when(config.tls().enabled()).thenReturn(tlsEnabled);
+        if (tlsEnabled) {
+            TlsCertificateManager certificates = enableTlsServing();
+            launcher = newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                    embeddedDnsServer, certificates, 4566));
+        } else {
+            when(config.tls().enabled()).thenReturn(false);
+        }
 
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("endpoint-port-fn");
@@ -3936,7 +4017,7 @@ class ContainerLauncherTest {
                 lifecycleManager,
                 streamingDockerClient,
                 dockerHttp,
-                new ContainerLogStreamer(streamingDockerClient, cloudWatchLogs),
+                new ContainerLogStreamer(streamingDockerClient, new CloudWatchLogsContainerLogSink(cloudWatchLogs)),
                 imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager,
                 mock(LambdaLayerService.class),

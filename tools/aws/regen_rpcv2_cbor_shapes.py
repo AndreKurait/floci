@@ -19,9 +19,11 @@ CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCat
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rpcv2-cbor-shapes.json"
 JSON_ONLY_PREFIXES = {"DynamoDB_20111205", "CloudWatchVersion20130116"}
 # Floci's JSON facades/short alias do not use the model's targetPrefix.
-MODEL_ALIASES = {"AmazonApiGatewayV2": "apigatewayv2", "AmazonAthena": "athena",
-                 "CloudTrail_20131101": "cloudtrail",
+MODEL_ALIASES = {"AmazonApiGatewayV2": "apigatewayv2", "AmazonAthena": "athena", "CloudTrail_20131101": "cloudtrail",
                  "SNS_20100331": "sns"}
+# REST-JSON models Floci serves as a JSON 1.1 facade, read as that facade's wire: Athena's SDKs moved to REST-JSON in
+# botocore 1.44.17 ("The AWS SDKs for Athena now use the REST-JSON format"), while Floci serves AmazonAthena.* targets.
+JSON_FACADES = {"apigatewayv2", "athena"}
 AGENT_PREFIXES = ("AmazonSSMMessageDeliveryService", "EC2WindowsMessageDeliveryService")
 CODEDEPLOY_AGENT_PREFIXES = ("CodeDeployCommandService", "CodeDeployCommandService_v20141006")
 # The agent facade has no pinned botocore model. MDS Message fields, including CreatedDate and Payload, are strings.
@@ -102,8 +104,7 @@ def build(data: Path, catalog: Path, provenance: str) -> dict:
             models[directory.name] = load_model(files[0])
     selected = {name for name, model in models.items() if model["metadata"].get("targetPrefix") in prefixes}
     selected.update(name for prefix, name in MODEL_ALIASES.items() if prefix in prefixes)
-    services = {name: project_model(models[name], json_facade=name in {"apigatewayv2", "athena"})
-                for name in sorted(selected)}
+    services = {name: project_model(models[name], json_facade=name in JSON_FACADES) for name in sorted(selected)}
     aliases = {}
     for name in sorted(selected):
         metadata = models[name]["metadata"]

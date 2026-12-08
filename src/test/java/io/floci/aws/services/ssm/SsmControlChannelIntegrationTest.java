@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.MutableClock;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Command;
 import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -50,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SsmControlChannelIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final AwsRequestSigner ROOT = AwsRequestSigner.signedAs("test", "test", "ssmmessages");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final HttpClient http = HttpClient.newHttpClient();
     private final List<WebSocket> sockets = new ArrayList<>();
     private SsmClient ssm;
@@ -94,22 +95,22 @@ class SsmControlChannelIntegrationTest {
         handshake(socket, token(instance, ROOT));
         SsmAgentMessage delivery = receiver.next("agent_job");
         JsonNode job = mapper.readTree(delivery.payload());
-        assertEquals("aws.ssm." + command.commandId() + "." + instance, job.path("JobId").asText());
-        JsonNode content = mapper.readTree(job.path("Content").asText());
-        assertEquals("printf native", content.at("/Parameters/commands/0").asText());
+        assertEquals("aws.ssm." + command.commandId() + "." + instance, job.path("JobId").asString());
+        JsonNode content = mapper.readTree(job.path("Content").asString());
+        assertEquals("printf native", content.at("/Parameters/commands/0").asString());
         // AWS-RunShellScript is a schema 1.2 document: its one plugin, aws:runShellScript, is its step name.
-        assertEquals("1.2", content.at("/DocumentContent/schemaVersion").asText());
+        assertEquals("1.2", content.at("/DocumentContent/schemaVersion").asString());
         assertEquals("0.aws:runShellScript",
-                content.at("/DocumentContent/runtimeConfig/aws:runShellScript/properties/0/id").asText());
+                content.at("/DocumentContent/runtimeConfig/aws:runShellScript/properties/0/id").asString());
         assertTrue(content.at("/DocumentContent/mainSteps").isMissingNode());
-        send(socket, "agent_job_ack", mapper.createObjectNode().put("jobId", job.path("JobId").asText())
+        send(socket, "agent_job_ack", mapper.createObjectNode().put("jobId", job.path("JobId").asString())
                 .put("acknowledgedMessageId", delivery.id().toString()).put("statusCode", "200"));
-        reply(socket, job.path("JobId").asText(), "{\"documentStatus\":\"InProgress\"}");
+        reply(socket, job.path("JobId").asString(), "{\"documentStatus\":\"InProgress\"}");
         receiver.next("agent_job_reply_ack");
         GetCommandInvocationResponse active = invocation(command);
         assertEquals("InProgress", active.statusAsString());
         assertEquals(-1, active.responseCode());
-        reply(socket, job.path("JobId").asText(), """
+        reply(socket, job.path("JobId").asString(), """
                 {"documentStatus":"Success","runtimeStatus":{
                   "aws:runShellScript":{"status":"Success","code":0,"standardOutput":"native"}
                 }}
@@ -137,7 +138,7 @@ class SsmControlChannelIntegrationTest {
         Command command = ssm.sendCommand(request -> request.instanceIds(instance)
                 .documentName("AWS-RunShellScript").parameters(Map.of("commands", List.of("true")))).command();
         JsonNode job = mapper.readTree(owner.next("agent_job").payload());
-        assertTrue(job.path("JobId").asText().contains(command.commandId()));
+        assertTrue(job.path("JobId").asString().contains(command.commandId()));
     }
 
     @Test
@@ -148,13 +149,13 @@ class SsmControlChannelIntegrationTest {
         WebSocket socket = open(instance, ROOT, receiver);
         handshake(socket, token(instance, ROOT));
         JsonNode job = mapper.readTree(receiver.next("agent_job").payload());
-        assertEquals("aws.ssm." + command.commandId() + "." + instance, job.path("JobId").asText());
+        assertEquals("aws.ssm." + command.commandId() + "." + instance, job.path("JobId").asString());
         assertTrue(legacyMessages().isEmpty(), "Legacy polling raced an authenticated gateway delivery");
         socket.abort();
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
             List<Map<String, Object>> messages = legacyMessages();
             assertEquals(1, messages.size());
-            assertEquals(job.path("JobId").asText(), messages.getFirst().get("MessageId"));
+            assertEquals(job.path("JobId").asString(), messages.getFirst().get("MessageId"));
         });
     }
 
@@ -172,7 +173,7 @@ class SsmControlChannelIntegrationTest {
             Receiver receiver = new Receiver();
             WebSocket socket = open(instance, ROOT, receiver);
             handshake(socket, token(instance, ROOT));
-            String job = mapper.readTree(receiver.next("agent_job").payload()).path("JobId").asText();
+            String job = mapper.readTree(receiver.next("agent_job").payload()).path("JobId").asString();
             reply(socket, job, """
                     {"documentStatus":"InProgress","runtimeStatus":{
                       "first":{"status":"Success","code":0,"standardOutput":"first output"}

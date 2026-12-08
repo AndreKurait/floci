@@ -12,6 +12,7 @@ import io.floci.aws.services.apigateway.model.Stage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -70,6 +72,21 @@ class ApiGatewayServiceCascadeTest {
         assertNotFound(() -> service.getResource(REGION, apiId, user.getId()));
         assertNotFound(() -> service.getResource(REGION, apiId, orders.getId()));
         assertEquals("/health", service.getResource(REGION, apiId, health.getId()).getPath());
+    }
+
+    @Test
+    void deletingResourcesWithCyclingParentLinksTerminatesAndLeavesOtherBranches() {
+        ApiGatewayResource parent = service.createResource(REGION, apiId, rootId, Map.of("pathPart", "parent"));
+        ApiGatewayResource child = service.createResource(REGION, apiId, parent.getId(), Map.of("pathPart", "child"));
+        ApiGatewayResource sibling = service.createResource(REGION, apiId, rootId, Map.of("pathPart", "sibling"));
+        parent.setParentId(child.getId());
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> service.deleteResource(REGION, apiId, parent.getId()));
+
+        assertNotFound(() -> service.getResource(REGION, apiId, parent.getId()));
+        assertNotFound(() -> service.getResource(REGION, apiId, child.getId()));
+        assertEquals("/sibling", service.getResource(REGION, apiId, sibling.getId()).getPath());
+        assertEquals("/", service.getResource(REGION, apiId, rootId).getPath());
     }
 
     @Test

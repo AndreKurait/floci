@@ -1,7 +1,7 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
+import io.floci.core.storage.StorageBackend;
 
 import java.util.Map;
 import java.util.Set;

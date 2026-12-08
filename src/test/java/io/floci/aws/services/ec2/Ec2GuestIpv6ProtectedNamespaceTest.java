@@ -17,7 +17,6 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.NetworkSettings;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -27,12 +26,14 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.smallrye.config.EnvConfigSource;
@@ -176,7 +177,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         AtomicBoolean started = new AtomicBoolean();
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         when(lifecycle.resolveImageForLaunch(anyString(), any(), any()))
-                .thenAnswer(invocation -> new ImageCacheService.LaunchImage(invocation.getArgument(0), null));
+                .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn(WORKLOAD);
         when(lifecycle.isContainerRunning(WORKLOAD)).thenReturn(true);
         when(lifecycle.createAndStart(any(ContainerSpec.class)))
@@ -269,7 +270,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         assertTrue(started.get(), "the workload must start; state "
                 + (instance.getState() == null ? null : instance.getState().getName())
                 + ", reason " + instance.getStateReasonMessage() + ", execs " + summary(execs));
-        verify(lifecycle).resolveImageForLaunch("ubuntu:24.04", ImagePullBehavior.PREFER_CACHED, null);
+        verify(lifecycle).resolveImageForLaunch("ubuntu:24.04", ImagePullPolicy.PREFER_CACHED, null);
         return new Launch(firewall, networks, connect, execs, beforeStart);
     }
 

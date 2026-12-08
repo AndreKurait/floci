@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.model.SessionCredential;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -53,7 +54,7 @@ class IamSessionIssueTimeServiceTest {
     @Test
     void timestampSurvivesSerializationWithoutBeingRecreatedForLegacyStorage() throws Exception {
         iam.registerSession("ASIASESSION", ROLE, ISSUED.plusSeconds(3600));
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential restored = mapper.readValue(mapper.writeValueAsBytes(sessions.get("ASIASESSION").orElseThrow()),
                 SessionCredential.class);
         sessions.put("ASIASESSION", restored);

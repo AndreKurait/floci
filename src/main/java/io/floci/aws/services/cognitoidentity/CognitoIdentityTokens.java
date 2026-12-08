@@ -1,9 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CompactJws;
@@ -13,13 +9,18 @@ import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityService.SigningKeyView;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityService.TrustedSigningKey;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityKey;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -46,18 +47,30 @@ public class CognitoIdentityTokens {
     private final StorageBackend<String, CognitoIdentityKey> keys;
     private final ObjectMapper mapper;
     private final WebIdentityTokenVerifier verifier;
+    private final CognitoIdentityService identities;
+
+    public CognitoIdentityTokens(StorageFactory factory, ObjectMapper mapper, WebIdentityTokenVerifier verifier) {
+        this(factory, mapper, verifier, null);
+    }
 
     @Inject
-    public CognitoIdentityTokens(StorageFactory factory, ObjectMapper mapper, WebIdentityTokenVerifier verifier) {
+    public CognitoIdentityTokens(StorageFactory factory, ObjectMapper mapper, WebIdentityTokenVerifier verifier,
+                                 CognitoIdentityService identities) {
         this(factory.create("cognitoidentity", "cognitoidentity-token-keys.json",
-                new TypeReference<Map<String, CognitoIdentityKey>>() {}), mapper, verifier);
+                new TypeReference<Map<String, CognitoIdentityKey>>() {}), mapper, verifier, identities);
     }
 
     CognitoIdentityTokens(StorageBackend<String, CognitoIdentityKey> keys, ObjectMapper mapper,
                           WebIdentityTokenVerifier verifier) {
+        this(keys, mapper, verifier, null);
+    }
+
+    CognitoIdentityTokens(StorageBackend<String, CognitoIdentityKey> keys, ObjectMapper mapper,
+                          WebIdentityTokenVerifier verifier, CognitoIdentityService identities) {
         this.keys = keys;
         this.mapper = mapper;
         this.verifier = verifier;
+        this.identities = identities;
     }
 
     public static String issuer(String region) {
@@ -66,9 +79,17 @@ public class CognitoIdentityTokens {
     }
 
     public record Verified(String issuer, String poolId, String identityId, String accountId,
-                           String region, List<String> methods) {
+                           String region, List<String> methods, Map<String, String> principalTags,
+                           List<String> transitiveTagKeys) {
+        public Verified(String issuer, String poolId, String identityId, String accountId,
+                        String region, List<String> methods) {
+            this(issuer, poolId, identityId, accountId, region, methods, Map.of(), List.of());
+        }
+
         public Verified {
             methods = List.copyOf(methods);
+            principalTags = Map.copyOf(principalTags);
+            transitiveTagKeys = List.copyOf(transitiveTagKeys);
         }
 
         public Map<String, List<String>> trustClaims() {
@@ -92,7 +113,7 @@ public class CognitoIdentityTokens {
                             "aud", pool.getIdentityPoolId(), "amr", methods, "iat", now.getEpochSecond(),
                             "exp", now.plusSeconds(durationSeconds).getEpochSecond())),
                     privateKey, "SHA512withRSA");
-        } catch (GeneralSecurityException | JsonProcessingException e) {
+        } catch (GeneralSecurityException | JacksonException e) {
             throw new IllegalStateException("Unable to sign Cognito identity token", e);
         }
     }
@@ -101,27 +122,35 @@ public class CognitoIdentityTokens {
     public boolean recognizes(String token) {
         JsonNode header = part(token, 0);
         JsonNode claims = part(token, 1);
-        return header.path("kid").asText().startsWith("cognito-")
-                || claims.path("iss").asText().contains("cognito-identity.")
-                || (CognitoIdentityService.isIdentityId(claims.path("aud").asText())
-                    && CognitoIdentityService.isIdentityId(claims.path("sub").asText()));
+        return header.path("kid").asString().startsWith("cognito-")
+                || claims.path("iss").asString().contains("cognito-identity.")
+                || (CognitoIdentityService.isIdentityId(claims.path("aud").asString())
+                    && CognitoIdentityService.isIdentityId(claims.path("sub").asString()));
     }
 
     public Verified verify(String token) {
-        String keyId = part(token, 0).path("kid").asText();
+        String keyId = part(token, 0).path("kid").asString();
         List<CognitoIdentityKey> matches = keys instanceof AccountAwareStorageBackend<CognitoIdentityKey> aware
                 ? aware.findAllAccountEntries(keyId).stream()
                         .filter(e -> e.accountId().equals(e.value().accountId())).map(e -> e.value()).toList()
                 : keys.get(keyId).stream().toList();
-        if (matches.size() != 1) {
+        List<TrustedSigningKey> poolKeys = identities == null
+                ? List.of() : identities.trustedSigningKeys(keyId);
+        if (matches.size() + poolKeys.size() != 1) {
             throw invalid("The Cognito token signing key is not trusted.");
         }
-        CognitoIdentityKey key = matches.getFirst();
+        CognitoIdentityKey key = matches.isEmpty() ? null : matches.getFirst();
+        TrustedSigningKey poolKey = poolKeys.isEmpty() ? null : poolKeys.getFirst();
+        String expectedIssuer = key == null ? poolKey.issuer() : issuer(key.region());
+        String poolId = key == null ? poolKey.poolId() : key.identityPoolId();
+        String accountId = key == null ? poolKey.accountId() : key.accountId();
+        String region = key == null ? poolKey.region() : key.region();
         WebIdentityToken verified;
         try {
-            RSAPublicKey publicKey = (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(
-                    new X509EncodedKeySpec(Base64.getDecoder().decode(key.publicKey())));
-            verified = verifier.verifyRs512(token, publicKey, issuer(key.region()), key.identityPoolId());
+            RSAPublicKey publicKey = key == null ? poolKey.publicKey()
+                    : (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(
+                            new X509EncodedKeySpec(Base64.getDecoder().decode(key.publicKey())));
+            verified = verifier.verifyRs512(token, publicKey, expectedIssuer, poolId);
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
             throw new AwsException("ExpiredTokenException", "The Cognito identity token has expired.", 400);
         } catch (GeneralSecurityException | WebIdentityTokenVerifier.InvalidTokenException | IllegalArgumentException e) {
@@ -132,15 +161,15 @@ public class CognitoIdentityTokens {
         List<String> methods = new ArrayList<>();
         if (amr.isArray()) {
             amr.forEach(value -> {
-                if (value.isTextual()) {
-                    methods.add(value.asText());
+                if (value.isString()) {
+                    methods.add(value.asString());
                 }
             });
         }
         boolean authenticated = methods.contains("authenticated");
         boolean unauthenticated = methods.contains("unauthenticated");
         if (!CognitoIdentityService.isIdentityId(verified.subject())
-                || !verified.subject().startsWith(key.region() + ":")
+                || !verified.subject().startsWith(region + ":")
                 || authenticated == unauthenticated || methods.size() != amr.size()
                 || (unauthenticated && methods.size() != 1)
                 || !claimSet.path("iat").isIntegralNumber() || !claimSet.path("iat").canConvertToLong()
@@ -150,8 +179,27 @@ public class CognitoIdentityTokens {
                 || claimSet.path("iat").asLong() > Instant.now().plusSeconds(60).getEpochSecond()) {
             throw invalid("The Cognito identity token claims are invalid.");
         }
-        return new Verified(verified.issuer(), key.identityPoolId(), verified.subject(),
-                key.accountId(), key.region(), methods);
+        return new Verified(verified.issuer(), poolId, verified.subject(), accountId, region, methods,
+                verified.principalTags(), verified.transitiveTagKeys());
+    }
+
+    public List<SigningKeyView> listSigningKeys() {
+        List<CognitoIdentityKey> owned = keys instanceof AccountAwareStorageBackend<CognitoIdentityKey> aware
+                ? aware.scanAllAccountEntries(value -> true).stream()
+                        .filter(entry -> entry.accountId().equals(entry.value().accountId()))
+                        .map(entry -> entry.value()).toList()
+                : keys.scan(value -> true);
+        List<SigningKeyView> result = new ArrayList<>();
+        for (CognitoIdentityKey key : owned) {
+            try {
+                RSAPublicKey publicKey = (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(
+                        new X509EncodedKeySpec(Base64.getDecoder().decode(key.publicKey())));
+                result.add(new SigningKeyView(key.keyId(), publicKey));
+            } catch (GeneralSecurityException | IllegalArgumentException e) {
+                throw new IllegalStateException("Unable to read Cognito identity public signing key", e);
+            }
+        }
+        return result;
     }
 
     private synchronized CognitoIdentityKey keyFor(IdentityPool pool, String region) {
@@ -187,7 +235,7 @@ public class CognitoIdentityTokens {
                 JsonNode value = mapper.readTree(Base64.getUrlDecoder().decode(parts[index]));
                 return value == null ? mapper.createObjectNode() : value;
             }
-        } catch (IOException | IllegalArgumentException ignored) {
+        } catch (JacksonException | IllegalArgumentException ignored) {
             // An untrusted probe is not authorization; the verifier supplies the refusal.
         }
         return mapper.createObjectNode();

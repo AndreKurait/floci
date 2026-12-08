@@ -1,6 +1,5 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -11,9 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationContent;
@@ -27,10 +24,13 @@ import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersionSummary;
 import io.floci.aws.services.appconfig.model.Monitor;
 import io.floci.aws.services.appconfig.model.Validator;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -668,6 +668,14 @@ public class AppConfigService implements Resettable {
                                                                          String description) {
         return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier,
                 content, contentType, description, null, null);
+    }
+
+    /** Creates an unlabeled version with an optimistic latest-version check. */
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+            String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
+            String description, Integer latestVersionNumber) {
+        return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
+                description, null, latestVersionNumber);
     }
 
     public synchronized HostedConfigurationVersion createHostedConfigurationVersion(String applicationIdentifier,

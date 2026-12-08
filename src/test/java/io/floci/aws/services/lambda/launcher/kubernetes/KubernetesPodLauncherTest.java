@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.fabric8.kubernetes.api.model.ConfigMap;
 import io.fabric8.kubernetes.api.model.EnvVar;
 import io.fabric8.kubernetes.api.model.Pod;
@@ -15,7 +14,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
@@ -37,10 +36,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.file.Files;
@@ -305,9 +306,9 @@ class KubernetesPodLauncherTest {
         };
 
         JsonNode pod = apiClient.waitForPod("default", "waited-pod",
-                p -> "Running".equals(p.path("status").path("phase").asText(null)), 15);
+                p -> "Running".equals(p.path("status").path("phase").asString(null)), 15);
 
-        assertThat(pod.path("status").path("phase").asText()).isEqualTo("Running");
+        assertThat(pod.path("status").path("phase").asString()).isEqualTo("Running");
         assertThat(time.now()).isEqualTo(start.plusSeconds(15));
         assertThat(pollPauses).hasSize(30).containsOnly(500L);
     }

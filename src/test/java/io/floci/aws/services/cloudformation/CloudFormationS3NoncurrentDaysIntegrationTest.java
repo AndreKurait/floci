@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,11 +13,11 @@ import software.amazon.awssdk.services.cloudformation.model.CloudFormationExcept
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.NoncurrentVersionExpiration;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.UUID;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationS3NoncurrentDaysIntegrationTest {
 
     private final String name = "noncurrent-days-" + UUID.randomUUID();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CloudFormationClient cfn;
     private S3Client s3;
 
@@ -41,17 +41,14 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
     @AfterEach
     void cleanup() {
         try {
-            cfn.deleteStack(request -> request.stackName(name));
-            await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .untilAsserted(() -> {
-                CloudFormationException absent = assertThrows(CloudFormationException.class,
-                        () -> cfn.describeStacks(request -> request.stackName(name)));
-                assertEquals("ValidationError", absent.awsErrorDetails().errorCode());
-                assertTrue(absent.getMessage().contains("does not exist"));
-                S3Exception missingBucket = assertThrows(S3Exception.class,
-                        () -> s3.headBucket(request -> request.bucket(name)));
-                assertEquals(404, missingBucket.statusCode());
-            });
+            CfnStackWaits.deleteStack(cfn, name);
+            CloudFormationException absent = assertThrows(CloudFormationException.class,
+                    () -> cfn.describeStacks(request -> request.stackName(name)));
+            assertEquals("ValidationError", absent.awsErrorDetails().errorCode());
+            assertTrue(absent.getMessage().contains("does not exist"));
+            S3Exception missingBucket = assertThrows(S3Exception.class,
+                    () -> s3.headBucket(request -> request.bucket(name)));
+            assertEquals(404, missingBucket.statusCode());
         } finally {
             s3.close();
             cfn.close();
@@ -60,8 +57,7 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
 
     @Test
     void legacyDaysReachTheS3LifecycleApi() {
-        cfn.createStack(request -> request.stackName(name).templateBody(template(7, false, false)));
-        awaitStatus("CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, name, template(7, false, false), "CREATE_COMPLETE");
 
         NoncurrentVersionExpiration expiration = expiration();
         assertEquals(7, expiration.noncurrentDays());
@@ -70,22 +66,21 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
 
     @Test
     void parameterUpdatesAndModernFormKeepTheBucketAndReplaceTheRetentionAction() {
-        cfn.createStack(request -> request.stackName(name).templateBody(template(7, true, false)));
-        awaitStatus("CREATE_COMPLETE");
-        String original = physicalId();
+        CfnStackWaits.createStack(cfn, name, template(7, true, false), "CREATE_COMPLETE");
+        String original = CfnStackTestSupport.physicalId(cfn, name, "Bucket");
         assertEquals(7, expiration().noncurrentDays());
 
         update(template(14, true, false), 14);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(14, expiration().noncurrentDays());
 
         update(template(21, true, true), 21);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(21, expiration().noncurrentDays());
         assertEquals(3, expiration().newerNoncurrentVersions());
 
         update(template(30, true, false), 30);
-        assertEquals(original, physicalId());
+        assertEquals(original, CfnStackTestSupport.physicalId(cfn, name, "Bucket"));
         assertEquals(30, expiration().noncurrentDays());
         assertNull(expiration().newerNoncurrentVersions());
     }
@@ -97,22 +92,10 @@ class CloudFormationS3NoncurrentDaysIntegrationTest {
         return expiration;
     }
 
-    private String physicalId() {
-        return cfn.describeStackResource(request -> request.stackName(name).logicalResourceId("Bucket"))
-                .stackResourceDetail().physicalResourceId();
-    }
-
     private void update(String body, int days) {
         cfn.updateStack(request -> request.stackName(name).templateBody(body)
                 .parameters(parameter -> parameter.parameterKey("Days").parameterValue(Integer.toString(days))));
-        awaitStatus("UPDATE_COMPLETE");
-    }
-
-    private void awaitStatus(String expected) {
-        await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .untilAsserted(() ->
-                assertEquals(expected, cfn.describeStacks(request -> request.stackName(name))
-                        .stacks().getFirst().stackStatusAsString()));
+        CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
     }
 
     private String template(int days, boolean reference, boolean modern) {

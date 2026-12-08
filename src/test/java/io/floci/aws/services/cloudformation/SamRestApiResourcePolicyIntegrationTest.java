@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils.Arn;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -32,6 +30,9 @@ import software.amazon.awssdk.services.cloudformation.model.CloudFormationExcept
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackStatus;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -57,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class SamRestApiResourcePolicyIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String OWNER = "000000000000";
     private static final String FIRST_ACCOUNT = "111122223333";
     private static final String SECOND_ACCOUNT = "444455556666";
@@ -126,18 +127,18 @@ class SamRestApiResourcePolicyIntegrationTest {
             throws Exception {
         String document = decodedPolicy(api, id);
         JsonNode policy = JSON.readTree(document);
-        assertEquals("2012-10-17", policy.path("Version").asText());
+        assertEquals("2012-10-17", policy.path("Version").asString());
         assertTrue(policy.path("Statement").isArray(), document);
         List<JsonNode> statements = new ArrayList<>();
         policy.path("Statement").forEach(statements::add);
         assertEquals(2, statements.size(), document);
         assertTrue(statements.contains(customDeny(stage)), document);
-        JsonNode allow = statements.stream().filter(statement -> "Allow".equals(statement.path("Effect").asText()))
+        JsonNode allow = statements.stream().filter(statement -> "Allow".equals(statement.path("Effect").asString()))
                 .findFirst().orElseThrow();
-        assertEquals("execute-api:Invoke", allow.path("Action").asText());
+        assertEquals("execute-api:Invoke", allow.path("Action").asString());
         assertEquals(JSON.valueToTree(List.of(account)), allow.path("Principal").path("AWS"));
         Set<String> resources = new HashSet<>();
-        allow.path("Resource").forEach(resource -> resources.add(resource.asText()));
+        allow.path("Resource").forEach(resource -> resources.add(resource.asString()));
         assertEquals(Set.of("execute-api:/" + stage + "/GET/items",
                 "execute-api:/" + stage + "/DELETE/items"), resources);
         assertFalse(document.contains("Fn::Sub"), document);

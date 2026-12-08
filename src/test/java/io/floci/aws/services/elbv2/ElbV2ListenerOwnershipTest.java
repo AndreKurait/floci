@@ -21,7 +21,7 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
-import io.vertx.core.net.SSLOptions;
+import io.vertx.core.net.ServerSSLOptions;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Route;
 import io.vertx.ext.web.Router;
@@ -730,7 +730,7 @@ class ElbV2ListenerOwnershipTest {
                     nextClose = null;
                     return pending == null ? Future.succeededFuture() : pending.future();
                 });
-                when(server.updateSSLOptions(any(SSLOptions.class), eq(true))).thenReturn(Future.succeededFuture(true));
+                when(server.updateSSLOptions(any(ServerSSLOptions.class), eq(true))).thenReturn(Future.succeededFuture(true));
                 return server;
             });
         }
@@ -767,7 +767,7 @@ class ElbV2ListenerOwnershipTest {
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(context.request()).thenReturn(request);
             when(request.getHeader("Host")).thenReturn(authority);
-            when(request.host()).thenReturn(authority);
+            when(request.getHeader("Host")).thenReturn(authority);
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
             handler.get().handle(context);
@@ -783,7 +783,7 @@ class ElbV2ListenerOwnershipTest {
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
             HttpServerResponse response = mock(HttpServerResponse.class);
-            when(request.host()).thenReturn(HOST);
+            when(request.getHeader("Host")).thenReturn(HOST);
             when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(port, "127.0.0.1"));
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);

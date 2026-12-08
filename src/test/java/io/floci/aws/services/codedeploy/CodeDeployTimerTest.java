@@ -1,8 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -18,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -46,7 +47,7 @@ class CodeDeployTimerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/CodeDeployRole";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private static final Duration STOP_POLL = Duration.ofMillis(200);
     private static final Duration SSM_POLL = Duration.ofMillis(500);
@@ -70,7 +71,7 @@ class CodeDeployTimerTest {
 
     private CodeDeployService newService(Duration hookCallbackTimeout, Clock clock) {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
-                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), new ObjectMapper(),
+                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, hookCallbackTimeout, clock,
                 mock(CodeDeployAgentDeployment.class), null, new TimelineTimer(time),
                 CodeDeployTestRoles.allowAll());
@@ -81,7 +82,7 @@ class CodeDeployTimerTest {
     /** The service as production builds it: system clock, real sleeps and real future waits. */
     private CodeDeployService realTimeService() {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
-                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), new ObjectMapper(),
+                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, mock(CodeDeployAgentDeployment.class),
                 CodeDeployTestRoles.allowAll());
         svc.initializeStorage();
@@ -94,7 +95,7 @@ class CodeDeployTimerTest {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenAnswer(ignored -> account.get());
         CodeDeployService scoped = new CodeDeployService(lambdaService, mock(EcsService.class),
-                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), new ObjectMapper(),
+                mock(ElbV2Service.class), ssmCommandService, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 resolver, null, mock(CodeDeployAgentDeployment.class),
                 CodeDeployTestRoles.allowAll());
         scoped.createApplication(REGION, "account-app", "Server", null);
@@ -632,7 +633,7 @@ class CodeDeployTimerTest {
     private static String executionIdFrom(byte[] payload) {
         try {
             JsonNode node = JSON.readTree(payload);
-            return node.get("LifecycleEventHookExecutionId").asText();
+            return node.get("LifecycleEventHookExecutionId").asString();
         } catch (Exception e) {
             throw new IllegalStateException("Could not parse hook payload", e);
         }

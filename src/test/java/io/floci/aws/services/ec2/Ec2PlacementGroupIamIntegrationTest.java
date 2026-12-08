@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -19,6 +18,8 @@ import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.PlacementGroup;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class Ec2PlacementGroupIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -51,10 +52,10 @@ class Ec2PlacementGroupIamIntegrationTest {
                 Map.of("ec2:PlacementGroupName", name, "ec2:PlacementGroupStrategy", "cluster",
                         "ec2:Region", "us-east-1", "aws:RequestTag/audit-owner", fixture.marker));
         fixture.policy(create);
-        denied("CreateTags", () -> fixture.create(name, fixture.marker));
+        denied(fixture, arn(name), false, "CreateTags", () -> fixture.create(name, fixture.marker));
         fixture.absent(Region.US_EAST_1, name);
         fixture.policy(create, allow("ec2:CreateTags", arn + "-sibling", Map.of()));
-        denied("CreateTags", () -> fixture.create(name, fixture.marker));
+        denied(fixture, arn(name), false, "CreateTags", () -> fixture.create(name, fixture.marker));
         fixture.absent(Region.US_EAST_1, name);
         fixture.policy(create, allow("ec2:CreateTags", arn,
                 Map.of("ec2:CreateAction", "CreatePlacementGroup", "aws:RequestTag/audit-owner", fixture.marker)));
@@ -70,10 +71,10 @@ class Ec2PlacementGroupIamIntegrationTest {
         fixture.policy(allow("ec2:CreatePlacementGroup", arn(name),
                 Map.of("ec2:PlacementGroupStrategy", "cluster", "aws:RequestTag/audit-owner", fixture.marker)),
                 allow("ec2:CreateTags", arn(name), Map.of()));
-        denied("CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("partition").partitionCount(2)
+        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("partition").partitionCount(2)
                 .tagSpecifications(tags(fixture.marker))));
         fixture.absent(Region.US_EAST_1, name);
-        denied("CreatePlacementGroup", () -> fixture.create(name, "other"));
+        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.create(name, "other"));
         fixture.absent(Region.US_EAST_1, name);
         assertEquals(name, fixture.create(name, fixture.marker).groupName());
     }
@@ -85,8 +86,8 @@ class Ec2PlacementGroupIamIntegrationTest {
         Map<String, Object> deny = new LinkedHashMap<>(allow("ec2:CreateTags", arn(name), Map.of()));
         deny.put("Effect", "Deny");
         fixture.policy(allow(List.of("ec2:CreatePlacementGroup", "ec2:CreateTags"), arn(name), Map.of()), deny);
-        denied("CreateTags", () -> fixture.create(name, fixture.marker));
-        denied("CreateTags", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
+        denied(fixture, arn(name), true, "CreateTags", () -> fixture.create(name, fixture.marker));
+        denied(fixture, arn(name), true, "CreateTags", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
                 .tagSpecifications(tags(fixture.marker)).dryRun(true)));
         fixture.absent(Region.US_EAST_1, name);
         fixture.policy(allow(List.of("ec2:CreatePlacementGroup", "ec2:CreateTags"), arn(name), Map.of()));
@@ -99,10 +100,10 @@ class Ec2PlacementGroupIamIntegrationTest {
         String name = fixture.name(Region.US_EAST_1);
         String sibling = fixture.name(Region.US_EAST_1);
         fixture.policy(allow("ec2:CreatePlacementGroup", arn(name).replace(ACCOUNT, "222222222222"), Map.of()));
-        denied("CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
+        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
         fixture.absent(Region.US_EAST_1, name);
         fixture.policy(allow("ec2:CreatePlacementGroup", arn(name), Map.of()));
-        denied("CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(sibling).strategy("cluster")));
+        denied(fixture, arn(sibling), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(sibling).strategy("cluster")));
         fixture.absent(Region.US_EAST_1, sibling);
         PlacementGroup created = fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
                 .placementGroup();
@@ -116,7 +117,7 @@ class Ec2PlacementGroupIamIntegrationTest {
         String name = fixture.name(Region.US_WEST_2);
         fixture.policy(allow("ec2:CreatePlacementGroup", arn(name), Map.of()));
         try (Ec2Client west = fixture.user(Region.US_WEST_2)) {
-            denied("CreatePlacementGroup", () -> west.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
+            denied(fixture, arn(name).replace("us-east-1", "us-west-2"), false, "CreatePlacementGroup", () -> west.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
             fixture.absent(Region.US_WEST_2, name);
             fixture.policy(allow("ec2:CreatePlacementGroup", arn(name).replace("us-east-1", "us-west-2"), Map.of()));
             assertEquals(name, west.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
@@ -131,12 +132,12 @@ class Ec2PlacementGroupIamIntegrationTest {
         PlacementGroup original = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
                 .placementGroup();
         fixture.policy(allow("ec2:DescribePlacementGroups", arn(name), Map.of()));
-        denied("DescribePlacementGroups", () -> fixture.user.describePlacementGroups(r -> r.groupNames(name)));
+        denied(fixture, "*", false, "DescribePlacementGroups", () -> fixture.user.describePlacementGroups(r -> r.groupNames(name)));
         fixture.policy(allow("ec2:DescribePlacementGroups", "*", Map.of("ec2:Region", "us-east-1")));
         assertEquals(List.of(original),
                 fixture.user.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
         try (Ec2Client west = fixture.user(Region.US_WEST_2)) {
-            denied("DescribePlacementGroups", () -> west.describePlacementGroups(r -> r.filters(Filter.builder()
+            denied(fixture, "*", false, "DescribePlacementGroups", () -> west.describePlacementGroups(r -> r.filters(Filter.builder()
                     .name("group-name").values(name).build())));
         }
     }
@@ -148,8 +149,8 @@ class Ec2PlacementGroupIamIntegrationTest {
         PlacementGroup original = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
                 .tagSpecifications(tags(fixture.marker))).placementGroup();
         fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "wrong")));
-        denied("DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name)));
-        denied("DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name).dryRun(true)));
+        denied(fixture, arn(name), false, "DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name)));
+        denied(fixture, arn(name), false, "DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name).dryRun(true)));
         assertEquals(List.of(original),
                 fixture.root.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
         fixture.policy(allow("ec2:DeletePlacementGroup", arn(name),
@@ -168,13 +169,18 @@ class Ec2PlacementGroupIamIntegrationTest {
         return new Fixture();
     }
 
-    private static void denied(String operation, Runnable action) {
+    private static void denied(Fixture fixture, String resource, boolean explicitDeny,
+                               String operation, Runnable action) {
         Ec2Exception exception = assertThrows(Ec2Exception.class, action::run);
         assertEquals(403, exception.statusCode());
         // EC2's own envelope, which the EC2 SDK decodes: UnauthorizedOperation, with its message and request id.
         assertEquals("UnauthorizedOperation", exception.awsErrorDetails().errorCode());
-        assertEquals("You are not authorized to perform this operation. User is not authorized to perform: ec2:"
-                + operation, exception.awsErrorDetails().errorMessage());
+        String actionName = "ec2:" + operation;
+        String reason = explicitDeny ? " with an explicit deny in an identity-based policy"
+                : " because no identity-based policy allows the " + actionName + " action";
+        assertEquals("You are not authorized to perform this operation. User: arn:aws:iam::" + ACCOUNT
+                + ":user/" + fixture.userName + " is not authorized to perform: " + actionName
+                + " on resource: " + resource + reason, exception.awsErrorDetails().errorMessage());
         assertNotNull(exception.requestId());
         assertFalse(exception.requestId().isBlank());
     }
@@ -251,7 +257,7 @@ class Ec2PlacementGroupIamIntegrationTest {
             try {
                 EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), userName, "placement",
                         JSON.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(statements))));
-            } catch (JsonProcessingException failure) {
+            } catch (JacksonException failure) {
                 throw new AssertionError(failure);
             }
         }

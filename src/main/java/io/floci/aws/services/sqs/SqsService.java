@@ -1,13 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -15,6 +7,8 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -25,7 +19,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
@@ -34,11 +27,19 @@ import io.floci.aws.services.sqs.SqsResetAdmission.Operation;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -83,7 +84,7 @@ public class SqsService implements Resettable, ResourceProvider {
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
      * Both the maximum and the default were raised from 256 KiB in August 2025. */
     private static final int MIN_MAXIMUM_MESSAGE_SIZE = 1024;
-    private static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
+    public static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
     private static final int DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS = 345600;
     private static final int MIN_MESSAGE_RETENTION_PERIOD_SECONDS = 60;
     private static final int MAX_MESSAGE_RETENTION_PERIOD_SECONDS = 1209600;
@@ -567,6 +568,11 @@ public class SqsService implements Resettable, ResourceProvider {
      * them, to the {@code region::/<account>/<name>} key every lookup now uses. It runs in the
      * constructor, before any request can reach the stores. An entry whose destination already
      * holds a different value stays where it is, so no stored data is dropped.
+     *
+     * <p>An entry persisted before storage was account-scoped has no account prefix, so it moves
+     * to the account its queue path names even when its key already has the current form. The
+     * lookups by queue URL read only that account's entries, and the persisted messages and
+     * deduplication state are loaded by their account-scoped key.
      */
     private static <V> void rekeyToAccountAndName(StorageBackend<String, V> store) {
         if (store == null) {
@@ -576,7 +582,7 @@ public class SqsService implements Resettable, ResourceProvider {
             aware.scanAllAccountsWithRawKeys().forEach((rawKey, value) -> {
                 boolean prefixed = AccountAwareStorageBackend.hasAccountPrefix(rawKey);
                 String storedKey = prefixed ? rawKey.substring(13) : rawKey;
-                if (!hasLongerQueuePath(storedKey)) {
+                if (prefixed ? !hasLongerQueuePath(storedKey) : !storedKey.contains("::")) {
                     return;
                 }
                 String key = accountAndNameKey(storedKey);
@@ -612,7 +618,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    private static final ObjectMapper MIGRATION_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final ObjectMapper MIGRATION_MAPPER = JacksonConfig.jsonMapper();
 
     /** Whether two stored values hold the same data, compared as the storage layer serializes them. */
     private static boolean sameValue(Object a, Object b) {
@@ -621,7 +627,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         try {
             return MIGRATION_MAPPER.valueToTree(a).equals(MIGRATION_MAPPER.valueToTree(b));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.debugv("SQS migration could not compare stored values: {0}", e.getMessage());
             return false;
         }
@@ -1388,8 +1394,9 @@ public class SqsService implements Resettable, ResourceProvider {
         return normalized;
     }
 
-    private static final ObjectMapper REDRIVE_POLICY_MAPPER =
-            new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper REDRIVE_POLICY_MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     /**
      * AWS stores RedrivePolicy and RedriveAllowPolicy as compact JSON, so a document sent with
@@ -1413,7 +1420,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     continue;
                 }
                 compact = REDRIVE_POLICY_MAPPER.writeValueAsString(document);
-            } catch (JsonProcessingException ignored) {
+            } catch (JacksonException ignored) {
                 continue;
             }
             if (!compact.equals(value)) {
@@ -1773,10 +1780,10 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         RedrivePolicy parsed;
         try {
-            JsonNode rp = new ObjectMapper().readTree(rawPolicy);
+            JsonNode rp = JacksonConfig.jsonMapper().readTree(rawPolicy);
             parsed = new RedrivePolicy(rawPolicy,
-                    rp.has("maxReceiveCount") ? rp.get("maxReceiveCount").asInt() : -1,
-                    rp.has("deadLetterTargetArn") ? rp.get("deadLetterTargetArn").asText() : null
+                    rp.has("maxReceiveCount") ? JsonNodes.asInt(rp.get("maxReceiveCount"), 0) : -1,
+                    rp.has("deadLetterTargetArn") ? JsonNodes.asText(rp.get("deadLetterTargetArn")) : null
             );
         } catch (Exception e) {
             LOG.warnv("Failed to parse RedrivePolicy for queue {0}", queue.getQueueUrl());
@@ -2314,9 +2321,9 @@ public class SqsService implements Resettable, ResourceProvider {
             return null;
         }
         try {
-            JsonNode policy = new ObjectMapper().readTree(raw);
+            JsonNode policy = JacksonConfig.jsonMapper().readTree(raw);
             JsonNode dlqArn = policy.get("deadLetterTargetArn");
-            return dlqArn != null && !dlqArn.isNull() ? dlqArn.asText() : null;
+            return dlqArn != null && !dlqArn.isNull() ? JsonNodes.asText(dlqArn) : null;
         } catch (Exception e) {
             return null;
         }
@@ -2397,7 +2404,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 .map(Queue::getTags).filter(Objects::nonNull).orElse(Map.of());
     }
 
-    private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
+    private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
 
     public void addPermission(String queueUrl, String label, List<String> awsAccountIds,
                               List<String> actionNames, String region) {
@@ -2676,9 +2683,18 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    /** One active queue's AWS/SQS metrics for one publication. */
+    /**
+     * One active queue's AWS/SQS metrics for one publication, with the queue's tags, a map TagQueue and UntagQueue
+     * replace rather than change.
+     */
     record QueueMetrics(String accountId, String region, String queueName, boolean fifo,
-                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity) {
+                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity,
+                        Map<String, String> tags) {
+
+        /** The queue's ARN. */
+        String queueArn() {
+            return AwsArnUtils.Arn.of("sqs", region, accountId, queueName).toString();
+        }
     }
 
     /**
@@ -2709,7 +2725,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     return;
                 }
                 metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
-                        queue.getQueueName(), queue.isFifo(), gauges, activity));
+                        queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
             });
             return metrics;
         }
@@ -2755,6 +2771,14 @@ public class SqsService implements Resettable, ResourceProvider {
             }
         }
         return queueStore.get(storageKey);
+    }
+
+    /**
+     * The account a queue URL names, read the way this service keys a queue: the first of the last two
+     * path segments, when it is a twelve-digit account id. Null when the URL names none.
+     */
+    public static String queueAccount(String queueUrl) {
+        return accountFromQueueUrl(queueUrl);
     }
 
     private static String accountFromQueueUrl(String queueUrl) {

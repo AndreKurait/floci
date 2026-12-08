@@ -1,6 +1,6 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.quarkus.test.InjectMock;
@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.ecr.model.Layer;
 import software.amazon.awssdk.services.ecr.model.LifecyclePolicyNotFoundException;
 import software.amazon.awssdk.services.ecr.model.LifecyclePolicyPreviewNotFoundException;
 import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -48,7 +49,7 @@ import static org.mockito.Mockito.*;
 @QuarkusTest
 class EcrLifecyclePreviewIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
 
     @TestHTTPResource("/")

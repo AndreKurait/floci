@@ -1,12 +1,13 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Locale;
@@ -15,9 +16,9 @@ import java.util.Set;
 
 /** Complete snapshot extension plus documentation on explicitly identified exported entities. */
 final class RestApiDocumentationExporter {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Set<String> INFO_FIELDS = Set.of("description", "termsOfService", "contact", "license");
     private static final Set<String> METHOD_FIELDS = Set.of("description", "summary", "tags", "externalDocs", "deprecated");
     private static final Set<String> DESCRIPTION = Set.of("description");
@@ -34,7 +35,7 @@ final class RestApiDocumentationExporter {
             JsonNode properties;
             try {
                 properties = JSON.readTree(part.properties());
-            } catch (JsonProcessingException failure) {
+            } catch (JacksonException failure) {
                 throw new IllegalStateException("Cannot read stored documentation properties", failure);
             }
             if (properties == null || !properties.isObject()) {

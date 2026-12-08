@@ -1,7 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
@@ -20,6 +19,9 @@ import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -46,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** SDK-owned resources and complete HTTP/model captures, shared by mock and native EC2 profiles. */
 final class AutoScalingEventSdkFixture implements AutoCloseable {
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String ACCOUNT = "815670000071";
     static final String LAUNCH = "EC2 Instance Launch Successful";
     static final String TERMINATE = "EC2 Instance Terminate Successful";
@@ -250,8 +252,8 @@ final class AutoScalingEventSdkFixture implements AutoCloseable {
                 if (eventIds.add(event.path("id").asText())) {
                     messages.add(event);
                 }
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new IllegalStateException("Invalid Auto Scaling event JSON", failure);
             }
             sqs.deleteMessage(b -> b.queueUrl(queueUrl).receiptHandle(message.receiptHandle()));
         }

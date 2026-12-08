@@ -1,7 +1,5 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -20,11 +18,14 @@ import io.floci.aws.services.athena.model.WorkGroup;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBatch;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -452,6 +453,43 @@ class AthenaPreparedStatementServiceTest {
         private volatile boolean block;
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public void apply(StorageBatch<String, WorkGroup> batch) {
+            if (!batch.deletes().isEmpty()) {
+                if (failDelete) {
+                    throw new IllegalStateException("Injected deletion rejection before any write");
+                }
+                if (blockDelete) {
+                    deleteEntered.countDown();
+                    try {
+                        if (!deleteRelease.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Deletion was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                    }
+                }
+            }
+            if (!batch.puts().isEmpty()) {
+                if (fail) {
+                    throw new IllegalStateException("Injected rejection before any write");
+                }
+                if (block) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Writer was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                    }
+                }
+            }
+            super.apply(batch);
+        }
 
         @Override
         public void deleteAllAtomically(Set<String> keys) {

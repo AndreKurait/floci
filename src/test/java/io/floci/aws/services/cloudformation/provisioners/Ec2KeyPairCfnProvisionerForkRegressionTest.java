@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.KeyPair;
 import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -20,7 +21,7 @@ class Ec2KeyPairCfnProvisionerForkRegressionTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final SsmService ssm = mock(SsmService.class);
     private final Ec2KeyPairCfnProvisioner owner = new Ec2KeyPairCfnProvisioner(ec2, ssm);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void legacyArrayInputsKeepAnUnchangedKey() throws Exception {

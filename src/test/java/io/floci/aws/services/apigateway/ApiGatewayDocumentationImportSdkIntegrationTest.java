@@ -1,9 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -17,6 +14,10 @@ import software.amazon.awssdk.services.apigateway.model.GetDocumentationPartsRes
 import software.amazon.awssdk.services.apigateway.model.ImportDocumentationPartsResponse;
 import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.HashSet;
@@ -32,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class ApiGatewayDocumentationImportSdkIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
     @Test
     void defaultAndExplicitMergePreserveOtherAttributesAndApiDefinitions() throws Exception {
@@ -209,16 +210,11 @@ class ApiGatewayDocumentationImportSdkIntegrationTest {
     }
 
     static String document(List<Map<String, Object>> parts) {
-        ObjectNode document = JSON.createObjectNode().put("openapi", "3.0.1");
-        document.putObject("info").put("title", "Documentation only; must not rename the API").put("version", "1");
-        document.putObject("paths");
-        document.putObject("x-amazon-apigateway-documentation").put("version", "snapshot-1")
-                .set("documentationParts", JSON.valueToTree(parts));
-        return document.toString();
+        return ApiGatewayDocumentationFixtures.document(parts);
     }
 
     static Map<String, Object> part(Map<String, String> location, Object properties) {
-        return Map.of("location", location, "properties", properties);
+        return ApiGatewayDocumentationFixtures.part(location, properties);
     }
 
     private static JsonNode properties(ApiGatewayClient client, String api, String part) throws Exception {

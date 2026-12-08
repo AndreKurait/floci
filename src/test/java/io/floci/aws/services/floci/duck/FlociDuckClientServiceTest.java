@@ -1,9 +1,8 @@
 package io.floci.aws.services.floci.duck;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -39,7 +40,7 @@ class FlociDuckClientServiceTest {
 
     @Test
     void executeOmitsNullOutputPath() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
@@ -66,7 +67,7 @@ class FlociDuckClientServiceTest {
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
         client.execute("CREATE VIEW example AS SELECT 1", "", null);
 
-        assertEquals("CREATE VIEW example AS SELECT 1", requestBody.get().path("sql").asText());
+        assertEquals("CREATE VIEW example AS SELECT 1", requestBody.get().path("sql").asString());
         assertFalse(requestBody.get().has("output_s3_path"));
     }
 
@@ -74,7 +75,7 @@ class FlociDuckClientServiceTest {
     void s3EndpointUsesListenPortNotAdvertisedPort() throws Exception {
         // docker run -p 4811:4566 -e FLOCI_BASE_URL=http://localhost:4811: 4811 exists only on the
         // host, so the sidecar must call Floci on the port it listens on.
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
@@ -98,12 +99,12 @@ class FlociDuckClientServiceTest {
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
         client.execute("SELECT 1", "", null);
 
-        assertEquals("http://172.18.0.2:4566", requestBody.get().path("s3_endpoint").asText());
+        assertEquals("http://172.18.0.2:4566", requestBody.get().path("s3_endpoint").asString());
     }
 
     @Test
     void executeInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
@@ -130,17 +131,17 @@ class FlociDuckClientServiceTest {
                 "ASIAEXAMPLE", "secretKey123", "tokenXYZ");
 
         JsonNode body = requestBody.get();
-        assertEquals("ASIAEXAMPLE", body.path("s3_access_key").asText());
-        assertEquals("secretKey123", body.path("s3_secret_key").asText());
-        assertEquals("s3://bucket/out.csv", body.path("output_s3_path").asText());
-        String setupSql = body.path("setup_sql").asText();
+        assertEquals("ASIAEXAMPLE", body.path("s3_access_key").asString());
+        assertEquals("secretKey123", body.path("s3_secret_key").asString());
+        assertEquals("s3://bucket/out.csv", body.path("output_s3_path").asString());
+        String setupSql = body.path("setup_sql").asString();
         assertTrue(setupSql.startsWith("SET s3_session_token = 'tokenXYZ';\n"));
         assertTrue(setupSql.contains("INSTALL iceberg;"));
     }
 
     @Test
     void queryInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/query", exchange -> {
@@ -168,9 +169,9 @@ class FlociDuckClientServiceTest {
         client.query("SELECT 1 AS col", "", "ASIAEXAMPLE", "secretKey123", "tokenXYZ");
 
         JsonNode body = requestBody.get();
-        assertEquals("ASIAEXAMPLE", body.path("s3_access_key").asText());
-        assertEquals("secretKey123", body.path("s3_secret_key").asText());
-        String setupSql = body.path("setup_sql").asText();
+        assertEquals("ASIAEXAMPLE", body.path("s3_access_key").asString());
+        assertEquals("secretKey123", body.path("s3_secret_key").asString());
+        String setupSql = body.path("setup_sql").asString();
         assertEquals("SET s3_session_token = 'tokenXYZ';\n", setupSql);
     }
 
@@ -191,7 +192,7 @@ class FlociDuckClientServiceTest {
         Map<String, String> regions = Map.of("eu-data", "eu-west-1", "us-data", "us-east-1");
         FlociDuckClient client = new FlociDuckClient(mock(FlociDuckManager.class), config,
                 new ContainerReachableEndpoint(config, mock(DockerHostResolver.class), embeddedDnsServer, null, 4566),
-                new ObjectMapper(), bucket -> Optional.ofNullable(regions.get(bucket)));
+                JacksonConfig.jsonMapper(), bucket -> Optional.ofNullable(regions.get(bucket)));
 
         String setup = client.withBucketRegions("SET threads = 1;", "111111111111", "o'secret", "token",
                 "SELECT * FROM read_csv('s3://eu-data/a.csv') JOIN read_csv('s3://us-data/b.csv') USING (id)",

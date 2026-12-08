@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -42,8 +43,7 @@ final class DerivedSigningKeyService {
 
     static final int MAX_BODY_BYTES = 16384;
     private static final Duration DATE_SKEW = Duration.ofMinutes(15);
-    private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private static final Set<String> FIELDS = Set.of(
             "correlationId", "accessKeyId", "sessionToken", "date", "region", "service", "level");
     private static final Pattern CORRELATION_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
@@ -133,7 +133,7 @@ final class DerivedSigningKeyService {
         }
         Map<String, String> result = new HashMap<>();
         for (Map.Entry<String, JsonNode> field : tree.properties()) {
-            if (!field.getValue().isTextual()) {
+            if (!field.getValue().isString()) {
                 throw new Refused(Refusal.INVALID_REQUEST);
             }
             result.put(field.getKey(), field.getValue().textValue());

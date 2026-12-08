@@ -1,13 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.MissingNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryServiceResolver;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -64,6 +63,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -198,7 +201,7 @@ public class ResourceArnBuilder {
     }
 
     public ResourceArnBuilder() {
-        this(new ObjectMapper(), null, null, null, null, null, null, null, null, null, null, null);
+        this(JacksonConfig.jsonMapper());
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper) {
@@ -389,8 +392,8 @@ public class ResourceArnBuilder {
         }
         if ("kms:RetireGrant".equals(operation)) {
             JsonNode body = readJsonBody(ctx);
-            if (body != null && body.path("GrantToken").isTextual()) {
-                String grantKey = grantKeyArn(body.path("GrantToken").textValue(), null, region);
+            if (body != null && body.path("GrantToken").isString()) {
+                String grantKey = grantKeyArn(body.path("GrantToken").stringValue(), null, region);
                 if (grantKey != null) {
                     return List.of(grantKey);
                 }
@@ -412,6 +415,19 @@ public class ResourceArnBuilder {
                 return resources.get();
             }
         }
+        if ("iot".equals(credentialScope) && "iot:DeleteJob".equals(operation)) {
+            String jobId = ctx.getUriInfo().getPathParameters().getFirst("jobId");
+            return List.of(jobId == null ? "*"
+                    : AwsArnUtils.Arn.of("iot", region, accountId, IotResourceType.JOB.prefix() + jobId).toString());
+        }
+        if ("mq".equals(credentialScope) && operation != null && switch (operation) {
+            case "mq:DescribeConfiguration", "mq:UpdateConfiguration", "mq:DeleteConfiguration",
+                    "mq:DescribeConfigurationRevision", "mq:ListConfigurationRevisions" -> true;
+            default -> false;
+        }) {
+            String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
+            return List.of(AmazonMqConfigurationService.configurationArn(new Scope(partition, accountId, region), id));
+        }
         if (operation != null && operation.startsWith(credentialScope + ":") && RequestResources.reads(operation)) {
             return namedResources(credentialScope, operation, ctx, region, accountId, partition);
         }
@@ -427,13 +443,13 @@ public class ResourceArnBuilder {
                 JsonNode name = body.get("name");
                 try {
                     return List.of(BatchSchedulingPolicyTarget.arn(partition, region, accountId,
-                            name != null && name.isTextual() ? name.textValue() : null));
+                            name != null && name.isString() ? name.stringValue() : null));
                 } catch (AwsException invalidName) {
                     return List.of("*");
                 }
             }
             JsonNode arn = body.get("arn");
-            return List.of(arn != null && arn.isTextual() ? arn.textValue() : "*");
+            return List.of(arn != null && arn.isString() ? arn.stringValue() : "*");
         }
         if ("batch".equals(credentialScope)
                 && ("batch:TagResource".equals(operation) || "batch:UntagResource".equals(operation)
@@ -442,11 +458,6 @@ public class ResourceArnBuilder {
             if (BatchSchedulingPolicyTarget.isPolicySelector(arn)) {
                 return List.of(arn);
             }
-        }
-        if ("iot".equals(credentialScope) && "iot:DeleteJob".equals(operation)) {
-            String jobId = ctx.getUriInfo().getPathParameters().getFirst("jobId");
-            return List.of(jobId == null ? "*"
-                    : AwsArnUtils.Arn.of("iot", region, accountId, IotResourceType.JOB.prefix() + jobId).toString());
         }
         if ("cloudfront".equals(credentialScope) && operation != null && Set.of("cloudfront:GetFieldLevelEncryption",
                 "cloudfront:GetFieldLevelEncryptionConfig", "cloudfront:GetFieldLevelEncryptionProfile",
@@ -478,7 +489,7 @@ public class ResourceArnBuilder {
         if ("kinesis".equals(credentialScope) && operation != null && Set.of("kinesis:GetResourcePolicy",
                 "kinesis:PutResourcePolicy", "kinesis:DeleteResourcePolicy").contains(operation)) {
             JsonNode body = readJsonBody(ctx);
-            String resource = body == null ? null : body.path("ResourceARN").asText(null);
+            String resource = body == null ? null : JsonNodes.asText(body.path("ResourceARN"), null);
             return List.of(resource == null || resource.isEmpty() ? "*" : resource);
         }
         if ("cloudfront".equals(credentialScope) && "cloudfront:TestFunction".equals(operation)) {
@@ -497,8 +508,8 @@ public class ResourceArnBuilder {
             if (target == null || target.isNull()) {
                 return List.of(AwsArnUtils.Arn.global(partition, "account", accountId, "account").toString());
             }
-            String resource = target.isTextual() && accountService != null && accountService.isResolvable()
-                    ? accountService.get().regionMemberArn(accountId, target.textValue()).orElse("*") : "*";
+            String resource = target.isString() && accountService != null && accountService.isResolvable()
+                    ? accountService.get().regionMemberArn(accountId, target.stringValue()).orElse("*") : "*";
             return List.of(resource);
         }
         // Task tokens resolve their authorization resource from recorded workflow ownership.
@@ -506,16 +517,8 @@ public class ResourceArnBuilder {
                 "states:SendTaskFailure", "states:SendTaskHeartbeat").contains(operation)) {
             JsonNode body = readJsonBody(ctx);
             String resource = body == null || stepFunctionsService == null || stepFunctionsService.isUnsatisfied()
-                    ? null : stepFunctionsService.get().callbackResourceArn(body.path("taskToken").asText(null), accountId);
+                    ? null : stepFunctionsService.get().callbackResourceArn(JsonNodes.asText(body.path("taskToken"), null), accountId);
             return List.of(resource == null ? "*" : resource);
-        }
-        if ("mq".equals(credentialScope) && operation != null && switch (operation) {
-            case "mq:DescribeConfiguration", "mq:UpdateConfiguration", "mq:DeleteConfiguration",
-                    "mq:DescribeConfigurationRevision", "mq:ListConfigurationRevisions" -> true;
-            default -> false;
-        }) {
-            String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
-            return List.of(AmazonMqConfigurationService.configurationArn(new Scope(partition, accountId, region), id));
         }
         if ("mq:CreateConfiguration".equals(operation) || "mq:ListConfigurations".equals(operation)) {
             return List.of("*");
@@ -639,6 +642,24 @@ public class ResourceArnBuilder {
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), this::storedResourceArns);
     }
 
+    /**
+     * Whether the service of {@code namespace} acts on the resource {@code arn} names in the account the ARN names,
+     * another than the caller's {@code accountId}, as its {@link StoredResourceArns#reachedInItsAccount} answers, so
+     * whether the caller may use it is that service's handler's to answer; false when the namespace registers no
+     * finder.
+     */
+    public boolean reachedInItsAccount(String namespace, String arn, String accountId) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        String owner = AwsArnUtils.parse(arn).accountId();
+        if (owner.isEmpty() || owner.equals(accountId)) {
+            return false;
+        }
+        StoredResourceArns stored = storedResourceArns(namespace);
+        return stored != null && stored.reachedInItsAccount(arn, accountId);
+    }
+
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
     private StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
@@ -685,8 +706,8 @@ public class ResourceArnBuilder {
         }
         String path = IamActionRegistry.decodedPath(ctx);
         boolean create = path.endsWith("/groups") || path.endsWith("/groups/");
-        String group = create ? body.path("Name").asText()
-                : body.path("Group").asText(body.path("GroupName").asText());
+        String group = create ? JsonNodes.asText(body.path("Name"))
+                : JsonNodes.asText(body.path("Group"), JsonNodes.asText(body.path("GroupName")));
         if (group.isEmpty()) {
             return "*";
         }
@@ -699,7 +720,7 @@ public class ResourceArnBuilder {
                                           String region, String accountId, String partition) {
         if (LogTransformerTarget.supports(action)) {
             JsonNode body = readJsonBody(ctx);
-            String identifier = body == null ? null : body.path("logGroupIdentifier").asText(null);
+            String identifier = body == null ? null : JsonNodes.asText(body.path("logGroupIdentifier"), null);
             return List.of(LogTransformerTarget.resolve(identifier, region, accountId, partition).arn());
         }
         if ("logs:TestTransformer".equals(action)) {
@@ -711,8 +732,8 @@ public class ResourceArnBuilder {
                 return List.of("*");
             }
             String group = new AwsArnUtils.Arn(partition, "logs", region, accountId,
-                    CloudWatchLogsResourceType.LOG_GROUP.prefix() + body.path("logGroupName").asText() + ":*").toString();
-            String destination = body.path("destinationArn").asText();
+                    CloudWatchLogsResourceType.LOG_GROUP.prefix() + JsonNodes.asText(body.path("logGroupName")) + ":*").toString();
+            String destination = JsonNodes.asText(body.path("destinationArn"));
             return CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(destination)
                     ? List.of(group, destination) : List.of(group);
         }
@@ -735,16 +756,16 @@ public class ResourceArnBuilder {
             return List.of("*");
         }
         if (LogGroupTagTarget.supports(action)) {
-            String resourceArn = body.path("resourceArn").asText();
+            String resourceArn = JsonNodes.asText(body.path("resourceArn"));
             // A delivery source, destination or delivery is tagged through the same operations.
             if (CloudWatchLogsDeliveryService.isDeliveryResourceArn(resourceArn)) {
                 return List.of(resourceArn);
             }
             return List.of(LogGroupTagTarget.resolve(resourceArn, region, accountId, partition).arn());
         }
-        String name = body.path("logGroupName").asText();
+        String name = JsonNodes.asText(body.path("logGroupName"));
         String resource = CloudWatchLogsResourceType.LOG_GROUP.prefix() + name + (stream
-                ? ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(body.path("logStreamName").asText())
+                ? ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(JsonNodes.asText(body.path("logStreamName")))
                 : "logs:CreateExportTask".equals(action) ? "" : ":*");
         return List.of(new AwsArnUtils.Arn(partition, "logs", region, accountId, resource).toString());
     }
@@ -1147,7 +1168,7 @@ public class ResourceArnBuilder {
                 + (suffix == null || suffix.isBlank() ? "" : "_" + suffix);
         String path = ServiceLinkedRoles.PATH + ServicePrincipals.canonical(serviceName) + "/";
         return List.of(AwsArnUtils.Arn.global(partition, "iam", accountId,
-                "role" + path + roleName).toString());
+                IamResourceType.ROLE.resource(path, roleName)).toString());
     }
 
     /**
@@ -1481,15 +1502,15 @@ public class ResourceArnBuilder {
         }
         JsonNode body = readJsonBody(ctx);
         JsonNode name = body == null ? null : body.get("FunctionName");
-        if (name == null || !name.isTextual() || name.asText().isEmpty()) {
+        if (name == null || !name.isString() || JsonNodes.asText(name).isEmpty()) {
             return "*";
         }
         try {
             return AwsArnUtils.Arn.of("lambda", region, accountId,
-                    LambdaResourceType.FUNCTION.prefix() + LambdaArnUtils.resolve(name.asText()).name()).toString();
+                    LambdaResourceType.FUNCTION.prefix() + LambdaArnUtils.resolve(JsonNodes.asText(name)).name()).toString();
         } catch (AwsException e) {
             // A name Lambda refuses, which its handler answers with a 400 before creating anything.
-            return AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + name.asText()).toString();
+            return AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + JsonNodes.asText(name)).toString();
         }
     }
 
@@ -1596,7 +1617,7 @@ public class ResourceArnBuilder {
             }
             if (path.equals("/2025-09-09/microvms") && "POST".equalsIgnoreCase(ctx.getMethod())) {
                 JsonNode body = readJsonBody(ctx);
-                String identifier = body == null ? null : body.path("imageIdentifier").asText(null);
+                String identifier = body == null ? null : JsonNodes.asText(body.path("imageIdentifier"), null);
                 return identifier == null || identifier.isBlank() ? "*" : microvmImageArn(region, accountId, identifier);
             }
             return "*";
@@ -1674,7 +1695,7 @@ public class ResourceArnBuilder {
             String group;
             if ("POST".equalsIgnoreCase(ctx.getMethod()) || "PUT".equalsIgnoreCase(ctx.getMethod())) {
                 JsonNode body = readJsonBody(ctx);
-                group = body == null ? null : body.path("GroupName").asText(null);
+                group = body == null ? null : JsonNodes.asText(body.path("GroupName"), null);
             } else {
                 group = ctx.getUriInfo().getQueryParameters().getFirst("groupName");
             }
@@ -1799,7 +1820,7 @@ public class ResourceArnBuilder {
         if (segments.length == 1) {
             JsonNode body = "clusters".equals(segments[0]) && "POST".equalsIgnoreCase(ctx.getMethod())
                     ? readJsonBody(ctx) : null;
-            String cluster = body == null ? null : body.path("name").asText(null);
+            String cluster = body == null ? null : JsonNodes.asText(body.path("name"), null);
             return cluster == null || cluster.isBlank() ? "*" : eksClusterArn(cluster, region, accountId);
         }
         String name = pathSegment(segments[1]);
@@ -1901,7 +1922,7 @@ public class ResourceArnBuilder {
         }
         if ("/tags".equals(path) && "POST".equalsIgnoreCase(ctx.getMethod())) {
             JsonNode body = readJsonBody(ctx);
-            return body == null ? null : body.path("resourceArn").asText(null);
+            return body == null ? null : JsonNodes.asText(body.path("resourceArn"), null);
         }
         if ("/tags".equals(path) || "/v1/tags".equals(path)) {
             return ctx.getUriInfo().getQueryParameters().getFirst("resourceArn");
@@ -2023,7 +2044,7 @@ public class ResourceArnBuilder {
             resourceArn = path.substring(BEDROCK_RESOURCE_POLICY_ROUTE.length() + 1);
         } else if (BEDROCK_RESOURCE_POLICY_ROUTE.equals(path) && "POST".equalsIgnoreCase(ctx.getMethod())) {
             JsonNode body = readJsonBody(ctx);
-            resourceArn = body == null ? null : body.path("resourceArn").asText(null);
+            resourceArn = body == null ? null : JsonNodes.asText(body.path("resourceArn"), null);
         }
         return AwsArnUtils.isArn(resourceArn) ? resourceArn : "*";
     }
@@ -2043,8 +2064,8 @@ public class ResourceArnBuilder {
             String owner = firstFormParam(ctx, "QueueOwnerAWSAccountId");
             JsonNode json = readJsonBody(ctx);
             if (json != null && json.isObject()) {
-                queueName = json.path("QueueName").asText(null);
-                owner = json.path("QueueOwnerAWSAccountId").asText(null);
+                queueName = JsonNodes.asText(json.path("QueueName"), null);
+                owner = JsonNodes.asText(json.path("QueueOwnerAWSAccountId"), null);
             }
             String queueAccount = "sqs:GetQueueUrl".equals(operation) && owner != null && owner.matches("\\d{12}")
                     ? owner : accountId;
@@ -2056,9 +2077,9 @@ public class ResourceArnBuilder {
             JsonNode json = readJsonBody(ctx);
             if (json != null && json.isObject()) {
                 if (json.hasNonNull("QueueUrl")) {
-                    queueUrl = json.get("QueueUrl").asText().trim();
+                    queueUrl = JsonNodes.asText(json.get("QueueUrl")).trim();
                 } else if (operation == null && json.hasNonNull("QueueName")) {
-                    String queueName = json.get("QueueName").asText().trim();
+                    String queueName = JsonNodes.asText(json.get("QueueName")).trim();
                     if (!queueName.isEmpty()) {
                         return new AwsArnUtils.Arn(partition, "sqs", region, accountId, queueName).toString();
                     }
@@ -2077,7 +2098,7 @@ public class ResourceArnBuilder {
         if (topicArn == null) {
             JsonNode json = readJsonBody(ctx);
             if (json != null && json.isObject() && json.hasNonNull("TopicArn")) {
-                topicArn = json.get("TopicArn").asText().trim();
+                topicArn = JsonNodes.asText(json.get("TopicArn")).trim();
             }
         }
         return (topicArn != null && !topicArn.isEmpty())
@@ -2095,63 +2116,63 @@ public class ResourceArnBuilder {
         JsonNode json = readJsonBody(ctx);
         if (json != null && json.isObject()) {
             if (json.hasNonNull("TableName")) {
-                String tableName = json.get("TableName").asText().trim();
+                String tableName = JsonNodes.asText(json.get("TableName")).trim();
                 if (!tableName.isEmpty()) {
                     return List.of(toDynamoDbTableArn(tableName, region, accountId));
                 }
             }
             if (json.path("TableCreationParameters").hasNonNull("TableName")) {
-                String tableName = json.path("TableCreationParameters").get("TableName").asText().trim();
+                String tableName = JsonNodes.asText(json.path("TableCreationParameters").get("TableName")).trim();
                 if (!tableName.isEmpty()) {
                     return List.of(toDynamoDbTableArn(tableName, region, accountId));
                 }
             }
             if (json.hasNonNull("ResourceArn")) {
-                String resourceArn = json.get("ResourceArn").asText().trim();
+                String resourceArn = JsonNodes.asText(json.get("ResourceArn")).trim();
                 if (!resourceArn.isEmpty()) {
                     return List.of(resourceArn);
                 }
             }
             if (json.hasNonNull("TableArn")) {
-                String tableArn = json.get("TableArn").asText().trim();
+                String tableArn = JsonNodes.asText(json.get("TableArn")).trim();
                 if (!tableArn.isEmpty()) {
                     return List.of(tableArn);
                 }
             }
             if (json.hasNonNull("StreamArn")) {
-                String streamArn = json.get("StreamArn").asText().trim();
+                String streamArn = JsonNodes.asText(json.get("StreamArn")).trim();
                 if (!streamArn.isEmpty()) {
                     return List.of(streamArn);
                 }
             }
             if (json.hasNonNull("ExportArn")) {
-                String exportArn = json.get("ExportArn").asText().trim();
+                String exportArn = JsonNodes.asText(json.get("ExportArn")).trim();
                 if (!exportArn.isEmpty()) {
                     return List.of(exportArn);
                 }
             }
             if (json.hasNonNull("ImportArn")) {
-                String importArn = json.get("ImportArn").asText().trim();
+                String importArn = JsonNodes.asText(json.get("ImportArn")).trim();
                 if (!importArn.isEmpty()) {
                     return List.of(importArn);
                 }
             }
             // AWS authorizes RestoreTableToPointInTime on its source table.
             if (json.hasNonNull("SourceTableArn")) {
-                String sourceTableArn = json.get("SourceTableArn").asText().trim();
+                String sourceTableArn = JsonNodes.asText(json.get("SourceTableArn")).trim();
                 if (!sourceTableArn.isEmpty()) {
                     return List.of(sourceTableArn);
                 }
             }
             if (json.hasNonNull("SourceTableName")) {
-                String sourceTableName = json.get("SourceTableName").asText().trim();
+                String sourceTableName = JsonNodes.asText(json.get("SourceTableName")).trim();
                 if (!sourceTableName.isEmpty()) {
                     return List.of(toDynamoDbTableArn(sourceTableName, region, accountId));
                 }
             }
             if (json.hasNonNull("RequestItems") && json.get("RequestItems").isObject()) {
                 Set<String> arns = new LinkedHashSet<>();
-                Iterator<String> fieldNames = json.get("RequestItems").fieldNames();
+                Iterator<String> fieldNames = json.get("RequestItems").propertyNames().iterator();
                 while (fieldNames.hasNext()) {
                     String table = fieldNames.next().trim();
                     if (!table.isEmpty()) {
@@ -2168,15 +2189,15 @@ public class ResourceArnBuilder {
                 for (JsonNode item : items) {
                     String t = null;
                     if (item.hasNonNull("Put") && item.get("Put").hasNonNull("TableName")) {
-                        t = item.get("Put").get("TableName").asText();
+                        t = JsonNodes.asText(item.get("Put").get("TableName"));
                     } else if (item.hasNonNull("Delete") && item.get("Delete").hasNonNull("TableName")) {
-                        t = item.get("Delete").get("TableName").asText();
+                        t = JsonNodes.asText(item.get("Delete").get("TableName"));
                     } else if (item.hasNonNull("Update") && item.get("Update").hasNonNull("TableName")) {
-                        t = item.get("Update").get("TableName").asText();
+                        t = JsonNodes.asText(item.get("Update").get("TableName"));
                     } else if (item.hasNonNull("ConditionCheck") && item.get("ConditionCheck").hasNonNull("TableName")) {
-                        t = item.get("ConditionCheck").get("TableName").asText();
+                        t = JsonNodes.asText(item.get("ConditionCheck").get("TableName"));
                     } else if (item.hasNonNull("Get") && item.get("Get").hasNonNull("TableName")) {
-                        t = item.get("Get").get("TableName").asText();
+                        t = JsonNodes.asText(item.get("Get").get("TableName"));
                     }
                     if (t != null) {
                         t = t.trim();
@@ -2190,7 +2211,7 @@ public class ResourceArnBuilder {
                 }
             }
             if (json.hasNonNull("Statement")) {
-                String stmt = json.get("Statement").asText().trim();
+                String stmt = JsonNodes.asText(json.get("Statement")).trim();
                 String table = extractDynamoDbTableFromPartiQL(stmt);
                 if (table != null && !table.isEmpty()) {
                     return List.of(toDynamoDbTableArn(table, region, accountId));
@@ -2200,7 +2221,7 @@ public class ResourceArnBuilder {
                 Set<String> arns = new LinkedHashSet<>();
                 for (JsonNode s : json.get("Statements")) {
                     if (s.hasNonNull("Statement")) {
-                        String table = extractDynamoDbTableFromPartiQL(s.get("Statement").asText());
+                        String table = extractDynamoDbTableFromPartiQL(JsonNodes.asText(s.get("Statement")));
                         if (table != null && !table.isEmpty()) {
                             arns.add(toDynamoDbTableArn(table, region, accountId));
                         }
@@ -2214,7 +2235,7 @@ public class ResourceArnBuilder {
                 Set<String> arns = new LinkedHashSet<>();
                 for (JsonNode s : json.get("TransactStatements")) {
                     if (s.hasNonNull("Statement")) {
-                        String table = extractDynamoDbTableFromPartiQL(s.get("Statement").asText());
+                        String table = extractDynamoDbTableFromPartiQL(JsonNodes.asText(s.get("Statement")));
                         if (table != null && !table.isEmpty()) {
                             arns.add(toDynamoDbTableArn(table, region, accountId));
                         }
@@ -2244,13 +2265,13 @@ public class ResourceArnBuilder {
         JsonNode json = readJsonBody(ctx);
         if (json != null && json.isObject()) {
             if (json.hasNonNull("StreamARN")) {
-                String streamArn = json.get("StreamARN").asText().trim();
+                String streamArn = JsonNodes.asText(json.get("StreamARN")).trim();
                 if (!streamArn.isEmpty()) {
                     return streamArn;
                 }
             }
             if (json.hasNonNull("StreamName")) {
-                String streamName = json.get("StreamName").asText().trim();
+                String streamName = JsonNodes.asText(json.get("StreamName")).trim();
                 if (!streamName.isEmpty()) {
                     if (AwsArnUtils.isArnFor(streamName, "kinesis")) {
                         return streamName;
@@ -2259,7 +2280,7 @@ public class ResourceArnBuilder {
                 }
             }
             if (json.hasNonNull("ResourceARN")) {
-                String resourceArn = json.get("ResourceARN").asText().trim();
+                String resourceArn = JsonNodes.asText(json.get("ResourceARN")).trim();
                 if (!resourceArn.isEmpty()) {
                     return resourceArn;
                 }
@@ -2292,13 +2313,13 @@ public class ResourceArnBuilder {
         if (json != null && json.isObject()) {
             if ("secretsmanager:CreateSecret".equals(action)) {
                 if (json.hasNonNull("Name")) {
-                    String name = json.get("Name").asText().trim();
+                    String name = JsonNodes.asText(json.get("Name")).trim();
                     if (!name.isEmpty()) {
                         return secretArn(name + UNASSIGNED_SECRET_SUFFIX, region, accountId, partition);
                     }
                 }
             } else if (json.hasNonNull("SecretId")) {
-                String secretId = json.get("SecretId").asText().trim();
+                String secretId = JsonNodes.asText(json.get("SecretId")).trim();
                 if (!secretId.isEmpty()) {
                     Optional<String> stored = storedSecretArn(secretId, region, accountId);
                     if (AwsArnUtils.isArnFor(secretId, "secretsmanager")) {
@@ -2334,11 +2355,11 @@ public class ResourceArnBuilder {
         if (syncResources != null) {
             return syncResources;
         }
-        if (json != null && "Document".equals(json.path("ResourceType").asText())
+        if (json != null && "Document".equals(JsonNodes.asText(json.path("ResourceType")))
                 && ("AddTagsToResource".equals(action) || "ListTagsForResource".equals(action)
                 || "RemoveTagsFromResource".equals(action))) {
             return List.of(new AwsArnUtils.Arn(partition, "ssm", region, accountId,
-                    SsmResourceType.DOCUMENT.prefix() + json.path("ResourceId").asText()).toString());
+                    SsmResourceType.DOCUMENT.prefix() + JsonNodes.asText(json.path("ResourceId"))).toString());
         }
         List<String> sessionResources = ssmSessionResources(action, json, region, accountId, partition);
         if (sessionResources != null) {
@@ -2350,13 +2371,13 @@ public class ResourceArnBuilder {
         if (json == null) {
             return List.of("*");
         }
-        String name = json.path("DocumentName").asText();
+        String name = JsonNodes.asText(json.path("DocumentName"));
         Set<String> resources = new LinkedHashSet<>();
         resources.add(AwsArnUtils.isArnFor(name, "ssm") ? name
                 : new AwsArnUtils.Arn(partition, "ssm", region,
                         SsmService.isAwsCommandDocument(name) ? "" : accountId, SsmResourceType.DOCUMENT.prefix() + name).toString());
         for (JsonNode target : json.path("InstanceIds")) {
-            String id = target.asText();
+            String id = JsonNodes.asText(target);
             boolean managed = id.startsWith("mi-");
             resources.add(new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
                     (managed ? SsmResourceType.MANAGED_INSTANCE.prefix() : Ec2ResourceType.INSTANCE.prefix()) + id).toString());
@@ -2373,7 +2394,7 @@ public class ResourceArnBuilder {
     private static List<String> ssmSessionResources(String action, JsonNode json, String region,
                                                     String accountId, String partition) {
         if ("GetConnectionStatus".equals(action)) {
-            String target = json == null ? "" : json.path("Target").asText("");
+            String target = json == null ? "" : JsonNodes.asText(json.path("Target"), "");
             boolean managed = target.startsWith("mi-");
             return List.of(target.isEmpty() ? "*"
                     : new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
@@ -2383,7 +2404,7 @@ public class ResourceArnBuilder {
             return List.of("*");
         }
         if ("ResumeSession".equals(action) || "TerminateSession".equals(action)) {
-            String sessionId = json == null ? "" : json.path("SessionId").asText("");
+            String sessionId = json == null ? "" : JsonNodes.asText(json.path("SessionId"), "");
             return List.of(sessionId.isEmpty() ? "*"
                     : new AwsArnUtils.Arn(partition, "ssm", region, accountId, SsmResourceType.SESSION.prefix() + sessionId).toString());
         }
@@ -2393,7 +2414,7 @@ public class ResourceArnBuilder {
         if (json == null) {
             return List.of("*");
         }
-        String name = json.path("DocumentName").asText("");
+        String name = JsonNodes.asText(json.path("DocumentName"), "");
         if (name.isEmpty()) {
             name = "SSM-SessionManagerRunShell";
         }
@@ -2401,7 +2422,7 @@ public class ResourceArnBuilder {
         resources.add(AwsArnUtils.isArnFor(name, "ssm") ? name
                 : new AwsArnUtils.Arn(partition, "ssm", region,
                         SsmService.isAwsSessionDocument(name) ? "" : accountId, SsmResourceType.DOCUMENT.prefix() + name).toString());
-        String target = json.path("Target").asText("");
+        String target = JsonNodes.asText(json.path("Target"), "");
         if (!target.isEmpty()) {
             boolean managed = target.startsWith("mi-");
             resources.add(new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
@@ -2421,11 +2442,11 @@ public class ResourceArnBuilder {
             return null;
         }
         JsonNode name = json == null ? null : json.get("SyncName");
-        if (name == null || !name.isTextual() || name.asText().isEmpty()) {
+        if (name == null || !name.isString() || JsonNodes.asText(name).isEmpty()) {
             return List.of("*");
         }
         return List.of(new AwsArnUtils.Arn(partition, "ssm", region, accountId,
-                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + name.asText()).toString());
+                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + JsonNodes.asText(name)).toString());
     }
 
     private String buildSsmArn(ContainerRequestContext ctx, String region, String accountId) {
@@ -2434,13 +2455,13 @@ public class ResourceArnBuilder {
             String operation = IamActionRegistry.targetOperation(ctx);
             if (operation != null && SSM_RESOURCE_POLICY_ACTIONS.contains(operation)
                     && json.hasNonNull("ResourceArn")) {
-                String resourceArn = json.get("ResourceArn").asText().trim();
+                String resourceArn = JsonNodes.asText(json.get("ResourceArn")).trim();
                 if (AwsArnUtils.isArnFor(resourceArn, "ssm")) {
                     return resourceArn;
                 }
             }
             if (json.hasNonNull("Name")) {
-                String name = json.get("Name").asText().trim();
+                String name = JsonNodes.asText(json.get("Name")).trim();
                 if (!name.isEmpty()) {
                     if (AwsArnUtils.isArnFor(name, "ssm")) {
                         return name;
@@ -2513,7 +2534,7 @@ public class ResourceArnBuilder {
     /** The key a request names in {@code member}, or every key the account holds when it names none. */
     private String keyTarget(JsonNode body, String member, String region, String accountId,
                              String partition) {
-        String keyId = body.path(member).asText(null);
+        String keyId = JsonNodes.asText(body.path(member), null);
         return keyId == null || keyId.isBlank()
                 ? keyWildcard(region, accountId, partition)
                 : keyArn(keyId, region, accountId, partition);
@@ -2550,7 +2571,7 @@ public class ResourceArnBuilder {
      * service decrypts with and answers.
      */
     private String decryptTarget(JsonNode body, String region, String accountId, String partition) {
-        String keyId = body.path("KeyId").asText(null);
+        String keyId = JsonNodes.asText(body.path("KeyId"), null);
         if (keyId != null && !keyId.isBlank()) {
             return keyArn(keyId, region, accountId, partition);
         }
@@ -2566,13 +2587,13 @@ public class ResourceArnBuilder {
     private String ciphertextKeyTarget(JsonNode body, String region, String accountId, String partition) {
         JsonNode ciphertext = body.path("CiphertextBlob");
         if (kmsService != null && !ciphertext.isMissingNode() && !ciphertext.isNull()) {
-            if (!ciphertext.isTextual() && !ciphertext.isBinary()) {
+            if (!ciphertext.isString() && !ciphertext.isBinary()) {
                 return keyWildcard(region, accountId, partition);
             }
             byte[] blob;
             try {
                 blob = ciphertext.binaryValue();
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 return keyWildcard(region, accountId, partition);
             }
             String keyArn = blob == null ? null : kmsService.get().decryptToKeyArn(blob, region);
@@ -2602,7 +2623,7 @@ public class ResourceArnBuilder {
     private List<String> reEncryptTargets(JsonNode body, String region, String accountId,
                                           String partition) {
         Set<String> keys = new LinkedHashSet<>();
-        String sourceKeyId = body.path("SourceKeyId").asText(null);
+        String sourceKeyId = JsonNodes.asText(body.path("SourceKeyId"), null);
         keys.add(sourceKeyId == null || sourceKeyId.isBlank()
                 ? ciphertextKeyTarget(body, region, accountId, partition)
                 : keyArn(sourceKeyId, region, accountId, partition));
@@ -2621,16 +2642,16 @@ public class ResourceArnBuilder {
      */
     private List<String> retireGrantTargets(JsonNode body, String region, String accountId,
                                              String partition) {
-        String grantToken = body.path("GrantToken").asText(null);
+        String grantToken = JsonNodes.asText(body.path("GrantToken"), null);
         if (grantToken != null && !grantToken.isBlank()) {
-            String grantKey = grantKeyArn(grantToken, body.path("GrantId").asText(null), region);
+            String grantKey = grantKeyArn(grantToken, JsonNodes.asText(body.path("GrantId"), null), region);
             return grantKey == null
                     ? List.of(keyWildcard(region, accountId, partition))
                     : List.of(grantKey);
         }
         Set<String> resources = new LinkedHashSet<>();
         resources.add(keyTarget(body, "KeyId", region, accountId, partition));
-        String grantKey = grantKeyArn(grantToken, body.path("GrantId").asText(null), region);
+        String grantKey = grantKeyArn(grantToken, JsonNodes.asText(body.path("GrantId"), null), region);
         if (grantKey != null) {
             resources.add(grantKey);
         }
@@ -2649,7 +2670,7 @@ public class ResourceArnBuilder {
                                              String partition) {
         Set<String> resources = new LinkedHashSet<>();
         resources.add(keyTarget(body, "KeyId", region, accountId, partition));
-        String grantKey = grantKeyArn(null, body.path("GrantId").asText(null), region);
+        String grantKey = grantKeyArn(null, JsonNodes.asText(body.path("GrantId"), null), region);
         if (grantKey != null) {
             resources.add(grantKey);
         }
@@ -2673,7 +2694,7 @@ public class ResourceArnBuilder {
     private List<String> createAliasTargets(JsonNode body, String region, String accountId,
                                             String partition) {
         Set<String> resources = new LinkedHashSet<>();
-        String aliasArn = aliasArn(body.path("AliasName").asText(null), region, accountId, partition);
+        String aliasArn = aliasArn(JsonNodes.asText(body.path("AliasName"), null), region, accountId, partition);
         if (aliasArn != null) {
             resources.add(aliasArn);
         }
@@ -2711,7 +2732,7 @@ public class ResourceArnBuilder {
      */
     private void addAliasAndItsKey(Set<String> resources, JsonNode body, String region,
                                    String accountId, String partition) {
-        String aliasName = body.path("AliasName").asText(null);
+        String aliasName = JsonNodes.asText(body.path("AliasName"), null);
         String aliasArn = aliasArn(aliasName, region, accountId, partition);
         if (aliasArn == null) {
             return;

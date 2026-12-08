@@ -1,8 +1,7 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -23,6 +22,8 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -78,7 +79,7 @@ class ApiGatewayResponseCacheTest {
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/prod/"));
         clock = new ManualClock(Instant.parse("2026-03-04T05:06:07.890Z"));
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
-                new RegionResolver(REGION, OWNER), new ObjectMapper(), null, null, null, null, null,
+                new RegionResolver(REGION, OWNER), JacksonConfig.jsonMapper(), null, null, null, null, null,
                 new ApiGatewayExecuteRouteContext(), null, new RequestContext(), null, null, null, direct,
                 mock(ServiceRoleCallAuthorizer.class), callers, null, clock);
     }
@@ -172,9 +173,9 @@ class ApiGatewayResponseCacheTest {
         String event = controller.buildV2ProxyEvent("GET", "/orders", "GET /orders", "api", REGION, "prod",
                 headers, uri, new byte[0], "request-1");
 
-        JsonNode context = new ObjectMapper().readTree(event).path("requestContext");
+        JsonNode context = JacksonConfig.jsonMapper().readTree(event).path("requestContext");
         assertEquals(clock.instant().toEpochMilli(), context.path("timeEpoch").asLong());
-        assertEquals("04/Mar/2026:05:06:07 +0000", context.path("time").asText());
+        assertEquals("04/Mar/2026:05:06:07 +0000", context.path("time").asString());
     }
 
     /** A REST API whose GET / proxies to a function, deployed to cache-enabled stages. */

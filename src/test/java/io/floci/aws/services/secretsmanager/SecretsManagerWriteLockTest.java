@@ -1,14 +1,15 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -47,6 +49,11 @@ class SecretsManagerWriteLockTest {
 
     private ParkingStorage storage;
     private SecretsManagerService service;
+
+    @AfterEach
+    void shutdownService() {
+        service.shutdown();
+    }
 
     @BeforeEach
     void setUp() {
@@ -135,7 +142,10 @@ class SecretsManagerWriteLockTest {
             assertTrue(storage.awaitEntered());
             deletion = start("managed-deletion", () -> deleted.set(
                     service.deleteManagedSecretAfter(arn, REGION, () -> changed.set(true))));
+            assertMonitorBlocked(deletion.thread, Duration.ofSeconds(5),
+                    "Managed deletion did not wait for replication");
             assertTrue(deletion.awaitBlocked());
+            assertTrue(deletion.awaitBlocked(), "Managed deletion did not wait for replication");
         } finally {
             storage.release();
             replication.awaitSuccess();
@@ -215,7 +225,10 @@ class SecretsManagerWriteLockTest {
                         () -> service.stopReplicationToReplica(SECRET_NAME, REPLICA_REGION));
                 assertEquals("ResourceNotFoundException", missing.getErrorCode());
             });
+            assertMonitorBlocked(promotion.thread, Duration.ofSeconds(5),
+                    "Replica promotion did not wait for the primary write");
             assertTrue(promotion.awaitBlocked());
+            assertTrue(promotion.awaitBlocked(), "Replica promotion did not wait for the primary write");
         } finally {
             storage.release();
             writer.awaitSuccess();
@@ -296,6 +309,9 @@ class SecretsManagerWriteLockTest {
 
         Watched second = start("second-update", () ->
                 service.updateSecret(SECRET_NAME, null, "alias/second", REGION));
+        assertMonitorBlocked(second.thread, Duration.ofSeconds(5),
+                "UpdateSecret did not wait for the in-flight UpdateSecret");
+        assertTrue(second.awaitBlocked());
         assertTrue(second.awaitBlocked(), "UpdateSecret did not wait for the in-flight UpdateSecret");
 
         storage.release();
@@ -316,6 +332,9 @@ class SecretsManagerWriteLockTest {
         assertTrue(storage.awaitEntered(), "UpdateSecret never reached the store write");
 
         Watched delete = start("delete", () -> service.deleteSecret(SECRET_NAME, null, true, REGION));
+        assertMonitorBlocked(delete.thread, Duration.ofSeconds(5),
+                "DeleteSecret did not wait for the in-flight UpdateSecret");
+        assertTrue(delete.awaitBlocked());
         assertTrue(delete.awaitBlocked(), "DeleteSecret did not wait for the in-flight UpdateSecret");
 
         storage.release();
@@ -334,7 +353,7 @@ class SecretsManagerWriteLockTest {
         ok.setStatusCode(200);
         when(lambda.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(ok);
         SecretsManagerService rotating = new SecretsManagerService(
-                storage, 30, new RegionResolver(REGION, "000000000000"), lambda, new ObjectMapper());
+                storage, 30, new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper());
         try {
             // The rotation's last write is the one that records LastRotatedDate.
             storage.parkOn((key, secret) -> secret.getLastRotatedDate() != null);
@@ -343,6 +362,9 @@ class SecretsManagerWriteLockTest {
             assertTrue(storage.awaitEntered(), "The rotation never reached its final save");
 
             Watched delete = start("delete", () -> rotating.deleteSecret(SECRET_NAME, null, true, REGION));
+            assertMonitorBlocked(delete.thread, Duration.ofSeconds(5),
+                    "DeleteSecret did not wait for the rotation's final save");
+            assertTrue(delete.awaitBlocked());
             assertTrue(delete.awaitBlocked(), "DeleteSecret did not wait for the rotation's final save");
 
             storage.release();
@@ -369,8 +391,10 @@ class SecretsManagerWriteLockTest {
 
         Watched promoter = start("promoter", () ->
                 service.stopReplicationToReplica(SECRET_NAME, REPLICA_REGION));
-        assertTrue(promoter.awaitBlocked(),
+        assertMonitorBlocked(promoter.thread, Duration.ofSeconds(5),
                 "StopReplicationToReplica did not wait for the in-flight replica sync");
+        assertTrue(promoter.awaitBlocked());
+        assertTrue(promoter.awaitBlocked(), "StopReplicationToReplica did not wait for the in-flight replica sync");
 
         storage.release();
         writer.awaitSuccess();

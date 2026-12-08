@@ -1,6 +1,5 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -48,6 +48,9 @@ class StorageDurableBatchTest {
             }
             store.putAllDurablyForAccount("111111111111", Map.of("token", "after"));
             assertEquals("after", store.getForAccount("111111111111", "token").orElseThrow());
+            // Relinquish the writer without flushing, as after a process exit. A second live
+            // writer must not bypass the data-directory lock to check immediate durability.
+            factory.releaseDataDirectory();
             StorageFactory immediatelyRestored = factory(mode);
             try {
                 AccountAwareStorageBackend<String> immediate = immediatelyRestored.create(

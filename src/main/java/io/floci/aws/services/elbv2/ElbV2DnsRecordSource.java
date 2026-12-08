@@ -25,6 +25,7 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
     private final EmbeddedDnsServer dns;
     private final EmulatorConfig config;
     private final ElbV2VpcNetworkManager networks;
+    private final ElbV2LoadBalancerAddresses addresses;
 
     public ElbV2DnsRecordSource(ElbV2Service service) {
         this(service, null, null);
@@ -38,13 +39,23 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         this(service, dns, config, null);
     }
 
-    @Inject
+    public ElbV2DnsRecordSource(ElbV2Service service, ElbV2LoadBalancerAddresses addresses) {
+        this(service, null, null, null, addresses);
+    }
+
     public ElbV2DnsRecordSource(ElbV2Service service, EmbeddedDnsServer dns, EmulatorConfig config,
                               ElbV2VpcNetworkManager networks) {
+        this(service, dns, config, networks, null);
+    }
+
+    @Inject
+    public ElbV2DnsRecordSource(ElbV2Service service, EmbeddedDnsServer dns, EmulatorConfig config,
+                              ElbV2VpcNetworkManager networks, ElbV2LoadBalancerAddresses addresses) {
         this.service = service;
         this.dns = dns;
         this.config = config;
         this.networks = networks;
+        this.addresses = addresses;
     }
 
     @Override
@@ -55,18 +66,18 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
     @Override
     public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin) {
         if (networks == null || !networks.frontendsEnabled()) {
-            return Optional.empty();
+            return resolveNode(name, type, origin, this::serverAddress);
         }
         List<LoadBalancer> matches = service.findByDnsName(name);
         if (matches.isEmpty()) {
-            return Optional.empty();
+            return resolveNode(name, type, origin, this::serverAddress);
         }
         if (matches.size() != 1) {
             return Optional.of(DnsAnswer.refused());
         }
         LoadBalancer target = matches.getFirst();
         return "application".equals(target.getType())
-                ? Optional.of(frontendAnswer(target, type, origin)) : Optional.empty();
+                ? Optional.of(frontendAnswer(target, type, origin)) : resolveNode(name, type, origin, this::serverAddress);
     }
 
     @Override
@@ -97,7 +108,8 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
                 return Optional.of(frontendAnswer(matches.getFirst(), type, origin, address));
             }
         }
-        return awsFormAnswer(name, type, address);
+        Optional<DnsAnswer> node = resolveNode(name, type, origin, address);
+        return node.isPresent() ? node : awsFormAnswer(name, type, address);
     }
 
     private DnsAnswer frontendAnswer(LoadBalancer target, int type, ClientVpc origin) {
@@ -193,14 +205,15 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             return Optional.of(DnsAnswer.refused());
         }
         LoadBalancer target = matches.getFirst();
-        if (!"application".equals(target.getType()) || hostedZoneId == null
+        boolean inVpc = addresses != null && addresses.inVpc(target);
+        if ((!inVpc && !"application".equals(target.getType())) || hostedZoneId == null
                 || !hostedZoneId.equals(target.getCanonicalHostedZoneId()) || (type != 1 && type != 28)) {
             return Optional.of(DnsAnswer.refused());
         }
         if (type == 28) {
             return Optional.of(DnsAnswer.noData());
         }
-        if (networks != null && networks.frontendsEnabled()) {
+        if (networks != null && networks.frontendsEnabled() && "application".equals(target.getType())) {
             if (declaredPublicPeer) {
                 ClientVpc owner = new ClientVpc(AwsArnUtils.parse(target.getLoadBalancerArn()).accountId(),
                         target.getRegion(), target.getVpcId());
@@ -209,6 +222,9 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
                 }
             }
             return Optional.of(frontendAnswer(target, type, origin, listenerAddress));
+        }
+        if (inVpc) {
+            return Optional.of(nodeAnswer(addresses.addresses(target, null), type));
         }
         return Optional.of(sharedAnswer(target, origin, listenerAddress));
     }
@@ -288,5 +304,45 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             }
         }
         return false;
+    }
+
+    private Optional<DnsAnswer> resolveNode(String name, int type, ClientVpc origin,
+                                            Supplier<Optional<String>> listenerAddress) {
+        if (name == null || !name.toLowerCase(Locale.ROOT).contains(".elb.") || addresses == null || !addresses.enabled()) {
+            return Optional.empty();
+        }
+        String host = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        String zoneName = null;
+        List<LoadBalancer> matches = service.findByDnsName(host);
+        int dot = host.indexOf('.');
+        if (matches.isEmpty() && dot > 0) {
+            String zone = host.substring(0, dot);
+            zoneName = zone;
+            matches = service.findByDnsName(host.substring(dot + 1)).stream()
+                    .filter(lb -> lb.getAvailabilityZones().stream()
+                            .anyMatch(candidate -> zone.equalsIgnoreCase(candidate.getZoneName())))
+                    .toList();
+        }
+        if (matches.size() != 1) {
+            return Optional.empty();
+        }
+        LoadBalancer target = matches.getFirst();
+        if (networks != null && networks.frontendsEnabled() && "application".equals(target.getType())) {
+            if (zoneName == null || networks.usesSharedFrontend(target.getLoadBalancerArn())) {
+                return Optional.of(frontendAnswer(target, type, origin, listenerAddress));
+            }
+            return Optional.of(nodeAnswer(networks.frontendAddresses(target, origin, zoneName), type));
+        }
+        if (!addresses.inVpc(target)) {
+            return Optional.empty();
+        }
+        return Optional.of(nodeAnswer(addresses.addresses(target, zoneName), type));
+    }
+
+
+    // The nodes' addresses are IPv4 only, and a name whose nodes are not served has none.
+    private static DnsAnswer nodeAnswer(List<String> nodeAddresses, int type) {
+        return type != 1 || nodeAddresses.isEmpty() ? DnsAnswer.noData()
+                : DnsAnswer.records(nodeAddresses, ElbV2LoadBalancerAddresses.TTL_SECONDS);
     }
 }

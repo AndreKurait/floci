@@ -15,6 +15,8 @@ public class FieldLevelEncryptionConfig {
     private String comment;
     private Map<String, Object> queryArgProfileConfig;
     private Map<String, Object> contentTypeProfileConfig;
+    /** The whole {@code FieldLevelEncryptionConfig} element as the client sent it, replayed on every read. */
+    private String configXml;
 
     public FieldLevelEncryptionConfig() {}
 
@@ -38,4 +40,6 @@ public class FieldLevelEncryptionConfig {
 
     public Map<String, Object> getContentTypeProfileConfig() { return contentTypeProfileConfig; }
     public void setContentTypeProfileConfig(Map<String, Object> config) { this.contentTypeProfileConfig = config; }
+    public String getConfigXml() { return configXml; }
+    public void setConfigXml(String configXml) { this.configXml = configXml; }
 }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -21,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -61,7 +62,7 @@ class ElbClassicStartupCleanupTest {
         doReturn(store).when(factory).create(eq("elb"), eq("elb-classic-frontends.json"), any());
         factories = () -> factory;
         newManager = () -> new ElbClassicFrontendManager(config, ec2, firewall, networks,
-                mock(ContainerBuilder.class), lifecycle, new ObjectMapper(), mock(IamService.class),
+                mock(ContainerBuilder.class), lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                 mock(AcmService.class), mock(VpcRoutingManager.class), factories.get());
         manager = newManager.get();
         loadBalancer.setAccountId("111111111111");

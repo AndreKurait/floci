@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,9 +29,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,6 +60,7 @@ class RestIntegrationCallerTest {
     private ResourcePolicyProvider provider;
     private ServiceCallAuthorizer direct;
     private ApiGatewayExecuteController controller;
+    private ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private HttpHeaders headers;
     private UriInfo uri;
 
@@ -112,9 +114,25 @@ class RestIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
+        AwsServiceRouter serviceRouter = mock(AwsServiceRouter.class, CALLS_REAL_METHODS);
+        integrationAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
-                new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
-                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles, callers, null);
+                new RegionResolver("us-east-1", OWNER), mapper, null, serviceRouter, null, null, null,
+                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles, callers, null, null, Clock.systemUTC(), integrationAuthorizer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS", "AWS_PROXY"})
+    void upstreamGateDenialStopsBothLambdaIntegrationModes(String type) {
+        integration.setType(type);
+        integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                + FUNCTION + "/invocations");
+        doReturn(false).when(integrationAuthorizer).mayCall(any(), any(), any(), any(), any(), any());
+        doReturn(false).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
+                any(), any(), any(), any(), any(), any());
+
+        assertEquals(500, invoke());
+        verify(lambda, never()).invokeTarget(anyString(), anyString(), any(byte[].class), any());
     }
 
     @ParameterizedTest

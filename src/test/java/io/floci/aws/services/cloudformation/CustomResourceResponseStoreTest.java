@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -37,7 +38,7 @@ class CustomResourceResponseStoreTest {
     private final ScriptedResponse response = new ScriptedResponse();
     private final CustomResourceResponseStore store = new CustomResourceResponseStore(
             new ProviderFrameworkDetector(mock(LambdaService.class)), time::nanoTime, () -> response);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ObjectNode success() {
         ObjectNode node = mapper.createObjectNode();
@@ -67,8 +68,9 @@ class CustomResourceResponseStoreTest {
 
         JsonNode result = store.await(token, IDLE_TIMEOUT);
 
-        assertEquals("SUCCESS", result.get("Status").asText());
+        assertEquals("SUCCESS", result.get("Status").asString());
         assertEquals(IDLE_TIMEOUT.multipliedBy(4).minusNanos(3), elapsed());
+        assertTrue(elapsed().compareTo(IDLE_TIMEOUT.multipliedBy(3)) > 0);
         assertEquals(List.of(IDLE_TIMEOUT.toNanos(), IDLE_TIMEOUT.toNanos() - 1,
                 IDLE_TIMEOUT.toNanos() - 1, IDLE_TIMEOUT.toNanos() - 1,
                 IDLE_TIMEOUT.toNanos() - 1), response.waits);
@@ -107,7 +109,7 @@ class CustomResourceResponseStoreTest {
 
         JsonNode result = store.await(token, Duration.ZERO);
 
-        assertEquals("SUCCESS", result.get("Status").asText());
+        assertEquals("SUCCESS", result.get("Status").asString());
         assertTrue(response.waits.isEmpty());
     }
 
@@ -122,7 +124,7 @@ class CustomResourceResponseStoreTest {
 
         JsonNode result = store.await(token, IDLE_TIMEOUT);
 
-        assertEquals("SUCCESS", result.get("Status").asText());
+        assertEquals("SUCCESS", result.get("Status").asString());
         assertEquals(List.of(IDLE_TIMEOUT.toNanos()), response.waits);
     }
 

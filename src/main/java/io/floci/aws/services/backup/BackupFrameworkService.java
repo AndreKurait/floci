@@ -2,9 +2,6 @@ package io.floci.aws.services.backup;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
@@ -16,6 +13,10 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -346,7 +347,7 @@ public class BackupFrameworkService {
     private String json(Object value) {
         try {
             return mapper.writeValueAsString(value);
-        } catch (IOException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalStateException("Cannot encode framework definition", exception);
         }
     }
@@ -507,10 +508,10 @@ public class BackupFrameworkService {
         }
         List<String> result = new ArrayList<>();
         for (JsonNode value : node) {
-            if (!value.isTextual() || value.asText().isEmpty() || result.contains(value.asText())) {
+            if (!value.isString() || value.asString().isEmpty() || result.contains(value.asString())) {
                 throw invalid(member + " must contain distinct nonempty strings.");
             }
-            result.add(value.asText());
+            result.add(value.asString());
         }
         return List.copyOf(result);
     }
@@ -524,10 +525,10 @@ public class BackupFrameworkService {
         }
         Map<String, String> result = new LinkedHashMap<>();
         node.properties().forEach(entry -> {
-            if (!entry.getValue().isTextual()) {
+            if (!entry.getValue().isString()) {
                 throw invalid(member + " must contain string values.");
             }
-            result.put(entry.getKey(), entry.getValue().asText());
+            result.put(entry.getKey(), entry.getValue().asString());
         });
         validateTags(result, member);
         return Map.copyOf(result);
@@ -570,10 +571,10 @@ public class BackupFrameworkService {
             }
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(member + " must be a string.");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static void object(JsonNode node) {

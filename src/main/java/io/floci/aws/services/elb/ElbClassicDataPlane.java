@@ -226,7 +226,7 @@ public class ElbClassicDataPlane {
             return;
         }
         if (context.response().headWritten()) {
-            context.response().close();
+            context.request().connection().close();
         } else {
             context.response().setStatusCode(status).end();
         }

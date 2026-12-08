@@ -8,7 +8,6 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.AuthorizationData;
 import io.floci.aws.services.ecr.model.Image;
 import io.floci.aws.services.ecr.model.ImageDetail;
@@ -24,6 +23,8 @@ import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -1768,7 +1769,7 @@ class EcrServiceTest {
             this.tag = tag;
             this.digest = digest;
             this.manifest = manifest;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -1863,7 +1864,7 @@ class EcrServiceTest {
                 f.add(String.format("filler/%03d", i));
             }
             this.filler = f;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -1942,7 +1943,7 @@ class EcrServiceTest {
         private UntaggedRegistryServer(String repository, String digest) throws IOException {
             this.repository = repository;
             this.digest = digest;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2010,7 +2011,7 @@ class EcrServiceTest {
 
         private CatalogOnlyRegistryServer(List<String> repositories) throws IOException {
             this.repositories = repositories;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2074,7 +2075,7 @@ class EcrServiceTest {
             this.digest = digest;
             this.manifest = manifest;
             this.tags.addAll(List.of(tags));
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2219,7 +2220,7 @@ class EcrServiceTest {
             for (String tag : tags) {
                 this.tags.put(tag, digest);
             }
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2671,7 +2672,7 @@ class EcrServiceTest {
         assertTrue(templates.describeRepositoryCreationTemplates(null, null, null, REGION).items().isEmpty());
     }
 
-    private EcrService templateService(InMemoryStorage<String, RepositoryCreationTemplate> store) {
+    private EcrService templateService(StorageBackend<String, RepositoryCreationTemplate> store) {
         return new EcrService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), store, registryManager, Mockito.mock(EmulatorConfig.class),
                 new RegionResolver(REGION, ACCOUNT));

@@ -1,6 +1,6 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -27,6 +27,7 @@ import software.amazon.awssdk.services.memorydb.model.DescribeParametersResponse
 import software.amazon.awssdk.services.memorydb.model.Parameter;
 import software.amazon.awssdk.services.memorydb.model.ParameterGroup;
 import software.amazon.awssdk.services.memorydb.model.ParameterGroupNotFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(MemoryDbParameterGroupUnknownRegionIamIntegrationTest.ChinaUnknownRegionProfile.class)
 class MemoryDbParameterGroupUnknownRegionIamIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final AwsCredentials ROOT = AwsBasicCredentials.create("test", "test");
     private static final String UNKNOWN = "future-memorydb-audit-1";
     private static final String PUBLISHED = "cn-north-1";
@@ -188,7 +189,7 @@ class MemoryDbParameterGroupUnknownRegionIamIntegrationTest {
                         .header("X-Amz-Target", "AmazonMemoryDB.DescribeParameters").body(body).post(endpoint);
                 String rawBody = http.asString();
                 record("published-denial-http", Map.of("status", http.statusCode(), "body", rawBody));
-                String error = MAPPER.readTree(rawBody).path("__type").asText();
+                String error = MAPPER.readTree(rawBody).path("__type").asString();
                 assertAll(() -> assertEquals(200, actualCall.status()),
                         () -> assertDenied(siblingCall),
                         () -> assertEquals(siblingCall.status(), http.statusCode()),

@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,7 +87,8 @@ final class CfnResourceSignals {
                 return null;
             }
             boolean autoScaling = "AWS::AutoScaling::AutoScalingGroup".equals(type);
-            if (!autoScaling && !"AWS::EC2::Instance".equals(type)) {
+            if (!autoScaling && !"AWS::EC2::Instance".equals(type)
+                    && !"AWS::CloudFormation::WaitCondition".equals(type)) {
                 throw invalid("CreationPolicy resource signals are not supported for " + type + ".");
             }
             JsonNode signals = policy.path("ResourceSignal");
@@ -146,7 +148,7 @@ final class CfnResourceSignals {
             if (!object.isObject()) {
                 throw invalid(name + " must be an object.");
             }
-            object.fieldNames().forEachRemaining(field -> {
+            object.properties().stream().map(Map.Entry::getKey).forEach(field -> {
                 if (!fields.contains(field)) {
                     throw invalid(name + " does not support " + field + ".");
                 }
@@ -186,6 +188,10 @@ final class CfnResourceSignals {
             if (successes.size() >= policy.count()) {
                 completion.complete(null);
             }
+        }
+
+        synchronized void cancel() {
+            completion.complete("Resource creation cancelled");
         }
 
         String await() {

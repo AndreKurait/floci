@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
@@ -19,14 +18,19 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -69,19 +73,42 @@ public class Ec2PrivateLinkService {
     private final IamService iamService;
     private final Instance<ElbV2Service> elbV2Services;
     private final Instance<RequestContext> requestContexts;
+    private final ElbV2Service directLoadBalancing;
     private final Object lock = new Object();
 
     @Inject
     public Ec2PrivateLinkService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver,
                                  IamService iamService, Instance<ElbV2Service> elbV2Services,
                                  Instance<RequestContext> requestContexts) {
-        this.services = storageFactory.create("ec2", "ec2-vpc-endpoint-services.json",
-                new TypeReference<Map<String, VpcEndpointServiceConfiguration>>() {});
+        this(storageFactory.create("ec2", "ec2-vpc-endpoint-services.json",
+                new TypeReference<Map<String, VpcEndpointServiceConfiguration>>() {}),
+                ec2Service, regionResolver, iamService, elbV2Services, requestContexts, null);
+    }
+
+    public Ec2PrivateLinkService(StorageFactory storageFactory, Ec2Service ec2, ElbV2Service loadBalancing) {
+        this(storageFactory.create("ec2", "ec2-vpc-endpoint-services.json",
+                new TypeReference<Map<String, VpcEndpointServiceConfiguration>>() {}), ec2, loadBalancing);
+    }
+
+    Ec2PrivateLinkService(StorageBackend<String, VpcEndpointServiceConfiguration> configurations, Ec2Service ec2,
+                          ElbV2Service loadBalancing) {
+        this(configurations, ec2, Objects.requireNonNull(ec2.regionResolver,
+                "PrivateLink requires EC2's configured account and Region resolver"),
+                null, null, null, loadBalancing);
+    }
+
+    private Ec2PrivateLinkService(StorageBackend<String, VpcEndpointServiceConfiguration> configurations,
+                                  Ec2Service ec2Service, RegionResolver regionResolver, IamService iamService,
+                                  Instance<ElbV2Service> elbV2Services, Instance<RequestContext> requestContexts,
+                                  ElbV2Service directLoadBalancing) {
+        this.services = configurations instanceof AccountAwareStorageBackend<VpcEndpointServiceConfiguration> aware
+                ? aware : new AccountAwareStorageBackend<>(configurations, null, regionResolver.getAccountId());
         this.ec2Service = ec2Service;
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.elbV2Services = elbV2Services;
         this.requestContexts = requestContexts;
+        this.directLoadBalancing = directLoadBalancing;
     }
 
     /** What CreateVpcEndpointServiceConfiguration asks for; empty lists where a member is absent. */
@@ -90,6 +117,17 @@ public class Ec2PrivateLinkService {
                               List<String> supportedIpAddressTypes, List<String> supportedRegions,
                               List<Tag> tags, String clientToken) {
     }
+
+    public record CreateRequest(Boolean acceptanceRequired, String privateDnsName,
+                                List<String> networkLoadBalancerArns, List<String> gatewayLoadBalancerArns,
+                                List<String> supportedIpAddressTypes, List<String> supportedRegions,
+                                String clientToken) {}
+
+    public record Change(Boolean acceptanceRequired, String privateDnsName, boolean removePrivateDnsName,
+                         List<String> addNetworkLoadBalancerArns, List<String> removeNetworkLoadBalancerArns,
+                         List<String> addGatewayLoadBalancerArns, List<String> removeGatewayLoadBalancerArns,
+                         List<String> addSupportedIpAddressTypes, List<String> removeSupportedIpAddressTypes,
+                         List<String> addSupportedRegions, List<String> removeSupportedRegions) {}
 
     /** What ModifyVpcEndpointServiceConfiguration asks for; empty lists where a member is absent. */
     public record ServiceChange(Boolean acceptanceRequired,
@@ -111,6 +149,16 @@ public class Ec2PrivateLinkService {
     // ─── Configurations ───────────────────────────────────────────────────────
 
     public VpcEndpointServiceConfiguration create(String region, ServiceSpec spec) {
+        return create(region, spec, true);
+    }
+
+    public VpcEndpointServiceConfiguration create(String region, CreateRequest request, List<Tag> tags) {
+        return create(region, new ServiceSpec(!Boolean.FALSE.equals(request.acceptanceRequired()),
+                request.networkLoadBalancerArns(), request.gatewayLoadBalancerArns(), request.privateDnsName(),
+                request.supportedIpAddressTypes(), request.supportedRegions(), tags, request.clientToken()), false);
+    }
+
+    private VpcEndpointServiceConfiguration create(String region, ServiceSpec spec, boolean includeHomeRegion) {
         String account = regionResolver.getAccountId();
         synchronized (lock) {
             if (spec.clientToken() != null) {
@@ -135,7 +183,8 @@ public class Ec2PrivateLinkService {
             List<String> ipTypes = spec.supportedIpAddressTypes().isEmpty()
                     ? List.of("ipv4") : distinct(spec.supportedIpAddressTypes());
             validateIpAddressTypes(ipTypes);
-            List<String> regions = new ArrayList<>(List.of(region));
+            List<String> regions = new ArrayList<>(includeHomeRegion || spec.supportedRegions().isEmpty()
+                    ? List.of(region) : List.of());
             regions.addAll(spec.supportedRegions());
 
             VpcEndpointServiceConfiguration service = new VpcEndpointServiceConfiguration();
@@ -152,6 +201,7 @@ public class Ec2PrivateLinkService {
             service.setSupportedRegions(distinct(regions));
             setPrivateDnsName(service, spec.privateDnsName());
             service.setClientToken(spec.clientToken());
+            service.setCreationTime(Instant.now());
             if (!spec.tags().isEmpty()) {
                 ec2Service.createTags(region, List.of(service.getServiceId()), spec.tags());
             }
@@ -179,6 +229,26 @@ public class Ec2PrivateLinkService {
     /** One of the caller's services in {@code region}, or {@code InvalidVpcEndpointServiceId.NotFound}. */
     public VpcEndpointServiceConfiguration describeOne(String region, String serviceId) {
         return requireOwned(region, serviceId);
+    }
+
+    public List<VpcEndpointServiceConfiguration> describe(String region, List<String> serviceIds) {
+        return describe(region, serviceIds, List.of());
+    }
+
+    public VpcEndpointServiceConfiguration require(String region, String serviceId) {
+        return requireOwned(region, serviceId);
+    }
+
+    Map<String, String> allowedPrincipals(String region, String serviceId) {
+        return requireOwned(region, serviceId).allowedPrincipals();
+    }
+
+    public void modify(String region, String serviceId, Change change) {
+        modify(region, serviceId, new ServiceChange(change.acceptanceRequired(),
+                change.addNetworkLoadBalancerArns(), change.removeNetworkLoadBalancerArns(),
+                change.addGatewayLoadBalancerArns(), change.removeGatewayLoadBalancerArns(), change.privateDnsName(),
+                change.removePrivateDnsName(), change.addSupportedIpAddressTypes(),
+                change.removeSupportedIpAddressTypes(), change.addSupportedRegions(), change.removeSupportedRegions()));
     }
 
     public void modify(String region, String serviceId, ServiceChange change) {
@@ -314,19 +384,45 @@ public class Ec2PrivateLinkService {
         requireParameter(serviceId, "ServiceId");
         List<VpcEndpointServicePermission> added = distinct(add).stream()
                 .map(principal -> new VpcEndpointServicePermission(principal, principalType(principal))).toList();
+        List<VpcEndpointServicePermission> effective = new ArrayList<>();
         synchronized (lock) {
             VpcEndpointServiceConfiguration service = requireOwned(region, serviceId);
             List<VpcEndpointServicePermission> allowed = new ArrayList<>(service.getAllowedPrincipals());
             allowed.removeIf(permission -> remove.contains(permission.getPrincipal()));
             for (VpcEndpointServicePermission permission : added) {
-                if (allowed.stream().noneMatch(existing -> existing.getPrincipal().equals(permission.getPrincipal()))) {
+                Optional<VpcEndpointServicePermission> existing = allowed.stream()
+                        .filter(value -> value.getPrincipal().equals(permission.getPrincipal())).findFirst();
+                if (existing.isEmpty()) {
+                    permission.setServicePermissionId("vpce-svc-perm-" + hex(17));
                     allowed.add(permission);
                 }
+                effective.add(existing.orElse(permission));
             }
             service.setAllowedPrincipals(allowed);
             services.putForAccount(service.getOwnerId(), key(region, serviceId), service);
         }
-        return added;
+        return effective;
+    }
+
+    /** Map projection for callers that need newly granted permission ids, retaining the detailed native API. */
+    public Map<String, String> modifyPermissionsWithIds(String region, String serviceId,
+                                                       List<String> add, List<String> remove) {
+        synchronized (lock) {
+            Set<String> previous = requireOwned(region, serviceId).allowedPrincipals().keySet();
+            modifyPermissions(region, serviceId, add, remove);
+            Map<String, String> granted = new LinkedHashMap<>();
+            Map<String, String> current = requireOwned(region, serviceId).allowedPrincipals();
+            for (String principal : add) {
+                if (!previous.contains(principal) || remove.contains(principal)) {
+                    granted.put(principal, current.get(principal));
+                }
+            }
+            return granted;
+        }
+    }
+
+    public List<String> deleteUnsuccessfulIds(String region, List<String> serviceIds) {
+        return delete(region, serviceIds).stream().map(Unsuccessful::resourceId).toList();
     }
 
     /** Makes {@code principals} the whole set: CloudFormation's {@code AllowedPrincipals}. */
@@ -340,14 +436,19 @@ public class Ec2PrivateLinkService {
 
     /**
      * The principal type DescribeVpcEndpointServicePermissions reports for {@code principal}. AWS
-     * accounts, IAM roles and IAM users are given by ARN, and every principal by {@code *}; ARNs with
-     * a path are not supported.
+     * accounts, IAM roles, IAM users and organization units are given by ARN, and every principal by {@code *}.
      */
     static String principalType(String principal) {
         if ("*".equals(principal)) {
             return "All";
         }
         AwsArnUtils.Arn arn = parsedArn(principal);
+        if (arn != null && "organizations".equals(arn.service())
+                && arn.accountId().matches("[0-9]{12}")
+                && arn.resource().startsWith(OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix())
+                && arn.resource().length() > OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix().length()) {
+            return "OrganizationUnit";
+        }
         if (arn != null && "iam".equals(arn.service()) && arn.accountId().matches("[0-9]{12}")) {
             String resource = arn.resource();
             if ("root".equals(resource)) {
@@ -484,7 +585,7 @@ public class Ec2PrivateLinkService {
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
-    private static String serviceName(String region, String serviceId) {
+    static String serviceName(String region, String serviceId) {
         String prefix = AwsRegionFacts.vpcEndpointServiceNamePrefix(AwsRegions.partitionFor(region)).orElseThrow();
         return prefix + "." + region + "." + serviceId;
     }
@@ -523,13 +624,17 @@ public class Ec2PrivateLinkService {
                 || !parsed.resource().startsWith(network ? ElbResourceType.NETWORK_LOAD_BALANCER.prefix() : ElbResourceType.GATEWAY_LOAD_BALANCER.prefix())) {
             throw new AwsException(malformed, "The " + kind + " Load Balancer ARN '" + arn + "' is malformed.", 400);
         }
-        if (elbV2Services != null && !elbV2Services.isUnsatisfied() && loadBalancer(region, arn).isEmpty()) {
+        if (configuredLoadBalancing() != null && loadBalancer(region, arn).isEmpty()) {
             throw new AwsException(notFound, "The " + kind + " Load Balancer '" + arn + "' does not exist.", 400);
         }
     }
 
     private Optional<LoadBalancer> loadBalancer(String region, String arn) {
         try {
+            if (directLoadBalancing != null) {
+                return directLoadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null)
+                        .stream().filter(balancer -> arn.equals(balancer.getLoadBalancerArn())).findFirst();
+            }
             return elbV2Services.get().describeLoadBalancers(region, List.of(arn), null, null, null)
                     .stream().findFirst();
         } catch (AwsException e) {
@@ -540,7 +645,7 @@ public class Ec2PrivateLinkService {
     /** The zones the service's load balancers are enabled in, or every zone of the Region when none is known. */
     private List<String> availabilityZones(String region, List<String> networkArns, List<String> gatewayArns) {
         Set<String> zones = new TreeSet<>();
-        if (elbV2Services != null && !elbV2Services.isUnsatisfied()) {
+        if (configuredLoadBalancing() != null) {
             for (String arn : distinct(concat(networkArns, gatewayArns))) {
                 loadBalancer(region, arn).ifPresent(balancer -> balancer.getAvailabilityZones().stream()
                         .map(AvailabilityZone::getZoneName).filter(Objects::nonNull).forEach(zones::add));
@@ -551,6 +656,32 @@ public class Ec2PrivateLinkService {
                     .forEach(zone -> zones.add(zone.get("zoneName")));
         }
         return new ArrayList<>(zones);
+    }
+
+    private ElbV2Service configuredLoadBalancing() {
+        return directLoadBalancing != null ? directLoadBalancing
+                : elbV2Services == null || elbV2Services.isUnsatisfied() ? null : elbV2Services.get();
+    }
+
+    List<String> availabilityZones(String region, VpcEndpointServiceConfiguration configuration) {
+        ElbV2Service loadBalancing = configuredLoadBalancing();
+        if (loadBalancing == null) {
+            return List.copyOf(configuration.getAvailabilityZones());
+        }
+        Set<String> arns = new LinkedHashSet<>(configuration.getNetworkLoadBalancerArns());
+        arns.addAll(configuration.getGatewayLoadBalancerArns());
+        Set<String> zones = new TreeSet<>();
+        for (LoadBalancer balancer : loadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null)) {
+            if (arns.contains(balancer.getLoadBalancerArn()) && balancer.getAvailabilityZones() != null) {
+                balancer.getAvailabilityZones().stream().map(AvailabilityZone::getZoneName)
+                        .filter(Objects::nonNull).forEach(zones::add);
+            }
+        }
+        return List.copyOf(zones);
+    }
+
+    static String baseEndpointDnsName(String region, String serviceId) {
+        return serviceId + "." + region + ".vpce." + AwsRegions.dnsSuffixFor(region);
     }
 
     private static void validateIpAddressTypes(List<String> ipTypes) {
@@ -574,7 +705,13 @@ public class Ec2PrivateLinkService {
         Optional<String> principalArn = callerPrincipalArn();
         String partition = AwsRegions.partitionFor(service.getRegion());
         for (VpcEndpointServicePermission permission : service.getAllowedPrincipals()) {
-            boolean allowed = switch (permission.getPrincipalType()) {
+            String type;
+            try {
+                type = principalType(permission.getPrincipal());
+            } catch (AwsException invalidPrincipal) {
+                continue;
+            }
+            boolean allowed = switch (type) {
                 case "All" -> true;
                 case "Account" -> {
                     AwsArnUtils.Arn arn = parsedArn(permission.getPrincipal());
@@ -612,20 +749,47 @@ public class Ec2PrivateLinkService {
 
     private List<VpcEndpointServiceConfiguration> allInRegion(String region) {
         return services.scanAllAccountEntries(k -> k.startsWith(region + "::")).stream()
-                .map(AccountAwareStorageBackend.AccountEntry::value).toList();
+                .filter(entry -> metadataMatches(entry.value(), entry.accountId(), region)
+                        && key(region, entry.value().getServiceId()).equals(entry.key()))
+                .map(entry -> hydrate(entry.value(), entry.accountId(), region)).toList();
     }
 
     private List<VpcEndpointServiceConfiguration> owned(String account, String region) {
         return services.scanAllAccountEntries(k -> k.startsWith(region + "::")).stream()
                 .filter(entry -> account.equals(entry.accountId()))
-                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(entry -> metadataMatches(entry.value(), account, region)
+                        && key(region, entry.value().getServiceId()).equals(entry.key()))
+                .map(entry -> hydrate(entry.value(), account, region))
                 .sorted(Comparator.comparing(VpcEndpointServiceConfiguration::getServiceId))
                 .toList();
     }
 
     private VpcEndpointServiceConfiguration requireOwned(String region, String serviceId) {
-        return services.getForAccount(regionResolver.getAccountId(), key(region, serviceId))
+        String account = regionResolver.getAccountId();
+        return services.getForAccount(account, key(region, serviceId))
+                .filter(service -> serviceId.equals(service.getServiceId()) && metadataMatches(service, account, region))
+                .map(service -> hydrate(service, account, region))
                 .orElseThrow(() -> serviceNotFound(serviceId));
+    }
+
+    private static boolean metadataMatches(VpcEndpointServiceConfiguration service, String account, String region) {
+        return (service.getOwnerId() == null || account.equals(service.getOwnerId()))
+                && (service.getRegion() == null || region.equals(service.getRegion()));
+    }
+
+    private VpcEndpointServiceConfiguration hydrate(VpcEndpointServiceConfiguration service, String account, String region) {
+        boolean legacy = service.getOwnerId() == null || service.getRegion() == null;
+        if (service.getOwnerId() == null) service.setOwnerId(account);
+        if (service.getRegion() == null) service.setRegion(region);
+        if (service.getServiceName() == null) service.setServiceName(serviceName(region, service.getServiceId()));
+        if (service.getServiceType() == null) {
+            service.setServiceType(service.getNetworkLoadBalancerArns().isEmpty() ? GATEWAY_LOAD_BALANCER : INTERFACE);
+        }
+        if (legacy && service.getAvailabilityZones().isEmpty()) {
+            service.setAvailabilityZones(availabilityZones(region,
+                    service.getNetworkLoadBalancerArns(), service.getGatewayLoadBalancerArns()));
+        }
+        return service;
     }
 
     private boolean matches(VpcEndpointServiceConfiguration service, Map.Entry<String, List<String>> filter) {

@@ -1,14 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.codedeploy.model.Application;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,7 +46,7 @@ class CodeDeployCfnProvisionerTest {
     private final CodeDeployService service = mock(CodeDeployService.class);
     private final CodeDeployService codeDeploy = service;
     private final CodeDeployCfnProvisioner provisioner = new CodeDeployCfnProvisioner(codeDeploy);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return ctx(priorPhysicalId, null);
@@ -571,7 +573,7 @@ private ProvisionContext context(String prior) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(call -> {
             JsonNode node = call.getArgument(0);
-            return node == null || node.isNull() || node.isMissingNode() ? null : node.asText();
+            return node == null || node.isNull() || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(call -> call.getArgument(0));

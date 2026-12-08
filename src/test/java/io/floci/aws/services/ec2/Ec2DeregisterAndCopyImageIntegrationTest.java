@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedIn;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -636,6 +637,23 @@ class Ec2DeregisterAndCopyImageIntegrationTest {
     }
 
     @Test
+    void concurrentCopiesUnderOneNameAllSurviveWithAPaddedStore() throws Exception {
+        // Preserve upstream's repeated padded-store stress, with CopyImage's repeated-name contract.
+        padImageStore();
+        Image source = service.registerImage(EAST, uniqueName("floci-padded-src"), null,
+                "x86_64", "/dev/xvda", null);
+        for (int round = 0; round < RACE_ROUNDS; round++) {
+            String name = uniqueName("floci-padded-dst");
+            StartGate.Results<Image> copies = StartGate.runConcurrently(RACE_THREADS,
+                    index -> service.copyImage(WEST, EAST, source.getImageId(), name, null, false, List.of()));
+            assertTrue(copies.errors().isEmpty(), () -> "copy workers failed: " + copies.errors());
+            assertEquals(RACE_THREADS, copies.values().stream().map(Image::getImageId).distinct().count());
+            assertEquals(RACE_THREADS, service.describeImages(WEST, List.of(), List.of("self")).stream()
+                    .filter(image -> name.equals(image.getName())).count());
+        }
+    }
+
+    @Test
     void concurrentCopiesUnderDistinctNamesAllSurvive() throws Exception {
         // The name stripe must not swallow unrelated copies: fanning one AMI out under distinct
         // names has to leave every one of them in the store.
@@ -721,7 +739,7 @@ class Ec2DeregisterAndCopyImageIntegrationTest {
 
         synchronized (service.imageRegistryLock()) {
             launcher.start();
-            awaitParkedOnTheRegistryLock(launcher);
+            awaitBlockedIn(launcher, Ec2Service.class, "runInstances", Duration.ofSeconds(30));
             service.deregisterImage(EAST, image.getImageId(), false);
         }
         launcher.join(TimeUnit.SECONDS.toMillis(30));

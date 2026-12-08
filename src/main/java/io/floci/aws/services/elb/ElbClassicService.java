@@ -1,18 +1,15 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.CertificateReferenceResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
@@ -31,11 +28,14 @@ import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
 import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -71,7 +71,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
 
     private static final Logger LOG = Logger.getLogger(ElbClassicService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final ObjectMapper SNAPSHOT_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
     private final ElbClassicHealthChecker healthChecker;
@@ -163,7 +163,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
 
     /**
      * Restarts health checking for the load balancers of every account restored from disk.
-     * Called from {@code EmulatorLifecycle} once the bean is constructed, because nothing
+     * Called from {@link ElbClassicStartupHook} once the bean is constructed, because nothing
      * reachable from {@link #initializeStorage()} may touch an injected collaborator.
      */
     public void restorePersistedRuntime() {

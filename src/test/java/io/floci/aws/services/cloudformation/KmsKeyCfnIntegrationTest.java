@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,6 +14,9 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.kms.model.SigningAlgorithmSpec;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 
@@ -44,7 +45,7 @@ class KmsKeyCfnIntegrationTest {
     @Test
     void sdkReadsResolvedStringPolicyAsJsonDocumentAfterCreateAndUpdate() throws Exception {
         String stack = "kms-text-policy-" + Long.toString(System.nanoTime(), 36);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"${AWS::StackName}\"}";
         ObjectNode template = mapper.createObjectNode();
         ObjectNode key = template.putObject("Resources").putObject("Key");
@@ -80,7 +81,7 @@ class KmsKeyCfnIntegrationTest {
     @Test
     void sdkUpdatesKeyWithRetainedOverrideAndMutableTags() throws Exception {
         String stack = "kms-override-tags-" + Long.toString(System.nanoTime(), 36);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"${AWS::StackName}\"}";
         ObjectNode template = mapper.createObjectNode();
         ObjectNode key = template.putObject("Resources").putObject("Key");
@@ -121,7 +122,7 @@ class KmsKeyCfnIntegrationTest {
     @Test
     void sdkRemovingEnabledRestoresUsableKeyWithoutReplacement() {
         String stack = "kms-enabled-removal-" + Long.toString(System.nanoTime(), 36);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode template = mapper.createObjectNode();
         ObjectNode key = template.putObject("Resources").putObject("Key");
         key.put("Type", "AWS::KMS::Key");
@@ -157,7 +158,7 @@ class KmsKeyCfnIntegrationTest {
     @Test
     void sdkRemovingPolicyRestoresAccountDefaultWithoutReplacement() throws Exception {
         String stack = "kms-policy-removal-" + Long.toString(System.nanoTime(), 36);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode template = mapper.createObjectNode();
         ObjectNode key = template.putObject("Resources").putObject("Key");
         key.put("Type", "AWS::KMS::Key");
@@ -180,10 +181,10 @@ class KmsKeyCfnIntegrationTest {
                 assertEquals(id, cfn.describeStackResource(request -> request.stackName(stack)
                         .logicalResourceId("Key")).stackResourceDetail().physicalResourceId());
                 JsonNode restored = mapper.readTree(kms.getKeyPolicy(request -> request.keyId(id).policyName("default")).policy());
-                assertEquals("2012-10-17", restored.path("Version").asText());
-                assertEquals("Allow", restored.path("Statement").get(0).path("Effect").asText());
-                assertEquals("kms:*", restored.path("Statement").get(0).path("Action").asText());
-                assertTrue(restored.path("Statement").get(0).path("Principal").path("AWS").asText().endsWith(":root"));
+                assertEquals("2012-10-17", restored.path("Version").asString());
+                assertEquals("Allow", restored.path("Statement").get(0).path("Effect").asString());
+                assertEquals("kms:*", restored.path("Statement").get(0).path("Action").asString());
+                assertTrue(restored.path("Statement").get(0).path("Principal").path("AWS").asString().endsWith(":root"));
                 SdkBytes message = SdkBytes.fromUtf8String("restored key");
                 SdkBytes encrypted = kms.encrypt(request -> request.keyId(id).plaintext(message)).ciphertextBlob();
                 assertEquals(message, kms.decrypt(request -> request.ciphertextBlob(encrypted)).plaintext());

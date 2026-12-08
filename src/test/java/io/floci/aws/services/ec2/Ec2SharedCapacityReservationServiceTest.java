@@ -1,9 +1,8 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
@@ -483,7 +484,7 @@ class Ec2SharedCapacityReservationServiceTest {
         private final ThreadLocal<String> account = ThreadLocal.withInitial(() -> OWNER);
         private final AtomicBoolean shared = new AtomicBoolean();
         private final ResourceGroupsService groups;
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final String groupArn = "arn:aws:resource-groups:us-east-1:222222222222:group/shared";
         private final StorageFactory factory;
         private final AccountAwareStorageBackend<CapacityReservation> store;

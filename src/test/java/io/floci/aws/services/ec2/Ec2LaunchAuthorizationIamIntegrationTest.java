@@ -1,6 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
 import software.amazon.awssdk.services.iam.IamClient;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.reset;
 @TestProfile(SignedIamEnforcementProfile.class)
 class Ec2LaunchAuthorizationIamIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PREFIX = "arn:aws:ec2:us-east-1:000000000000:";
     private static final String IMAGE = "ami-0abcdef1234567890";
 

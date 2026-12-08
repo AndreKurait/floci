@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +14,8 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.IpRange;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -35,7 +36,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
 
     private static final Map<String, Object> HTTPS = Map.of(
             "IpProtocol", "tcp", "FromPort", 443, "ToPort", 443, "CidrIp", "192.0.2.0/24");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CloudFormationClient cfn;
     private Ec2Client ec2;
     private String stack;
@@ -65,7 +66,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void explicitRulesReplaceDefaultsAndUpdatesPreserveIndependentRules(boolean ipv6)
-            throws JsonProcessingException {
+            throws JacksonException {
         Map<String, Object> rule = ipv6
                 ? Map.of("IpProtocol", "tcp", "FromPort", 443, "ToPort", 443,
                         "CidrIpv6", "2001:db8::/64") : HTTPS;
@@ -102,7 +103,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     }
 
     @Test
-    void explicitlyDeclaredAllowAllIsOwnedAndRemovedWithTheProperty() throws JsonProcessingException {
+    void explicitlyDeclaredAllowAllIsOwnedAndRemovedWithTheProperty() throws JacksonException {
         create(List.of(Map.of("IpProtocol", "-1", "CidrIp", "0.0.0.0/0")));
         assertEquals(1, egressRules().size());
         assertEquals("-1", egressRules().getFirst().ipProtocol());
@@ -114,7 +115,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void noInitialRulesRetainTheDefaultAndDoNotRestoreARevokedDefault(boolean empty)
-            throws JsonProcessingException {
+            throws JacksonException {
         List<Map<String, Object>> rules = empty ? List.of() : null;
         create(rules);
         assertFalse(permissions().isEmpty());
@@ -128,7 +129,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     }
 
     @Test
-    void replacementAlsoRemovesItsNewImplicitDefault() throws JsonProcessingException {
+    void replacementAlsoRemovesItsNewImplicitDefault() throws JacksonException {
         create(List.of(HTTPS));
         String original = group;
         update(List.of(HTTPS), "replacement", "replacement");
@@ -142,7 +143,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
                 .anyMatch(row -> original.equals(row.groupId())));
     }
 
-    private void create(List<Map<String, Object>> rules) throws JsonProcessingException {
+    private void create(List<Map<String, Object>> rules) throws JacksonException {
         String body = template(rules, "initial", "initial");
         stack = cfn.createStack(request -> request.stackName("inline-egress-" + UUID.randomUUID())
                 .templateBody(body)).stackId();
@@ -155,14 +156,14 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     }
 
     private void update(List<Map<String, Object>> rules, String description, String tag)
-            throws JsonProcessingException {
+            throws JacksonException {
         String body = template(rules, description, tag);
         cfn.updateStack(request -> request.stackName(stack).templateBody(body));
         awaitStatus("UPDATE_COMPLETE");
     }
 
     private String template(List<Map<String, Object>> rules, String description, String tag)
-            throws JsonProcessingException {
+            throws JacksonException {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("GroupDescription", description);
         properties.put("VpcId", Map.of("Ref", "Vpc"));

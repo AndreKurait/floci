@@ -1,8 +1,8 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -84,6 +84,13 @@ final class S3HistoryKeys {
     private static boolean isLegacyHistory(String storedKey, S3Object object) {
         if (object.getBucketName() == null || object.getKey() == null || object.getVersionId() == null) {
             return false;
+        }
+        if (storedKey.equals(key(object.getBucketName(), object.getKey(), object.getVersionId()))) {
+            return false;
+        }
+        // Upstream used the same reserved namespace with an unencoded key and a version separator.
+        if (storedKey.equals(prefix(object.getBucketName()) + object.getKey() + "#v#" + object.getVersionId())) {
+            return true;
         }
         String current = object.getBucketName() + "/" + object.getKey();
         if (!storedKey.startsWith(current) || storedKey.length() == current.length()) {

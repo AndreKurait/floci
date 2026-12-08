@@ -1,7 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -40,6 +39,8 @@ import software.amazon.awssdk.services.appconfig.model.Validator;
 import software.amazon.awssdk.services.appconfig.model.ValidatorType;
 import software.amazon.awssdk.services.appconfigdata.AppConfigDataClient;
 import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfigurationResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -73,7 +74,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(90)
 class AppConfigDeployedLabelsIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final byte[] LABELED = "{\"release\":1}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] UNLABELED = "{\"release\":2}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] INDEPENDENT = "{\"release\":3}".getBytes(StandardCharsets.UTF_8);
@@ -160,8 +161,8 @@ class AppConfigDeployedLabelsIntegrationTest {
                 () -> assertEquals("release-a", fetched.versionLabel()),
                 () -> assertEquals("1", summary.configurationVersion()),
                 () -> assertEquals("release-a", summary.versionLabel()),
-                () -> assertEquals("1", raw.path("ConfigurationVersion").asText()),
-                () -> assertEquals("release-a", raw.path("VersionLabel").asText()));
+                () -> assertEquals("1", raw.path("ConfigurationVersion").asString()),
+                () -> assertEquals("release-a", raw.path("VersionLabel").asString()));
         GetLatestConfigurationResponse content = poll(newSession());
         assertArrayEquals(LABELED, content.configuration().asByteArray());
     }

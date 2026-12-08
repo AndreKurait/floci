@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.emr.model.EmrCluster;
@@ -9,6 +7,8 @@ import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -98,7 +98,7 @@ class EmrServiceTimelineTest {
         when(config.services().emr().hiveImageTemplate()).thenReturn(Optional.empty());
         when(config.services().emr().dockerNetwork()).thenReturn(Optional.empty());
         return new EmrService(new InMemoryStorageFactory(ACCOUNT), config, new RegionResolver(REGION, ACCOUNT),
-                mock(EmrEventPublisher.class), clock, (due, task) -> wakeups.add(task));
+                mock(EmrEventPublisher.class), clock, (due, task) -> wakeups.add(task), mock(EmrAutomaticScaling.class));
     }
 
     private static EmrInstanceGroup group(String type, int count) {

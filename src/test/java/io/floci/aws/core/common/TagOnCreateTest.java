@@ -1,13 +1,16 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.TagOnCreate.TagSet;
 import io.floci.aws.core.common.TagOnCreate.Tagging;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -33,7 +36,7 @@ class TagOnCreateTest {
         assertTrue(tagging.requestTags());
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(tagging));
-        assertEquals("ec2:CreateTags", tagging.action());
+        assertEquals(List.of("ec2:CreateTags"), tagging.actions());
     }
 
     @Test
@@ -41,7 +44,7 @@ class TagOnCreateTest {
         for (String operation : List.of("CreateLandingZone", "EnableControl", "EnableBaseline")) {
             Tagging tagging = TagOnCreate.of("controltower:" + operation, json(
                     "{\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
-            assertEquals("controltower:TagResource", tagging.action());
+            assertEquals(List.of("controltower:TagResource"), tagging.actions());
             assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
             assertTrue(tagging.requestTags());
             assertFalse(tagging.createAction());
@@ -56,7 +59,7 @@ class TagOnCreateTest {
         Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
                 + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
                 + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
-        assertEquals("sts:TagSession", tags.action());
+        assertEquals(List.of("sts:TagSession"), tags.actions());
         assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
         assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
                 "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
@@ -78,6 +81,15 @@ class TagOnCreateTest {
                 form("Action=CreateQueue&QueueName=q&Tag.2.Key=team&Tag.2.Value=blue")).orElseThrow().otherSpellings());
         assertEquals(List.of(set(Map.of("team", ""))), TagOnCreate.of("sns:CreateTopic",
                 form("Name=t&Tags.member.99999999999999999999.Key=team")).orElseThrow().checked());
+    }
+
+    /** CloudWatch's Query handler reads its tags through AwsQueryLists, so a tag past a gap is one the alarm gets. */
+    @Test
+    void cloudWatchsFormTagsAreReadPastAGapAsItsHandlerReadsThem() {
+        List<TagSet> sets = sets("cloudwatch:PutMetricAlarm", form("Action=PutMetricAlarm&AlarmName=a"
+                + "&Tags.member.4.Key=d&Tags.member.4.Value=4&Tags.member.1.Key=a&Tags.member.1.Value=1"));
+        assertEquals(List.of(set(Map.of("a", "1", "d", "4"))), sets);
+        assertEquals(List.of("a", "d"), sets.getFirst().tags().keySet().stream().toList());
     }
 
     /**
@@ -165,12 +177,14 @@ class TagOnCreateTest {
                 "{\"TableName\":\"t\",\"Tags\":[{\"Key\":{}}]}")).orElseThrow().checked());
     }
 
+    /** A key given twice keeps its last value, as the services keep it, and the value it replaced is checked too. */
     @Test
     void aTagWithNoValueIsReadWithAnEmptyOneAndAKeyGivenTwiceKeepsItsLastValue() {
         assertEquals(List.of(set(Map.of("team", ""))), sets("sns:CreateTopic", form("Name=t&Tags.member.1.Key=team")));
-        assertEquals(List.of(set(Map.of("team", "red", "env", ""))), sets("dynamodb:CreateTable", json(
-                "{\"TableName\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"},{\"Key\":\"env\"},"
-                        + "{\"Key\":\"team\",\"Value\":\"red\"}]}")));
+        assertEquals(List.of(set(Map.of("team", "red", "env", "")), set(Map.of("team", "blue"))),
+                sets("dynamodb:CreateTable", json(
+                        "{\"TableName\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"},{\"Key\":\"env\"},"
+                                + "{\"Key\":\"team\",\"Value\":\"red\"}]}")));
         // A value with no key tags nothing.
         assertEquals(Optional.empty(), TagOnCreate.of("sns:CreateTopic", form("Name=t&Tags.member.1.Value=v")));
     }
@@ -179,7 +193,8 @@ class TagOnCreateTest {
     void sqsTagsAreReadAsTheJsonProtocolsMapAndTheQueryProtocolsTagParameters() {
         Tagging json = TagOnCreate.of("sqs:CreateQueue", json("{\"QueueName\":\"q\",\"tags\":{\"team\":\"blue\"}}"))
                 .orElseThrow();
-        assertEquals(new Tagging("sqs:TagQueue", List.of(set(Map.of("team", "blue"))), List.of(), false, true), json);
+        assertEquals(new Tagging(List.of("sqs:TagQueue"), List.of(set(Map.of("team", "blue"))), List.of(), false, true,
+                List.of(), false, false, List.of()), json);
         assertEquals(json, TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
@@ -196,10 +211,13 @@ class TagOnCreateTest {
                 + "&TagSpecification.2.Tag.1.Key=team&TagSpecification.2.Tag.1.Value=blue"
                 + "&TagSpecifications.1.ResourceType=instance&TagSpecifications.1.Tag.1.Key=env"
                 + "&TagSpecifications.1.Tag.1.Value=dev")).orElseThrow();
-        assertEquals(new Tagging("ec2:CreateTags", List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
-                new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true), tagging);
-        Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagging.sets().getFirst(),
-                "ec2:RunInstances");
+        assertEquals(new Tagging(List.of("ec2:CreateTags"),
+                List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
+                        new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true, List.of(), false, false,
+                        List.of()),
+                tagging);
+        Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, "ec2:CreateTags",
+                tagging.sets().getFirst(), "ec2:RunInstances");
         assertEquals(List.of("RunInstances"), context.get("ec2:CreateAction"));
         assertEquals(List.of("red"), context.get("aws:RequestTag/team"));
         assertEquals(List.of("team", "env"), context.get("aws:TagKeys"));
@@ -217,15 +235,30 @@ class TagOnCreateTest {
     /** A tag specification's tags are checked on the resource it names, its name not known yet. */
     @Test
     void aSpecificationsTagsGoToTheResourceOfItsTypeAndOtherTagsToTheOperationsResources() {
-        List<String> checked = List.of("*");
-        assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources("ec2:RunInstances",
-                new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
-        assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources("ec2:CreateImage",
-                new TagSet("image", Map.of()), "aws-cn", "cn-north-1", "000000000000", checked));
-        assertEquals(checked, TagOnCreate.resources("ec2:RunInstances", new TagSet("no-such-type", Map.of()),
+        List<String> checked = List.of("arn:aws:sns:us-east-1:000000000000:t");
+        Tagging tagging = new Tagging(List.of("ec2:CreateTags"), List.of(), List.of(), true, true, List.of(), false,
+                false, List.of());
+        assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources(tagging,
+                "ec2:RunInstances", new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
+        assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources(tagging,
+                "ec2:CreateImage", new TagSet("image", Map.of()), "aws-cn", "cn-north-1", "000000000000", checked));
+        assertEquals(checked, TagOnCreate.resources(tagging, "ec2:RunInstances",
+                new TagSet("no-such-type", Map.of()), "aws", "us-east-1", "000000000000", checked));
+        assertEquals(checked, TagOnCreate.resources(tagging, "sns:CreateTopic", new TagSet(null, Map.of()),
                 "aws", "us-east-1", "000000000000", checked));
-        assertEquals(checked, TagOnCreate.resources("sns:CreateTopic", new TagSet(null, Map.of()),
-                "aws", "us-east-1", "000000000000", checked));
+    }
+
+    /**
+     * A create whose tagging actions AWS grants on any resource has its tags checked on {@code *}, not on what it is
+     * created in: the Aurora User Guide grants a data group's two "on *".
+     */
+    @Test
+    void tagsWhoseTaggingActionsAwsGrantsOnAnyResourceAreCheckedOnAny() {
+        Tagging tagging = TagOnCreate.of("rds:CreateDataGroup", form("Action=CreateDataGroup&DBClusterIdentifier=c"
+                + "&DataGroupName=g&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.anyResource());
+        assertEquals(List.of("*"), TagOnCreate.resources(tagging, "rds:CreateDataGroup", tagging.sets().getFirst(),
+                "aws", "us-east-1", "000000000000", List.of("arn:aws:rds:us-east-1:000000000000:cluster:c")));
     }
 
     /**
@@ -254,9 +287,17 @@ class TagOnCreateTest {
                         + "&TagList.Tag.8.Key=%20")));
     }
 
-    /** CloudWatch's handler reads an alarm's tags from {@code tags} too; other handlers read the member's name only. */
+    /**
+     * CloudWatch's handler reads an alarm's tags, and those TagResource adds, from {@code tags} too; other handlers
+     * read the member's name only.
+     */
     @Test
     void aBodysMemberIsReadUnderItsOwnNameAndAnAlarmsUnderTagsToo() {
+        Tagging tagged = TagOnCreate.of("cloudwatch:TagResource", json(
+                "{\"ResourceARN\":\"arn\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagged.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagged));
         assertEquals(List.of(set(Map.of("team", "blue"))), sets("cloudwatch:PutMetricAlarm", json(
                 "{\"AlarmName\":\"a\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")));
         assertEquals(List.of(set(Map.of("team", "red"))), sets("cloudwatch:PutCompositeAlarm", json(
@@ -268,15 +309,53 @@ class TagOnCreateTest {
         assertEquals(List.of(set(Map.of("team", "blue"))), lower.otherSpellings());
     }
 
+    /**
+     * A key given two values is checked with each: Auto Scaling's CreateOrUpdateTags gives each group it names tags
+     * of its own, so a deny on either value holds, whichever its handler keeps.
+     */
+    @Test
+    void aKeyGivenTwoValuesIsCheckedWithEach() {
+        String groups = "Action=CreateOrUpdateTags"
+                + "&Tags.member.1.ResourceId=a&Tags.member.1.ResourceType=auto-scaling-group"
+                + "&Tags.member.1.Key=env&Tags.member.1.Value=dev&Tags.member.1.PropagateAtLaunch=true"
+                + "&Tags.member.2.ResourceId=b&Tags.member.2.ResourceType=auto-scaling-group"
+                + "&Tags.member.2.Key=env&Tags.member.2.Value=prod&Tags.member.2.PropagateAtLaunch=true";
+        Tagging tagging = TagOnCreate.of("autoscaling:CreateOrUpdateTags", form(groups)).orElseThrow();
+        assertEquals(List.of(set(Map.of("env", "prod")), set(Map.of("env", "dev"))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/env", List.of("prod"), "aws:TagKeys", List.of("env")),
+                Map.of("aws:RequestTag/env", List.of("dev"), "aws:TagKeys", List.of("env"))),
+                TagOnCreate.requestTagContexts(tagging));
+        // A value given again adds nothing; a map's key is given once.
+        assertEquals(List.of(set(Map.of("env", "prod", "team", "a"))), sets("sqs:CreateQueue", json(
+                "{\"QueueName\":\"q\",\"tags\":{\"env\":\"prod\",\"team\":\"a\"}}")));
+        assertEquals(List.of(set(Map.of("env", "prod"))), sets("autoscaling:CreateOrUpdateTags", form(
+                groups.replace("Value=dev", "Value=prod"))));
+    }
+
+    /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
+    @Test
+    void autoScalingTagsAreReadAsItsHandlerReadsThem() {
+        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), sets("autoscaling:CreateOrUpdateTags", form(
+                "Action=CreateOrUpdateTags&Tags.member.1.ResourceId=g&Tags.member.1.Key=a&Tags.member.1.Value=1"
+                        + "&Tags.3.ResourceId=g&Tags.3.Key=b&Tags.3.Value=2")));
+    }
+
+    /** Glue's TagResource adds the map its API reference calls "Tags to add to this resource". */
+    @Test
+    void glueTagsToAddAreTheTagsItsTagResourceAdds() {
+        assertEquals(List.of(set(Map.of("team", "blue"))), sets("glue:TagResource", json(
+                "{\"ResourceArn\":\"arn\",\"TagsToAdd\":{\"team\":\"blue\"}}")));
+    }
+
     @Test
     void aCborBodysTagsAreRead() throws Exception {
-        byte[] body = new ObjectMapper(new CBORFactory()).writeValueAsBytes(Map.of("AlarmName", "a",
+        byte[] body = JacksonConfig.cborMapper().writeValueAsBytes(Map.of("AlarmName", "a",
                 "Tags", List.of(Map.of("Key", "team", "Value", "blue"))));
         Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", request("application/cbor", body)).orElseThrow();
-        assertEquals(new Tagging("cloudwatch:TagResource", List.of(set(Map.of("team", "blue"))), List.of(), false, true),
-                tagging);
-        assertFalse(TagOnCreate.conditionContext(tagging, tagging.sets().getFirst(), "cloudwatch:PutMetricAlarm")
-                .keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
+        assertEquals(new Tagging(List.of("cloudwatch:TagResource"), List.of(set(Map.of("team", "blue"))), List.of(),
+                false, true, List.of(), false, false, List.of()), tagging);
+        assertFalse(TagOnCreate.conditionContext(tagging, "cloudwatch:TagResource", tagging.sets().getFirst(),
+                "cloudwatch:PutMetricAlarm").keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
     }
 
     @Test
@@ -292,21 +371,237 @@ class TagOnCreateTest {
         assertTrue(quote.requestTags());
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(quote));
-        assertEquals("ec2:CreateTags", quote.action());
+        assertEquals(List.of("ec2:CreateTags"), quote.actions());
         // RDS lists aws:RequestTag for neither ModifyDBInstance nor its resources, only for the tagging action.
         assertFalse(TagOnCreate.of("rds:ModifyDBInstance", form("Action=ModifyDBInstance&DBInstanceIdentifier=d"
                 + "&TagSpecifications.item.1.ResourceType=auto-backup&TagSpecifications.item.1.Tags.Tag.1.Key=team"
                 + "&TagSpecifications.item.1.Tags.Tag.1.Value=blue")).orElseThrow().requestTags());
     }
 
+    /**
+     * A table bucket's create gives its tags as {@code s3tables:TableBucketTag} too, to its own action and to the
+     * tagging action, as the S3 User Guide says the key acts on the tags in the request then; a table's create does
+     * not, the key being its table bucket's tags.
+     */
     @Test
-    void anOperationTheTableDoesNotReadOrChecksByHandNeedsNothingHere() {
+    void aTableBucketsCreateGivesItsTagsAsTheTableBucketTagKeyToo() {
+        Tagging bucket = TagOnCreate.of("s3tables:CreateTableBucket",
+                json("{\"name\":\"b\",\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
+        assertEquals(List.of("s3tables:TableBucketTag/"), bucket.requestTagKeys());
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("blue"),
+                "s3tables:TableBucketTag/team", List.of("blue"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(tagged), TagOnCreate.requestTagContexts(bucket));
+        assertEquals(tagged, TagOnCreate.conditionContext(bucket, "s3tables:TagResource", bucket.sets().getFirst(),
+                "s3tables:CreateTableBucket"));
+        Tagging table = TagOnCreate.of("s3tables:CreateTable",
+                json("{\"name\":\"t\",\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(table));
+    }
+
+    @Test
+    void anOperationTheTableDoesNotReadOrARequestCarryingNoTagsNeedsNothingHere() {
         assertEquals(Optional.empty(), TagOnCreate.of("sqs:SendMessage", json("{\"tags\":{\"a\":\"b\"}}")));
-        assertEquals(Optional.empty(), TagOnCreate.of("logs:CreateLogGroup", json(
-                "{\"logGroupName\":\"g\",\"tags\":{\"a\":\"b\"}}")));
         assertEquals(Optional.empty(), TagOnCreate.of("dynamodb:CreateTable", json("{\"Tags\":[]}")));
         // A tags member of the other shape is none the handler reads, though the tagging action is checked for it.
         assertEquals(List.of(), sets("dynamodb:CreateTable", json("{\"Tags\":{\"a\":\"b\"}}")));
+    }
+
+    /**
+     * A request removing tags is checked with the keys it lists as {@code aws:TagKeys}: SQS's UntagQueue lists them as
+     * {@code TagKeys} in a JSON body and as {@code TagKey.N} in a Query form, read in number order, a key given twice
+     * once, and each other spelling of the list a list of its own. A list with no keys carries none.
+     */
+    @Test
+    void anUntagRequestIsCheckedWithTheKeysItLists() {
+        Tagging json = TagOnCreate.of("sqs:UntagQueue",
+                json("{\"QueueUrl\":\"u\",\"TagKeys\":[\"team\",\"env\",\"team\"]}")).orElseThrow();
+        assertEquals(List.of(List.of("team", "env")), json.tagKeys());
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "env"))), TagOnCreate.requestTagContexts(json));
+        assertEquals(List.of(List.of("env", "team")), TagOnCreate.of("sqs:UntagQueue",
+                form("Action=UntagQueue&QueueUrl=u&TagKey.10=team&TagKey.02=env")).orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("team"), List.of("env")), TagOnCreate.of("sqs:UntagQueue",
+                json("{\"QueueUrl\":\"u\",\"TagKeys\":[\"team\"],\"tagKeys\":[\"env\"]}")).orElseThrow().tagKeys());
+        assertEquals(Optional.empty(), TagOnCreate.of("sqs:UntagQueue", json("{\"QueueUrl\":\"u\",\"TagKeys\":[]}")));
+    }
+
+    /**
+     * A Query request's keys are read as the handler serving it reads them, and each other spelling of the list as a
+     * list of its own: a key the handler ignores, under another spelling or past the gap SQS's handler stops at, is
+     * never checked in one list with the keys it removes, where it would keep a deny on all of them from matching.
+     */
+    @Test
+    void theKeysAHandlerRemovesAreAListApartFromTheOnesItIgnores() {
+        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("sqs:UntagQueue",
+                form("Action=UntagQueue&QueueUrl=u&TagKey.1=owner&tagkey.1=junk")).orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("env"), List.of("env", "owner")), TagOnCreate.of("sqs:UntagQueue",
+                form("Action=UntagQueue&QueueUrl=u&TagKey.1=env&TagKey.3=owner")).orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("sns:UntagResource",
+                form("Action=UntagResource&ResourceArn=a&TagKeys.member.1=owner&TagKeys.1=junk")).orElseThrow()
+                .tagKeys());
+        // DocDB's and Neptune's handlers read TagKeys.TagKey.N too, where RDS's reads the generic and bare lists.
+        assertEquals(List.of(List.of("owner")), TagOnCreate.of("rds:RemoveTagsFromResource",
+                form("Action=RemoveTagsFromResource&ResourceName=a&TagKeys.TagKey.1=owner")).orElseThrow()
+                .tagKeys());
+        // Redshift's reads every number through AwsQueryLists, under the name the list's shape gives its members too.
+        assertEquals(List.of(List.of("owner", "env")), TagOnCreate.of("redshift:DeleteTags",
+                form("Action=DeleteTags&ResourceName=a&TagKeys.TagKey.1=owner&TagKeys.member.2=env")).orElseThrow()
+                .tagKeys());
+    }
+
+    /** A body's list of keys sent as an object is read by its values, as the Logs and KMS handlers iterate it. */
+    @Test
+    void aListOfKeysSentAsAnObjectIsReadByItsValues() {
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team"))), contexts("logs:UntagResource",
+                json("{\"resourceArn\":\"a\",\"tagKeys\":{\"first\":\"team\"}}")));
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("owner"))), contexts("kms:UntagResource",
+                json("{\"KeyId\":\"k\",\"TagKeys\":{\"first\":\"owner\"}}")));
+    }
+
+    /**
+     * Athena's model gives UntagResource's keys in the query string, and its JSON protocol sends them in the body: a
+     * request with an empty query string is read for the keys in its body.
+     */
+    @Test
+    void aListTheModelGivesInTheQueryStringIsReadInTheBodyToo() {
+        ContainerRequestContext request = json("{\"ResourceARN\":\"a\",\"TagKeys\":[\"owner\"]}");
+        UriInfo uri = mock(UriInfo.class);
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("owner"))), contexts("athena:UntagResource", request));
+    }
+
+    /**
+     * The operation's own action is checked with each tag specification's tags on the resources of its type, or on
+     * the ARN the table gives the type where none of them is of it, and on every other resource with each set.
+     */
+    @Test
+    void theOwnActionIsCheckedWithEachResourceTypesTagsOnTheResourcesOfThatType() {
+        Tagging tagging = TagOnCreate.of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"
+                + "&TagSpecification.1.ResourceType=instance&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=blue&TagSpecification.2.ResourceType=volume"
+                + "&TagSpecification.2.Tag.1.Key=env&TagSpecification.2.Tag.1.Value=red")).orElseThrow();
+        Map<String, List<String>> instanceTags = Map.of("aws:RequestTag/team", List.of("blue"),
+                "aws:TagKeys", List.of("team"));
+        Map<String, List<String>> volumeTags = Map.of("aws:RequestTag/env", List.of("red"),
+                "aws:TagKeys", List.of("env"));
+        String image = "arn:aws:ec2:us-east-1::image/ami-1";
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/*";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(instance), List.of(instanceTags)),
+                        new TagOnCreate.OwnCheck(List.of("arn:aws:ec2:us-east-1:123456789012:volume/*"),
+                                List.of(volumeTags)),
+                        new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
+                TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
+                        List.of(image, instance)));
+        // A request whose tags name no resource type is checked with each set on every resource.
+        Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
+                + "&Tag.1.Value=blue")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
+                TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q")));
+    }
+
+    /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */
+    @Test
+    void aLogsTagCallCarriesTheTagsItAsksToAttachOrRemove() {
+        String group = "\"resourceArn\":\"arn:aws:logs:us-east-1:123456789012:log-group:app\"";
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                contexts("logs:TagResource", json("{" + group + ",\"tags\":{\"team\":\"blue\"}}")));
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team"))),
+                contexts("logs:UntagResource", json("{" + group + ",\"tagKeys\":[\"team\"]}")));
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team"))),
+                contexts("logs:UntagLogGroup", json("{\"logGroupName\":\"app\",\"tags\":[\"team\"]}")));
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("red"), "aws:TagKeys", List.of("team"))),
+                contexts("logs:CreateLogGroup", json("{\"logGroupName\":\"app\",\"tags\":{\"team\":\"red\"}}")));
+        assertEquals(Optional.empty(), TagOnCreate.of("logs:CreateLogGroup",
+                json("{\"logGroupName\":\"app\",\"logStreamName\":\"s\"}")));
+    }
+
+    /**
+     * IAM's tagging operations carry the tags they add as its handler reads every list, through {@link AwsQueryLists}:
+     * every number, generic or bare, a value missing read as empty.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"iam:TagRole", "iam:TagUser", "iam:TagInstanceProfile", "iam:TagMFADevice",
+            "iam:TagOpenIDConnectProvider", "iam:TagSAMLProvider", "iam:TagPolicy", "iam:TagServerCertificate"})
+    void iamTaggingCarriesRequestedValuesAndEveryKey(String operation) {
+        assertEquals(List.of(Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:RequestTag/Env", List.of(""),
+                        "aws:TagKeys", List.of("Owner", "Env"))),
+                contexts(operation, form("Tags.member.2.Key=Owner&Tags.member.2.Value=team-a"
+                        + "&Tags.7.Key=Env&Tags.7.Value=")));
+    }
+
+    /** IAM's untagging operations carry the keys they remove, every number generic or bare, and no tag's value. */
+    @ParameterizedTest
+    @ValueSource(strings = {"iam:UntagRole", "iam:UntagUser", "iam:UntagInstanceProfile", "iam:UntagMFADevice",
+            "iam:UntagOpenIDConnectProvider", "iam:UntagSAMLProvider", "iam:UntagPolicy", "iam:UntagServerCertificate"})
+    void iamUntaggingReadsSparseKeysAndIgnoresTagValues(String operation) {
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("Owner", "Env"))), contexts(operation,
+                form("TagKeys.member.2=Owner&TagKeys.7=Env&Tags.member.1.Key=Wrong&Tags.member.1.Value=x")));
+        assertEquals(Optional.empty(), TagOnCreate.of(operation, form("RoleName=r")));
+    }
+
+    /** A repeated parameter keeps its first value, and a GET request carries its tags in its query string. */
+    @Test
+    void iamRequestTagValuesMatchTheQueryHandlerForGetAndDuplicateParameters() {
+        assertEquals(List.of("first"), contexts("iam:TagUser",
+                form("Tags.member.1.Key=Owner&Tags.member.1.Value=first&Tags.member.1.Value=second"))
+                .getFirst().get("aws:RequestTag/Owner"));
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "TagUser", null));
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.putSingle("Tags.3.Key", "Owner");
+        query.putSingle("Tags.3.Value", "team-a");
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        assertEquals(List.of(Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:TagKeys", List.of("Owner"))),
+                contexts("iam:TagUser", request));
+    }
+
+    /** Elastic Beanstalk's UpdateTagsForResource adds the tags it lists and removes others by key: each is checked. */
+    @Test
+    void aRequestAddingSomeTagsAndRemovingOthersIsCheckedWithBoth() {
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team")),
+                        Map.of("aws:TagKeys", List.of("owner"))),
+                contexts("elasticbeanstalk:UpdateTagsForResource", form("Action=UpdateTagsForResource&ResourceArn=a"
+                        + "&TagsToAdd.member.1.Key=team&TagsToAdd.member.1.Value=blue&TagsToRemove.member.1=owner")));
+    }
+
+    /**
+     * EC2's {@code RunInstances} is checked with each tag specification's tags apart, as AWS checks each resource it
+     * launches with its own; {@code CreateTags} with the tags it adds, a GET request's repeated value read as its
+     * handler reads it.
+     */
+    @Test
+    void ec2sOwnActionsAreCheckedWithEachResourcesTagsApart() {
+        assertEquals(List.of(Map.of("aws:RequestTag/Team", List.of("payments"), "aws:TagKeys", List.of("Team")),
+                        Map.of("aws:RequestTag/Env", List.of("prod"), "aws:TagKeys", List.of("Env"))),
+                contexts("ec2:RunInstances", form("Action=RunInstances"
+                        + "&TagSpecification.1.ResourceType=instance"
+                        + "&TagSpecification.1.Tag.1.Key=Team&TagSpecification.1.Tag.1.Value=payments"
+                        + "&TagSpecification.2.ResourceType=volume"
+                        + "&TagSpecification.2.Tag.1.Key=Env&TagSpecification.2.Tag.1.Value=prod")));
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "CreateTags", null));
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("ResourceId.1", "i-target");
+        query.add("Tag.1.Key", "Team");
+        query.add("Tag.1.Value", "A+B%2F");
+        query.add("Tag.1.Value", "ignored");
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        assertEquals(List.of(Map.of("aws:RequestTag/Team", List.of("A+B%2F"), "aws:TagKeys", List.of("Team"))),
+                contexts("ec2:CreateTags", request));
+    }
+
+    /** The condition keys the operation's own action is checked with, once for each reading of the request's tags. */
+    private static List<Map<String, List<String>>> contexts(String operation, ContainerRequestContext request) {
+        return TagOnCreate.requestTagContexts(TagOnCreate.of(operation, request).orElseThrow());
     }
 
     private static TagSet set(Map<String, String> tags) {
@@ -332,5 +627,22 @@ class TagOnCreateTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void cloudFrontReadsEveryTagTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "<Tag><Value>ignored</Value></Tag></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
     }
 }

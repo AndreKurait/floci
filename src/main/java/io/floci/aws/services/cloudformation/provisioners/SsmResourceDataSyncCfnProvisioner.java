@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -22,7 +23,7 @@ import java.util.function.LongConsumer;
 public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::SSM::ResourceDataSync";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Map<String, String> DESTINATION_FIELDS = Map.of(
             "BucketName", "BucketName", "BucketRegion", "Region", "BucketPrefix", "Prefix",
             "SyncFormat", "SyncFormat", "KMSKeyArn", "AWSKMSKeyARN");
@@ -60,7 +61,7 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
                 ? JSON.createObjectNode() : properties, TYPE);
         reader.finish();
         ObjectNode request = request(props);
-        String name = request.path("SyncName").asText();
+        String name = request.path("SyncName").asString();
         Map<String, String> before = new HashMap<>(resource.getAttributes());
         if (ctx.reusesPriorEntity(name) && !CfnResourceDispatcher.isStub(name, before)) {
             if (!props.equals(previousInputs(before))) {
@@ -83,7 +84,7 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
 
     private static ObjectNode request(JsonNode props) {
         requireKnownProperties(props, PROPERTIES);
-        if (props.hasNonNull("SyncSource") || "SyncFromSource".equals(props.path("SyncType").asText())) {
+        if (props.hasNonNull("SyncSource") || "SyncFromSource".equals(props.path("SyncType").asString())) {
             throw new AwsException("InvalidRequest", "Explorer SyncFromSource resource data syncs are not supported.", 400);
         }
         boolean legacy = DESTINATION_FIELDS.keySet().stream().anyMatch(props::hasNonNull);
@@ -112,7 +113,7 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
     }
 
     private static void requireKnownProperties(JsonNode properties, Set<String> allowed) {
-        properties.fieldNames().forEachRemaining(name -> {
+        properties.propertyNames().iterator().forEachRemaining(name -> {
             if (!allowed.contains(name)) {
                 throw new AwsException("InvalidRequest", TYPE + " does not support property " + name + ".", 400);
             }
@@ -126,7 +127,7 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
         }
         try {
             return JSON.readTree(inputs);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read the resource data sync's original inputs.", error);
         }
     }
@@ -135,7 +136,7 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
         ObjectNode result = syncs.list(JSON.createObjectNode().put("SyncType", "SyncToDestination")
                 .put("MaxResults", 50), region);
         for (JsonNode item : result.path("ResourceDataSyncItems")) {
-            if (name.equals(item.path("SyncName").asText())) {
+            if (name.equals(item.path("SyncName").asString())) {
                 return item;
             }
         }
@@ -148,12 +149,12 @@ public class SsmResourceDataSyncCfnProvisioner implements CfnResourceProvisioner
         for (int attempt = 0; attempt < 6; attempt++) {
             JsonNode sync = find(name, region);
             if (sync != null) {
-                String status = sync.path("LastStatus").asText();
+                String status = sync.path("LastStatus").asString();
                 if ("Successful".equals(status) || "InProgress".equals(status)) {
                     return;
                 }
                 if ("Failed".equals(status)) {
-                    throw notStabilized(name, sync.path("LastSyncStatusMessage").asText("The sync failed."));
+                    throw notStabilized(name, sync.path("LastSyncStatusMessage").asString("The sync failed."));
                 }
             }
             pause.accept(10);

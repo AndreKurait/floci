@@ -1,14 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -134,7 +134,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
             if (encoded.isBlank() || MAPPER.readTree(encoded) == null) {
                 throw validation("Content must not be empty.");
             }
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AwsException("InvalidDocumentContent", "Content is not valid JSON.", 400);
         }
         return encoded;
@@ -194,7 +194,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read the SSM document update snapshot.", error);
         }
         ssm.updateDocumentDefaultVersion(snapshot.path("name").asText(),

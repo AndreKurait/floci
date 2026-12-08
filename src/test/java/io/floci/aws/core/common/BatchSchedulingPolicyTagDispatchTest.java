@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.batch.BatchSchedulingPolicyReader;
 import io.floci.aws.services.batch.BatchSchedulingPolicyService;
 import io.floci.aws.services.batch.BatchService;
@@ -8,6 +7,7 @@ import io.floci.aws.services.batch.BatchTagHandler;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -18,7 +18,7 @@ import static org.mockito.Mockito.*;
 
 class BatchSchedulingPolicyTagDispatchTest {
     private static final String POLICY = "arn:aws:batch:us-east-1:000000000000:scheduling-policy/held";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final HttpHeaders headers = mock(HttpHeaders.class);
     private final RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
 

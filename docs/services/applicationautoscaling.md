@@ -19,7 +19,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 | `RegisterScalableTarget` | Registers or updates a scalable target and returns its ARN |
 | `DescribeScalableTargets` | Lists scalable targets in a namespace, optionally filtered |
 | `DeregisterScalableTarget` | Deregisters a target and deletes its policies and alarms |
-| `PutScheduledAction` | Creates or updates a one-off UTC scheduled action for ECS |
+| `PutScheduledAction` | Creates or updates a scheduled action on any registered target; only ECS `at()` actions execute |
 | `DescribeScheduledActions` | Lists scheduled actions with filters and pagination |
 | `DeleteScheduledAction` | Deletes a scheduled action and cancels its pending occurrence |
 | `PutScalingPolicy` | Creates or updates a scaling policy and its CloudWatch alarms |
@@ -159,7 +159,7 @@ provisioned environments. A zero capacity removes the allocation. Lambda support
 target tracking, and rejects step-scaling policies. The lower alarm uses 90 percent
 of the target utilization, matching Lambda's scale-in threshold.
 
-## Control loop (ECS and Lambda)
+## Control loop (ECS, Lambda and EMR)
 
 A background evaluator (ticking every ~10s) evaluates every CloudWatch alarm with
 metric-math configuration, the two alarms above, and any hand-created alarm behind a
@@ -171,7 +171,8 @@ its policy fires on every tick, not only the first transition. A scale-out block
 cooldown on one tick is retried on a later one instead of being dropped. For
 `ScalableDimension=ecs:service:DesiredCount`, Floci calls the ECS `UpdateService` action
 to change `desiredCount`. For `lambda:function:ProvisionedConcurrency`, it changes the
-Lambda provisioned-capacity request. Both respect `MinCapacity`/`MaxCapacity` and
+Lambda provisioned-capacity request. For `elasticmapreduce:instancegroup:InstanceCount`,
+it calls EMR `ModifyInstanceGroups`; see [EMR](emr.md). These paths respect `MinCapacity`/`MaxCapacity` and
 `SuspendedState`. Background evaluation reads metrics and dispatches actions in each
 alarm's stored account and region.
 
@@ -181,14 +182,24 @@ alarm's stored account and region.
 - `StepScaling` resolves the matching `StepAdjustment` by comparing
   `metricValue - Threshold` against each step's interval bounds, then applies
   `AdjustmentType` (`ChangeInCapacity`, `PercentChangeInCapacity` with
-  `MinAdjustmentMagnitude`, or `ExactCapacity`).
+  `MinAdjustmentMagnitude`, or `ExactCapacity`). As the user guide has it, "If the
+  metric value is above the breach threshold, the lower bound is inclusive and the upper
+  bound is exclusive. If the metric value is below the breach threshold, the lower bound
+  is exclusive and the upper bound is inclusive"; a value right at the threshold is on the
+  side the alarm's comparison breaches. A `PercentChangeInCapacity` that is not a whole
+  number is rounded as the guide lists: toward zero, except that a change between 0 and 1
+  is 1 and one between 0 and -1 is -1.
 - **Cooldown** (`ScaleInCooldown`/`ScaleOutCooldown` for target tracking, `Cooldown` for
   step scaling) defaults to 300 seconds for ECS and zero for Lambda. Per
   AWS's own cooldown semantics, a scale-out blocked by cooldown still proceeds immediately
   if the newly computed capacity is *larger* than what the last scale-out already applied.
+  During step-scaling cooldown, a subsequent step uses the initiating activity
+  as its capacity baseline: a repeated step adds nothing and a larger step adds only the difference.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
-  blocked for the full cooldown window, same as AWS.
+  blocked for the full cooldown window, same as AWS. An EMR instance group's policies,
+  one per automatic scaling rule, also wait for the cooldown of whichever rule last
+  resized the group, as [EMR](emr.md) describes; one held back changes nothing.
 - When `TreatMissingData=breaching` reaches `ALARM` with no populated datapoint actually
   breaching (only missing periods pushed it there), the policy still fires: target
   tracking nudges capacity by one unit in the alarm's own direction (the only substitute
@@ -258,7 +269,7 @@ metric; omitted cooldowns and `DisableScaleIn` reset to absent. Explicit zero
 cooldowns and `false` remain present. Read and write utilization targets must be
 between 10 and 90 inclusive. Unsupported policy types, customized metrics, missing
 required inputs and mismatched predefined metrics are refused before mutation.
-Scheduled DynamoDB scaling is not implemented by this path.
+Scheduled DynamoDB throughput scaling is refused by this path.
 
 Native managed alarms use the policy ARN directly in their action and description.
 AWS appends a stable `:createdBy/` identifier to those references; that opaque
@@ -266,11 +277,13 @@ identifier is not reproduced here. Alarm definitions are not an exact AWS wire c
 
 ## Scheduled scaling (ECS and Lambda)
 
-`PutScheduledAction` accepts `at(yyyy-MM-ddTHH:mm:ss)` in UTC for
+`PutScheduledAction` stores `at()`, `rate()` and `cron()` schedules and IANA timezones.
+Only one-off `at(yyyy-MM-ddTHH:mm:ss)` actions execute, for
 `ecs:service:DesiredCount` and `lambda:function:ProvisionedConcurrency`. Lambda resource IDs
 use `function:<name>:<alias-or-version>`; `$LATEST` is not supported. A new action requires a schedule and a nonempty
 `ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
-preserves omitted whole fields. Supplying `ScalableTargetAction` replaces its configured
+preserves omitted whole fields except `StartTime` and `EndTime`: omitting either clears it.
+A supplied end time must not precede the supplied start time. Supplying `ScalableTargetAction` replaces its configured
 bounds, so a minimum-only update removes any previously configured maximum.
 
 When due, an action changes its configured bounds and preserves the target's other bound.
@@ -308,10 +321,13 @@ Scheduled action ARNs use the `autoscaling` service and this resource path:
 See the public [Lambda integration contract](https://docs.aws.amazon.com/autoscaling/application/userguide/services-that-can-integrate-lambda.html)
 and [PutScheduledAction API](https://docs.aws.amazon.com/autoscaling/application/APIReference/API_PutScheduledAction.html).
 
-## Scheduled scaling (ECS only)
+## Scheduled scaling
 
-`PutScheduledAction` accepts `at(yyyy-MM-ddTHH:mm:ss)` in UTC for
-`ecs:service:DesiredCount`. A new action requires a schedule and a nonempty
+`PutScheduledAction` validates and stores `at()`, `rate()` and `cron()` schedules, an IANA
+`Timezone`, and `StartTime`/`EndTime` for any registered target. Only `at(yyyy-MM-ddTHH:mm:ss)`
+actions on `ecs:service:DesiredCount` execute; other stored actions are described but never fire.
+
+A new action requires a schedule and a nonempty
 `ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
 preserves omitted whole fields. Supplying `ScalableTargetAction` replaces its configured
 bounds, so a minimum-only update removes any previously configured maximum.
@@ -356,7 +372,7 @@ arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling
 
 ## Limitations
 
-- **The control loop drives ECS desired count and Lambda provisioned concurrency.**
+- **The control loop drives ECS desired count, Lambda provisioned concurrency and EMR instance counts.**
   Native DynamoDB also supports the four predefined target-tracking dimensions below.
   Other scalable dimensions have no policy-driven capacity executor here.
   ECS registration retains its existing control-plane behavior; registration
@@ -364,7 +380,7 @@ arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling
 - The loop consumes CloudWatch metric data; it does not synthesize Lambda utilization
   from invocations. Tests or applications must publish the metric to exercise target
   tracking.
-- Scheduled scaling supports one-off UTC schedules for ECS desired count and Lambda provisioned concurrency. `Timezone` accepts `UTC` or omission. Recurring schedules, other timezones, `StartTime`, and `EndTime` return `ValidationException`.
+- Scheduled scaling supports one-off UTC schedules for ECS desired count, Lambda provisioned concurrency and EMR instance counts. `Timezone` accepts `UTC` or omission. Recurring schedules, other timezones, `StartTime`, and `EndTime` return `ValidationException`.
 - `PredictiveScalingPolicyConfiguration` is accepted only insofar as `PolicyType` is
   validated; the configuration block is not stored.
 - **The evaluation range's exact width is an approximation.** Alarm evaluation follows

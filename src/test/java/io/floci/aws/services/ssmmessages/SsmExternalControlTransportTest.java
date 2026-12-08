@@ -1,7 +1,7 @@
 package io.floci.aws.services.ssmmessages;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.Node;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionRequest;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionState;
@@ -10,6 +10,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SsmExternalControlTransportTest {
     private static final Node NODE = new Node("000000000000", "us-east-1", "i-0123456789abcdef0");
     private static final String SESSION = "operator-external";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Vertx vertx = Vertx.vertx();
     private final SsmMessageGateway gateway = new SsmMessageGateway(mapper, vertx, Clock.systemUTC());
     private final BlockingQueue<SessionState> states = new LinkedBlockingQueue<>();

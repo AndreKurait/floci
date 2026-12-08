@@ -40,6 +40,11 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
 @Priority(Priorities.AUTHENTICATION)
 public class PreSignedUrlFilter implements ContainerRequestFilter {
 
+    static final String VERIFIED_PRESIGNED_PROPERTY = PreSignedUrlFilter.class.getName() + ".verifiedPresigned";
+
+    record VerifiedPresigned(String accessKeyId) {
+    }
+
     private static final Logger LOG = Logger.getLogger(PreSignedUrlFilter.class);
     private static final Set<String> PRESIGNED_AUTH_SIGNALS = Set.of(
             "X-Amz-Algorithm",
@@ -86,6 +91,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         if (!S3SignatureFilterScope.routedToS3(resourceInfo)) {
             return;
         }
+        requestContext.removeProperty(VERIFIED_PRESIGNED_PROPERTY);
 
         // A browser preflight reuses the target request's presigned URL, so its OPTIONS method
         // must not be verified against a signature created for the follow-up PUT/GET request.
@@ -209,6 +215,8 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                             requestContext.getHeaders().keySet(), queryParams.getFirst("X-Amz-SignedHeaders"));
                     if (!unsignedHeaders.isEmpty()) {
                         requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
+                    } else {
+                        requestContext.setProperty(VERIFIED_PRESIGNED_PROPERTY, new VerifiedPresigned(accessKeyId));
                     }
                     return;
                 }

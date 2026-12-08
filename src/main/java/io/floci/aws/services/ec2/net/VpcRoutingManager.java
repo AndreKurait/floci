@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
@@ -36,6 +34,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -963,8 +964,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             List<String> matches = new ArrayList<>();
             for (JsonNode device : mapper.readTree(result.stdout())) {
                 for (JsonNode value : device.path("addr_info")) {
-                    if (literal.equals(value.path("local").asText())) {
-                        matches.add(VpcRoutingCommands.device(device.path("ifname").asText()));
+                    if (literal.equals(value.path("local").asString())) {
+                        matches.add(VpcRoutingCommands.device(device.path("ifname").asString()));
                     }
                 }
             }
@@ -972,7 +973,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalStateException("Native address is absent or ambiguous inside its namespace: " + literal);
             }
             return matches.getFirst();
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot decode namespace addresses", failure);
         }
     }

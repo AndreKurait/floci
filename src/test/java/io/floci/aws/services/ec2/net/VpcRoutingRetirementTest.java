@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
@@ -9,6 +8,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -22,6 +22,7 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -43,7 +44,7 @@ class VpcRoutingRetirementTest {
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final ContainerBuilder containers = mock(ContainerBuilder.class);
     private final VpcRoutingManager manager = new VpcRoutingManager(config, ec2, vpcs, docker,
-            containers, lifecycle, new ObjectMapper());
+            containers, lifecycle, JacksonConfig.jsonMapper());
 
     VpcRoutingRetirementTest() {
         when(config.network().vpcRouting().enabled()).thenReturn(true);

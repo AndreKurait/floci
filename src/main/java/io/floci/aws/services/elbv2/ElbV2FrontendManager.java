@@ -61,7 +61,8 @@ public class ElbV2FrontendManager {
         }
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
-                attachment, eni.getPrivateIpAddress(), "internet-facing".equals(balancer.getScheme()));
+                attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
+                "internet-facing".equals(balancer.getScheme()));
         if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
             throw new IllegalStateException("An ALB frontend already owns this interface");
         }
@@ -247,6 +248,10 @@ public class ElbV2FrontendManager {
     }
 
     synchronized List<String> addresses(LoadBalancer balancer, ClientVpc origin) {
+        return addresses(balancer, origin, null);
+    }
+
+    synchronized List<String> addresses(LoadBalancer balancer, ClientVpc origin, String subnetId) {
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         if (!"internet-facing".equals(balancer.getScheme()) && (origin == null
                 || !new ClientVpc(account, balancer.getRegion(), balancer.getVpcId()).equals(origin))) {
@@ -254,7 +259,8 @@ public class ElbV2FrontendManager {
         }
         List<String> result = new ArrayList<>();
         for (Node node : nodes.values()) {
-            if (!node.balancer.equals(balancer.getLoadBalancerArn()) || !node.ready) {
+            if (!node.balancer.equals(balancer.getLoadBalancerArn()) || !node.ready
+                    || (subnetId != null && !subnetId.equals(node.subnetId))) {
                 continue;
             }
             if (!node.publicFacing) {
@@ -383,6 +389,7 @@ public class ElbV2FrontendManager {
         final String balancer;
         final Attachment attachment;
         final String privateAddress;
+        final String subnetId;
         final boolean publicFacing;
         final Set<Integer> running = new LinkedHashSet<>();
         String publicTransport;
@@ -390,13 +397,14 @@ public class ElbV2FrontendManager {
         volatile boolean ready;
 
         Node(String account, String region, String vpc, String balancer, Attachment attachment,
-             String privateAddress, boolean publicFacing) {
+             String privateAddress, String subnetId, boolean publicFacing) {
             this.account = account;
             this.region = region;
             this.vpc = vpc;
             this.balancer = balancer;
             this.attachment = attachment;
             this.privateAddress = privateAddress;
+            this.subnetId = subnetId;
             this.publicFacing = publicFacing;
         }
 

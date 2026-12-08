@@ -39,7 +39,6 @@ import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.StreamType;
 import com.github.dockerjava.api.model.WaitResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -52,6 +51,9 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.model.Instance;
@@ -61,7 +63,6 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
@@ -560,9 +561,12 @@ class Ec2ContainerManagerTest {
         }
     }
 
-    private static final List<String> TEST_SYSTEMD_INIT_COMMAND = List.of("/sbin/init", "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
-                "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
-                "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service");
+    private static final List<String> TEST_SYSTEMD_INIT_COMMAND = List.of(
+            "sh", "-c", "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
+                    + "mount propagation from the guest may not work' >&2; exec /sbin/init \"$@\"", "init",
+            "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
+            "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
+            "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service");
     private static final String TEST_USER_DATA_OUTPUT = "test-output";
     private static final String TEST_CONTAINER_ID = "container-1";
     private static final String TEST_HELPER_ID = "metadata-helper-1";
@@ -1176,6 +1180,104 @@ class Ec2ContainerManagerTest {
 
         // As on AWS, a released address is not replaced while a second interface is attached.
         assertEquals(expected, instance.getPublicIpAddress());
+    }
+
+    /**
+     * A Docker or host restart stops a protected instance's firewall helper with its workload: the helper is started
+     * again, through the firewall manager that applies its default-deny table, so the workload has a namespace again.
+     */
+    @Test
+    void aStoppedFirewallHelperOfAProtectedInstanceIsStartedAgain() {
+        HelperRestart restart = helperRestart(false, PROTECTED_HELPER_LABELS);
+
+        restart.manager().restartStoppedFirewallHelper(restart.instance());
+
+        verify(restart.firewall()).restartNamespace("helper-1");
+    }
+
+    /** A running helper, an unprotected instance or enforcement off leaves the helper alone. */
+    @Test
+    void aRunningHelperOrAnUnprotectedInstanceIsLeftAlone() {
+        HelperRestart running = helperRestart(true, PROTECTED_HELPER_LABELS);
+        running.manager().restartStoppedFirewallHelper(running.instance());
+        verify(running.firewall(), never()).restartNamespace(anyString());
+
+        HelperRestart disabled = helperRestart(false, PROTECTED_HELPER_LABELS);
+        when(disabled.firewall().enabled()).thenReturn(false);
+        disabled.manager().restartStoppedFirewallHelper(disabled.instance());
+        verify(disabled.firewall(), never()).restartNamespace(anyString());
+    }
+
+    /** A helper Floci didn't make for this instance is refused, as a start refuses it, rather than started. */
+    @Test
+    void aHelperMadeForAnotherInstanceIsRefusedRatherThanStarted() {
+        HelperRestart restart = helperRestart(false, Map.of(
+                "floci.security-group-helper", "true",
+                "io.floci.service", "ec2",
+                "io.floci.resource-id", "i-other",
+                "floci_owner_port", "4566"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> restart.manager().restartStoppedFirewallHelper(restart.instance()));
+
+        assertEquals("EC2 workload network namespace is not Floci protected", refused.getMessage());
+        verify(restart.firewall(), never()).restartNamespace(anyString());
+    }
+
+    @Test
+    void aMetadataOnlyHelperIsNotRestartedAsAFirewall() {
+        HelperRestart restart = helperRestart(false, Map.of(
+                Ec2MetadataNamespace.HELPER_LABEL, "true",
+                "io.floci.service", "ec2",
+                "io.floci.resource-id", "i-protected",
+                "floci_owner_port", "4566"));
+
+        restart.manager().restartStoppedFirewallHelper(restart.instance());
+
+        verify(restart.firewall(), never()).restartNamespace(anyString());
+    }
+
+    private static final Map<String, String> PROTECTED_HELPER_LABELS = Map.of(
+            "floci.security-group-helper", "true",
+            "io.floci.service", "ec2",
+            "io.floci.resource-id", "i-protected",
+            "floci_owner_port", "4566");
+
+    private record HelperRestart(Ec2ContainerManager manager, SecurityGroupFirewallManager firewall,
+                                 Instance instance) {
+    }
+
+    /** Protected instance {@code i-protected} in {@code helper-1}'s namespace, its helper running or not. */
+    private static HelperRestart helperRestart(boolean helperRunning, Map<String, String> helperLabels) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InspectContainerResponse workload = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(workload.getHostConfig().getNetworkMode()).thenReturn("container:helper-1");
+        InspectContainerCmd inspectWorkload = mock(InspectContainerCmd.class);
+        when(inspectWorkload.exec()).thenReturn(workload);
+        when(dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspectWorkload);
+        InspectContainerResponse helper = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(helper.getConfig().getLabels()).thenReturn(helperLabels);
+        when(helper.getState().getRunning()).thenReturn(helperRunning);
+        InspectContainerCmd inspectHelper = mock(InspectContainerCmd.class);
+        when(inspectHelper.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd("helper-1")).thenReturn(inspectHelper);
+
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.port()).thenReturn(4566);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        when(firewall.enabled()).thenReturn(true);
+        Ec2ContainerManager manager = new Ec2ContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                mock(DockerHostResolver.class), dockerClient, mock(PortAllocator.class), config,
+                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
+                mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
+                mock(ContainerReachableEndpoint.class), firewall);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-protected");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        return new HelperRestart(manager, firewall, instance);
     }
 
     @Test
@@ -2530,7 +2632,7 @@ class Ec2ContainerManagerTest {
         when(harness.containerBuilder.resolveImage("floci/ami-al2023:worker"))
                 .thenReturn("registry.example/floci/ami-al2023:worker");
         when(harness.lifecycleManager.resolveImageForLaunch("registry.example/floci/ami-al2023:worker",
-                ImagePullBehavior.PREFER_CACHED, null)).thenReturn(new ImageCacheService.LaunchImage(rebuilt, null));
+                ImagePullPolicy.PREFER_CACHED, null)).thenReturn(new LaunchImage(rebuilt, null));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         InspectContainerResponse withIp = inspectResponse("172.18.0.12");
         when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
@@ -2799,6 +2901,13 @@ class Ec2ContainerManagerTest {
             assertTrue(harness.manager.isContainerRunning(guest));
             assertFalse(harness.manager.isContainerRunning(guest));
             assertEquals("running", guest.getState().getName());
+            doReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING)
+                    .when(harness.lifecycleManager).probeContainer(TEST_CONTAINER_ID);
+            assertThrows(IllegalStateException.class, () -> harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertTrue(harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertFalse(harness.manager.isContainerRunning(TEST_CONTAINER_ID));
+            assertFalse(harness.manager.isContainerRunning((String) null));
+            assertFalse(harness.manager.isContainerRunning(" "));
         } finally {
             harness.manager.stop();
         }
@@ -4653,7 +4762,7 @@ class Ec2ContainerManagerTest {
     /** A launch's image resolves to the reference itself, unless a test resolves it to an id of its own. */
     private static void resolvesImagesToThemselves(ContainerLifecycleManager lifecycleManager) {
         when(lifecycleManager.resolveImageForLaunch(anyString(), any(), any()))
-                .thenAnswer(invocation -> new ImageCacheService.LaunchImage(invocation.getArgument(0), null));
+                .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
     }
 
     private static LaunchHarness launchHarness() {
@@ -7070,7 +7179,7 @@ class Ec2ContainerManagerTest {
                 "us-west-2");
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
-        verify(harness.builder).withCmd(argThat((List<String> command) -> "/sbin/init".equals(command.getFirst())));
+        verify(harness.builder).withCmd(TEST_SYSTEMD_INIT_COMMAND);
         verify(harness.builder).withCgroupnsMode("private");
         verify(harness.builder, never()).withBind("/sys/fs/cgroup", "/sys/fs/cgroup");
         verify(harness.builder).withReadOnlyBind("/lib/modules/6.8.0-test", "/lib/modules/6.8.0-test");
@@ -7104,9 +7213,7 @@ class Ec2ContainerManagerTest {
         }
         assertEquals(consolePaths, maskedPaths);
         assertTrue(spec.env().contains("container=docker"));
-        assertEquals(List.of("/sbin/init", "systemd.mask=getty@.service", "systemd.mask=autovt@.service",
-                "systemd.mask=console-getty.service", "systemd.mask=container-getty@.service",
-                "systemd.mask=serial-getty@.service", "systemd.mask=getty-static.service"), spec.cmd());
+        assertEquals(TEST_SYSTEMD_INIT_COMMAND, spec.cmd());
     }
 
     @Test

@@ -119,6 +119,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return frontendsEnabled() ? frontends.addresses(balancer, origin) : List.of();
     }
 
+    List<String> frontendAddresses(LoadBalancer balancer, ClientVpc origin, String zoneName) {
+        if (!frontendsEnabled()) {
+            return List.of();
+        }
+        if (zoneName == null) {
+            return frontends.addresses(balancer, origin);
+        }
+        return balancer.getAvailabilityZones().stream()
+                .filter(zone -> zoneName.equalsIgnoreCase(zone.getZoneName()))
+                .findFirst()
+                .map(zone -> frontends.addresses(balancer, origin, zone.getSubnetId()))
+                .orElse(List.of());
+    }
+
     private void retireFrontend(String eni) {
         if (frontends != null) {
             frontends.retire(eni);

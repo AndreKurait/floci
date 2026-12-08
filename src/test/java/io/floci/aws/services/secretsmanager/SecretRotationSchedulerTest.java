@@ -1,14 +1,14 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,10 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,12 +53,13 @@ class SecretRotationSchedulerTest {
     private final TestTime time = TestTime.create();
     private final LambdaService lambda = mock(LambdaService.class);
     private SecretsManagerService service;
+    private final List<SecretsManagerService> additionalServices = new ArrayList<>();
     private SecretRotationScheduler scheduler;
 
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, new ObjectMapper(), null, List.of(),
+                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper(), null, List.of(),
                 time.clock());
         scheduler = new SecretRotationScheduler(service);
     }
@@ -64,6 +67,7 @@ class SecretRotationSchedulerTest {
     @AfterEach
     void tearDown() {
         service.shutdown();
+        additionalServices.forEach(SecretsManagerService::shutdown);
     }
 
     /** The sweep as it runs in production, except that its executor and clock are the test's. */
@@ -101,30 +105,46 @@ class SecretRotationSchedulerTest {
 
     @Test
     void enablingRotationWithAutomaticallyAfterDaysSchedulesThatManyDaysOut() {
+        Instant before = time.now();
         enableRotation("daily", new Secret.RotationRules(14, null, null));
 
         assertEquals(time.now().plus(14, ChronoUnit.DAYS), nextRotation("daily"),
                 "enabling rotation must schedule the next one");
+        Instant next = nextRotation("daily");
+        assertNotNull(next, "enabling rotation must schedule the next one");
+        assertTrue(next.isAfter(before.plus(13, ChronoUnit.DAYS)));
+        assertTrue(next.isBefore(before.plus(15, ChronoUnit.DAYS)));
     }
 
     @Test
     void enablingRotationWithARateExpressionSchedulesThatInterval() {
+        Instant before = time.now();
         enableRotation("rated", new Secret.RotationRules(null, null, "rate(10 days)"));
 
         assertEquals(time.now().plus(10, ChronoUnit.DAYS), nextRotation("rated"));
+        Instant next = nextRotation("rated");
+        assertNotNull(next);
+        assertTrue(next.isAfter(before.plus(9, ChronoUnit.DAYS)));
+        assertTrue(next.isBefore(before.plus(11, ChronoUnit.DAYS)));
     }
 
     @Test
     void enablingRotationWithAnHourlyRateSchedulesInHours() {
+        Instant before = time.now();
         enableRotation("hourly", new Secret.RotationRules(null, null, "rate(12 hours)"));
 
         assertEquals(time.now().plus(12, ChronoUnit.HOURS), nextRotation("hourly"));
+        Instant next = nextRotation("hourly");
+        assertNotNull(next);
+        assertTrue(next.isAfter(before.plus(11, ChronoUnit.HOURS)));
+        assertTrue(next.isBefore(before.plus(13, ChronoUnit.HOURS)));
     }
 
     @Test
     void enablingRotationWithACronExpressionSchedulesTheNextMatchingTime() {
         // Every day at 16:00 UTC, enabled at midnight and again one second before the hour.
         time.advanceTo(Instant.parse("2026-03-10T00:00:00Z"));
+        Instant before = time.now();
         enableRotation("crony", new Secret.RotationRules(null, null, "cron(0 16 * * ? *)"));
         assertEquals(Instant.parse("2026-03-10T16:00:00Z"), nextRotation("crony"));
 
@@ -136,6 +156,10 @@ class SecretRotationSchedulerTest {
         time.advanceTo(Instant.parse("2026-03-10T16:00:00Z"));
         enableRotation("crony-on-the-hour", new Secret.RotationRules(null, null, "cron(0 16 * * ? *)"));
         assertEquals(Instant.parse("2026-03-11T16:00:00Z"), nextRotation("crony-on-the-hour"));
+        Instant next = nextRotation("crony");
+        assertNotNull(next);
+        assertTrue(next.isAfter(before));
+        assertTrue(next.isBefore(before.plus(25, ChronoUnit.HOURS)));
     }
 
     @Test
@@ -173,6 +197,8 @@ class SecretRotationSchedulerTest {
 
         assertEquals(time.now().plus(14, ChronoUnit.DAYS), nextRotation("due"),
                 "a fired rotation must reschedule a full interval ahead");
+        Instant next = nextRotation("due");
+        assertTrue(next.isAfter(time.now()), "a fired rotation must reschedule into the future");
     }
 
     @Test
@@ -244,8 +270,9 @@ class SecretRotationSchedulerTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         LambdaService foreignLambda = mock(LambdaService.class);
         SecretsManagerService accountAware = new SecretsManagerService(store, 30,
-                new RegionResolver(REGION, "000000000000"), foreignLambda, new ObjectMapper(),
+                new RegionResolver(REGION, "000000000000"), foreignLambda, JacksonConfig.jsonMapper(),
                 null, List.of(), time.clock());
+        additionalServices.add(accountAware);
         SecretRotationScheduler sweep = new SecretRotationScheduler(accountAware);
 
         accountAware.createSecret("foreign", "v1", null, null, null, null, REGION);
@@ -267,6 +294,8 @@ class SecretRotationSchedulerTest {
                 "a secret in another account must still be rotated");
         assertTrue(store.getForAccount("000000000000", REGION + "::foreign").isEmpty(),
                 "rotating it must not leave a phantom copy in the default account");
+        assertTrue(afterSweep.getNextRotationDate().isAfter(time.now()),
+                "a secret in another account must still be rotated");
     }
 
     @Test
@@ -283,6 +312,7 @@ class SecretRotationSchedulerTest {
         scheduler.tick(time.now());
 
         assertEquals(time.now().plus(14, ChronoUnit.DAYS), nextRotation("healthy"));
+        assertTrue(service.describeSecret("healthy", REGION).getNextRotationDate().isAfter(time.now()));
     }
 
     // ─── The sweep on its schedule ─────────────────────────────────────────────
@@ -334,7 +364,7 @@ class SecretRotationSchedulerTest {
     @Test
     void aSweepThatFailsStillRunsOnTheNextTick() {
         SecretsManagerService failing = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, new ObjectMapper(), null, List.of(),
+                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper(), null, List.of(),
                 time.clock()) {
             private boolean failed;
 

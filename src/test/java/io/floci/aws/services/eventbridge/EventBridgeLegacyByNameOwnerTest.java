@@ -1,13 +1,13 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
@@ -123,7 +123,7 @@ class EventBridgeLegacyByNameOwnerTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, new ObjectMapper(), null, null, null, null, null);
+                regions, JacksonConfig.jsonMapper(), null, null, null, null, null);
     }
 
     private static Connection connection() {

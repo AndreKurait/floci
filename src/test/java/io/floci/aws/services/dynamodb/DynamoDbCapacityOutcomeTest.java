@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -23,6 +22,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +48,7 @@ class DynamoDbCapacityOutcomeTest {
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
     private static final String TABLE = "owned";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final ExecutorService workers = Executors.newFixedThreadPool(2);
     private final AccountAwareStorageBackend<TableDefinition> tables =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
@@ -158,7 +160,7 @@ class DynamoDbCapacityOutcomeTest {
         assertNull(service.getItem(TABLE, key("third"), REGION));
         Map<String, JsonNode> persisted = itemStore.scan(key -> true).getFirst();
         assertEquals(1, persisted.size());
-        assertEquals("first", persisted.values().iterator().next().path("pk").path("S").asText());
+        assertEquals("first", JsonNodes.asText(persisted.values().iterator().next().path("pk").path("S")));
     }
 
     @Test
@@ -274,7 +276,7 @@ class DynamoDbCapacityOutcomeTest {
 
         @Override
         public void putEntry(String key, String entryKey, JsonNode value) {
-            if (failSecond && "second".equals(value.path("pk").path("S").asText())) {
+            if (failSecond && "second".equals(JsonNodes.asText(value.path("pk").path("S")))) {
                 throw failure;
             }
             Map<String, JsonNode> items = new HashMap<>(get(key).orElse(Map.of()));

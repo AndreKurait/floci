@@ -1,8 +1,6 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -15,6 +13,9 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
 
 import java.net.URI;
 import java.util.List;
@@ -37,7 +38,7 @@ class CodeDeployAgentProtocolIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String SECURE = "codedeploy-commands-secure";
     private static final String SECURE_TARGET = "CodeDeployCommandService.";
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -111,7 +112,7 @@ class CodeDeployAgentProtocolIntegrationTest {
                 Map.of("HostIdentifier", "host", "DeploymentExecutionId", id)));
         JsonNode envelope = specification.at("/DeploymentSpecification/GenericEnvelope");
         assertEquals("PKCS7/JSON", envelope.path("Format").textValue());
-        assertTrue(envelope.path("Payload").isTextual());
+        assertTrue(envelope.path("Payload").isString());
         assertTrue(envelope.path("Payload").textValue().contains("BEGIN PKCS7"));
         assertEquals("InProgress", CBOR.readTree(rpc(key, "PutHostCommandAcknowledgement",
                 Map.of("HostCommandIdentifier", command))).path("CommandStatus").textValue());

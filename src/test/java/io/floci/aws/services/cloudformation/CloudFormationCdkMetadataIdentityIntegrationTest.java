@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -65,8 +66,8 @@ class CloudFormationCdkMetadataIdentityIntegrationTest {
 
     private static void assertAnalytics(CloudFormationClient cfn, String name, String expected) throws Exception {
         String body = cfn.getTemplate(request -> request.stackName(name).templateStage("Original")).templateBody();
-        assertEquals(expected, new ObjectMapper().readTree(body)
-                .at("/Resources/CDKMetadata/Properties/Analytics").asText());
+        assertEquals(expected, JacksonConfig.jsonMapper().readTree(body)
+                .at("/Resources/CDKMetadata/Properties/Analytics").asString());
     }
 
     private static void awaitStatus(CloudFormationClient cfn, String name, String expected) {

@@ -15,6 +15,8 @@ public class FieldLevelEncryptionProfile {
     private String callerReference;
     private String comment;
     private Map<String, Object> encryptionEntities;
+    /** The whole {@code FieldLevelEncryptionProfileConfig} element as the client sent it, replayed on every read. */
+    private String configXml;
 
     public FieldLevelEncryptionProfile() {}
 
@@ -37,4 +39,7 @@ public class FieldLevelEncryptionProfile {
     public void setComment(String comment) { this.comment = comment; }
     public Map<String, Object> getEncryptionEntities() { return encryptionEntities; }
     public void setEncryptionEntities(Map<String, Object> value) { this.encryptionEntities = value; }
+
+    public String getConfigXml() { return configXml; }
+    public void setConfigXml(String configXml) { this.configXml = configXml; }
 }

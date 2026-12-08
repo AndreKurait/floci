@@ -1,9 +1,14 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.core.storage.StorageFiles;
+import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.StorageQuarantine;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -24,7 +29,7 @@ import java.util.stream.Collectors;
  * Hybrid storage: in-memory reads with async flush to disk.
  * Writes go to memory immediately, then flushed to disk periodically.
  */
-public class HybridStorage<K, V> implements StorageBackend<K, V> {
+public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(HybridStorage.class);
 
@@ -39,7 +44,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     public HybridStorage(Path filePath, TypeReference<Map<K, V>> typeReference, long flushIntervalMs) {
         this.filePath = filePath;
         this.typeReference = typeReference;
-        this.objectMapper = StorageJson.mapper().enable(SerializationFeature.INDENT_OUTPUT);
+        this.objectMapper = StorageJson.builder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
         this.scheduler = StorageFiles.scheduleEvery("hybrid-storage-flush", flushIntervalMs, this::flushIfDirty);
     }
@@ -62,6 +67,9 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public synchronized void putAllAtomically(Map<K, V> entries) {
+        if (entries.isEmpty()) {
+            return;
+        }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
         candidate.putAll(Map.copyOf(entries));
         store = candidate;
@@ -75,8 +83,8 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             candidate.putAll(Map.copyOf(entries));
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
-            } catch (IOException exception) {
-                throw new UncheckedIOException("Failed to persist atomic batch to " + filePath, exception);
+            } catch (JacksonException | IOException exception) {
+                throw new UncheckedIOException("Failed to persist atomic batch to " + filePath, JacksonExceptions.asIOException(exception));
             }
             store = candidate;
         }
@@ -152,17 +160,28 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             store.clear();
             store.putAll(data);
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (IOException e) {
-            StorageQuarantine.quarantine(filePath, e, LOG);
+        } catch (JacksonException e) {
+            StorageQuarantine.quarantine(filePath, JacksonExceptions.asIOException(e), LOG);
         }
     }
 
     @Override
     public synchronized void clear() {
         store.clear();
-        dirty.set(true);
+        persistToDisk();
     }
 
+    @Override
+    public boolean stopWorkers() {
+        return StorageFiles.stop(scheduler);
+    }
+
+    @Override
+    public boolean workersStopped() {
+        return scheduler.isTerminated();
+    }
+
+    @Override
     public void shutdown() {
         StorageFiles.stop(scheduler);
         flush();
@@ -180,9 +199,9 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             Map<K, V> snapshot = store;
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
-            } catch (IOException exception) {
+            } catch (JacksonException | IOException exception) {
                 dirty.set(true);
-                throw new UncheckedIOException("Failed to persist data to " + filePath, exception);
+                throw new UncheckedIOException("Failed to persist data to " + filePath, JacksonExceptions.asIOException(exception));
             }
         }
     }
@@ -193,7 +212,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
                 LOG.debugv("Flushed {0} entries to {1}", snapshot.size(), filePath);
-            } catch (IOException e) {
+            } catch (JacksonException | IOException e) {
                 LOG.errorv(e, "Failed to persist data to {0}", filePath);
                 dirty.set(true);
             }

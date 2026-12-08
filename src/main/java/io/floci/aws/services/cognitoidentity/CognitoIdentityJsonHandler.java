@@ -1,10 +1,7 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
@@ -13,6 +10,10 @@ import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,6 +28,10 @@ public class CognitoIdentityJsonHandler {
     private final ObjectMapper objectMapper;
     private final CognitoIdentityTokens tokens;
     private final CognitoIdentityCredentials credentials;
+
+    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper) {
+        this(cognitoIdentityService, objectMapper, null, null);
+    }
 
     @Inject
     public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper,
@@ -136,7 +141,7 @@ public class CognitoIdentityJsonHandler {
 
             case "GetId" -> {
                 CognitoIdentity identity = cognitoIdentityService.getId(text(request, "IdentityPoolId"),
-                        text(request, "AccountId"), checkedStringMap(request.get("Logins")), region);
+                        text(request, "AccountId"), strictStringMap(request.get("Logins"), "Logins"), region);
                 yield Response.ok(objectMapper.createObjectNode().put("IdentityId", identity.identityId())).build();
             }
             case "DescribeIdentity" -> Response.ok(identityNode(cognitoIdentityService.describeIdentity(
@@ -177,25 +182,18 @@ public class CognitoIdentityJsonHandler {
                 yield Response.ok(tokenNode(identity, tokens.mint(pool, identity, 600))).build();
             }
             case "GetOpenIdTokenForDeveloperIdentity" -> {
-                IdentityPool pool = cognitoIdentityService.describeIdentityPool(text(request, "IdentityPoolId"), region);
-                CognitoIdentityService.requireSupportedRoleConfiguration(pool);
-                if (!checkedStringMap(request.get("PrincipalTags")).isEmpty()) {
-                    throw new AwsException("InvalidParameterException", "PrincipalTags are not supported.", 400);
-                }
-                long duration = 900;
-                JsonNode requestedDuration = request.get("TokenDuration");
-                if (requestedDuration != null && !requestedDuration.isNull()) {
-                    if (!requestedDuration.isIntegralNumber() || !requestedDuration.canConvertToLong()
-                            || requestedDuration.asLong() < 1 || requestedDuration.asLong() > 86400) {
-                        throw new AwsException("InvalidParameterException", "TokenDuration must be between 1 and 86400.", 400);
-                    }
-                    duration = requestedDuration.asLong();
-                }
-                long tokenDuration = duration;
-                ObjectNode token = cognitoIdentityService.developerIdentity(pool.getIdentityPoolId(),
-                        text(request, "IdentityId"), checkedStringMap(request.get("Logins")), region,
-                        identity -> tokenNode(identity, tokens.mint(pool, identity, tokenDuration)));
-                yield Response.ok(token).build();
+                CognitoIdentityService.DeveloperOpenIdToken result =
+                        cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
+                                text(request, "IdentityPoolId"),
+                                text(request, "IdentityId"),
+                                strictStringMap(request.get("Logins"), "Logins"),
+                                strictStringMap(request.get("PrincipalTags"), "PrincipalTags"),
+                                longValue(request, "TokenDuration"),
+                                region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", result.identityId());
+                response.put("Token", result.token());
+                yield Response.ok(response).build();
             }
             case "GetCredentialsForIdentity" -> {
                 CognitoIdentityCredentials.Credentials issued = credentials.enhanced(text(request, "IdentityId"),
@@ -251,11 +249,11 @@ public class CognitoIdentityJsonHandler {
             throw new AwsException("SerializationException", "A string map is required.", 400);
         }
         Map<String, String> values = new LinkedHashMap<>();
-        value.fields().forEachRemaining(entry -> {
-            if (entry.getKey().isBlank() || !entry.getValue().isTextual() || entry.getValue().asText().isBlank()) {
+        value.properties().iterator().forEachRemaining(entry -> {
+            if (entry.getKey().isBlank() || !entry.getValue().isString() || entry.getValue().asString().isBlank()) {
                 throw new AwsException("InvalidParameterException", "Map names and values must be nonempty strings.", 400);
             }
-            values.put(entry.getKey(), entry.getValue().asText());
+            values.put(entry.getKey(), entry.getValue().asString());
         });
         return values;
     }
@@ -276,7 +274,7 @@ public class CognitoIdentityJsonHandler {
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
         pool.setAllowUnauthenticatedIdentities(requiredBool(request, "AllowUnauthenticatedIdentities"));
-        pool.setAllowClassicFlow(request.path("AllowClassicFlow").asBoolean(false));
+        pool.setAllowClassicFlow(JsonNodes.asBoolean(request.path("AllowClassicFlow"), false));
         pool.setSupportedLoginProviders(stringMap(request.get("SupportedLoginProviders")));
         pool.setDeveloperProviderName(text(request, "DeveloperProviderName"));
         pool.setOpenIdConnectProviderArns(stringList(request.get("OpenIdConnectProviderARNs")));
@@ -290,7 +288,7 @@ public class CognitoIdentityJsonHandler {
                 CognitoIdentityProvider provider = new CognitoIdentityProvider();
                 provider.setProviderName(text(node, "ProviderName"));
                 provider.setClientId(text(node, "ClientId"));
-                provider.setServerSideTokenCheck(node.path("ServerSideTokenCheck").asBoolean(false));
+                provider.setServerSideTokenCheck(JsonNodes.asBoolean(node.path("ServerSideTokenCheck"), false));
                 providers.add(provider);
             }
         }
@@ -336,7 +334,7 @@ public class CognitoIdentityJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private Integer integer(JsonNode node, String field) {
@@ -344,7 +342,18 @@ public class CognitoIdentityJsonHandler {
         if (value == null || !value.isNumber()) {
             return null;
         }
-        return value.asInt();
+        return JsonNodes.asInt(value, 0);
+    }
+
+    private Long longValue(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw new AwsException("SerializationException", field + " must be an integer.", 400);
+        }
+        return value.longValue();
     }
 
     private Boolean bool(JsonNode node, String field) {
@@ -355,7 +364,7 @@ public class CognitoIdentityJsonHandler {
         if (!value.isBoolean()) {
             throw new AwsException("SerializationException", field + " must be a boolean.", 400);
         }
-        return value.asBoolean();
+        return JsonNodes.asBoolean(value, false);
     }
 
     private boolean requiredBool(JsonNode node, String field) {
@@ -367,10 +376,27 @@ public class CognitoIdentityJsonHandler {
         return value;
     }
 
+    private Map<String, String> strictStringMap(JsonNode node, String field) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            throw new AwsException("SerializationException", field + " must be a map of strings.", 400);
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        node.properties().iterator().forEachRemaining(entry -> {
+            if (!entry.getValue().isString()) {
+                throw new AwsException("SerializationException", field + " values must be strings.", 400);
+            }
+            values.put(entry.getKey(), entry.getValue().asString());
+        });
+        return values;
+    }
+
     private Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText()));
+            node.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return values;
     }
@@ -378,7 +404,7 @@ public class CognitoIdentityJsonHandler {
     private List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(element -> values.add(element.asText()));
+            node.forEach(element -> values.add(JsonNodes.asText(element)));
         }
         return values;
     }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.model.Instance;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -30,7 +31,7 @@ class AutoScalingEventPublisherTest {
     private static final String ACCOUNT = "815670000071";
     private static final String REGION = "cn-north-1";
     private static final Instant NOW = Instant.parse("2026-11-13T00:00:00Z");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventBridgeService bus = mock(EventBridgeService.class);
     private final AutoScalingEventPublisher publisher =
             new AutoScalingEventPublisher(bus, mapper, Clock.fixed(NOW, ZoneOffset.UTC));

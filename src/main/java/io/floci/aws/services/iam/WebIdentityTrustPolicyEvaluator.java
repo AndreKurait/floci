@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -112,7 +113,7 @@ public class WebIdentityTrustPolicyEvaluator {
         JsonNode root;
         try {
             root = objectMapper.readTree(trustPolicyDocument);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Failed to parse web-identity trust policy: {0}", e.getMessage());
             return false;
         }
@@ -121,7 +122,7 @@ public class WebIdentityTrustPolicyEvaluator {
             return false;
         }
         Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
-        String version = root.path("Version").asText(null);
+        String version = JsonNodes.asText(root.path("Version"), null);
 
         boolean allow = false;
         if (statements.isArray()) {
@@ -174,12 +175,12 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     private boolean matchesAction(JsonNode actionNode, String action) {
-        if (actionNode.isTextual()) {
-            return IamPolicyEvaluator.globMatches(actionNode.asText(), action);
+        if (actionNode.isString()) {
+            return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }
         if (actionNode.isArray()) {
             for (JsonNode entry : actionNode) {
-                if (entry.isTextual() && IamPolicyEvaluator.globMatches(entry.asText(), action)) {
+                if (entry.isString() && IamPolicyEvaluator.globMatches(JsonNodes.asText(entry), action)) {
                     return true;
                 }
             }
@@ -195,8 +196,8 @@ public class WebIdentityTrustPolicyEvaluator {
         if (principalNode == null || oidcProviderArn == null) {
             return false;
         }
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText());
+        if (principalNode.isString()) {
+            return "*".equals(JsonNodes.asText(principalNode));
         }
         if (!principalNode.isObject()) {
             return false;
@@ -205,12 +206,12 @@ public class WebIdentityTrustPolicyEvaluator {
         if (federated == null) {
             return false;
         }
-        if (federated.isTextual()) {
-            return federatedMatches(federated.asText(), oidcProviderArn);
+        if (federated.isString()) {
+            return federatedMatches(JsonNodes.asText(federated), oidcProviderArn);
         }
         if (federated.isArray()) {
             for (JsonNode entry : federated) {
-                if (entry.isTextual() && federatedMatches(entry.asText(), oidcProviderArn)) {
+                if (entry.isString() && federatedMatches(JsonNodes.asText(entry), oidcProviderArn)) {
                     return true;
                 }
             }

@@ -1,9 +1,9 @@
 package io.floci.aws.services.lambda.launcher;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
@@ -12,17 +12,16 @@ import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -66,16 +65,15 @@ class LambdaImagePullServiceTest {
         iam = mock(IamService.class);
         ecr = mock(EcrService.class);
         request = mock(RequestContext.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         role = new IamRole("AROAPULL", "pull", "/", ROLE, """
                 {"Statement":{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}}
                 """);
         when(iam.findRole(ACCOUNT, "pull")).thenReturn(Optional.of(role));
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(READ)));
-        Instance<ScpProvider> scps = mock(Instance.class);
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), scps);
+                new AssumeRolePolicyEvaluator(mapper, evaluator));
         auth = new EcrRegistryAuthorization(new InMemoryStorageFactory(ACCOUNT), iam, evaluator, request, config);
         pulls = new LambdaImagePullService(config, roles, new EcrWorkloadImagePull(ecr, auth));
         repository = new Repository();

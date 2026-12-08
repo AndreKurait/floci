@@ -1,17 +1,18 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -64,7 +65,7 @@ class LambdaServicePersistenceTest {
 
         LambdaService reloaded = serviceWithStorage(store, storage);
         LambdaFunction fn = reloaded.getFunction(REGION, "durable-fn");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         LambdaFunction copy = mapper.readValue(mapper.writeValueAsString(fn), LambdaFunction.class);
         for (LambdaFunction function : List.of(fn, copy)) {
             assertTrue(function.isDurable());
@@ -107,6 +108,34 @@ class LambdaServicePersistenceTest {
 
         LambdaService reloaded = serviceWithStorage(store, storage);
         assertThrows(Exception.class, () -> reloaded.getEventInvokeConfig(REGION, "gone-fn", null));
+    }
+
+    @Test
+    void deletingFunctionRemovesAllQualifiedSettingsAcrossRestartWithoutTouchingOtherFunctions() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaFunctionStore store = new LambdaFunctionStore(storage);
+        LambdaService first = serviceWithStorage(store, storage);
+        first.createFunction(REGION, baseRequest("gone-fn"));
+        first.createFunction(REGION, baseRequest("gone-fn-neighbor"));
+        first.createFunction("eu-west-1", baseRequest("gone-fn"));
+        for (String qualifier : List.of("$LATEST", "1", "production")) {
+            first.putEventInvokeConfig(REGION, "gone-fn", qualifier,
+                    new HashMap<>(Map.of("MaximumRetryAttempts", 1)));
+        }
+        first.putEventInvokeConfig(REGION, "gone-fn-neighbor", null,
+                new HashMap<>(Map.of("MaximumRetryAttempts", 2)));
+        first.putEventInvokeConfig("eu-west-1", "gone-fn", null,
+                new HashMap<>(Map.of("MaximumRetryAttempts", 0)));
+
+        first.deleteFunction(REGION, "gone-fn");
+
+        LambdaService reloaded = serviceWithStorage(store, storage);
+        reloaded.createFunction(REGION, baseRequest("gone-fn"));
+        assertTrue(reloaded.listEventInvokeConfigs(REGION, "gone-fn").isEmpty());
+        assertEquals(2, reloaded.getEventInvokeConfig(REGION, "gone-fn-neighbor", null)
+                .getMaximumRetryAttempts());
+        assertEquals(0, reloaded.getEventInvokeConfig("eu-west-1", "gone-fn", null)
+                .getMaximumRetryAttempts());
     }
 
     private static LambdaService serviceWithStorage(LambdaFunctionStore store, StorageFactory storage) {

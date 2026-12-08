@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -17,9 +17,9 @@ import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -592,7 +592,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (eventBridge != null) {
             String eventBridgePath = path + "/EventBridgeConfiguration";
             JsonNode enabledNode = requiredNode(eventBridge, "EventBridgeEnabled", eventBridgePath);
-            String enabled = enabledNode.asText();
+            String enabled = JsonNodes.asText(enabledNode);
             if (!"true".equalsIgnoreCase(enabled) && !"false".equalsIgnoreCase(enabled)) {
                 throw typeMismatch(eventBridgePath + "/EventBridgeEnabled", "Boolean", enabledNode);
             }
@@ -644,10 +644,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     private static String required(JsonNode props, String name, String path) {
         JsonNode value = requiredNode(props, name, path);
-        if (value.isContainerNode()) {
+        if (value.isContainer()) {
             throw typeMismatch(path + "/" + name, "String", value);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /** A key the registry schema marks required, with its JSON pointer in the message. */
@@ -687,7 +687,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     private static JsonNode requireOnly(JsonNode object, String pointer, String... keys) {
         Set<String> allowed = Set.of(keys);
-        for (Iterator<String> names = object.fieldNames(); names.hasNext(); ) {
+        for (Iterator<String> names = object.propertyNames().iterator(); names.hasNext(); ) {
             String name = names.next();
             if (!allowed.contains(name)) {
                 throw new AwsException("InvalidRequest", "Model validation failed (" + pointer
@@ -702,12 +702,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * list that is not declared, null here, has no repeat.
      */
     private static void requireDistinct(JsonNode items, String pointer) {
-        Set<JsonNode> seen = new HashSet<>();
-        for (int index = 0; items != null && index < items.size(); index++) {
-            if (!seen.add(items.get(index))) {
-                throw new AwsException("InvalidRequest",
-                        "Model validation failed (" + pointer + ": array items are not unique)", 400);
-            }
+        if (items != null && !CfnPropertyTypes.allDistinct(items)) {
+            throw new AwsException("InvalidRequest",
+                    "Model validation failed (" + pointer + ": array items are not unique)", 400);
         }
     }
 

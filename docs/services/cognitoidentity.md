@@ -24,7 +24,7 @@ and enhanced or classic credential flows backed by real IAM role sessions.
 | `ListTagsForResource` | List a pool's tags |
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
-| `GetId` | Create an unauthenticated identity in an enabled pool |
+| `GetId` | Resolve and link configured provider logins, or create a new guest identity in an enabled pool |
 | `DescribeIdentity` | Read identity dates and provider names |
 | `ListIdentities` | Page through identities, optionally hiding disabled identities |
 | `DeleteIdentities` | Delete owned identities |
@@ -58,8 +58,9 @@ does not crash.
 
 Guest `GetId`, `GetOpenIdToken`, and `GetCredentialsForIdentity` use the identity's regional
 pool and owner. Administrative identity operations require the owning account and request
-region. Developer token requests accept exactly the pool's configured developer provider.
-The enhanced flow accepts that signed token under its exact `iss` value in `Logins`.
+region. Developer token requests require the pool's configured developer provider and may
+link additional configured providers. The enhanced flow accepts the resulting locally signed
+token under its exact `iss` value or its HTTPS issuer hostname in `Logins`.
 
 Identity tokens use persisted per-pool RSA signing keys and RS512 signatures. Their issuer,
 audience, subject, authentication methods, and validity window are verified before role
@@ -81,14 +82,73 @@ Identity records, developer links, and signing keys persist through storage relo
 the last developer link disables new public token and credential access; it never turns an
 authenticated identity into a guest. It does not revoke already issued IAM sessions.
 
+## Provider login resolution and discovery
+
+`GetOpenIdTokenForDeveloperIdentity` looks up or mints a `{region}:{uuid}` identity id for
+the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explicit
+`IdentityId`) and returns an RS512-signed OIDC JWT with `iss`, `aud`, `sub`, `amr`, `iat`,
+`exp`, and (when `PrincipalTags` are supplied) `https://aws.amazon.com/tags` claims. Relying
+parties can fetch the AWS-shaped OIDC discovery document and public signing keys from
+`/.well-known/openid-configuration` and `/.well-known/jwks_uri`.
+
+`GetId` returns the identity the logins resolve to, linking any login presented with it
+that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
+login it mints a new unauthenticated identity on every call, and only in a pool with
+`AllowUnauthenticatedIdentities`. Both guest and authenticated identities enter the shared
+identity store and are visible through identity management operations. It refuses, with AWS's
+codes and messages, and before linking anything:
+
+- an empty or oversized provider name or login token (`ValidationException`);
+- a login of the pool's developer provider (`InvalidParameterException`): its users sign in
+  through `GetOpenIdTokenForDeveloperIdentity`, which takes the developer's credentials;
+- a login of a user pool, or of one of the pool's OpenID Connect providers, that is not a
+  signed OpenID Connect identity token, whose `iss` names another provider, or that has
+  expired (`NotAuthorizedException`);
+- a user pool login that the user pool did not sign, or with no `aud`, as an access token has
+  none (`NotAuthorizedException`);
+- a login of a provider the pool is not configured with, or a user pool login issued to an app
+  client the pool's provider entries do not name (`NotAuthorizedException`);
+- logins that resolve to two identities, or a second user of a provider the identity already
+  holds (`ResourceConflictException`).
+
+AWS makes those token checks whatever `ServerSideTokenCheck` says. A user pool provider entry
+with it set also asks the user pool about the token on every call, and a token whose user has
+been signed out globally since it was issued, or disabled, or deleted, is refused with
+`NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
+that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked.
+
+A user pool's login may be keyed by the provider name AWS documents,
+`cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
+its scheme; both name the same login, and logins of two users under the two names are refused
+as two users of one provider. A login whose token carries no `sub`, such as a Facebook, Amazon
+or Twitter access token or a SAML assertion, stands for its user by the token itself, as Floci
+does not ask the provider whom it belongs to: the same token resolves to the same identity, and
+a new token to a new one.
+
+Developer token signing finishes before the identity or its new login links are published.
+Both retained developer APIs resolve the same identity. Deleting an identity removes its login
+links; unlinking the last developer user leaves an authenticated, disabled identity rather than
+turning it into a guest or letting the old link recreate it.
+
+The discovery endpoint publishes public signing keys for both guest and developer token
+formats. Developer `PrincipalTags` remain signed claims and become session tags only after
+normal STS tag validation and a matching `sts:TagSession` grant in the role trust policy.
+Tag conditions are evaluated before a session is registered.
+
 ## Limitations
 
-External identity-provider token validation and linking, `UnlinkIdentity`, and
-`MergeDeveloperIdentities` are not implemented. `GetId` and `GetOpenIdToken` currently support
-guests without `Logins`; authenticated access uses developer-issued tokens. Requests with
-active role mappings, principal-tag mappings, requested `PrincipalTags`, or `CustomRoleArn`
-are refused instead of silently selecting a default role. Classic exchange does not accept
-managed session-policy ARNs. These limits also apply when IAM enforcement is disabled.
+`UnlinkIdentity` and `MergeDeveloperIdentities` are not implemented. `GetOpenIdToken` supports
+guests without `Logins`; enhanced authenticated access accepts locally signed developer
+identity tokens. An identity returned for an external provider by `GetId` does not by itself
+authorize credential issuance: external provider credentials are not accepted by the enhanced
+flow. The external-provider signature and opaque-token limitations described above still apply
+to `GetId` resolution.
+
+Credential requests with active role mappings, principal-tag attribute mappings, or
+`CustomRoleArn` are refused instead of silently selecting a default role. These attribute
+mappings are distinct from explicitly supplied developer `PrincipalTags`, which are supported
+with the session-tag authorization described above. Classic exchange does not accept managed
+session-policy ARNs. These limits also apply when IAM enforcement is disabled.
 
 ## Configuration
 

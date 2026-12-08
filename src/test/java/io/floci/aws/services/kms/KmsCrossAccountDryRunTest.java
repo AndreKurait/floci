@@ -1,8 +1,7 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +11,8 @@ import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -88,7 +89,7 @@ class KmsCrossAccountDryRunTest {
                     List.of("Encrypt", "CreateGrant"), REGION);
         }
         context.setAccountId(CALLER);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         KmsJsonHandler handler = new KmsJsonHandler(service, mapper, regions, null, new KmsGrantCallers(contexts, iam));
         return new Fixture(context, grants, key, mapper, handler);
     }

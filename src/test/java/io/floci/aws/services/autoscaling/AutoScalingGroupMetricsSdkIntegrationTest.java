@@ -1,6 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +30,8 @@ import software.amazon.awssdk.services.cloudwatch.model.ListMetricsResponse;
 import software.amazon.awssdk.services.cloudwatch.model.Metric;
 import software.amazon.awssdk.services.cloudwatch.model.StandardUnit;
 import software.amazon.awssdk.services.cloudwatch.model.Statistic;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -62,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(180)
 class AutoScalingGroupMetricsSdkIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final List<String> BASIC = List.of("GroupMinSize", "GroupMaxSize", "GroupDesiredCapacity",
             "GroupInServiceInstances", "GroupPendingInstances", "GroupStandbyInstances",
             "GroupTerminatingInstances", "GroupTotalInstances");
@@ -399,8 +401,8 @@ class AutoScalingGroupMetricsSdkIntegrationTest {
         try {
             JSON.writerWithDefaultPrettyPrinter().writeValue(archive.toFile(), Map.of(
                     "test", testName, "marker", marker, "reservations", reservations, "events", events, "wire", wire));
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 

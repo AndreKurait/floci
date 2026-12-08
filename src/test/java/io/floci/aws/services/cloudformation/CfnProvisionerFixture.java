@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -52,6 +52,8 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlarmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchInsightRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
@@ -118,6 +120,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
@@ -159,6 +162,8 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
+import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -204,6 +209,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
@@ -230,6 +236,7 @@ import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -305,6 +312,7 @@ final class CfnProvisionerFixture {
         private ObjectMapper objectMapper;
         private CustomResourceResponseStore customResourceResponseStore;
         private ContainerReachableEndpoint reachableEndpoint;
+        private WaitConditionSignals waitConditionSignals;
         private EcsService ecsService;
         private EfsService efsService;
         private ElbClassicService elbClassicService;
@@ -340,6 +348,9 @@ final class CfnProvisionerFixture {
         private Ec2PrivateLinkService privateLinkService;
         private CloudWatchDashboardsService cloudWatchDashboardsService;
         private CloudWatchInsightRulesService cloudWatchInsightRulesService;
+        private OTelEnrichmentService otelEnrichmentService;
+        private ResourceMetricsConfigurationService resourceMetricsConfigurationService;
+        private ObservabilityAdminService observabilityAdminService;
         private CloudWatchLogsMetricFilterService logsMetricFilterService;
         private IotAuthorizerService iotAuthorizerService;
         private IotDomainConfigurationService iotDomainConfigurationService;
@@ -369,7 +380,7 @@ final class CfnProvisionerFixture {
         private EmulatorConfig config;
 
         private Builder() {
-            this.objectMapper = new ObjectMapper();
+            this.objectMapper = JacksonConfig.jsonMapper();
         }
 
         /**
@@ -424,23 +435,30 @@ final class CfnProvisionerFixture {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,
                         customResourceResponseStore, reachableEndpoint));
             }
+            if (waitConditionSignals != null) {
+                WaitConditionCfnProvisioner wait = s3Service == null
+                        ? new WaitConditionCfnProvisioner(waitConditionSignals, reachableEndpoint, objectMapper)
+                        : new WaitConditionCfnProvisioner(s3Service, objectMapper, reachableEndpoint, waitConditionSignals);
+                discovered.add(wait);
+                discovered.add(new WaitConditionHandleCfnProvisioner(wait));
+            }
             if (s3VectorsService != null) {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
             }
-            if (s3Service != null && presigner != null && reachableEndpoint != null) {
+            if (waitConditionSignals == null && s3Service != null && presigner != null && reachableEndpoint != null) {
                 discovered.add(new WaitConditionHandleCfnProvisioner(s3Service, presigner, reachableEndpoint));
             }
-            if (s3Service != null && reachableEndpoint != null) {
+            if (waitConditionSignals == null && s3Service != null && reachableEndpoint != null) {
                 discovered.add(new WaitConditionCfnProvisioner(s3Service, objectMapper, reachableEndpoint));
             }
             if (snsService != null) {
                 discovered.add(new SnsCfnProvisioner(snsService));
             }
-            if (sesService != null && sesIdentityService != null) {
-                discovered.add(new SesCfnProvisioner(sesService, sesIdentityService));
+            if (sesService != null && sesIdentityService != null && sesConfigurationSetService != null) {
+                discovered.add(new SesCfnProvisioner(sesService, sesIdentityService, sesConfigurationSetService));
             }
             if (sesConfigurationSetService != null) {
                 discovered.add(new SesEventDestinationCfnProvisioner(sesConfigurationSetService));
@@ -518,6 +536,16 @@ final class CfnProvisionerFixture {
             }
             if (cloudWatchInsightRulesService != null) {
                 discovered.add(new CloudWatchInsightRuleCfnProvisioner(cloudWatchInsightRulesService));
+            }
+            if (otelEnrichmentService != null) {
+                discovered.add(new CloudWatchOTelEnrichmentCfnProvisioner(otelEnrichmentService));
+            }
+            if (resourceMetricsConfigurationService != null) {
+                discovered.add(new CloudWatchResourceMetricsConfigurationCfnProvisioner(
+                        resourceMetricsConfigurationService));
+            }
+            if (observabilityAdminService != null) {
+                discovered.add(new ObservabilityAdminTelemetryEnrichmentCfnProvisioner(observabilityAdminService));
             }
             if (iamService != null) {
                 discovered.add(new IamRoleCfnProvisioner(iamService));
@@ -875,6 +903,11 @@ final class CfnProvisionerFixture {
             return this;
         }
 
+        public Builder waitConditionSignals(WaitConditionSignals v) {
+            this.waitConditionSignals = v;
+            return this;
+        }
+
         public Builder ecs(EcsService v) {
             this.ecsService = v;
             return this;
@@ -1037,6 +1070,21 @@ final class CfnProvisionerFixture {
 
         public Builder cloudWatchInsightRules(CloudWatchInsightRulesService v) {
             this.cloudWatchInsightRulesService = v;
+            return this;
+        }
+
+        public Builder otelEnrichment(OTelEnrichmentService v) {
+            this.otelEnrichmentService = v;
+            return this;
+        }
+
+        public Builder resourceMetricsConfigurations(ResourceMetricsConfigurationService v) {
+            this.resourceMetricsConfigurationService = v;
+            return this;
+        }
+
+        public Builder observabilityAdmin(ObservabilityAdminService v) {
+            this.observabilityAdminService = v;
             return this;
         }
 

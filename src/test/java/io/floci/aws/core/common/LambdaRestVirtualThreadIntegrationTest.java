@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -12,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -126,7 +126,7 @@ class LambdaRestVirtualThreadIntegrationTest {
                         HttpRequest.newBuilder(endpoint.resolve("health")).GET().build(),
                         HttpResponse.BodyHandlers.ofString()));
                 assertEquals(200, health.statusCode());
-                assertEquals("community", mapper.readTree(health.body()).path("edition").asText());
+                assertEquals("community", mapper.readTree(health.body()).path("edition").asString());
                 for (Scope scope : SCOPES) {
                     HttpResponse<String> listed = response(json(client, scope, "DynamoDB_20120810.ListTables", "{}"));
                     assertEquals(200, listed.statusCode());
@@ -151,7 +151,7 @@ class LambdaRestVirtualThreadIntegrationTest {
                         assertEquals(route.equals("Invoke") ? 200 : 201, response.statusCode());
                         if (route.equals("Invoke")) {
                             assertEquals("1", response.headers().firstValue("X-Amz-Executed-Version").orElseThrow());
-                            assertEquals("released", mapper.readTree(response.body()).path("body").asText());
+                            assertEquals("released", mapper.readTree(response.body()).path("body").asString());
                         } else {
                             assertEquals("released", response.body());
                         }

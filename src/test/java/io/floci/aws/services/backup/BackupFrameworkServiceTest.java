@@ -1,9 +1,8 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,6 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -49,7 +51,7 @@ class BackupFrameworkServiceTest {
 
     private static final String ACCOUNT = "741677901019";
     private static final String REGION = "eu-west-2";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-02-15T01:02:03.456Z"), ZoneOffset.UTC);
 
     @Test
@@ -137,7 +139,7 @@ class BackupFrameworkServiceTest {
             ObjectNode input = request("Invalid", 35);
             try {
                 input.set("FrameworkControls", MAPPER.readTree("[" + control + "]"));
-            } catch (IOException exception) {
+            } catch (JacksonException exception) {
                 throw new AssertionError(exception);
             }
             assertCode("InvalidParameterValueException", () -> service.create(REGION, input));

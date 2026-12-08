@@ -1,6 +1,5 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.EmrServerlessRequests;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -8,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -58,18 +58,18 @@ class EmrServerlessEventsIntegrationTest {
                             batch + " SUCCESS<-RUNNING", streaming + " SUBMITTED<-",
                             streaming + " RUNNING<-SUBMITTED", streaming + " CANCELLED<-RUNNING"));
             for (JsonNode event : events) {
-                assertEquals("aws.emr-serverless", event.path("source").asText());
-                assertEquals("EMR Serverless Job Run State Change", event.path("detail-type").asText());
-                assertEquals(ACCOUNT, event.path("account").asText());
-                assertEquals(REGION, event.path("region").asText());
+                assertEquals("aws.emr-serverless", event.path("source").asString());
+                assertEquals("EMR Serverless Job Run State Change", event.path("detail-type").asString());
+                assertEquals(ACCOUNT, event.path("account").asString());
+                assertEquals(REGION, event.path("region").asString());
                 assertEquals(0, event.path("resources").size());
                 JsonNode detail = event.path("detail");
-                String jobRunId = detail.path("jobRunId").asText();
-                assertEquals(applicationId, detail.path("applicationId").asText());
+                String jobRunId = detail.path("jobRunId").asString();
+                assertEquals(applicationId, detail.path("applicationId").asString());
                 assertEquals("arn:aws:emr-serverless:" + REGION + ":" + ACCOUNT + ":/applications/" + applicationId
-                        + "/jobruns/" + jobRunId, detail.path("arn").asText());
-                assertEquals("emr-7.5.0", detail.path("releaseLabel").asText());
-                assertEquals("arn:aws:iam::" + ACCOUNT + ":root", detail.path("createdBy").asText());
+                        + "/jobruns/" + jobRunId, detail.path("arn").asString());
+                assertEquals("emr-7.5.0", detail.path("releaseLabel").asString());
+                assertEquals("arn:aws:iam::" + ACCOUNT + ":root", detail.path("createdBy").asString());
             }
             assertEquals(List.of(), drain(queue, 0));
         }
@@ -138,7 +138,7 @@ class EmrServerlessEventsIntegrationTest {
     // The run's id, the state the event reports and the state before it: "<id> SUBMITTED<-" for a run just submitted.
     private static String transition(JsonNode event) {
         JsonNode detail = event.path("detail");
-        return detail.path("jobRunId").asText() + " " + detail.path("state").asText() + "<-"
-                + detail.path("previousState").asText();
+        return detail.path("jobRunId").asString() + " " + detail.path("state").asString() + "<-"
+                + detail.path("previousState").asString();
     }
 }

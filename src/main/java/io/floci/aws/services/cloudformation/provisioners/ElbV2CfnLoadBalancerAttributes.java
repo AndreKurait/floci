@@ -1,18 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class ElbV2CfnLoadBalancerAttributes {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROPERTY = "LoadBalancerAttributes";
     private static final String SHAPE = CfnPropertyTypes.propertyShape(
             "AWS::ElasticLoadBalancingV2::LoadBalancer", PROPERTY);
@@ -50,15 +51,31 @@ final class ElbV2CfnLoadBalancerAttributes {
 
     void apply(StackResource resource, Map<String, String> desired, ProvisionContext ctx,
                boolean created, Runnable restoreSubnets) {
-        if (desired.isEmpty()) {
+        String arn = resource.getPhysicalId();
+        if (desired.isEmpty() || (!created && !ctx.reusesPriorEntity(arn))) {
             return;
         }
-        String arn = resource.getPhysicalId();
         CfnRollback.guarded(resource, ctx, created,
                 () -> service.deleteLoadBalancer(ctx.region(), arn),
                 () -> {
-                    restore(resource);
-                    restoreSubnets.run();
+                    RuntimeException failure = null;
+                    try {
+                        restore(resource);
+                    } catch (RuntimeException exception) {
+                        failure = exception;
+                    }
+                    try {
+                        restoreSubnets.run();
+                    } catch (RuntimeException exception) {
+                        if (failure == null) {
+                            failure = exception;
+                        } else if (failure != exception) {
+                            failure.addSuppressed(exception);
+                        }
+                    }
+                    if (failure != null) {
+                        throw failure;
+                    }
                 },
                 () -> {
                     if (!created) {

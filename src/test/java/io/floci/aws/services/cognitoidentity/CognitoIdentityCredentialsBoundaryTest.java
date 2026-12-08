@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -13,6 +12,7 @@ import io.floci.aws.services.iam.WebIdentityTrustPolicyEvaluator;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -103,6 +103,27 @@ class CognitoIdentityCredentialsBoundaryTest {
         mapping.setUseDefaults(true);
         pool.setPrincipalTagAttributeMaps(Map.of("provider", mapping));
         assertThrows(AwsException.class, () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1"));
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void classicExchangeBindsTheSignedPoolAndAccountToThePersistedIdentity() {
+        IdentityPool signingPool = pool();
+        String token = tokens.mint(signingPool, identity(), 600);
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/classic";
+        for (String foreignPool : List.of(POOL, "us-east-1:bbbbbbbb-1234-1234-1234-123456789012")) {
+            String owner = POOL.equals(foreignPool) ? FOREIGN : ACCOUNT;
+            CognitoIdentity substituted = new CognitoIdentity(IDENTITY, foreignPool, owner, "us-east-1",
+                    Instant.now(), Instant.now(), false, true, List.of());
+            IdentityPool resolved = pool();
+            resolved.setIdentityPoolId(foreignPool);
+            resolved.setAccountId(owner);
+            when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(substituted);
+            when(identities.publicPool(foreignPool, "us-east-1")).thenReturn(resolved);
+
+            assertEquals("AccessDenied", assertThrows(AwsException.class,
+                    () -> credentials.assumeRole(token, roleArn, "classic", 3600, null, 0)).getErrorCode());
+        }
         verifyNoInteractions(iam);
     }
 

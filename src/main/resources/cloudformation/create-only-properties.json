@@ -215,7 +215,8 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
-    "AgentRuntimeName"
+    "AgentRuntimeName",
+    "CpuConfigurations"
   ],
   "AWS::BedrockAgentCore::RuntimeEndpoint": [
     "AgentRuntimeId",
@@ -270,6 +271,10 @@
   ],
   "AWS::CloudWatch::InsightRule": [
     "RuleName"
+  ],
+  "AWS::CloudWatch::OTelEnrichment": [],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
   ],
   "AWS::CodeBuild::Project": [
     "Name"
@@ -382,6 +387,7 @@
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
+    "AvailabilityZoneId",
     "CpuOptions",
     "ElasticGpuSpecifications",
     "ElasticInferenceAccelerators",
@@ -931,6 +937,9 @@
   "AWS::Logs::SubscriptionFilter": [
     "FilterName",
     "LogGroupName"
+  ],
+  "AWS::ObservabilityAdmin::TelemetryEnrichment": [
+    "Scope"
   ],
   "AWS::Organizations::Account": [],
   "AWS::Organizations::Organization": [],

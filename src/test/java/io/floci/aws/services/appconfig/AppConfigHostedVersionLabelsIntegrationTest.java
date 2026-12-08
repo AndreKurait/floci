@@ -1,6 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +30,7 @@ import software.amazon.awssdk.services.appconfig.model.HostedConfigurationVersio
 import software.amazon.awssdk.services.appconfig.model.ListApplicationsRequest;
 import software.amazon.awssdk.services.appconfig.model.ListHostedConfigurationVersionsResponse;
 import software.amazon.awssdk.services.appconfig.model.ResourceNotFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -432,7 +433,7 @@ class AppConfigHostedVersionLabelsIntegrationTest {
         private void save() throws IOException {
             Path directory = Path.of(System.getProperty("audit.appconfig.hosted-labels.directory", "target/hosted-labels-wire"));
             Files.createDirectories(directory);
-            new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(
+            JacksonConfig.jsonMapper().writerWithDefaultPrettyPrinter().writeValue(
                     directory.resolve(marker + ".json").toFile(), Map.of("marker", marker, "calls", calls));
             assertFalse(calls.isEmpty());
             assertTrue(calls.stream().allMatch(row -> row.containsKey("responseBase64")));

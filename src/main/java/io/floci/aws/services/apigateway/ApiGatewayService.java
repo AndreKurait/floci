@@ -1,11 +1,6 @@
 package io.floci.aws.services.apigateway;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -15,6 +10,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -26,7 +22,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
@@ -58,6 +53,7 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.storage.StorageBackend;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
@@ -74,6 +70,12 @@ import io.swagger.v3.parser.util.OpenAPIDeserializer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -116,7 +118,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     private static final String UNSOURCED_REGIONAL_HOSTED_ZONE_ID = "Z2FDTNDATAQYL2"; // partition-literal: placeholder kept where no per-region source exists
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /** Documented default page size for the paged list calls. */
     private static final int DEFAULT_PAGE_SIZE = 25;
@@ -463,15 +465,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    /** An endpoint configuration of {@code type}: a PRIVATE API needs a VPC endpoint, the other types take none. */
+    /** An endpoint configuration of {@code type}: only PRIVATE APIs can associate VPC endpoints. */
     private static EndpointConfiguration endpointConfigurationOf(EndpointType type, List<String> vpcEndpointIds) {
         EndpointConfiguration endpointConfiguration = new EndpointConfiguration();
         endpointConfiguration.setTypes(new ArrayList<>(List.of(type)));
         if (EndpointType.PRIVATE.equals(type)) {
-            if (vpcEndpointIds.isEmpty()) {
-                throw new AwsException("BadRequestException",
-                        "At least one vpcEndpointId is required for PRIVATE APIs.", 400);
-            }
             endpointConfiguration.setVpcEndpointIds(new ArrayList<>(vpcEndpointIds));
         }
         return endpointConfiguration;
@@ -622,24 +620,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new AwsException("BadRequestException",
                     "Invalid resource identifier specified: the root resource cannot be deleted", 400);
         }
-        // Deleting a resource deletes the whole subtree below it; a child left behind would keep
-        // serving its path and could never be reached through its parent again.
-        List<ApiGatewayResource> all = getResources(region, apiId);
+        Map<String, List<String>> childrenByParent = new HashMap<>();
+        for (ApiGatewayResource candidate : getResources(region, apiId)) {
+            if (candidate.getParentId() != null) {
+                childrenByParent.computeIfAbsent(candidate.getParentId(), parent -> new ArrayList<>())
+                        .add(candidate.getId());
+            }
+        }
         Set<String> doomed = new HashSet<>();
         doomed.add(resourceId);
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (ApiGatewayResource candidate : all) {
-                if (candidate.getParentId() != null && doomed.contains(candidate.getParentId())
-                        && doomed.add(candidate.getId())) {
-                    grew = true;
+        List<String> pending = new ArrayList<>(List.of(resourceId));
+        for (int i = 0; i < pending.size(); i++) {
+            for (String child : childrenByParent.getOrDefault(pending.get(i), List.of())) {
+                if (doomed.add(child)) {
+                    pending.add(child);
                 }
             }
         }
-        for (String id : doomed) {
-            resourceStore.delete(resourceKey(region, apiId, id));
-        }
+        pending.forEach(id -> resourceStore.delete(resourceKey(region, apiId, id)));
     }
 
     // ──────────────────────────── Method CRUD ────────────────────────────
@@ -971,7 +969,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     getRequestValidators(region, apiId), getGatewayResponses(region, apiId).stream()
                             .filter(response -> !response.isDefaultResponse()).toList()));
             schemas = modelSchemas(JSON.readValue(snapshot, DeploymentExportSnapshot.class).models());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot capture REST API deployment", e);
         }
         Deployment deployment = new Deployment(shortId(10), description, System.currentTimeMillis() / 1000L, snapshot);
@@ -1128,7 +1126,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         "swagger".equals(exportType));
             }
             return document;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read REST API deployment snapshot", e);
         }
     }
@@ -1366,7 +1364,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static ObjectNode readMethodFields(String value) {
         try {
             return JSON.readValue(value, ObjectNode.class);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("Invalid stack method setting", failure);
         }
     }
@@ -2856,7 +2854,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         try {
             document = body == null ? null : JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(body);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new AwsException("BadRequestException", "Documentation import requires a JSON OpenAPI document", 400);
         }
         if (document == null || !document.isObject()) {
@@ -2911,7 +2909,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 try {
                     properties.setAll((ObjectNode) JSON.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                             .readTree(previous.getProperties()));
-                } catch (JsonProcessingException exception) {
+                } catch (JacksonException exception) {
                     throw new IllegalStateException("Stored documentation properties are invalid", exception);
                 }
             }
@@ -3213,7 +3211,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (content == null || !content.isObject()) {
                 throw new AwsException("BadRequestException", "Documentation part properties must be a JSON object", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException", "Invalid documentation part properties", 400);
         }
         return properties;
@@ -3374,6 +3372,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public List<CustomDomain> getDomainNames(String region) {
         String prefix = region + "::";
         return domainStore.scan(k -> k.startsWith(prefix));
+    }
+
+    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
+        return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
     }
 
     public void deleteDomainName(String region, String domainName) {
@@ -4132,12 +4134,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByRegionalHostname(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
-            return null;
-        }
-        String domainName = regionalDomainName.substring(0,
-                regionalDomainName.length() - ".regional.local".length());
-        return findDomainByName(domainName);
+        String domainName = domainNameOfRegional(regionalDomainName);
+        return domainName == null ? null : findDomainByName(domainName);
     }
 
     /**
@@ -4148,12 +4146,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        // Every request of every service gets here, and scanAllAccountEntries copies every key.
-        if (domainStore.scanRaw(rawKey -> rawKey.endsWith(keySuffix)).isEmpty()) {
-            return null;
-        }
         List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainStore.scanAllAccountEntries(key -> key.endsWith(keySuffix));
+                domainEntries(key -> key.endsWith(keySuffix));
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -4167,6 +4161,38 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new IllegalStateException("Invalid custom domain storage key: " + entry.key());
         }
         return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter), domainName);
+    }
+
+    /**
+     * The custom domains, in any account or region, whose regionalDomainName is this name. DNS
+     * resolves outside any request, so this reads every account rather than the caller's.
+     */
+    public List<CustomDomain> findDomainsByRegionalDomainName(String regionalDomainName) {
+        String normalized = regionalDomainName.toLowerCase(Locale.ROOT);
+        String domainName = domainNameOfRegional(normalized);
+        if (domainName == null) {
+            return List.of();
+        }
+        String keySuffix = "::" + domainName;
+        return domainEntries(key -> key.toLowerCase(Locale.ROOT).endsWith(keySuffix)).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(domain -> normalized.equalsIgnoreCase(domain.getRegionalDomainName()))
+                .toList();
+    }
+
+    private static String domainNameOfRegional(String regionalDomainName) {
+        if (!regionalDomainName.endsWith(".regional.local")) {
+            return null;
+        }
+        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+    }
+
+    private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
+        // Every request of every service gets here, and scanAllAccountEntries copies every key.
+        if (domainStore.scanRaw(matchesKey).isEmpty()) {
+            return List.of();
+        }
+        return domainStore.scanAllAccountEntries(matchesKey);
     }
 
     /**
@@ -4463,23 +4489,99 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    public MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
+    // Scalar members: the first set always has a value so it cannot be removed, the second can.
+    private static final Set<String> UPDATE_METHOD_REQUIRED_SCALARS = Set.of("/authorizationType", "/apiKeyRequired");
+    private static final Set<String> UPDATE_METHOD_OPTIONAL_SCALARS =
+            Set.of("/authorizerId", "/requestValidatorId", "/operationName");
+
+    /**
+     * The one table of what UpdateMethod patches: whether the apply loop executes this (op, path),
+     * or null when the path is not patchable (httpMethod, methodResponses, methodIntegration, unknown).
+     */
+    private static Boolean updateMethodExecutes(String path, String op) {
+        boolean add = "add".equals(op);
+        boolean remove = "remove".equals(op);
+        boolean replace = "replace".equals(op);
+        if (path.startsWith("/requestParameters/")) {
+            return add || remove || replace;
+        }
+        if (path.startsWith("/requestModels/")) {
+            return add || remove || replace;
+        }
+        if (path.startsWith("/authorizationScopes/") && path.length() > "/authorizationScopes/".length()) {
+            return add || remove;
+        }
+        if ("/authorizationScopes".equals(path)) {
+            return add || remove || replace;
+        }
+        if (UPDATE_METHOD_REQUIRED_SCALARS.contains(path)) {
+            return add || replace;
+        }
+        if (UPDATE_METHOD_OPTIONAL_SCALARS.contains(path)) {
+            return add || remove || replace;
+        }
+        return null;
+    }
+
+    private List<String> parseAuthorizationScopes(String value) {
+        try {
+            return value == null || value.isBlank() ? List.of() : JSON.readerFor(new TypeReference<List<String>>() {})
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(value);
+        } catch (Exception e) {
+            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
+        }
+    }
+
+    public synchronized MethodConfig updateMethod(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
+            String nextAuthType = method.getAuthorizationType();
+            String nextAuthorizerId = method.getAuthorizerId();
+            boolean touchesAuth = false;
             for (Map<String, String> op : patchOperations) {
-                String path = op.getOrDefault("path", "");
+                String path = op.get("path") == null ? "" : op.get("path");
                 String opType = op.get("op");
                 String value = op.get("value");
-                if ("/apiKeyRequired".equals(path)) {
-                    if (!"replace".equals(opType)) {
-                        throw new AwsException("BadRequestException", "Invalid patch operation '" + opType + "' for path '" + path + "'. Supported operation is: replace", 400);
+                touchesAuth |= "/authorizationType".equals(path) || "/authorizerId".equals(path);
+                Boolean executed = updateMethodExecutes(path, opType);
+                if (executed == null) {
+                    throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
+                }
+                // Refuse every (op, path) the apply loop below would skip, so nothing is half applied.
+                if (!executed) {
+                    throw new AwsException("BadRequestException",
+                            "Invalid patch operation specified. Must be 'add'|'remove'|'replace'", 400);
+                }
+                boolean sets = "add".equals(opType) || "replace".equals(opType);
+                if (sets && value == null && ("/authorizationType".equals(path) || "/apiKeyRequired".equals(path)
+                        || path.startsWith("/requestModels/"))) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if (sets && "/authorizationType".equals(path) && value.isEmpty()) {
+                    throw new AwsException("BadRequestException", path + " must not be empty", 400);
+                }
+                if (sets) {
+                    if ("/authorizationType".equals(path)) {
+                        nextAuthType = value;
+                    } else if ("/authorizerId".equals(path)) {
+                        nextAuthorizerId = value;
                     }
+                } else if ("remove".equals(opType) && "/authorizerId".equals(path)) {
+                    nextAuthorizerId = null;
+                }
+                if ("replace".equals(opType) && "/authorizationScopes".equals(path)) {
+                    parseAuthorizationScopes(value);
+                }
+                if ("/authorizationScopes".equals(path) && ("add".equals(opType) || "remove".equals(opType))
+                        && (value == null || value.isBlank())) {
+                    throw new AwsException("BadRequestException",
+                            "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if ("/apiKeyRequired".equals(path)) {
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {
                         throw new AwsException("BadRequestException", "Invalid boolean value '" + value + "' for apiKeyRequired. Must be 'true' or 'false'", 400);
                     }
-                }
-                if ("/authorizationScopes".equals(path) && "replace".equals(opType)) {
-                    parseAuthorizationScopes(value);
                 }
                 // Checked here, before anything is applied: the method is the live stored object,
                 // so a failure halfway through the apply loop would leave earlier ops in place.
@@ -4487,6 +4589,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     validateRequestParameterNames(
                             Map.of(unescapeJsonPointer(path.substring("/requestParameters/".length())), Boolean.TRUE));
                 }
+            }
+            if (touchesAuth && ("CUSTOM".equals(nextAuthType) || "COGNITO_USER_POOLS".equals(nextAuthType))
+                    && (nextAuthorizerId == null || nextAuthorizerId.isBlank())) {
+                throw new AwsException("BadRequestException", "Invalid authorizer ID specified. Setting the "
+                        + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.", 400);
             }
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
@@ -4507,41 +4614,48 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     String contentType = unescapeJsonPointer(path.substring("/requestModels/".length()));
                     if ("remove".equals(opType)) {
                         method.getRequestModels().remove(contentType);
-                    } else if (("add".equals(opType) || "replace".equals(opType)) && value != null) {
+                    } else {
                         method.getRequestModels().put(contentType, value);
                     }
                     continue;
                 }
-                if ("/operationName".equals(path) && "remove".equals(opType)) {
-                    method.setOperationName(null);
+                // One scope is addressed either in the path or, as terraform-provider-aws sends it, in value.
+                boolean bareScope = "/authorizationScopes".equals(path) && value != null
+                        && ("add".equals(opType) || "remove".equals(opType));
+                if (bareScope || path.startsWith("/authorizationScopes/")) {
+                    String scope = bareScope ? value
+                            : unescapeJsonPointer(path.substring("/authorizationScopes/".length()));
+                    List<String> scopes = new ArrayList<>(method.getAuthorizationScopes() == null
+                            ? List.of() : method.getAuthorizationScopes());
+                    if ("remove".equals(opType)) {
+                        scopes.remove(scope);
+                    } else if ("add".equals(opType) && !scopes.contains(scope)) {
+                        scopes.add(scope);
+                    }
+                    method.setAuthorizationScopes(scopes);
                     continue;
                 }
-                if (!"replace".equals(opType)) continue;
-                if ("/authorizationType".equals(path)) method.setAuthorizationType(value);
-                else if ("/authorizerId".equals(path)) method.setAuthorizerId(value);
-                else if ("/authorizationScopes".equals(path)) {
-                    method.setAuthorizationScopes(parseAuthorizationScopes(value));
-                }
-                else if ("/apiKeyRequired".equals(path)) method.setApiKeyRequired(Boolean.parseBoolean(value));
-                else if ("/operationName".equals(path)) {
-                    method.setOperationName(value == null || value.isEmpty() ? null : value);
-                }
-                else if ("/requestValidatorId".equals(path)) {
-                    method.setRequestValidatorId(value == null || value.isEmpty() ? null : value);
+                // add acts as replace on a scalar, and remove clears an optional one.
+                String scalar = "remove".equals(opType) ? null : value;
+                if ("/authorizationScopes".equals(path)) {
+                    if ("replace".equals(opType)) {
+                        method.setAuthorizationScopes(parseAuthorizationScopes(value));
+                    }
+                } else if ("/authorizationType".equals(path)) {
+                    method.setAuthorizationType(value);
+                } else if ("/apiKeyRequired".equals(path)) {
+                    method.setApiKeyRequired(Boolean.parseBoolean(value));
+                } else if ("/authorizerId".equals(path)) {
+                    method.setAuthorizerId(scalar);
+                } else if ("/operationName".equals(path)) {
+                    method.setOperationName(scalar == null || scalar.isEmpty() ? null : scalar);
+                } else if ("/requestValidatorId".equals(path)) {
+                    method.setRequestValidatorId(scalar == null || scalar.isEmpty() ? null : scalar);
                 }
             }
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
         return method;
-    }
-
-    private List<String> parseAuthorizationScopes(String value) {
-        try {
-            return value == null || value.isBlank()
-                    ? List.of() : JSON.readValue(value, new TypeReference<List<String>>() {});
-        } catch (Exception e) {
-            throw new AwsException("BadRequestException", "Invalid authorizationScopes", 400);
-        }
     }
 
     public Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
@@ -5010,7 +5124,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         List<ApiGatewayResource> existing = getResources(region, apiId);
         for (ApiGatewayResource r : existing) {
             if (!"/".equals(r.getPath())) {
-                deleteResource(region, apiId, r.getId());
+                resourceStore.delete(resourceKey(region, apiId, r.getId()));
             }
         }
         // Clear methods on root resource
@@ -5635,8 +5749,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private Operation parseAnyMethodOperation(String path, Object anyMethodExt,
                                                OpenAPIDeserializer.ParseResult result) {
-        JsonNode node = Json.mapper().valueToTree(anyMethodExt);
-        if (!(node instanceof ObjectNode operationNode)) {
+        // swagger-parser's deserializer reads Jackson 2 trees, built with its own mapper.
+        // Swagger uses Jackson 2; the service JSON node types use Jackson 3.
+        com.fasterxml.jackson.databind.JsonNode node = Json.mapper().valueToTree(anyMethodExt);
+        if (!(node instanceof com.fasterxml.jackson.databind.node.ObjectNode operationNode)) {
             throw new AwsException("BadRequestException",
                     "Invalid x-amazon-apigateway-any-method definition for path " + path
                             + ": expected an Operation object",

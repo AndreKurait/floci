@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -14,6 +12,9 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Map;
@@ -48,7 +49,7 @@ class CustomResourceProviderFrameworkTest {
     private static final Duration ASYNC_BUDGET = Duration.ofMinutes(3);
     private static final Duration SYNCHRONOUS_BUDGET = Duration.ofSeconds(10);
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private LambdaService lambdaService;
     private ProviderFrameworkDetector detector;
@@ -142,7 +143,7 @@ class CustomResourceProviderFrameworkTest {
 
     private String tokenOf(byte[] payload) throws Exception {
         JsonNode event = mapper.readTree(payload);
-        String responseUrl = event.get("ResponseURL").asText();
+        String responseUrl = event.get("ResponseURL").asString();
         return responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
     }
 

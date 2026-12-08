@@ -1,11 +1,11 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -31,7 +31,7 @@ class BedrockApplicationInferenceProfileServiceTest {
 
     private BedrockService serviceFor(String account) {
         return new BedrockService(new InMemoryStorage<>(), new InMemoryStorage<>(), profiles, new InMemoryStorage<>(),
-                new RegionResolver(REGION, account), new ObjectMapper(), mock(KmsService.class));
+                new RegionResolver(REGION, account), JacksonConfig.jsonMapper(), mock(KmsService.class));
     }
 
     @Test

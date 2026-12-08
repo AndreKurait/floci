@@ -1,11 +1,7 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.CodeBuildService;
@@ -20,8 +16,13 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -53,7 +54,9 @@ class CodePipelineV2ConditionsTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(10));
     private LambdaService lambdaService;
     private S3Service s3Service;
     private CodePipelineService service;
@@ -146,16 +149,11 @@ class CodePipelineV2ConditionsTest {
     private String startExecution(String pipelineName) {
         JsonNode result = service.handle("StartPipelineExecution",
                 mapper.createObjectNode().put("name", pipelineName), REGION, ACCOUNT);
-        return result.path("pipelineExecutionId").asText();
+        return result.path("pipelineExecutionId").asString();
     }
 
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        return await("execution " + executionId + " to reach " + expected).atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> service.handle("GetPipelineExecution", mapper.createObjectNode()
-                            .put("pipelineName", pipelineName).put("pipelineExecutionId", executionId),
-                    REGION, ACCOUNT).path("pipelineExecution"),
-                        execution -> expected.equals(execution.path("status").asText()));
+        return executions.awaitStatus(service, pipelineName, executionId, expected);
     }
 
     private JsonNode ruleExecutions(String pipelineName) {
@@ -178,9 +176,9 @@ class CodePipelineV2ConditionsTest {
         // Start without the expected variable: the ON_SUCCESS condition fails the run.
         String executionId = startExecution("conditional");
         JsonNode failed = awaitStatus("conditional", executionId, "Failed");
-        assertEquals("Condition ON_SUCCESS failed in stage Deploy.", failed.path("statusSummary").asText());
+        assertEquals("Condition ON_SUCCESS failed in stage Deploy.", failed.path("statusSummary").asString());
         assertEquals(1, ruleExecutions("conditional").size());
-        assertEquals("Failed", ruleExecutions("conditional").get(0).path("status").asText());
+        assertEquals("Failed", ruleExecutions("conditional").get(0).path("status").asString());
 
         // Overriding the failed condition resumes the execution to success.
         service.handle("OverrideStageCondition", mapper.createObjectNode()
@@ -202,13 +200,13 @@ class CodePipelineV2ConditionsTest {
         ObjectNode start = mapper.createObjectNode().put("name", "matches-overlong");
         start.putArray("variables").addObject().put("name", "env").put("value", "prod");
         String executionId = service.handle("StartPipelineExecution", start, REGION, ACCOUNT)
-                .path("pipelineExecutionId").asText();
+                .path("pipelineExecutionId").asString();
         awaitStatus("matches-overlong", executionId, "Failed");
         JsonNode rules = ruleExecutions("matches-overlong");
         assertEquals(1, rules.size());
-        assertEquals("Failed", rules.get(0).path("status").asText());
+        assertEquals("Failed", rules.get(0).path("status").asString());
         assertEquals("VariableCheck MATCHES pattern or value exceeds 256 characters",
-                rules.get(0).path("output").path("executionResult").path("externalExecutionSummary").asText());
+                rules.get(0).path("output").path("executionResult").path("externalExecutionSummary").asString());
     }
 
     @Test
@@ -222,14 +220,14 @@ class CodePipelineV2ConditionsTest {
         ObjectNode start = mapper.createObjectNode().put("name", "matches-redos");
         start.putArray("variables").addObject().put("name", "env").put("value", "a".repeat(30) + "!");
         String executionId = service.handle("StartPipelineExecution", start, REGION, ACCOUNT)
-                .path("pipelineExecutionId").asText();
+                .path("pipelineExecutionId").asString();
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
             awaitStatus("matches-redos", executionId, "Failed");
         });
         JsonNode rules = ruleExecutions("matches-redos");
-        assertEquals("Failed", rules.get(0).path("status").asText());
+        assertEquals("Failed", rules.get(0).path("status").asString());
         assertEquals("MATCHES pattern evaluation timed out",
-                rules.get(0).path("output").path("executionResult").path("externalExecutionSummary").asText());
+                rules.get(0).path("output").path("executionResult").path("externalExecutionSummary").asString());
     }
 
     @Test
@@ -243,9 +241,9 @@ class CodePipelineV2ConditionsTest {
         ObjectNode start = mapper.createObjectNode().put("name", "matches-ok");
         start.putArray("variables").addObject().put("name", "env").put("value", "prod");
         String executionId = service.handle("StartPipelineExecution", start, REGION, ACCOUNT)
-                .path("pipelineExecutionId").asText();
+                .path("pipelineExecutionId").asString();
         awaitStatus("matches-ok", executionId, "Succeeded");
-        assertEquals("Succeeded", ruleExecutions("matches-ok").get(0).path("status").asText());
+        assertEquals("Succeeded", ruleExecutions("matches-ok").get(0).path("status").asString());
     }
 
     @Test
@@ -261,7 +259,7 @@ class CodePipelineV2ConditionsTest {
         JsonNode actions = service.handle("ListActionExecutions",
                 mapper.createObjectNode().put("pipelineName", "skipper"), REGION, ACCOUNT)
                 .path("actionExecutionDetails");
-        assertFalse(actions.findValuesAsText("stageName").contains("Deploy"));
+        assertFalse(actions.findValuesAsString("stageName").contains("Deploy"));
     }
 
     @Test
@@ -288,8 +286,8 @@ class CodePipelineV2ConditionsTest {
             for (Map<String, Object> entry : batch) {
                 if ("CodePipeline Stage Execution State Change".equals(entry.get("DetailType"))) {
                     JsonNode detail = parseDetail((String) entry.get("Detail"));
-                    if ("Deploy".equals(detail.path("stage").asText())) {
-                        deployStageStates.add(detail.path("state").asText());
+                    if ("Deploy".equals(detail.path("stage").asString())) {
+                        deployStageStates.add(detail.path("state").asString());
                     }
                 }
             }
@@ -300,7 +298,7 @@ class CodePipelineV2ConditionsTest {
     private JsonNode parseDetail(String detail) {
         try {
             return mapper.readTree(detail);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return fail("Unparseable event detail: " + detail);
         }
     }
@@ -315,14 +313,14 @@ class CodePipelineV2ConditionsTest {
 
         String executionId = startExecution("lambda-gated");
         JsonNode failed = awaitStatus("lambda-gated", executionId, "Failed");
-        assertEquals("Condition BEFORE_ENTRY failed in stage Deploy.", failed.path("statusSummary").asText());
+        assertEquals("Condition BEFORE_ENTRY failed in stage Deploy.", failed.path("statusSummary").asString());
     }
 
     @Test
     void listRuleTypesReturnsTheAwsRuleCatalog() {
         // Catches: ListRuleTypes returning an empty page instead of the AWS rule providers.
         JsonNode result = service.handle("ListRuleTypes", mapper.createObjectNode(), REGION, ACCOUNT);
-        List<String> providers = result.path("ruleTypes").findValuesAsText("provider");
+        List<String> providers = result.path("ruleTypes").findValuesAsString("provider");
         assertEquals(List.of("LambdaInvoke", "VariableCheck", "Commands", "DeploymentWindow", "CloudWatchAlarm"), providers);
     }
 
@@ -339,11 +337,11 @@ class CodePipelineV2ConditionsTest {
         JsonNode details = ruleExecutions("ruled");
         assertEquals(1, details.size());
         JsonNode detail = details.get(0);
-        assertEquals("rule-LambdaInvoke", detail.path("ruleName").asText());
-        assertEquals("Deploy", detail.path("stageName").asText());
-        assertEquals("Succeeded", detail.path("status").asText());
-        assertEquals("LambdaInvoke", detail.path("input").path("ruleTypeId").path("provider").asText());
-        assertEquals(executionId, detail.path("pipelineExecutionId").asText());
+        assertEquals("rule-LambdaInvoke", detail.path("ruleName").asString());
+        assertEquals("Deploy", detail.path("stageName").asString());
+        assertEquals("Succeeded", detail.path("status").asString());
+        assertEquals("LambdaInvoke", detail.path("input").path("ruleTypeId").path("provider").asString());
+        assertEquals(executionId, detail.path("pipelineExecutionId").asString());
     }
 
     @Test
@@ -356,7 +354,7 @@ class CodePipelineV2ConditionsTest {
 
         String executionId = startExecution("on-success-skip");
         JsonNode failed = awaitStatus("on-success-skip", executionId, "Failed");
-        assertEquals("Condition ON_SUCCESS failed in stage Deploy.", failed.path("statusSummary").asText());
+        assertEquals("Condition ON_SUCCESS failed in stage Deploy.", failed.path("statusSummary").asString());
     }
 
     @Test
@@ -383,7 +381,7 @@ class CodePipelineV2ConditionsTest {
 
         String executionId = startExecution("unresolved");
         awaitStatus("unresolved", executionId, "Failed");
-        assertEquals("Failed", ruleExecutions("unresolved").get(0).path("status").asText());
+        assertEquals("Failed", ruleExecutions("unresolved").get(0).path("status").asString());
     }
 
     @Test
@@ -432,7 +430,7 @@ class CodePipelineV2ConditionsTest {
                 TimeUnit.MILLISECONDS.toNanos(200), () -> {
                     if (cleanupProbed.compareAndSet(false, true)) {
                         ObjectNode request = pendingOverride.get();
-                        service.activeRuns.remove(ACCOUNT + ":" + request.path("pipelineExecutionId").asText());
+                        service.activeRuns.remove(ACCOUNT + ":" + request.path("pipelineExecutionId").asString());
                         service.handle("OverrideStageCondition", request, REGION, ACCOUNT);
                     }
                 });

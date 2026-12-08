@@ -1,6 +1,5 @@
 package io.floci.aws.services.neptune;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.StorageFactory;
@@ -23,6 +22,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.neptune.model.DBClusterSnapshot;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;

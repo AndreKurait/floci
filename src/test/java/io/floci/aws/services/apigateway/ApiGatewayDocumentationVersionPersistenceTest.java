@@ -1,11 +1,9 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -16,16 +14,20 @@ import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.core.storage.ScopedStorageBackend;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,7 +56,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class ApiGatewayDocumentationVersionPersistenceTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "131719232937";
     private static final String REGION = "us-east-1";
     private static final String API = "old-api";
@@ -232,10 +234,10 @@ class ApiGatewayDocumentationVersionPersistenceTest {
     }
 
     private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> store) throws Exception {
-        Field field = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        field.setAccessible(true);
+        Method method = ScopedStorageBackend.class.getDeclaredMethod("delegate");
+        method.setAccessible(true);
         @SuppressWarnings("unchecked")
-        StorageBackend<String, T> backend = (StorageBackend<String, T>) field.get(store);
+        StorageBackend<String, T> backend = (StorageBackend<String, T>) method.invoke(store);
         return backend;
     }
 

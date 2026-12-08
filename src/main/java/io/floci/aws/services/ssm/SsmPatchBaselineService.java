@@ -1,10 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -19,6 +14,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.PatchBaselineIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -453,7 +453,7 @@ public class SsmPatchBaselineService implements Resettable {
     }
 
     private static ObjectNode body(ObjectNode stored) {
-        return stored.get("configuration").deepCopy();
+        return ((ObjectNode) stored.get("configuration")).deepCopy();
     }
 
     private static ObjectNode object() {

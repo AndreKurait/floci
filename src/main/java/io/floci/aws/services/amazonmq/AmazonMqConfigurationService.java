@@ -1,7 +1,5 @@
 package io.floci.aws.services.amazonmq;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +13,8 @@ import io.floci.aws.services.amazonmq.model.ConfigurationState.Revision;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -246,10 +246,10 @@ public class AmazonMqConfigurationService implements Resettable {
         }
         Map<String, String> result = new LinkedHashMap<>();
         tags.properties().forEach(entry -> {
-            if (!entry.getValue().isTextual()) {
+            if (!entry.getValue().isString()) {
                 throw badRequest("Tag values must be strings");
             }
-            result.put(entry.getKey(), entry.getValue().textValue());
+            result.put(entry.getKey(), entry.getValue().stringValue());
         });
         validateTags(result);
         return Map.copyOf(result);

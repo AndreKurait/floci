@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -26,6 +26,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -381,10 +382,14 @@ class TlsCertificateHostnameTest {
         assertEquals(-1, leaf.getBasicConstraints(), "server leaf must not be a CA");
         assertEquals(List.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), leaf.getExtendedKeyUsage());
 
-        assertEquals(tlsDir.resolve("floci-server.crt").toAbsolutePath().toString(),
-                source.getValue("quarkus.tls.key-store.pem.0.cert"));
-        assertEquals(tlsDir.resolve("floci-server.key").toAbsolutePath().toString(),
-                source.getValue("quarkus.tls.key-store.pem.0.key"));
+        assertEquals(tlsDir.resolve(TlsCertificateBundle.FILE_NAME).toAbsolutePath().toString(),
+                source.getValue("quarkus.tls.key-store.p12.path"));
+        assertEquals(TlsCertificateBundle.PASSWORD, source.getValue("quarkus.tls.key-store.p12.password"));
+        assertEquals("true", source.getValue("quarkus.tls.key-store.sni"));
+        assertNull(source.getValue("quarkus.tls.key-store.pem.0.cert"), "do not configure conflicting key stores");
+        assertNull(source.getValue("quarkus.tls.key-store.pem.0.key"), "do not configure conflicting key stores");
+        assertEquals(PosixFilePermissions.fromString("rw-------"),
+                Files.getPosixFilePermissions(tlsDir.resolve(TlsCertificateBundle.FILE_NAME)));
         assertNull(source.getValue("quarkus.http.ssl.certificate.files"), "legacy key no longer published");
         assertNull(source.getValue("quarkus.http.ssl.certificate.key-files"), "legacy key no longer published");
         assertEquals(PosixFilePermissions.fromString("rw-------"),
@@ -431,7 +436,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), legacy.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), legacy.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(
+                JacksonConfig.jsonMapper().writeValueAsString(
                         CertificateMetadata.create(sans, "dev")));
 
         new TlsConfigSource();
@@ -460,7 +465,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), gen.toPem(expired));
         Files.writeString(tlsDir.resolve("floci-server.key"), gen.toPem(keyPair.getPrivate()));
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         assertTrue(ca.isIssuedByUs(expired), "the expired leaf is ours, so only validity can reject it");
 
         new TlsConfigSource();

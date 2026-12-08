@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.FlociCertificateAuthority;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -20,6 +18,9 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -96,7 +97,7 @@ class CloudFormationCloudFrontViewerFieldsIntegrationTest {
         if ("literal".equals(property)) {
             return template;
         }
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode document = (ObjectNode) mapper.readTree(template);
         document.putObject("Conditions").putObject("UseImported")
                 .putArray("Fn::Equals").add("imported").add("imported");
@@ -121,7 +122,7 @@ class CloudFormationCloudFrontViewerFieldsIntegrationTest {
     }
 
     private String certificate(AcmClient acm, String alias) {
-        GeneratedCertificate material = ca.issueServerCertificate(alias, List.of(alias), KeyAlgorithm.RSA_2048, null);
+        GeneratedCertificate material = ca.issueServerCertificate(alias, List.of(alias), KeyAlgorithm.RSA_2048.toCore(), null);
         return acm.importCertificate(r -> r.certificate(SdkBytes.fromUtf8String(material.certificatePem()))
                 .privateKey(SdkBytes.fromUtf8String(material.privateKeyPem()))
                 .certificateChain(SdkBytes.fromUtf8String(ca.caPem()))).certificateArn();

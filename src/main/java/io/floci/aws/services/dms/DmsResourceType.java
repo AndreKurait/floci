@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource kinds owned by Database Migration Service. */
 public enum DmsResourceType implements ArnResourcePrefix {
+    CERTIFICATE("cert"),
     ENDPOINT("endpoint"),
     REPLICATION_INSTANCE("rep"),
     REPLICATION_TASK("task"),

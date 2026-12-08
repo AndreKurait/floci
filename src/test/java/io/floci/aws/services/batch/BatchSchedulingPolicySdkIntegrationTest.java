@@ -1,6 +1,6 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +26,8 @@ import software.amazon.awssdk.services.batch.model.QuotaSharePolicy;
 import software.amazon.awssdk.services.batch.model.SchedulingPolicyDetail;
 import software.amazon.awssdk.services.batch.model.SchedulingPolicyListingDetail;
 import software.amazon.awssdk.services.batch.model.ShareAttributes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -52,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(120)
 class BatchSchedulingPolicySdkIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private final List<Scope> scopes = new ArrayList<>();
     private final List<Reservation> reservations = new ArrayList<>();
     private final List<Map<String, Object>> wire = new ArrayList<>();
@@ -360,8 +362,8 @@ class BatchSchedulingPolicySdkIntegrationTest {
         try {
             JSON.writerWithDefaultPrettyPrinter().writeValue(archive.toFile(),
                     Map.of("marker", marker, "reservations", owners, "wire", wire));
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 

@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -13,6 +13,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -112,7 +113,7 @@ class StsSessionPoliciesTest {
                 .withManagedSessionPolicies(List.of(iam.sessionPolicyDocument(ACCOUNT, resolved.managedArns().getFirst())))
                 .withPrincipalArn("arn:aws:iam::" + ACCOUNT + ":role/example")
                 .withScpLevels(null);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals("2012-10-17".equals(version) ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY,
                 evaluator.evaluate(caller, List.of(), "iam:ListRoles", "*",
                         Map.of("aws:SourceIdentity", List.of("Alice"), "aws:username", List.of("Alice"))));
@@ -136,7 +137,7 @@ class StsSessionPoliciesTest {
     void managedAllowsAreUnitedBeforeIntersectionWithIdentity() {
         String users = ALLOW.replace("iam:ListRoles", "iam:ListUsers");
         CallerContext caller = CallerContext.of(List.of(ALLOW)).withManagedSessionPolicies(List.of(ALLOW, users));
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals(IamPolicyEvaluator.Decision.ALLOW,
                 evaluator.evaluate(caller, List.of(), "iam:ListRoles", "*", Map.of()));
         assertEquals(IamPolicyEvaluator.Decision.DENY,
@@ -155,7 +156,7 @@ class StsSessionPoliciesTest {
         input.clear();
         assertEquals(List.of(ARN), session.getManagedSessionPolicyArns());
         assertThrows(UnsupportedOperationException.class, () -> session.getManagedSessionPolicyArns().clear());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential restored = mapper.readValue(mapper.writeValueAsBytes(session), SessionCredential.class);
         assertEquals(List.of(ARN), restored.getManagedSessionPolicyArns());
     }
@@ -171,7 +172,7 @@ class StsSessionPoliciesTest {
                 .withIdentityPolicy(users)
                 .withPrincipalArn("arn:aws:iam::" + ACCOUNT + ":role/example")
                 .withScpLevels(null);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals(IamPolicyEvaluator.Decision.ALLOW,
                 evaluator.evaluate(caller, List.of(), "iam:ListRoles", "*", Map.of()));
         assertEquals(IamPolicyEvaluator.Decision.DENY,

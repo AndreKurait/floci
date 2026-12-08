@@ -1,15 +1,15 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -18,6 +18,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -64,7 +65,7 @@ class AslExecutorEcsRunTaskModeTest {
     /** How often a {@code .sync} wait reads its tasks back, {@code AslExecutor.SYNC_POLL_INTERVAL_MS}. */
     private static final Duration SYNC_POLL_INTERVAL = Duration.ofMillis(100);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private EcsService ecsService;
     private StepFunctionsService sfnService;
@@ -115,7 +116,7 @@ class AslExecutorEcsRunTaskModeTest {
     void requestResponseDoesNotFailWhenNoTasksLaunched() throws Exception {
         // No tasks could be placed (AWS: 200 with a non-empty Failures list). Request-response
         // must return the envelope and let execution continue, not fail the state.
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask",
@@ -130,7 +131,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     @Test
     void syncFailsWithAmazonEcsUnknownWhenNoTasksLaunched() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask.sync",
@@ -150,12 +151,12 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         assertEquals("Unsupported resource: arn:aws:states:::ecs:runTask.sync:2", execution.getCause());
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(ecsService, never()).runTask(any(RunTaskRequest.class), any());
     }
 
     @Test
     void networkConfigurationIsThreadedThroughToRunTask() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         run("arn:aws:states:::ecs:runTask", """
@@ -172,16 +173,39 @@ class AslExecutorEcsRunTaskModeTest {
                 }
                 """);
 
-        ArgumentCaptor<NetworkConfiguration> captor = ArgumentCaptor.forClass(NetworkConfiguration.class);
-        verify(ecsService).runTask(
-                any(), any(), anyInt(), any(), any(), any(), any(), captor.capture(), any());
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), any());
 
-        NetworkConfiguration passed = captor.getValue();
+        NetworkConfiguration passed = captor.getValue().getNetworkConfiguration();
         assertNotNull(passed, "NetworkConfiguration should be parsed and passed, not dropped");
         assertNotNull(passed.getAwsvpcConfiguration());
         assertEquals(List.of("subnet-123"), passed.getAwsvpcConfiguration().getSubnets());
         assertEquals(List.of("sg-abc"), passed.getAwsvpcConfiguration().getSecurityGroups());
         assertEquals("ENABLED", passed.getAwsvpcConfiguration().getAssignPublicIp());
+    }
+
+    /**
+     * The tags a task sends, which are authorized as a direct RunTask's are, tag the tasks it launches as a direct
+     * RunTask's do, with its tag propagation and managed tags.
+     */
+    @Test
+    void tagsArePassedToRunTask() throws Exception {
+        when(ecsService.runTask(any(RunTaskRequest.class), any())).thenReturn(new ArrayList<>());
+
+        run("arn:aws:states:::ecs:runTask", """
+                {
+                  "TaskDefinition": "my-task-def",
+                  "Tags": [{"Key": "team", "Value": "data"}],
+                  "PropagateTags": "TASK_DEFINITION",
+                  "EnableECSManagedTags": true
+                }
+                """);
+
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), eq(REGION));
+        assertEquals(Map.of("team", "data"), captor.getValue().getTags());
+        assertEquals("TASK_DEFINITION", captor.getValue().getPropagateTags());
+        assertTrue(captor.getValue().isEnableECSManagedTags());
     }
 
     @Test
@@ -280,8 +304,8 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals(List.of("Failures", "Tasks"), fieldNames(output));
         assertTrue(output.path("Failures").isArray() && output.path("Failures").isEmpty(), output.toString());
         assertEquals(1, output.path("Tasks").size(), output.toString());
-        assertEquals(task("PENDING").getTaskArn(), output.path("Tasks").get(0).path("TaskArn").asText());
-        assertEquals("PENDING", output.path("Tasks").get(0).path("LastStatus").asText());
+        assertEquals(task("PENDING").getTaskArn(), output.path("Tasks").get(0).path("TaskArn").asString());
+        assertEquals("PENDING", output.path("Tasks").get(0).path("LastStatus").asString());
         assertEquals(Map.of("truncated", false), submitted.getDetails().get("outputDetails"));
     }
 
@@ -329,7 +353,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -349,7 +373,7 @@ class AslExecutorEcsRunTaskModeTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertEquals(700, polls.get());
-        assertEquals("STOPPED", objectMapper.readTree(execution.getOutput()).path("LastStatus").asText());
+        assertEquals("STOPPED", objectMapper.readTree(execution.getOutput()).path("LastStatus").asString());
     }
 
     @Test
@@ -453,7 +477,7 @@ class AslExecutorEcsRunTaskModeTest {
     }
 
     private void launchOneTask() {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(List.of(task("PENDING")));
     }
 

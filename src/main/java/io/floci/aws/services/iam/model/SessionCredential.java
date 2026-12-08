@@ -144,6 +144,22 @@ public class SessionCredential {
         });
         return Collections.unmodifiableMap(tags);
     }
+    /**
+     * The global keys this session's requests carry a value it was minted with as, each with the value: a session
+     * minted with a source identity carries it as {@code aws:SourceIdentity}, the key the generated
+     * {@code iam-authorized-actions.json} gives the value its operation set. "After a source identity is set, the
+     * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
+     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. Empty
+     * for a session minted with none and for one stored before Floci recorded them.
+     */
+    private Map<String, String> carriedKeys = new LinkedHashMap<>();
+    /**
+     * The identity provider a web identity session was opened through, as CloudTrail names it in
+     * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
+     * role's account has one for the token's issuer, and the issuer's name otherwise. Null for every
+     * other session, and for one stored before Floci recorded it.
+     */
+    private String webIdentityProvider;
 
     public SessionCredential() {}
 
@@ -333,5 +349,21 @@ public class SessionCredential {
             claims.forEach((key, value) -> copy.put(key, List.copyOf(value)));
         }
         this.cognitoIdentityClaims = Map.copyOf(copy);
+    }
+
+    public String getWebIdentityProvider() {
+        return webIdentityProvider;
+    }
+
+    public void setWebIdentityProvider(String webIdentityProvider) {
+        this.webIdentityProvider = webIdentityProvider;
+    }
+
+    public Map<String, String> getCarriedKeys() {
+        return carriedKeys;
+    }
+
+    public void setCarriedKeys(Map<String, String> carriedKeys) {
+        this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
     }
 }

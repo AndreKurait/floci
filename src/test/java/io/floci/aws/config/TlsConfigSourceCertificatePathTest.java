@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * properties, and which consumes each backslash.
  *
  * <p>That makes the property's declared type the whole defence. floci-aws is safe today only
- * because it writes {@code quarkus.tls.key-store.pem.0.cert}, a scalar {@code Path}. The key it
+ * because its PEM certificate and managed PKCS12 paths are scalar {@code Path}s. The key it
  * used to write, {@code quarkus.http.ssl.certificate.files}, is an {@code Optional<List<Path>>}
  * and is mangled. Nothing else records that distinction, so switching back would silently
  * reintroduce the bug; these tests fail if that happens.
@@ -79,6 +79,15 @@ class TlsConfigSourceCertificatePathTest {
     }
 
     @Test
+    void aWindowsBundlePathWithACommaSurvivesAsAScalarPathProperty() {
+        String path = "D:\\Dev\\floci,data\\tls\\floci-server.p12";
+        String key = "quarkus.tls.key-store.p12.path";
+        SmallRyeConfig config = config(key, path);
+        assertEquals(path, config.getValue(key, String.class));
+        assertEquals(Path.of(path), config.getValue(key, Path.class));
+    }
+
+    @Test
     void theSamePathIsMangledWhenReadAsACollection() {
         // Not a wish, a demonstration: this is exactly what floci-az hit, and it is why the
         // property's type is what protects us rather than anything in our own code.
@@ -96,16 +105,16 @@ class TlsConfigSourceCertificatePathTest {
 
     @Test
     void theEmittedCertificateKeysAreScalarNotCollectionTyped() {
-        // The actual regression guard. Quarkus types `...pem.0.cert` as a scalar Path and
+        // The actual regression guard. Quarkus types `...p12.path` as a scalar Path and
         // `quarkus.http.ssl.certificate.files` as Optional<List<Path>>, so emitting the latter
         // would put the certificate path back through the splitter that broke floci-az.
         TlsConfigSource source = new TlsConfigSource();
 
-        String certKey = "quarkus.tls.key-store.pem.0.cert";
-        String keyKey = "quarkus.tls.key-store.pem.0.key";
+        String certKey = "quarkus.tls.key-store.p12.path";
+        String keyKey = "quarkus.tls.key-store.p12.password";
 
-        assertNotNull(source.getValue(certKey), "the scalar PEM cert key must be the one emitted");
-        assertNotNull(source.getValue(keyKey), "the scalar PEM key key must be the one emitted");
+        assertNotNull(source.getValue(certKey), "the managed key store path must be scalar");
+        assertNotNull(source.getValue(keyKey), "the managed key store password must be emitted");
 
         for (String plural : List.of("quarkus.http.ssl.certificate.files",
                 "quarkus.http.ssl.certificate.key-files")) {
@@ -127,7 +136,7 @@ class TlsConfigSourceCertificatePathTest {
     void theGeneratedPathIsAbsoluteAndUsableAsWritten() {
         TlsConfigSource source = new TlsConfigSource();
 
-        String certPath = source.getValue("quarkus.tls.key-store.pem.0.cert");
+        String certPath = source.getValue("quarkus.tls.key-store.p12.path");
 
         assertNotNull(certPath);
         assertTrue(Path.of(certPath).isAbsolute(), "the emitted path must be absolute: " + certPath);

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -20,6 +19,8 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DhcpConfiguration;
 import software.amazon.awssdk.services.ec2.model.DhcpOptions;
 import software.amazon.awssdk.services.ec2.model.Tag;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -109,7 +110,7 @@ class CloudFormationDhcpOptionsIntegrationTest {
     void failedLaterResourceRestoresTheAssociationOptionsAndTags(boolean replaceOptions) throws Exception {
         create("original.internal", "original");
         Map<String, String> before = outputs();
-        ObjectNode failed = (ObjectNode) new ObjectMapper().readTree(template());
+        ObjectNode failed = (ObjectNode) JacksonConfig.jsonMapper().readTree(template());
         ObjectNode subnet = failed.withObject("/Resources").putObject("InvalidSubnet");
         subnet.put("Type", "AWS::EC2::Subnet").put("DependsOn", "Association");
         ObjectNode props = subnet.putObject("Properties");
@@ -168,7 +169,7 @@ class CloudFormationDhcpOptionsIntegrationTest {
         ec2.associateDhcpOptions(request -> request.vpcId(secondVpc).dhcpOptionsId(previousTargetOptions));
         cfn.createStack(request -> request.stackName(name).templateBody(association(firstVpc, ownedOptions)));
         awaitStatus("CREATE_COMPLETE");
-        ObjectNode failed = (ObjectNode) new ObjectMapper().readTree(association(secondVpc, ownedOptions));
+        ObjectNode failed = (ObjectNode) JacksonConfig.jsonMapper().readTree(association(secondVpc, ownedOptions));
         ObjectNode subnet = failed.withObject("/Resources").putObject("InvalidSubnet");
         subnet.put("Type", "AWS::EC2::Subnet").put("DependsOn", "Association");
         subnet.putObject("Properties").put("VpcId", secondVpc).put("CidrBlock", "192.0.2.0/24");

@@ -1,12 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,14 +25,13 @@ class ServiceRoleSourceAccountTest {
         String roleArn = "arn:aws:iam::" + recipient + ":role/receiver";
         String stream = "arn:aws:kinesis:us-west-2:" + recipient + ":stream/owned";
         String group = "arn:aws:logs:us-east-1:" + source + ":log-group:/owned:*";
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         IamService iam = mock(IamService.class);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        Instance<ScpProvider> scps = mock(Instance.class);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), scps);
+                new AssumeRolePolicyEvaluator(mapper, evaluator));
         IamRole role = new IamRole("owned", "receiver", "/", roleArn, """
                 {"Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},
                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"111111111111"},

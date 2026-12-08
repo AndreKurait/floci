@@ -1,11 +1,9 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -30,6 +28,9 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -78,7 +79,7 @@ class EmrServerlessJobRunServiceTest {
     private static final DateTimeFormatter MICROSECONDS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
     private IamService iamService;
     private AccountAwareStorageBackend<JobRunRecord> store;
@@ -1421,10 +1422,10 @@ class EmrServerlessJobRunServiceTest {
 
         assertEquals(List.of("SUCCESS<-RUNNING", "RUNNING<-QUEUED", "SUCCESS<-RUNNING"), transitions());
         assertEquals(List.of(first, second, second),
-                published.stream().map(event -> event.at("/detail/jobRunId").asText()).toList());
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/jobRunId"))).toList());
         assertEquals(List.of(MICROSECONDS.format(admitted.plusSeconds(600)),
                         MICROSECONDS.format(admitted.plusSeconds(600)), MICROSECONDS.format(admitted.plusSeconds(1200))),
-                published.stream().map(event -> event.at("/detail/updatedAt").asText()).toList());
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/updatedAt"))).toList());
         published.clear();
         service.getJobRun(app, second, null);
         assertTrue(published.isEmpty());
@@ -1474,7 +1475,7 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(0, run.getTotalExecutionDurationSeconds());
         assertTrue(run.getStateDetails().contains("15 minutes"), run.getStateDetails());
         assertEquals(List.of("CANCELLED<-QUEUED"), transitions());
-        assertEquals(queued, published.getFirst().at("/detail/jobRunId").asText());
+        assertEquals(queued, JsonNodes.asText(published.getFirst().at("/detail/jobRunId")));
     }
 
     @Test
@@ -2067,26 +2068,26 @@ class EmrServerlessJobRunServiceTest {
 
         assertEquals(List.of("SUBMITTED<-", "RUNNING<-SUBMITTED", "SUCCESS<-RUNNING"), transitions());
         for (JsonNode event : published) {
-            assertEquals("aws.emr-serverless", event.path("source").asText());
-            assertEquals("EMR Serverless Job Run State Change", event.path("detail-type").asText());
-            assertEquals(REGION, event.path("region").asText());
+            assertEquals("aws.emr-serverless", JsonNodes.asText(event.path("source")));
+            assertEquals("EMR Serverless Job Run State Change", JsonNodes.asText(event.path("detail-type")));
+            assertEquals(REGION, JsonNodes.asText(event.path("region")));
             JsonNode detail = event.path("detail");
             List<String> fields = new ArrayList<>();
-            detail.fieldNames().forEachRemaining(fields::add);
+            detail.propertyNames().iterator().forEachRemaining(fields::add);
             assertEquals(detail.has("previousState")
                     ? List.of("jobRunId", "applicationId", "arn", "releaseLabel", "state", "previousState", "createdBy",
                             "updatedAt", "createdAt")
                     : List.of("jobRunId", "applicationId", "arn", "releaseLabel", "state", "createdBy", "updatedAt",
                             "createdAt"), fields);
-            assertEquals(run.getJobRunId(), detail.path("jobRunId").asText());
-            assertEquals(applicationId, detail.path("applicationId").asText());
-            assertEquals(run.getArn(), detail.path("arn").asText());
-            assertEquals("emr-7.5.0", detail.path("releaseLabel").asText());
-            assertEquals(run.getCreatedBy(), detail.path("createdBy").asText());
-            assertEquals(MICROSECONDS.format(run.getCreatedAt()), detail.path("createdAt").asText());
+            assertEquals(run.getJobRunId(), JsonNodes.asText(detail.path("jobRunId")));
+            assertEquals(applicationId, JsonNodes.asText(detail.path("applicationId")));
+            assertEquals(run.getArn(), JsonNodes.asText(detail.path("arn")));
+            assertEquals("emr-7.5.0", JsonNodes.asText(detail.path("releaseLabel")));
+            assertEquals(run.getCreatedBy(), JsonNodes.asText(detail.path("createdBy")));
+            assertEquals(MICROSECONDS.format(run.getCreatedAt()), JsonNodes.asText(detail.path("createdAt")));
         }
-        assertEquals(MICROSECONDS.format(run.getUpdatedAt()), published.get(2).at("/detail/updatedAt").asText());
-        assertTrue(published.get(2).at("/detail/updatedAt").asText().matches(
+        assertEquals(MICROSECONDS.format(run.getUpdatedAt()), JsonNodes.asText(published.get(2).at("/detail/updatedAt")));
+        assertTrue(JsonNodes.asText(published.get(2).at("/detail/updatedAt")).matches(
                 "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z"));
 
         service.getJobRun(applicationId, run.getJobRunId(), null);
@@ -2117,9 +2118,9 @@ class EmrServerlessJobRunServiceTest {
 
         assertEquals(List.of("SUCCESS<-RUNNING", "SUCCESS<-RUNNING", "CANCELLED<-RUNNING"), transitions());
         assertEquals(List.of(started.getJobRunId(), listed, pastItsTimeout),
-                published.stream().map(event -> event.at("/detail/jobRunId").asText()).toList());
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/jobRunId"))).toList());
         assertEquals(MICROSECONDS.format(started.getCreatedAt().plusSeconds(30)),
-                published.get(0).at("/detail/updatedAt").asText());
+                JsonNodes.asText(published.get(0).at("/detail/updatedAt")));
     }
 
     @Test
@@ -2250,8 +2251,8 @@ class EmrServerlessJobRunServiceTest {
 
     // Each event published, as the state it reports and the state before it: "SUBMITTED<-" for a run just submitted.
     private List<String> transitions() {
-        return published.stream().map(event -> event.at("/detail/state").asText() + "<-"
-                + event.at("/detail/previousState").asText()).toList();
+        return published.stream().map(event -> JsonNodes.asText(event.at("/detail/state")) + "<-"
+                + JsonNodes.asText(event.at("/detail/previousState"))).toList();
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
@@ -22,6 +23,8 @@ import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -85,6 +88,8 @@ class TlsProxyServerTest {
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
         when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
+        when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
         when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
@@ -120,7 +125,7 @@ class TlsProxyServerTest {
         proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), "127.0.0.1", 4510, 4511);
 
         awaitListening(publicPort);
-        assertFalse(accepts(external, publicPort),
+        assertFalse(TcpListenerProbe.accepts(new InetSocketAddress(external, publicPort)),
                 "a proxy configured for 127.0.0.1 must not be reachable on " + external.getHostAddress());
     }
 
@@ -184,9 +189,13 @@ class TlsProxyServerTest {
             int publicPort = ports[0];
             int awsHttpsPort = ports[1];
             EmulatorConfig config = configWith(true, publicPort, awsHttpsPort);
-            when(config.services().iot().endpointAddress()).thenReturn(Optional.of("  MQTT.example.test:8443  "));
+            // The IoT endpoint host reaches the proxy through IoT's TlsHostnameContributor.
             proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
-                    httpBackend.actualPort(), httpsBackend.actualPort());
+                    httpBackend.actualPort(), httpsBackend.actualPort(),
+                    TlsProxyServer.ClientHelloDeadline.after(vertx, 5_000),
+                    key -> "floci.services.iot.endpoint-address".equals(key)
+                            ? Optional.of("  MQTT.example.test:8443  ") : Optional.empty(),
+                    List.of());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
                     && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 
@@ -376,6 +385,51 @@ class TlsProxyServerTest {
 
         int armCount() {
             return arms.get();
+        }
+    }
+
+    /** The Docker host override is a name Floci serves, read from either key, the Docker key first. */
+    @Test
+    @Timeout(30)
+    void awsHttpsPort_servesTheDockerHostOverrideFromEitherKey() throws Exception {
+        assertEquals(Set.of("docker.override.test"), overridesFlociServes("docker.override.test", null));
+        assertEquals(Set.of("lambda.override.test"), overridesFlociServes(null, "lambda.override.test"));
+        assertEquals(Set.of("docker.override.test"),
+                overridesFlociServes("docker.override.test", "lambda.override.test"));
+    }
+
+    private Set<String> overridesFlociServes(String dockerHostOverride, String lambdaDockerHostOverride)
+            throws Exception {
+        httpBackend = startMarkerBackend("PLAIN");
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            EmulatorConfig config = configWith(true, ports[0], awsHttpsPort);
+            when(config.docker().hostOverride()).thenReturn(Optional.ofNullable(dockerHostOverride));
+            when(config.services().lambda().dockerHostOverride())
+                    .thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+            proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
+                    httpBackend.actualPort(), httpsBackend.actualPort());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+
+            Set<String> served = new HashSet<>();
+            for (String name : List.of("docker.override.test", "lambda.override.test")) {
+                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello(name).getBytes()))) {
+                    served.add(name);
+                }
+            }
+            return served;
+        } finally {
+            proxy.stop();
+            proxy = null;
+            closeBackend(albBackend);
+            closeBackend(httpBackend);
+            closeBackend(httpsBackend);
+            httpBackend = null;
+            httpsBackend = null;
         }
     }
 

@@ -1,9 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -63,7 +65,7 @@ final class IamRestRoutes {
 
     static final String RESOURCE_NAME = "aws/rest-routes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern LABEL = Pattern.compile("\\{[^}]+}");
     private static final Pattern GREEDY = Pattern.compile("\\{[^}]+\\+}");
     private static final Pattern MATRIX_PARAMETERS = Pattern.compile(";[^/]*");
@@ -441,12 +443,12 @@ final class IamRestRoutes {
         Map<String, String> apiVersions = new HashMap<>();
         Map<String, String> modelScopes = new HashMap<>();
         models.properties().forEach(model -> {
-            String scope = model.getValue().path("credentialScope").asText("");
+            String scope = JsonNodes.asText(model.getValue().path("credentialScope"), "");
             if (!scope.isEmpty()) {
                 modelScopes.put(model.getKey(), scope);
             }
-            if (model.getValue().path("apiVersion").isTextual()) {
-                apiVersions.put(model.getKey(), model.getValue().path("apiVersion").asText());
+            if (model.getValue().path("apiVersion").isString()) {
+                apiVersions.put(model.getKey(), JsonNodes.asText(model.getValue().path("apiVersion")));
             }
             JsonNode operations = model.getValue().path("operations");
             if (scope.isEmpty() || !operations.isObject() || operations.isEmpty()) {
@@ -455,12 +457,12 @@ final class IamRestRoutes {
             }
             if (model.getValue().has("accessDeniedStatus")) {
                 JsonNode status = model.getValue().get("accessDeniedStatus");
-                if (!status.isIntegralNumber() || !status.canConvertToInt() || status.asInt() < 400 || status.asInt() > 599) {
+                if (!status.isIntegralNumber() || !JsonNodes.canConvertToInt(status) || JsonNodes.asInt(status, 0) < 400 || JsonNodes.asInt(status, 0) > 599) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
                             + " an invalid access-denied HTTP status");
                 }
-                Integer previous = denialStatuses.putIfAbsent(scope, status.asInt());
-                if (previous != null && previous.intValue() != status.asInt()) {
+                Integer previous = denialStatuses.putIfAbsent(scope, JsonNodes.asInt(status, 0));
+                if (previous != null && previous.intValue() != JsonNodes.asInt(status, 0)) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives scope " + scope
                             + " conflicting access-denied HTTP statuses");
                 }
@@ -475,8 +477,8 @@ final class IamRestRoutes {
                 documentedScopes.add(scope);
             }
             operations.properties().forEach(operation -> {
-                String method = operation.getValue().path("method").asText("");
-                String requestUri = operation.getValue().path("requestUri").asText("");
+                String method = JsonNodes.asText(operation.getValue().path("method"), "");
+                String requestUri = JsonNodes.asText(operation.getValue().path("requestUri"), "");
                 if (!METHODS.contains(method) || !requestUri.startsWith("/")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + model.getKey() + " "
                             + operation.getKey() + " no HTTP method or no request URI");
@@ -486,15 +488,15 @@ final class IamRestRoutes {
                         .computeIfAbsent(method, ignored -> new ArrayList<>())
                         .add(route(operation.getKey(), requestUri, Map.of(), documented, names(requires.path("query")),
                                 names(requires.path("headers")),
-                                operation.getValue().path("deprecated").asBoolean(false), model.getKey()));
+                                JsonNodes.asBoolean(operation.getValue().path("deprecated"), false), model.getKey()));
                 JsonNode alternatives = operation.getValue().path("alternatives");
                 if (!alternatives.isMissingNode() && !alternatives.isArray()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
                             + " invalid alternative routes");
                 }
                 alternatives.forEach(alternative -> {
-                    String uri = alternative.path("requestUri").asText("");
-                    String alternativeMethod = alternative.has("method") ? alternative.get("method").asText("") : method;
+                    String uri = JsonNodes.asText(alternative.path("requestUri"), "");
+                    String alternativeMethod = alternative.has("method") ? JsonNodes.asText(alternative.get("method"), "") : method;
                     JsonNode members = alternative.path("located");
                     if (!uri.startsWith("/") || !members.isObject() || !METHODS.contains(alternativeMethod)) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
@@ -502,8 +504,8 @@ final class IamRestRoutes {
                     }
                     Map<String, String> located = new HashMap<>();
                     members.properties().forEach(member -> {
-                        String source = member.getValue().asText("");
-                        if (!member.getValue().isTextual() || member.getKey().isEmpty()
+                        String source = JsonNodes.asText(member.getValue(), "");
+                        if (!member.getValue().isString() || member.getKey().isEmpty()
                                 || !("body".equals(source) || source.startsWith("?") && source.length() > 1)) {
                             throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
                                     + " an invalid alternative member location");
@@ -529,7 +531,7 @@ final class IamRestRoutes {
     /** The strings of a JSON array, none when it is missing. */
     private static Set<String> names(JsonNode array) {
         Set<String> found = new HashSet<>();
-        array.forEach(name -> found.add(name.asText()));
+        array.forEach(name -> found.add(JsonNodes.asText(name)));
         return Set.copyOf(found);
     }
 

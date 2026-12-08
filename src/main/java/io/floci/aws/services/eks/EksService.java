@@ -1,26 +1,23 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchListener;
@@ -64,11 +61,17 @@ import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -106,7 +109,7 @@ import java.util.stream.Stream;
 public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private record UserDataClaim(String userData, CompletableFuture<UserDataPipeline.ExecutionResult> future) {}
     private record ClusterCreateClaim(JsonNode request, CompletableFuture<Cluster> result) {}
@@ -894,7 +897,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (!(bound instanceof ObjectNode object) || !raw.isObject()) {
             return;
         }
-        raw.fields().forEachRemaining(field -> {
+        raw.properties().iterator().forEachRemaining(field -> {
             JsonNode value = object.get(field.getKey());
             if (value == null || (value.isNull() && !field.getValue().isNull())) {
                 object.set(field.getKey(), field.getValue().deepCopy());
@@ -1354,8 +1357,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         List<Update> updates = new ArrayList<>();
         String accountId = regionResolver.getAccountId();
         boolean[] saved = {false};
+        Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
                 List<UpdateParam> params = new ArrayList<>();
@@ -1427,6 +1432,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
         }
+        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
+                && clusterManager != null) {
+            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
+            clusterManager.endpointAccessChanged(savedCluster[0]);
+        }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
@@ -1442,6 +1452,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             Cluster updated = requireClusterInRequestRegion(name);
             if (updated.getContainerId() != null) {
                 clusterManager.applyCompute(updated.getContainerId(), updated);
+                // Auto Mode's nodes may now run the pods the node ran, or no longer.
+                clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -1637,7 +1649,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Could not serialize the update parameter", 500);
         }
     }
@@ -1649,8 +1661,13 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
+        Cluster[] privateAccessChanged = {null};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
+                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
+                    privateAccessChanged[0] = current;
+                }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
                 current.getResourcesVpcConfig().setPublicAccessCidrs(endpoint.getPublicAccessCidrs());
@@ -1672,6 +1689,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
+        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        }
     }
 
     /**
@@ -1811,6 +1831,61 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return shown;
     }
 
+    /**
+     * The host name of the cluster's private endpoint, {@code <id>.gr7.<region>.eks.<dnsSuffix>}, with the 32 hex
+     * characters of its OIDC issuer's id, as EKS names an endpoint after the id its issuer carries. Floci's DNS
+     * resolves it to the cluster's address in its VPC (see {@link EksClusterManager#resolveAuthoritative}). Empty for a
+     * cluster without an issuer.
+     */
+    public static Optional<String> privateEndpointHost(Cluster cluster) {
+        String issuer = cluster.getIdentity() == null || cluster.getIdentity().getOidc() == null
+                ? null : cluster.getIdentity().getOidc().getIssuer();
+        if (issuer == null || cluster.getArn() == null) {
+            return Optional.empty();
+        }
+        String id = issuer.substring(issuer.lastIndexOf('/') + 1);
+        String region = AwsArnUtils.regionOrDefault(cluster.getArn(), null);
+        if (id.isEmpty() || region == null) {
+            return Optional.empty();
+        }
+        return Optional.of(id + ".gr7." + region + ".eks." + AwsRegions.dnsSuffixFor(region));
+    }
+
+    /**
+     * The cluster's private endpoint, {@code https://<privateEndpointHost>}, while private access is on and its node
+     * has an address in its VPC; empty for a cluster not started yet, or a node outside its VPC, which answers none.
+     */
+    public static Optional<String> privateEndpoint(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (cluster.getEndpoint() == null || vpc == null || !Boolean.TRUE.equals(vpc.getEndpointPrivateAccess())
+                || nodeAddress == null || nodeAddress.isBlank()) {
+            return Optional.empty();
+        }
+        return privateEndpointHost(cluster).map(host -> "https://" + host);
+    }
+
+    /**
+     * The endpoint {@code caller} is given: the private endpoint ({@link #privateEndpoint}) when it is in the
+     * cluster's VPC, whose clients reach the node's address; else the endpoint Floci publishes on the Docker host,
+     * which every other client reaches, public access on or off. A caller no VPC source claims, the Docker host among
+     * them, gets the published one. A caller in a peered VPC does too: whether Floci's data plane carries its traffic
+     * to the node depends on the routes of both VPCs' subnets, and the private endpoint's name resolves for it all
+     * the same.
+     */
+    public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
+        Optional<String> privateEndpoint = privateEndpoint(cluster);
+        if (privateEndpoint.isPresent() && caller.isPresent() && cluster.getArn() != null) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            ClientVpc from = caller.orElseThrow();
+            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
+                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
+                return privateEndpoint.get();
+            }
+        }
+        return cluster.getEndpoint();
+    }
+
     /** The cluster {@code name} in the request's Region. */
     public Cluster describeCluster(String name) {
         Cluster cluster = storage.get(requestClusterKey(name))
@@ -1906,6 +1981,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      */
     public Cluster requireClusterInRequestRegion(String name) {
         return requireInRequestRegion(describeCluster(name), name);
+    }
+
+    /** The partition of the request's Region, for an ARN that names no Region, such as an access policy's. */
+    public String requestPartition() {
+        return regionResolver.partitionForRegion(regionResolver.getRegion());
     }
 
     private Cluster requireInRequestRegion(Cluster cluster, String name) {
@@ -2228,6 +2308,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
             nodeGroupStorage.put(storageKey, nodeGroup);
+            if (pendingFirst == null && nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+                // Finish a synchronous create under the swap's lock before a waiting delete removes the cluster.
+                storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
+                if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+                    applyControlPlaneTaint(clusterName);
+                }
+                return nodeGroup;
+            }
             if (ownsPendingFirst) {
                 pendingFirstNodeGroups.put(capacityKey, pendingFirst);
             }
@@ -2267,10 +2355,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                             nodeGroup.setStatus(NodegroupStatus.ACTIVE);
                         }
                     }
-                    // The node group is already stored, so a node registering meanwhile finds it.
-                    createNodeGroupAutoScalingGroup(accountId, currentCluster, nodeGroup);
-                    nodeGroupStorage.put(storageKey, nodeGroup);
+                    storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
                     stored = true;
+                    if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+                        applyControlPlaneTaint(clusterName);
+                    }
                 }
             } finally {
                 if (ownsPendingFirst) {
@@ -2280,6 +2369,27 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         }
         return nodeGroup;
+    }
+
+    private void storeNodeGroupWithAutoScalingGroup(String accountId, Cluster cluster, String storageKey,
+                                                    Nodegroup nodeGroup) {
+        // The node group is already stored, so a node registering meanwhile finds it.
+        createNodeGroupAutoScalingGroup(accountId, cluster, nodeGroup);
+        nodeGroupStorage.put(storageKey, nodeGroup);
+    }
+
+    /**
+     * Keeps the running node's control plane taint in step with the cluster's node groups: the node runs user pods
+     * only while it stands for a node group's nodes. A cluster not running yet gets it when it is finalized.
+     */
+    private void applyControlPlaneTaint(String clusterName) {
+        if (config.services().eks().mock() || clusterManager == null) {
+            return;
+        }
+        Cluster cluster = describeCluster(clusterName);
+        if (cluster.getStatus() == ClusterStatus.ACTIVE && cluster.getContainerId() != null) {
+            clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
+        }
     }
 
     /**
@@ -2416,14 +2526,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
         String clusterKey = requestClusterKey(clusterName);
         Object capacityLock = capacityLock(regionResolver.getAccountId(), clusterKey);
+        Nodegroup nodeGroup;
         synchronized (capacityLock) {
-            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            nodeGroup = describeNodeGroup(clusterName, nodegroupName);
             deleteNodeGroupAutoScalingGroup(regionResolver.getAccountId(), regionOfKey(clusterKey), nodeGroup);
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
-            return nodeGroup;
         }
+        applyControlPlaneTaint(clusterName);
+        return nodeGroup;
     }
 
     public synchronized FargateProfile createFargateProfile(String clusterName, CreateFargateProfileRequest request) {

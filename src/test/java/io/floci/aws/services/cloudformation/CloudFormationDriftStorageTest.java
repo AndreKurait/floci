@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.DriftStorageFailures;
 import io.floci.aws.core.storage.HybridStorage;
@@ -18,6 +17,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -81,11 +83,11 @@ class CloudFormationDriftStorageTest {
                 assertEquals("IN_SYNC", h.service.detection(first, REGION).stackStatus());
                 assertEquals("DRIFTED", h.service.detection(second, REGION).stackStatus());
                 assertEquals(1, h.service.resources("owned", List.of("MODIFIED"), 1, null, REGION).items().size());
-                byte[] bytes = new ObjectMapper().findAndRegisterModules().writeValueAsBytes(reloaded.scan(key -> true));
+                byte[] bytes = JacksonConfig.jsonMapper().writeValueAsBytes(reloaded.scan(key -> true));
                 h.service.resources("owned", List.of(), 1, null, REGION);
                 h.service.detection(first, REGION);
-                assertArrayEquals(bytes, new ObjectMapper().findAndRegisterModules().writeValueAsBytes(reloaded.scan(key -> true)));
-            } catch (IOException failure) {
+                assertArrayEquals(bytes, JacksonConfig.jsonMapper().writeValueAsBytes(reloaded.scan(key -> true)));
+            } catch (JacksonException failure) {
                 throw new IllegalStateException(failure);
             } finally {
                 close(reloaded);
@@ -203,7 +205,7 @@ class CloudFormationDriftStorageTest {
             when(provider.readDrift(any(), any(), anyString(), anyString())).thenAnswer(call ->
                     new CfnDriftProjection(resource, Map.of("DisplayName", "before"), Map.of("DisplayName", actual.get()),
                             false, new CfnDriftProjection.Permission("sns:GetTopicAttributes", TOPIC, ACCOUNT, null, Map.of())));
-            service = new CloudFormationDriftService(stacks, providers, new ObjectMapper(),
+            service = new CloudFormationDriftService(stacks, providers, JacksonConfig.jsonMapper(),
                     Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), store);
         }
     }

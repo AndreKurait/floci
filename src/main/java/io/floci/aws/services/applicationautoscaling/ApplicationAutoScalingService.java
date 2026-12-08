@@ -1,6 +1,5 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
@@ -10,11 +9,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.model.Alarm;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
@@ -34,12 +32,16 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -52,6 +54,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -158,6 +162,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
 
     public ApplicationAutoScalingService(StorageFactory factory, RegionResolver regionResolver,
                                          CloudWatchMetricsService cloudWatchMetricsService,
+                                         EcsCapacityAdjuster ecsCapacityAdjuster) {
+        this(factory, regionResolver, cloudWatchMetricsService, ecsCapacityAdjuster, null, null);
+    }
+
+    public ApplicationAutoScalingService(StorageFactory factory, RegionResolver regionResolver,
+                                         CloudWatchMetricsService cloudWatchMetricsService,
                                          LambdaCapacityAdjuster lambdaCapacity, DynamoDbService dynamoDbService) {
         this(factory, regionResolver, cloudWatchMetricsService, null, lambdaCapacity, dynamoDbService);
     }
@@ -187,6 +197,17 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 cloudWatchMetricsService, ecsCapacityAdjuster, lambdaCapacity, null);
     }
 
+    ApplicationAutoScalingService(StorageBackend<String, ScalableTarget> targets,
+                                  StorageBackend<String, ScalingPolicy> policies,
+                                  StorageBackend<String, ScalingActivity> activities,
+                                  StorageBackend<String, ScheduledAction> scheduledActions,
+                                  RegionResolver regionResolver,
+                                  CloudWatchMetricsService cloudWatchMetricsService,
+                                  EcsCapacityAdjuster ecsCapacityAdjuster) {
+        this(targets, policies, activities, scheduledActions, regionResolver,
+                cloudWatchMetricsService, ecsCapacityAdjuster, null, null);
+    }
+
     // ---------------------------------------------------------------- scalable targets
 
     public ScalableTarget registerScalableTarget(String serviceNamespace, String resourceId,
@@ -209,7 +230,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                     throw new AwsException("ValidationException",
                             "Min and max capacity are required when registering a new scalable target.", 400);
                 }
-                if (lambdaCapacity.supports(scalableDimension)) {
+                if (lambdaCapacity != null && lambdaCapacity.supports(scalableDimension)) {
                     lambdaCapacity.reconcileRegistration(resourceId, minCapacity, maxCapacity, region);
                 }
                 ScalableTarget target = new ScalableTarget();
@@ -237,7 +258,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 existing = new ScalableTarget(targets.get(key).orElseThrow());
             }
             // Update semantics: only supplied parameters change.
-            if (lambdaCapacity.supports(scalableDimension)) {
+            if (lambdaCapacity != null && lambdaCapacity.supports(scalableDimension)) {
                 lambdaCapacity.reconcileRegistration(resourceId,
                         minCapacity != null ? minCapacity : existing.getMinCapacity(),
                         maxCapacity != null ? maxCapacity : existing.getMaxCapacity(), region);
@@ -315,10 +336,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     public List<ScalableTarget> describeScalableTargets(String serviceNamespace, List<String> resourceIds,
                                                         String scalableDimension, String region) {
         requireNamespace(serviceNamespace);
-        if (scalableDimension != null && (resourceIds == null || resourceIds.isEmpty())) {
-            throw new AwsException("ValidationException",
-                    "A resource ID must be specified when a scalable dimension is specified.", 400);
-        }
+        requireResourceWithDimension(scalableDimension, resourceIds != null && !resourceIds.isEmpty(), true);
+        requireMaxFifty(resourceIds, "resourceIds");
         String prefix = region + "::" + serviceNamespace + "::";
         return targets.scan(k -> k.startsWith(prefix)).stream()
                 .filter(t -> resourceIds == null || resourceIds.isEmpty() || resourceIds.contains(t.getResourceId()))
@@ -379,32 +398,46 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         }
     }
 
-    public ScheduledAction putScheduledAction(String namespace, String resourceId, String dimension, String name,
-                                               String schedule, boolean actionSupplied, Integer min, Integer max,
-                                               String timezone, String region) {
+    ScheduledAction putScheduledAction(String namespace, String resourceId, String dimension, String name,
+                                       String schedule, boolean actionSupplied, Integer min, Integer max,
+                                       String timezone, String region, Instant now) {
         return putScheduledAction(namespace, resourceId, dimension, name, schedule, actionSupplied, min, max,
-                timezone, region, Instant.now());
+                timezone, null, null, region, now);
     }
 
     ScheduledAction putScheduledAction(String namespace, String resourceId, String dimension, String name,
                                        String schedule, boolean actionSupplied, Integer min, Integer max,
-                                       String timezone, String region, Instant now) {
+                                       String timezone, Double startTime, Double endTime, String region,
+                                       Instant now) {
         validateTriple(namespace, resourceId, dimension);
         validatePutActionName(name);
-        scheduledCapacityAdjuster(namespace, dimension);
-        if (timezone != null && !"UTC".equals(timezone)) {
-            throw new AwsException("ValidationException", "Only UTC is supported for Timezone.", 400);
+        if (DynamoDbRegistrationTarget.supports(namespace, dimension)) {
+            throw new AwsException("ValidationException", "Scheduled actions do not support DynamoDB throughput.", 400);
         }
-        Instant deadline = schedule == null ? null : parseSchedule(schedule);
-        if (actionSupplied && (min == null && max == null || min != null && min < 0 || max != null && max < 0
-                || min != null && max != null && min > max)) {
+        if (schedule != null) {
+            validateScheduleSyntax(schedule);
+        }
+        if (actionSupplied && (min == null && max == null || min != null && min < 0 || max != null && max < 0)) {
             throw new AwsException("ValidationException", "Supply nonnegative capacity bounds with MinCapacity <= MaxCapacity.", 400);
+        }
+        if (actionSupplied && min != null && max != null && min > max) {
+            throw new AwsException("ValidationException", "Maximum capacity cannot be less than minimum capacity", 400);
+        }
+        if (timezone != null && !ZoneId.getAvailableZoneIds().contains(timezone)) {
+            throw new AwsException("ValidationException", "Invalid schedule timezone: " + timezone, 400);
+        }
+        // Omitted StartTime/EndTime clear the stored window, unlike every other member.
+        if (startTime != null && endTime != null && endTime < startTime) {
+            throw new AwsException("ValidationException", "StartTime must be before EndTime", 400);
         }
         synchronized (targetLock(region, namespace, resourceId, dimension)) {
             requireTarget(region, namespace, resourceId, dimension);
             String key = policyKey(region, namespace, resourceId, dimension, name);
             ScheduledAction existing = scheduledActions.get(key).orElse(null);
-            if (existing == null && (schedule == null || !actionSupplied)) {
+            if (existing == null && schedule == null) {
+                throw new AwsException("ValidationException", "Schedule must be set", 400);
+            }
+            if (existing == null && !actionSupplied) {
                 throw new AwsException("ValidationException", "Schedule and ScalableTargetAction are required.", 400);
             }
             ScheduledAction action = existing == null ? new ScheduledAction() : new ScheduledAction(existing);
@@ -418,13 +451,24 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                         AutoScalingResourceType.SCHEDULED_ACTION.prefix() + UUID.randomUUID() + ApplicationAutoScalingArnSegment.RESOURCE.prefix() + namespace + "/" + resourceId
                                 + ApplicationAutoScalingArnSegment.SCHEDULED_ACTION_NAME.prefix() + name));
             }
-            if (schedule != null) {
-                action.setSchedule(schedule);
-                action.setDeadline(deadline);
-                action.setState(deadline.isBefore(now.truncatedTo(ChronoUnit.SECONDS)) ? State.SKIPPED : State.PENDING);
-            }
+            boolean zoneChanged = timezone != null && !timezone.equals(action.getTimezone());
             if (timezone != null) {
                 action.setTimezone(timezone);
+            }
+            action.setStartTime(startTime);
+            action.setEndTime(endTime);
+            if (schedule != null || zoneChanged && action.getSchedule().startsWith("at(")) {
+                if (schedule != null) {
+                    action.setSchedule(schedule);
+                }
+                // Only at() on ECS and Lambda fires; other schedules and dimensions are stored and described, never
+                // executed. Add cron/rate evaluation and per-dimension CapacityAdjusters to dispatch them.
+                Instant deadline = ("ecs".equals(namespace) || "lambda".equals(namespace))
+                        && action.getSchedule().startsWith("at(")
+                        ? parseAt(action.getSchedule(), action.getTimezone()) : null;
+                action.setDeadline(deadline);
+                action.setState(deadline == null ? null
+                        : deadline.isBefore(now.truncatedTo(ChronoUnit.SECONDS)) ? State.SKIPPED : State.PENDING);
             }
             if (actionSupplied) {
                 action.setMinCapacity(min);
@@ -440,8 +484,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         validateDeleteActionName(name);
         synchronized (targetLock(region, namespace, resourceId, dimension)) {
             String key = policyKey(region, namespace, resourceId, dimension, name);
+            ScalableTarget target = requireTarget(region, namespace, resourceId, dimension);
             if (scheduledActions.get(key).isEmpty()) {
-                throw new AwsException("ObjectNotFoundException", "Scheduled action not found: " + name, 400);
+                String id = target.getScalableTargetArn().substring(target.getScalableTargetArn().lastIndexOf('/') + 1);
+                String uuid = id.length() == 32 ? id.replaceFirst("(.{8})(.{4})(.{4})(.{4})(.{12})", "$1-$2-$3-$4-$5") : id;
+                throw new AwsException("ObjectNotFoundException", "No scheduled action found for service namespace: "
+                        + namespace + ", scalable target ID: " + uuid + ", scheduled action name: " + name, 400);
             }
             scheduledActions.deleteAllAtomically(Set.of(key));
         }
@@ -451,15 +499,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                                               List<String> names, Integer maxResults,
                                                               String nextToken, String region) {
         requireNamespace(namespace);
-        if (dimension != null && (resourceId == null || resourceId.isBlank())) {
-            throw new AwsException("ValidationException", "A resource ID is required with ScalableDimension.", 400);
-        }
+        requireResourceWithDimension(dimension, resourceId != null && !resourceId.isBlank(), false);
         if (dimension != null) {
             validateTriple(namespace, resourceId, dimension);
         }
-        if (names != null && names.size() > 50) {
-            throw new AwsException("ValidationException", "At most 50 scheduled action names are allowed.", 400);
-        }
+        requireMaxFifty(names, "scheduledActionNames");
         String prefix = region + "::" + namespace + "::";
         List<ScheduledAction> matching = scheduledActions.scan(key -> key.startsWith(prefix)).stream()
                 .filter(a -> resourceId == null || resourceId.equals(a.getResourceId()))
@@ -478,10 +522,23 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     private static void validatePutActionName(String name) {
-        if (name == null || name.isEmpty() || name.codePointCount(0, name.length()) > 256
-                || name.startsWith(" ") || name.endsWith(" ")
-                || name.chars().anyMatch(c -> c == ':' || c == '/' || c == '|' || Character.isISOControl(c))) {
+        validateActionName(name);
+    }
+
+    // The model's @pattern for ScheduledActionName, quoted verbatim in the refusal.
+    private static final String NAME_PATTERN =
+            "(?!((^[ ]+.*)|(.*([\\u0000-\\u001f]|[\\u007f-\\u009f]|[:/|])+.*)|(.*[ ]+$))).+";
+
+    private static void validateActionName(String name) {
+        if (name == null) {
             throw new AwsException("ValidationException", "Invalid ScheduledActionName.", 400);
+        }
+        String violation = SmithyValidationErrors.lengthOutOfRange("scheduledActionName", name, 0, 256);
+        if (violation == null && !name.matches(NAME_PATTERN)) {
+            violation = SmithyValidationErrors.pattern("scheduledActionName", name, NAME_PATTERN);
+        }
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
         }
     }
 
@@ -506,11 +563,117 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     private static Instant parseSchedule(String schedule) {
-        if (!schedule.matches("at\\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\)")) {
-            throw new AwsException("ValidationException", "Only UTC at(yyyy-MM-ddTHH:mm:ss) schedules are supported.", 400);
+        validateScheduleSyntax(schedule);
+        if (!schedule.startsWith("at(")) {
+            throw new AwsException("ValidationException", "Only at() schedules have a single deadline.", 400);
         }
+        return parseAt(schedule, null);
+    }
+
+    private static void requireMaxFifty(List<String> values, String member) {
+        if (values != null && values.size() > 50) {
+            throw new AwsException("ValidationException", "1 validation error detected: Value '["
+                    + String.join(", ", values) + "]' at '" + member + "' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to 50", 400);
+        }
+    }
+
+    private static void requireResourceWithDimension(String dimension, boolean hasResource, boolean plural) {
+        if (dimension != null && !hasResource) {
+            throw new AwsException("ValidationException", "Scalable dimension cannot be provided without "
+                    + (plural ? "resource IDs." : "a resource ID."), 400);
+        }
+    }
+
+    private static final String SCHEDULE_SYNTAX = "Invalid schedule expression. Details: Schedule expressions must "
+            + "have the following syntax: rate(<number>\\s?(minutes?|hours?|days?)), cron(<cron_expression>) or "
+            + "at(yyyy-MM-dd'T'HH:mm:ss).";
+    private static final String CRON_LAYOUT = "the CRON format consists of 6 fields "
+            + "([Minutes] [Hours] [Day_of_Month] [Month] [Day_of_Week] [Year]).";
+    private static final String[] CRON_FIELD_NAMES =
+            {"Minutes", "Hours", "Day_of_Month", "Month", "Day_of_Week", "Year"};
+    // ponytail: per-field character classes, not a full Quartz grammar (no range or step arithmetic checks).
+    private static final Set<String> MONTHS = Set.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
+    private static final Set<String> DAYS = Set.of("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT", "L");
+    private static final Pattern LETTER_RUN = Pattern.compile("[A-Za-z]+");
+    private static final Pattern[] CRON_FIELDS = {
+            Pattern.compile("[0-9,\\-*/]+"), Pattern.compile("[0-9,\\-*/]+"), Pattern.compile("[0-9,\\-*/?LW]+"),
+            // Letters are a class here, and the names are checked per run in namesValid: an alternation
+            // under + makes Java's matcher recurse once per character.
+            Pattern.compile("[0-9,\\-*/A-Za-z]+"), Pattern.compile("[0-9,\\-*/?#A-Za-z]+"),
+            Pattern.compile("[0-9,\\-*/]+")};
+    private static final Pattern RATE = Pattern.compile("rate\\(\\s*(\\d+)\\s+(minutes?|hours?|days?)\\s*\\)");
+
+    private static void validateScheduleSyntax(String schedule) {
+        // AWS caps Schedule at 1600 characters (not 1024); checking first keeps the patterns off huge input.
+        String tooLong = SmithyValidationErrors.lengthOutOfRange("schedule", schedule, 1, 1600);
+        if (tooLong != null) {
+            throw SmithyValidationErrors.validationException(tooLong);
+        }
+        if (schedule.startsWith("at(")) {
+            if (!schedule.matches("at\\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\)")) {
+                throw new AwsException("ValidationException", SCHEDULE_SYNTAX, 400);
+            }
+            parseAt(schedule, null);
+        } else if (schedule.startsWith("rate(")) {
+            Matcher rate = RATE.matcher(schedule);
+            if (!rate.matches() || rate.group(1).matches("0+")) {
+                throw new AwsException("ValidationException", SCHEDULE_SYNTAX, 400);
+            }
+        } else if (schedule.startsWith("cron(") && schedule.endsWith(")")) {
+            validateCron(schedule.substring(5, schedule.length() - 1));
+        } else {
+            throw new AwsException("ValidationException", SCHEDULE_SYNTAX, 400);
+        }
+    }
+
+    private static void validateCron(String body) {
+        Matcher token = Pattern.compile("\\S+").matcher(body);
+        int index = 0;
+        while (token.find()) {
+            String field = token.group();
+            if (index >= CRON_FIELDS.length) {
+                throw cronError(token.start(), "Unexpected token '" + field.toUpperCase(Locale.ROOT)
+                        + "' after the Year field, " + CRON_LAYOUT);
+            }
+            boolean noSpecificValue = field.equals("?") && (index == 2 || index == 4);
+            if (!noSpecificValue && !(CRON_FIELDS[index].matcher(field).matches() && namesValid(index, field))
+                    || field.equals("?") && !noSpecificValue) {
+                throw cronError(token.start(), "Illegal characters for this position: '"
+                        + field.toUpperCase(Locale.ROOT) + "'");
+            }
+            index++;
+        }
+        if (index < CRON_FIELDS.length) {
+            throw cronError(body.length(), "Unexpected end of expression, the " + CRON_FIELD_NAMES[index]
+                    + " field is missing, " + CRON_LAYOUT);
+        }
+    }
+
+    /** Month (3) and day-of-week (4) fields may hold names; every letter run must be one. */
+    private static boolean namesValid(int index, String field) {
+        if (index != 3 && index != 4) {
+            return true;
+        }
+        Set<String> names = index == 3 ? MONTHS : DAYS;
+        Matcher run = LETTER_RUN.matcher(field);
+        while (run.find()) {
+            if (!names.contains(run.group().toUpperCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static AwsException cronError(int position, String detail) {
+        return new AwsException("ValidationException", "Invalid schedule expression. Details: Invalid CRON expression: "
+                + "error at position " + position + ", details: " + detail, 400);
+    }
+
+    /** Parses an already syntax-checked {@code at(...)} expression in the action's timezone (UTC when unset). */
+    private static Instant parseAt(String schedule, String timezone) {
         try {
-            return SchedulerExpressionParser.parseAt(schedule, "UTC");
+            return SchedulerExpressionParser.parseAt(schedule, timezone == null ? "UTC" : timezone);
         } catch (DateTimeParseException e) {
             throw new AwsException("ValidationException", "Invalid scheduled date.", 400);
         }
@@ -518,7 +681,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
 
     private ScalableTarget requireTarget(String region, String namespace, String resourceId, String dimension) {
         return targets.get(targetKey(region, namespace, resourceId, dimension))
-                .orElseThrow(() -> new AwsException("ObjectNotFoundException", "Scalable target not found.", 400));
+                .orElseThrow(() -> new AwsException("ObjectNotFoundException", "No scalable target registered for service namespace: " + namespace
+                        + ", resource ID: " + resourceId + ", scalable dimension: " + dimension, 400));
     }
 
     Object targetLock(String region, String namespace, String resourceId, String dimension) {
@@ -776,10 +940,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                                        String scalableDimension, List<String> policyNames,
                                                        String region) {
         requireNamespace(serviceNamespace);
-        if (scalableDimension != null && (resourceId == null || resourceId.isBlank())) {
-            throw new AwsException("ValidationException",
-                    "A resource ID must be specified when a scalable dimension is specified.", 400);
-        }
+        requireResourceWithDimension(scalableDimension, resourceId != null && !resourceId.isBlank(), false);
+        requireMaxFifty(policyNames, "policyNames");
         String prefix = region + "::" + serviceNamespace + "::";
         return policies.scan(k -> k.startsWith(prefix)).stream()
                 .filter(p -> resourceId == null || resourceId.equals(p.getResourceId()))
@@ -1387,6 +1549,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     public List<ScalingActivity> describeScalingActivities(String serviceNamespace, String resourceId,
                                                             String scalableDimension, String region) {
         requireNamespace(serviceNamespace);
+        requireResourceWithDimension(scalableDimension, resourceId != null && !resourceId.isBlank(), false);
         String prefix = region + "::" + serviceNamespace + "::";
         return activities.scan(k -> k.startsWith(prefix)).stream()
                 .filter(a -> resourceId == null || resourceId.equals(a.getResourceId()))

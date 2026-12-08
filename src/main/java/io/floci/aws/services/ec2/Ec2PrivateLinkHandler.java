@@ -1,6 +1,9 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -11,13 +14,18 @@ import jakarta.ws.rs.core.Response;
 
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /** XML projection of the VPC endpoint service (PrivateLink provider) operations. */
 final class Ec2PrivateLinkHandler {
 
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
+
+    private static final int MAX_PAGE = 1000;
 
     private final Ec2PrivateLinkService service;
     private final Ec2Service ec2Service;
@@ -28,16 +36,14 @@ final class Ec2PrivateLinkHandler {
     }
 
     Response create(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
-        Ec2PrivateLinkService.ServiceSpec spec = new Ec2PrivateLinkService.ServiceSpec(
-                Ec2QueryProtocol.boolParam(p, "AcceptanceRequired"),
+        checkDryRun(p);
+        Ec2PrivateLinkService.CreateRequest request = new Ec2PrivateLinkService.CreateRequest(
+                Ec2QueryProtocol.boolParam(p, "AcceptanceRequired"), p.getFirst("PrivateDnsName"),
                 Ec2QueryProtocol.getList(p, "NetworkLoadBalancerArn"),
                 Ec2QueryProtocol.getList(p, "GatewayLoadBalancerArn"),
-                p.getFirst("PrivateDnsName"),
                 Ec2QueryProtocol.getList(p, "SupportedIpAddressType"),
-                Ec2QueryProtocol.getList(p, "SupportedRegion"),
-                tags, p.getFirst("ClientToken"));
-        checkDryRun(p);
-        VpcEndpointServiceConfiguration created = service.create(region, spec);
+                Ec2QueryProtocol.getList(p, "SupportedRegion"), p.getFirst("ClientToken"));
+        VpcEndpointServiceConfiguration created = service.create(region, request, tags);
         XmlBuilder xml = Ec2QueryProtocol.startResponse("CreateVpcEndpointServiceConfiguration");
         appendConfiguration(xml, "serviceConfiguration", created, region);
         if (created.getClientToken() != null) {
@@ -47,15 +53,20 @@ final class Ec2PrivateLinkHandler {
     }
 
     Response describe(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<VpcEndpointServiceConfiguration> found = service.describe(region,
                 Ec2QueryProtocol.getList(p, "ServiceId"), Ec2QueryProtocol.getFiltersList(p));
-        checkDryRun(p);
+        PaginatedResult<VpcEndpointServiceConfiguration> page = page(p, found,
+                VpcEndpointServiceConfiguration::getServiceId);
         XmlBuilder xml = Ec2QueryProtocol.startResponse("DescribeVpcEndpointServiceConfigurations")
                 .start("serviceConfigurationSet");
-        for (VpcEndpointServiceConfiguration configuration : found) {
+        for (VpcEndpointServiceConfiguration configuration : page.items()) {
             appendConfiguration(xml, "item", configuration, region);
         }
         xml.end("serviceConfigurationSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
         return Ec2QueryProtocol.endResponse(xml, "DescribeVpcEndpointServiceConfigurations");
     }
 
@@ -84,31 +95,37 @@ final class Ec2PrivateLinkHandler {
     }
 
     Response describePermissions(MultivaluedMap<String, String> p, String region) {
-        String serviceId = p.getFirst("ServiceId");
-        List<VpcEndpointServicePermission> permissions =
-                service.describePermissions(region, serviceId, Ec2QueryProtocol.getFiltersList(p));
         checkDryRun(p);
+        String serviceId = p.getFirst("ServiceId");
+        List<VpcEndpointServicePermission> permissions = service.describePermissions(
+                region, serviceId, Ec2QueryProtocol.getFiltersList(p)).stream()
+                .sorted(Comparator.comparing(VpcEndpointServicePermission::getPrincipal)).toList();
+        PaginatedResult<VpcEndpointServicePermission> page = page(p, permissions,
+                VpcEndpointServicePermission::getPrincipal);
         XmlBuilder xml = Ec2QueryProtocol.startResponse("DescribeVpcEndpointServicePermissions")
                 .start("allowedPrincipals");
-        for (VpcEndpointServicePermission permission : permissions) {
+        for (VpcEndpointServicePermission permission : page.items()) {
             appendPrincipal(xml, permission, serviceId);
         }
         xml.end("allowedPrincipals");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
         return Ec2QueryProtocol.endResponse(xml, "DescribeVpcEndpointServicePermissions");
     }
 
     Response modifyPermissions(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         String serviceId = p.getFirst("ServiceId");
-        List<VpcEndpointServicePermission> added = service.modifyPermissions(region, serviceId,
+        Map<String, String> added = service.modifyPermissionsWithIds(region, serviceId,
                 Ec2QueryProtocol.getList(p, "AddAllowedPrincipals"),
                 Ec2QueryProtocol.getList(p, "RemoveAllowedPrincipals"));
         XmlBuilder xml = Ec2QueryProtocol.startResponse("ModifyVpcEndpointServicePermissions");
         if (!added.isEmpty()) {
             xml.start("addedPrincipalSet");
-            for (VpcEndpointServicePermission permission : added) {
-                appendPrincipal(xml, permission, serviceId);
-            }
+            added.forEach((principal, id) -> appendPrincipal(xml,
+                    new VpcEndpointServicePermission(principal, Ec2PrivateLinkService.principalType(principal), id),
+                    serviceId));
             xml.end("addedPrincipalSet");
         }
         xml.elem("return", "true");
@@ -163,7 +180,10 @@ final class Ec2PrivateLinkHandler {
                 .end("item").end("serviceType")
                 .elem("acceptanceRequired", String.valueOf(configuration.isAcceptanceRequired()))
                 .elem("managesVpcEndpoints", "false");
-        appendStrings(xml, "availabilityZoneSet", configuration.getAvailabilityZones());
+        List<String> zones = service.availabilityZones(region, configuration);
+        appendStrings(xml, "availabilityZoneSet", zones);
+        appendStrings(xml, "availabilityZoneIdSet",
+                zones.stream().map(zone -> AvailabilityZoneIds.forZoneName(region, zone)).toList());
         appendStrings(xml, "baseEndpointDnsNameSet", List.of(Ec2PrivateLinkService.baseEndpointDnsName(configuration)));
         appendStrings(xml, "networkLoadBalancerArnSet", configuration.getNetworkLoadBalancerArns());
         appendStrings(xml, "gatewayLoadBalancerArnSet", configuration.getGatewayLoadBalancerArns());
@@ -190,6 +210,7 @@ final class Ec2PrivateLinkHandler {
         xml.start("item")
                 .elem("principal", permission.getPrincipal())
                 .elem("principalType", permission.getPrincipalType())
+                .elem("servicePermissionId", permission.permissionId(serviceId))
                 .elem("serviceId", serviceId)
                 .end("item");
     }
@@ -215,6 +236,12 @@ final class Ec2PrivateLinkHandler {
         }
         xml.end("unsuccessful");
         return Ec2QueryProtocol.endResponse(xml, action);
+    }
+
+    private static <T> PaginatedResult<T> page(MultivaluedMap<String, String> parameters, List<T> items,
+                                               Function<T, String> cursorOf) {
+        return Pagination.paginate(items, cursorOf, Ec2QueryProtocol.intParam(parameters, "MaxResults"),
+                parameters.getFirst("NextToken"), MAX_PAGE, "InvalidParameterValue");
     }
 
     private static void checkDryRun(MultivaluedMap<String, String> p) {

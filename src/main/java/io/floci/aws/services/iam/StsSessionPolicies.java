@@ -1,19 +1,20 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.regex.Pattern;
 
 /** Resolves session policy statements before credentials become visible to any consumer. */
 final class StsSessionPolicies {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern ARN_MEMBER = Pattern.compile("PolicyArns\\.member\\.[0-9]+\\.arn");
 
     private StsSessionPolicies() {
@@ -78,7 +79,7 @@ final class StsSessionPolicies {
                     }
                 }
             }
-        } catch (JsonProcessingException malformed) {
+        } catch (JacksonException malformed) {
             throw new AwsException("MalformedPolicyDocument", "Invalid session policy document.", 400);
         }
     }

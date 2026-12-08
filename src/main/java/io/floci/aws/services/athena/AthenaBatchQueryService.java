@@ -1,14 +1,14 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -87,10 +87,10 @@ public class AthenaBatchQueryService {
         String group;
         if ("athena:ListQueryExecutions".equals(action)) {
             JsonNode name = request == null ? null : request.get("WorkGroup");
-            if (name != null && !name.isNull() && !name.isTextual()) {
+            if (name != null && !name.isNull() && !name.isString()) {
                 throw invalid("WorkGroup must be a string.");
             }
-            group = name == null || name.isNull() ? "primary" : name.textValue();
+            group = name == null || name.isNull() ? "primary" : name.stringValue();
             AthenaService.validateWorkGroupName(group);
         } else {
             QueryExecution execution = athenaService.findBatchQueryExecutionForAuthorization(
@@ -112,10 +112,10 @@ public class AthenaBatchQueryService {
 
     static String directIdentifier(JsonNode request) {
         JsonNode value = request == null ? null : request.get("QueryExecutionId");
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw invalid("QueryExecutionId must be a string.");
         }
-        String id = value.textValue();
+        String id = value.stringValue();
         if (id.codePointCount(0, id.length()) > 128 || !IDENTIFIER.matcher(id).matches()) {
             throw invalid("QueryExecutionId must contain 1 to 128 non-whitespace characters.");
         }
@@ -129,10 +129,10 @@ public class AthenaBatchQueryService {
         }
         List<String> ids = new ArrayList<>();
         for (JsonNode value : values) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw invalid("Each QueryExecutionIds entry must be a string.");
             }
-            String id = value.textValue();
+            String id = value.stringValue();
             if (id.codePointCount(0, id.length()) > 128 || !IDENTIFIER.matcher(id).matches()) {
                 throw invalid("Each query execution identifier must contain 1 to 128 non-whitespace characters.");
             }

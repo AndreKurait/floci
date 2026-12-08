@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -15,6 +12,9 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +26,7 @@ import static org.mockito.Mockito.*;
 class ApiGatewayV2AuthorizerRollbackTest {
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/path/original";
-    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper mapper = JacksonConfig.isoDateMapper();
     private ApiGatewayV2Service service;
     private ApiGatewayV2CfnProvisioner provisioner;
     private StackResource resource;
@@ -55,7 +55,7 @@ class ApiGatewayV2AuthorizerRollbackTest {
         resource.setPhysicalId(authorizerId);
         resource.getAttributes().put("ApiId", apiId);
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any(JsonNode.class))).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asText());
+        when(engine.resolve(any(JsonNode.class))).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asString());
         context = new ProvisionContext(engine, REGION, "000000000000", "stack", authorizerId,
                 event -> { }, mapper.createObjectNode().put("AuthorizerCredentialsArn", ROLE));
         provisioner = new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper);

@@ -1,8 +1,5 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -11,10 +8,14 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import io.floci.aws.services.organizations.OrganizationsService;
+import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -167,7 +168,7 @@ class AccountRegionPersistenceTest {
     }
 
     private AccountRegionService service(StorageFactory factory) {
-        return new AccountRegionService(factory, new AccountService(factory, mock(OrganizationsService.class)),
+        return new AccountRegionService(factory, new AccountService(factory, mock(OrganizationsService.class), mock(SnsService.class), clock),
                 regions, clock);
     }
 

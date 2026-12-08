@@ -1,6 +1,8 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.testing.MutableClock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SqsFifoIntegrationTest {
 
     private static String queueUrl;
+
+    @Inject
+    MutableClock clock;
 
     @Test
     @Order(1)
@@ -186,7 +191,8 @@ class SqsFifoIntegrationTest {
         .then()
             .statusCode(200);
 
-        // A leaves its one-second delay on the service's own clock; wait for the queue to say so.
+        // Let A leave its delay on the service clock before B enters the same group.
+        clock.advance(Duration.ofSeconds(1));
         await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20)).untilAsserted(() ->
                 given()
                     .contentType("application/x-www-form-urlencoded")

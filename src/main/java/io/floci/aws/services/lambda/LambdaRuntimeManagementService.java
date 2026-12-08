@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -8,6 +7,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -109,7 +109,7 @@ public class LambdaRuntimeManagementService {
             throw LambdaRuntimeManagementReference.invalid("Request body must be a JSON object");
         }
         JsonNode modeNode = request.get("UpdateRuntimeOn");
-        if (modeNode == null || !modeNode.isTextual() || !MODES.contains(modeNode.textValue())) {
+        if (modeNode == null || !modeNode.isString() || !MODES.contains(modeNode.textValue())) {
             throw LambdaRuntimeManagementReference.invalid(
                     "UpdateRuntimeOn must be Auto, FunctionUpdate, or Manual");
         }
@@ -117,7 +117,7 @@ public class LambdaRuntimeManagementService {
         JsonNode pinNode = request.get("RuntimeVersionArn");
         String pin = null;
         if (pinNode != null && !pinNode.isNull()) {
-            if (!pinNode.isTextual() || pinNode.textValue().length() < 26
+            if (!pinNode.isString() || pinNode.textValue().length() < 26
                     || pinNode.textValue().length() > 2048 || !RUNTIME_ARN.matcher(pinNode.textValue()).matches()) {
                 throw LambdaRuntimeManagementReference.invalid("Invalid RuntimeVersionArn");
             }

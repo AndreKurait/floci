@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.Failure;
@@ -25,6 +24,8 @@ import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -53,7 +54,7 @@ class WebSocketHandlerFailureTest {
     private final HttpServerRequest request = mock(HttpServerRequest.class);
     private final HttpServerResponse response = mock(HttpServerResponse.class);
     private final ServerWebSocket socket = mock(ServerWebSocket.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<Callable<Object>> tasks = new ArrayList<>();
     private final List<Promise<Object>> completions = new ArrayList<>();
     private final Integration integration = new Integration();
