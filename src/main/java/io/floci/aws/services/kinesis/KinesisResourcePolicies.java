@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
 /** Configuration storage only: these documents do not authorize Kinesis data-plane requests. */
 final class KinesisResourcePolicies {
     private static final Pattern RESOURCE = Pattern.compile(
-            "stream/([A-Za-z0-9_.-]{1,128})(/consumer/[A-Za-z0-9_.-]{1,128}:[0-9]+)?");
+            KinesisResourceType.STREAM.prefix() + "([A-Za-z0-9_.-]{1,128})("
+                    + KinesisResourceType.CONSUMER.prefix() + "[A-Za-z0-9_.-]{1,128}:[0-9]+)?");
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final StorageBackend<String, KinesisStream> streams;

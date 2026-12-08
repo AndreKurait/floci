@@ -25,6 +25,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
@@ -114,15 +115,17 @@ public class LambdaWebService implements Resettable {
     private static final Pattern FUNCTION_NAME = Pattern.compile("(?![-_])[a-zA-Z0-9_-]{2,64}(?<![-_])");
     private static final Pattern REVISION_ID = Pattern.compile("rev-[a-z0-9]{5}");
     private static final Pattern WEB_FUNCTION_ARN = Pattern.compile(
-            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):web-function/([^/]+)(?:/(revision|endpoint)/([^/]+))?");
-    static final Pattern RESOURCE_ARN = Pattern.compile("arn:[^:]+:lambda:[^:]+:\\d{12}:web-function/[^/]+");
+            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/(revision|endpoint)/([^/]+))?");
+    static final Pattern RESOURCE_ARN = Pattern.compile(
+            "arn:[^:]+:lambda:[^:]+:\\d{12}:" + LambdaResourceType.WEB_FUNCTION.prefix() + "[^/]+");
     static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:" + IamResourceType.ROLE.prefix() + "[a-zA-Z0-9+=,.@_/-]+");
     static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:key/[a-z0-9-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:" + KmsResourceType.KEY.prefix() + "[a-z0-9-]+");
     /** The model's pattern, which AWS quotes. An unknown partition passes it and fails a later check. */
     static final Pattern NETWORK_CONNECTOR_ARN = Pattern.compile(
-            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+");
+            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:" + LambdaResourceType.NETWORK_CONNECTOR.prefix()
+                    + "[a-zA-Z0-9_-]+:[0-9]+");
     private static final Pattern CONNECTOR_VERSION = Pattern.compile("[1-9][0-9]*");
     static final Pattern S3_BUCKET = Pattern.compile("([a-z0-9][a-z0-9\\.\\-]{1,61}[a-z0-9])");
     static final Pattern RUNTIME = Pattern.compile("[a-z][a-z0-9]*(\\.[a-z0-9]+)*");
@@ -707,7 +710,7 @@ public class LambdaWebService implements Resettable {
         } while (fn.revisions.containsKey(revisionId));
         revision.revisionId = revisionId;
         revision.functionArn = fn.functionArn;
-        revision.revisionArn = fn.functionArn + "/revision/" + revisionId;
+        revision.revisionArn = fn.functionArn + LambdaResourceType.WEB_REVISION.resource(revisionId);
         revision.createdAt = now();
         return revision;
     }
@@ -1146,7 +1149,7 @@ public class LambdaWebService implements Resettable {
             throw new AwsException("ServiceQuotaExceededException", "The function " + fn.functionArn
                     + " has reached the maxEndpointsPerFunction quota of " + MAX_ENDPOINTS_PER_FUNCTION + ".", 402);
         }
-        endpoint.endpointArn = fn.functionArn + "/endpoint/" + endpoint.endpointName;
+        endpoint.endpointArn = fn.functionArn + LambdaResourceType.WEB_ENDPOINT.resource(endpoint.endpointName);
         endpoint.functionArn = fn.functionArn;
         String host = URI.create(config.effectiveBaseUrl()).getAuthority();
         if ("MultiRegion".equals(endpoint.endpointType)) {

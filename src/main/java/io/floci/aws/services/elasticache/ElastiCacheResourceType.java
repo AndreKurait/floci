@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum ElastiCacheResourceType implements ArnResourcePrefix {
     CLUSTER("cluster:"),
     PARAMETER_GROUP("parametergroup:"),
+    REPLICATION_GROUP("replicationgroup:"),
     SUBNET_GROUP("subnetgroup:"),
     USER("user:");
 

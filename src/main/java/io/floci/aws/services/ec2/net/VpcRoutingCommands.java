@@ -6,10 +6,8 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlListener;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /** Linux commands for owned namespaces; no command addresses the Docker host. */
 final class VpcRoutingCommands {
@@ -144,8 +142,7 @@ final class VpcRoutingCommands {
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress) {
         String source = VpcRouteSelection.ipv4(privateAddress);
-        StringBuilder script = new StringBuilder("set -eu\n");
-        pruneEndpointRoutes(script, hops, deniedDestinations);
+        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush proto 186\n");
         // A retained namespace can cache the retired MAC of a recreated next hop.
         List<String> nextHops = hops.stream()
                 .map(hop -> hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
@@ -229,23 +226,6 @@ final class VpcRoutingCommands {
         return script.append(nft(rules.toString())).toString();
     }
 
-    private static void pruneEndpointRoutes(StringBuilder script, List<Hop> hops, List<String> denied) {
-        Set<String> desired = new LinkedHashSet<>();
-        hops.forEach(hop -> desired.add(hop.destination()));
-        denied.forEach(address -> desired.add(VpcRouteSelection.ipv4(address)));
-        // ip route flush repeatedly dumps and deletes the entire set. Keep destinations that
-        // the replacements below will update, and remove stale routes under the endpoint guard.
-        script.append("routes=$(ip -4 route show table main proto 186)\n")
-                .append("while read -r destination attributes; do\n")
-                .append("  [ -n \"$destination\" ] || continue\n");
-        if (!desired.isEmpty()) {
-            script.append("  case \"${destination%/32}\" in ")
-                    .append(String.join("|", desired)).append(") continue ;; esac\n");
-        }
-        script.append("  ip -4 route del \"$destination\" proto 186\n")
-                .append("done <<EOF\n$routes\nEOF\n");
-    }
-
     private static void appendFrontendControls(StringBuilder rules, List<String> resolvers,
                                                 List<ControlConnection> controls, List<ControlListener> listeners) {
         // These are the protected service's exact control tuples, not client-supplied identities.
@@ -325,21 +305,33 @@ final class VpcRoutingCommands {
     }
 
     static String publicInstanceSources(String privateAddress, String publicAddress, List<Hop> destinations) {
-        String rules = """
+        return publicInstanceSources(privateAddress, publicAddress, List.of(), destinations);
+    }
+
+    static String publicInstanceSources(String privateAddress, String publicAddress, List<String> incomingDevices,
+                                        List<Hop> destinations) {
+        StringBuilder rules = new StringBuilder("""
                 add table ip floci_instance_api
+                add chain ip floci_instance_api incoming { type nat hook prerouting priority dstnat; }
                 add chain ip floci_instance_api outgoing { type nat hook postrouting priority srcnat; }
+                flush chain ip floci_instance_api incoming
                 flush chain ip floci_instance_api outgoing
-                """;
+                """);
         if (publicAddress != null) {
-            for (Hop destination : destinations.stream().distinct()
+            String external = VpcRouteSelection.ipv4(publicAddress);
+            String internal = VpcRouteSelection.ipv4(privateAddress);
+            for (String incoming : incomingDevices.stream().map(VpcRoutingCommands::device).distinct().sorted().toList()) {
+                rules.append("add rule ip floci_instance_api incoming iifname \"").append(incoming)
+                        .append("\" ip daddr ").append(external).append(" dnat to ").append(internal).append('\n');
+            }
+            for (Hop destination : destinations.stream().filter(hop -> !hop.replyOnly()).distinct()
                     .sorted(Comparator.comparing(Hop::destination).thenComparing(Hop::device)).toList()) {
-                rules += "add rule ip floci_instance_api outgoing oifname \"" + destination.device()
-                        + "\" ip saddr " + VpcRouteSelection.ipv4(privateAddress) + " ip daddr "
-                        + destination.destination()
-                        + " snat to " + VpcRouteSelection.ipv4(publicAddress) + "\n";
+                rules.append("add rule ip floci_instance_api outgoing oifname \"").append(destination.device())
+                        .append("\" ip saddr ").append(internal).append(" ip daddr ").append(destination.destination())
+                        .append(" snat to ").append(external).append('\n');
             }
         }
-        return nft(rules);
+        return nft(rules.toString());
     }
 
     /** Keep both translation directions in the caller namespace; filters inspect the original API tuple. */

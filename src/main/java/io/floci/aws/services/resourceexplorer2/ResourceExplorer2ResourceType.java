@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum ResourceExplorer2ResourceType implements ArnResourcePrefix {
-    VIEW("view/");
+    VIEW("view/"),
+    INDEX("index/");
 
     private final String prefix;
 

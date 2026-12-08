@@ -362,7 +362,12 @@ public class LambdaFunctionStore implements Resettable {
      */
     public List<LambdaFunction> listAllAccounts() {
         Predicate<String> filter = key -> key.startsWith("lambda::") && key.endsWith("::$LATEST");
-        return AccountAwareStorageBackend.valuesInEveryAccount(backend, filter);
+        if (backend instanceof AccountAwareStorageBackend<LambdaFunction> aware) {
+            return aware.scanAllAccountEntries(filter).stream()
+                    .map(AccountAwareStorageBackend.AccountEntry::value)
+                    .toList();
+        }
+        return backend.scan(filter);
     }
 
     public List<LambdaFunction> listAll() {

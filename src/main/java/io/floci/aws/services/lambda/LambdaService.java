@@ -148,8 +148,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int SYNC_DURABLE_GRACE_SECONDS = 5;
     private static final Pattern DURABLE_EXECUTION_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final Pattern LAYER_VERSION_ARN_PATTERN = Pattern.compile(
-            "^((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))$");
+            "^" + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN + "$");
     private static final Pattern ALIAS_NAME_PATTERN = Pattern.compile("^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$");
     private static final Pattern FUNCTION_URL_QUALIFIER_PATTERN = Pattern.compile("^(?!^\\d+$)[0-9a-zA-Z-_]+$");
     private static final Pattern EVENT_SOURCE_ARN_PATTERN = Pattern.compile(
@@ -1357,13 +1356,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String name = fn.getFunctionName();
         List<String> referencing = aliasStore == null ? List.of()
                 : aliasStore.list(region, name).stream()
-                        .filter(alias -> {
-                            if (qualifier.equals(alias.getFunctionVersion())) {
-                                return true;
-                            }
-                            Map<String, Double> routing = alias.getRoutingConfig();
-                            return routing != null && routing.containsKey(qualifier);
-                        })
+                        .filter(alias -> referencesVersion(alias, qualifier))
                         .map(LambdaAlias::getName)
                         .toList();
         if (!referencing.isEmpty()) {
@@ -1387,6 +1380,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Deleted version {0} of Lambda function: {1}", qualifier, name);
         return fn.isDurable();
+    }
+
+    private static boolean referencesVersion(LambdaAlias alias, String version) {
+        if (version.equals(alias.getFunctionVersion())) {
+            return true;
+        }
+        Map<String, Double> weights = alias.getRoutingConfig();
+        return weights != null && weights.containsKey(version);
     }
 
     private boolean deleteWholeFunction(String region, String functionName) {

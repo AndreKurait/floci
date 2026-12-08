@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -92,9 +93,34 @@ public final class IamAuthorizedActions {
      * whatever the resource's policy grants: "when you assume a role with another role, called role chaining,
      * permissions for sts:SetSourceIdentity are required in both the permissions policy of the principal who is
      * assuming the role and in the role trust policy of the target role".
+     *
+     * <p>An operation taking the value from an identity provider names the SAML {@code attribute} or the token
+     * {@code claim} carrying it instead of a member, and the {@code key} the value is present in the request as:
+     * an AssumeRoleWithSAML whose assertion carries {@code https://aws.amazon.com/SAML/Attributes/SourceIdentity}
+     * needs {@code sts:SetSourceIdentity} of the role's trust policy, read with it as {@code sts:SourceIdentity}.
+     * Each of {@code member}, {@code attribute}, {@code claim} and {@code key} is null where the file names none.
      */
-    public record Companion(String action, String member, String carried, boolean callerPolicyWhenChained) {
+    public record Companion(String action, String member, String attribute, String claim, String key,
+                            String carried, boolean callerPolicyWhenChained) {
+
+        /**
+         * Whether the companion's key names each tag its value carries, under the Service Reference's
+         * {@code ${TagKey}} placeholder ({@code aws:RequestTag/${TagKey}}), as a session tag companion's does, rather
+         * than one value.
+         */
+        public boolean namesEachTag() {
+            return key != null && key.contains(TAG_KEY);
+        }
+
+        /** The SAML attribute or token claim the companion reads, its {@code {TagKey}} placeholder left off. */
+        public String carrier() {
+            String named = attribute != null ? attribute : claim;
+            return named == null ? null : named.replace("{TagKey}", "");
+        }
     }
+
+    /** The placeholder the Service Reference names a tag's key with inside a condition key. */
+    private static final String TAG_KEY = "${TagKey}";
 
     /**
      * An operation whose action is one or another by whether its request names {@code parameter}: S3's GetObject is
@@ -172,6 +198,17 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.companions().getOrDefault(operation, List.of());
     }
 
+    /**
+     * The companion of {@code operation} reading the session tags an identity provider passes: the SAML attribute or
+     * token claim carrying them and the action a trust policy has to allow for them. Empty for an operation the file
+     * gives none.
+     */
+    public static Optional<Companion> sessionTags(String operation) {
+        return companions(operation).stream()
+                .filter(companion -> companion.member() == null && companion.namesEachTag())
+                .findFirst();
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -208,14 +245,20 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Companion> needed = new ArrayList<>();
             for (JsonNode companion : operation.getValue()) {
-                String member = companion.path("member").asText("");
+                String member = companion.path("member").asText(null);
+                String attribute = companion.path("attribute").asText(null);
+                String claim = companion.path("claim").asText(null);
+                String key = companion.path("key").asText(null);
                 String carried = companion.path("carried").asText("");
-                if (member.isEmpty() || !carried.startsWith("aws:")) {
+                boolean fromMember = member != null && attribute == null && claim == null;
+                boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
+                if (!(fromMember || fromProvider) || !carried.startsWith("aws:")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a companion naming no member or no global key");
+                            + operation.getKey() + " a companion naming no source of its value or no global key");
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                        member, carried, companion.path("callerPolicyWhenChained").asBoolean(false)));
+                        member, attribute, claim, key, carried,
+                        companion.path("callerPolicyWhenChained").asBoolean(false)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

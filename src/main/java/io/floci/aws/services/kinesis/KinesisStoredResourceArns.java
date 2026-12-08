@@ -16,7 +16,6 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "kinesis";
     private static final String STREAM = KinesisResourceType.STREAM.prefix();
-    private static final String CONSUMER = "/consumer/";
 
     private final KinesisService kinesis;
     private final RegionResolver regionResolver;
@@ -56,7 +55,7 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
         if (!parsed.accountId().equals(account) || !resource.startsWith(STREAM)) {
             return Map.of();
         }
-        Map<String, String> tags = resource.contains(CONSUMER)
+        Map<String, String> tags = resource.contains(KinesisResourceType.CONSUMER.prefix())
                 ? kinesis.consumerTagsInAccount(account, arn)
                 : kinesis.streamTagsInAccount(account, arn, resource.substring(STREAM.length()));
         return StoredResourceArns.withEmptyValues(tags);

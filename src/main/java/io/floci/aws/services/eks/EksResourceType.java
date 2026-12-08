@@ -7,6 +7,9 @@ public enum EksResourceType implements ArnResourcePrefix {
     CLUSTER("cluster/"),
     ACCESS_ENTRY("access-entry/"),
     CLUSTER_ACCESS_POLICY("cluster-access-policy/"),
+    NODEGROUP("nodegroup/"),
+    FARGATE_PROFILE("fargateprofile/"),
+    ADDON("addon/"),
     POD_IDENTITY_ASSOCIATION("podidentityassociation/");
 
     private final String prefix;

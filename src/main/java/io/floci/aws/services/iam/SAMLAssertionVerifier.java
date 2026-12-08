@@ -1,8 +1,11 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -26,19 +29,32 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Verifies the specific SAML assertion contract consumed by STS. */
 final class SAMLAssertionVerifier {
     private static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String AUDIENCE = "urn:amazon:webservices";
+    private static final Pattern TEMPLATE_PLACEHOLDER = Pattern.compile("\\{(region|id)}");
+    /** The shape of IAM's {@code SAMLProviderUUID} ({@code privateKeyIdType} in the IAM model). */
+    private static final String SAML_PROVIDER_ID = "[A-Z0-9]{22,64}";
     static final String ASSERTION_INVALID = "The SAML assertion is invalid.";
     static final String SIGNATURE_INVALID = "Response signature invalid";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
-    /** What an attribute carrying a session tag is named, the tag's key following the colon. */
-    private static final String PRINCIPAL_TAG = "https://aws.amazon.com/SAML/Attributes/PrincipalTag:";
+    /**
+     * What an attribute carrying a session tag is named, the tag's key following it: the attribute the generated
+     * {@code iam-authorized-actions.json} gives AssumeRoleWithSAML's session tags, from the IAM user guide's "include
+     * the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}".
+     * None where the file gives no such companion, and then no attribute is a session tag.
+     */
+    private static final String PRINCIPAL_TAG = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
+            .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     /** What a session tag attribute naming no key is refused with, this package's own wording. */
     static final String TAG_KEY_MISSING =
             "A PrincipalTag attribute must name the tag key after the colon.";
@@ -63,12 +79,16 @@ final class SAMLAssertionVerifier {
      * {@code roleSessionName} is null when the assertion carries no RoleSessionName attribute,
      * {@code principalTags} is empty when it carries no session tags, and
      * {@code transitiveTagKeys} is empty when it asks for none to be transitive, which is AWS's
-     * default for a session.
+     * default for a session. {@code recipient} is the sign-in endpoint the bearer confirmation was
+     * accepted for, the endpoint a trust policy tests as {@code saml:aud}. {@code attributes} holds
+     * every attribute of the assertion's statement, by its name, with the values it carries in order,
+     * for an attribute a caller names itself: the source identity the generated table says an
+     * assertion carries.
      */
     record Verified(String issuer, String subject, String subjectType, String nameQualifier,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
-                    Map<String, String> principalTags, List<String> transitiveTagKeys,
-                    String sourceIdentity) {}
+                    Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
+                    Map<String, List<String>> attributes) {}
     record RolePair(String roleArn, String principalArn) {}
 
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
@@ -150,7 +170,7 @@ final class SAMLAssertionVerifier {
             if (confirmations == null || confirmations.getLength() == 0) {
                 throw invalid("subject confirmation missing");
             }
-            boolean validBearer = false;
+            String acceptedRecipient = null;
             for (int i = 0; i < confirmations.getLength(); i++) {
                 Element confirmation = (Element) confirmations.item(i);
                 if (!"urn:oasis:names:tc:SAML:2.0:cm:bearer".equals(confirmation.getAttribute("Method"))) {
@@ -162,29 +182,20 @@ final class SAMLAssertionVerifier {
                 }
                 String recipient = confirmationData.getAttribute("Recipient");
                 Instant confirmationExpiry = instant(confirmationData.getAttribute("NotOnOrAfter"));
-                if (expectedRecipient(provider).equals(recipient)
+                if (acceptsRecipient(provider, recipient)
                         && confirmationExpiry != null && now.isBefore(confirmationExpiry)) {
-                    validBearer = true;
+                    acceptedRecipient = recipient;
                     break;
                 }
             }
-            if (!validBearer) {
+            if (acceptedRecipient == null) {
                 throw invalid("valid bearer subject confirmation missing");
             }
 
             List<RolePair> roles = new ArrayList<>();
-            String sourceIdentity = null;
             NodeList attributes = assertion.getElementsByTagNameNS(SAML, "Attribute");
             for (int i = 0; i < attributes.getLength(); i++) {
                 Element attribute = (Element) attributes.item(i);
-                if ("https://aws.amazon.com/SAML/Attributes/SourceIdentity".equals(attribute.getAttribute("Name"))) {
-                    NodeList sourceValues = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
-                    if (sourceIdentity != null || sourceValues.getLength() != 1) {
-                        throw invalid("source identity must have exactly one value");
-                    }
-                    sourceIdentity = StsSourceIdentity.resolve(sourceValues.item(0).getTextContent(), null);
-                    continue;
-                }
                 if (!"https://aws.amazon.com/SAML/Attributes/Role".equals(attribute.getAttribute("Name"))) {
                     continue;
                 }
@@ -194,9 +205,9 @@ final class SAMLAssertionVerifier {
                     if (pair.length != 2) {
                         throw invalid("role pair format");
                     }
-                    if (AwsArnUtils.isArnFor(pair[0], "iam") && pair[1].contains(":saml-provider/")) {
+                    if (AwsArnUtils.isArnFor(pair[0], "iam") && pair[1].contains(":" + IamResourceType.SAML_PROVIDER.prefix())) {
                         roles.add(new RolePair(pair[0], pair[1]));
-                    } else if (AwsArnUtils.isArnFor(pair[1], "iam") && pair[0].contains(":saml-provider/")) {
+                    } else if (AwsArnUtils.isArnFor(pair[1], "iam") && pair[0].contains(":" + IamResourceType.SAML_PROVIDER.prefix())) {
                         roles.add(new RolePair(pair[1], pair[0]));
                     } else {
                         throw invalid("role pair ARN");
@@ -210,7 +221,8 @@ final class SAMLAssertionVerifier {
             String nameQualifier = Base64.getEncoder().encodeToString(
                     Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
             return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
-                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), sourceIdentity);
+                    roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
+                    attributeValues(attributes));
         } catch (InvalidAssertionException e) {
             throw e;
         } catch (Exception e) {
@@ -259,7 +271,7 @@ final class SAMLAssertionVerifier {
         for (int i = 0; i < attributes.getLength(); i++) {
             Element attribute = (Element) attributes.item(i);
             String name = attribute.getAttribute("Name");
-            if (name == null || !name.startsWith(PRINCIPAL_TAG)) {
+            if (PRINCIPAL_TAG == null || name == null || !name.startsWith(PRINCIPAL_TAG)) {
                 continue;
             }
             String key = name.substring(PRINCIPAL_TAG.length());
@@ -297,6 +309,20 @@ final class SAMLAssertionVerifier {
             }
         }
         return keys;
+    }
+
+    /** Each attribute's values, by the attribute's name, in the order the assertion gives them. */
+    private static Map<String, List<String>> attributeValues(NodeList attributes) {
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        for (int i = 0; i < attributes.getLength(); i++) {
+            Element attribute = (Element) attributes.item(i);
+            List<String> own = values.computeIfAbsent(attribute.getAttribute("Name"), ignored -> new ArrayList<>());
+            NodeList attributeValues = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
+            for (int j = 0; j < attributeValues.getLength(); j++) {
+                own.add(attributeValues.item(j).getTextContent());
+            }
+        }
+        return values;
     }
 
     /** What an attribute carrying no single value for its tag is refused with, Floci's wording. */
@@ -369,16 +395,46 @@ final class SAMLAssertionVerifier {
     }
 
     /**
-     * The console sign-on URL a bearer assertion must name, in the provider's partition. The CDK
-     * publishes none for {@code aws-iso-e}, {@code aws-iso-f} and {@code aws-eusc}; there the
+     * Whether {@code recipient} is a sign-in endpoint a bearer assertion may name, in the provider's
+     * partition: the console sign-on URL where the partition has one, and the regional forms where its
+     * IAM guide gives them. The commercial and EUSC guides address the assertion to a Region's sign-in
+     * endpoint, {@code https://region-code.signin.amazonaws-eusc.eu/saml}, or with the provider's id in
+     * the path, {@code https://region-code.signin.amazonaws-eusc.eu/saml/acs/SAMLSP4SHN3UIS2D558H46}; EUSC
+     * has only these. Any published Region of the partition and an id of the {@code SAMLProviderUUID}
+     * shape IAM's model gives ({@code [A-Z0-9]{22,64}}) is accepted there. Floci assigns a provider no such id,
+     * so the id is not compared. Where neither is published ({@code aws-iso-e}, {@code aws-iso-f}) the
      * commercial URL is kept, as every partition used before the per-partition table, rather than
      * refusing every assertion.
      */
     // Package-private for unit testing.
-    static String expectedRecipient(SAMLProvider provider) {
+    static boolean acceptsRecipient(SAMLProvider provider, String recipient) {
+        if (recipient == null) {
+            return false;
+        }
         String partition = AwsArnUtils.parse(provider.getArn()).partition();
-        return AwsRegionFacts.samlSignOnUrl(partition)
-                .or(() -> AwsRegionFacts.samlSignOnUrl("aws"))
-                .orElseThrow();
+        Optional<String> signOnUrl = AwsRegionFacts.samlSignOnUrl(partition);
+        List<String> regional = Stream.of(AwsRegionFacts.samlRegionalAcsUrl(partition),
+                AwsRegionFacts.samlRegionalSignInUrl(partition)).flatMap(Optional::stream).toList();
+        if (signOnUrl.isEmpty() && regional.isEmpty()) {
+            return AwsRegionFacts.samlSignOnUrl("aws").orElseThrow().equals(recipient);
+        }
+        return signOnUrl.map(recipient::equals).orElse(false)
+                || regional.stream().anyMatch(template -> regionalRecipient(template, partition).matcher(recipient).matches());
+    }
+
+    /** {@code template}'s {@code {region}} as any published Region of {@code partition} and {@code {id}} as a provider id. */
+    private static Pattern regionalRecipient(String template, String partition) {
+        List<String> regions = AwsPartitions.find(partition).map(AwsPartition::regionIds).orElse(List.of());
+        String regionAlternatives = regions.stream().map(Pattern::quote).collect(Collectors.joining("|", "(?:", ")"));
+        StringBuilder regex = new StringBuilder();
+        Matcher placeholders = TEMPLATE_PLACEHOLDER.matcher(template);
+        int literalStart = 0;
+        while (placeholders.find()) {
+            regex.append(Pattern.quote(template.substring(literalStart, placeholders.start())));
+            regex.append("region".equals(placeholders.group(1)) ? regionAlternatives : SAML_PROVIDER_ID);
+            literalStart = placeholders.end();
+        }
+        regex.append(Pattern.quote(template.substring(literalStart)));
+        return Pattern.compile(regex.toString());
     }
 }

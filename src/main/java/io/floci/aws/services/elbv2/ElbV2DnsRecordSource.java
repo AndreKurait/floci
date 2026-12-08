@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -107,11 +106,6 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     private DnsAnswer frontendAnswer(LoadBalancer target, int type, ClientVpc origin,
                                      Supplier<Optional<String>> listenerAddress) {
-        if (type == 28 && "dualstack".equals(target.getIpAddressType())) {
-            List<DnsRecord> addresses = networks.externalIpv6Addresses(target, origin).stream()
-                    .<DnsRecord>map(address -> new DnsRecord.Address(28, address)).toList();
-            return addresses.isEmpty() ? DnsAnswer.noData() : DnsAnswer.typedRecords(addresses, 60);
-        }
         if (networks.usesSharedFrontend(target.getLoadBalancerArn())) {
             return type == 1 ? sharedAnswer(target, origin, listenerAddress) : DnsAnswer.noData();
         }
@@ -204,8 +198,7 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             return Optional.of(DnsAnswer.refused());
         }
         if (type == 28) {
-            return Optional.of(networks != null && networks.frontendsEnabled()
-                    ? frontendAnswer(target, type, origin, listenerAddress) : DnsAnswer.noData());
+            return Optional.of(DnsAnswer.noData());
         }
         if (networks != null && networks.frontendsEnabled()) {
             if (declaredPublicPeer) {
