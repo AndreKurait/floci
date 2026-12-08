@@ -189,7 +189,7 @@ class ElbClassicBackendTlsIntegrationTest {
         if ("HTTPS".equals(protocol)) {
             CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
                     .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setPemKeyCertOptions(new PemKeyCertOptions()
+            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                     .setCertValue(Buffer.buffer(certificate.certificatePem()))
                     .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
         }
@@ -227,7 +227,7 @@ class ElbClassicBackendTlsIntegrationTest {
         if (tls) {
             CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
                     .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setPemKeyCertOptions(new PemKeyCertOptions()
+            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                     .setCertValue(Buffer.buffer(certificate.certificatePem()))
                     .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
         }

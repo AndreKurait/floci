@@ -13,13 +13,13 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -56,7 +56,7 @@ class ElbClassicProxyPacketTest {
         boolean backendTls = backendProtocol.equals("HTTPS") || backendProtocol.equals("SSL");
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(certificates.resolve("trusted"));
         GeneratedCertificate certificate = ca.issueServerCertificate("owned.classic.test",
-                List.of("owned.classic.test"), KeyAlgorithm.RSA_2048, null);
+                List.of("owned.classic.test"), KeyAlgorithm.RSA_2048.toCore(), null);
         CertificateMaterial material = new CertificateMaterial("owned", certificate.certificatePem(),
                 certificate.privateKeyPem(), ca.caPem());
         String request = "curl --silent --show-error --max-time 2 --noproxy '*' "

@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HostConfig;
@@ -17,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
+import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -31,12 +31,12 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -122,10 +122,9 @@ class ElbV2ManagedNamespacePacketTest {
                 group.setOwnerId("111111111111");
                 group.getIpPermissionsEgress().add(permission(18081, backendAddress + "/32"));
                 when(ec2.describeSecurityGroups(anyString(), anyList(), anyList(), anyMap())).thenReturn(List.of(group));
-                ImageCacheService images = mock(ImageCacheService.class);
+                ImageProvider images = mock(ImageProvider.class);
                 when(images.ensureImageExists(anyString())).thenAnswer(call -> call.getArgument(0));
-                ContainerLifecycleManager lifecycle = spy(new ContainerLifecycleManager(docker, docker,
-                        images, mock(ContainerDetector.class), config));
+                ContainerLifecycleManager lifecycle = spy(new ContainerLifecycleManager(docker, images, mock(ContainerDetector.class), config));
                 doAnswer(call -> {
                     ContainerSpec spec = call.getArgument(0);
                     planned(spec.name());

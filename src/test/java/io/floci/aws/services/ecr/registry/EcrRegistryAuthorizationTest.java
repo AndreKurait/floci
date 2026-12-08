@@ -1,11 +1,8 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -13,6 +10,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +18,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -68,7 +70,7 @@ class EcrRegistryAuthorizationTest {
         when(iam.resolveCallerContext(eq("AKIAISSUED"))).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerContext(eq("AKIAISSUED"), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         clock = Clock.fixed(Instant.parse("2026-11-15T12:00:00Z"), ZoneOffset.UTC);
-        auth = new EcrRegistryAuthorization(store, iam, new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+        auth = new EcrRegistryAuthorization(store, iam, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
     }
 
     @Test
@@ -111,7 +113,7 @@ class EcrRegistryAuthorizationTest {
         assertEquals(401, assertThrows(AwsException.class,
                 () -> auth.authenticate(header, "us-east-1")).getHttpStatus());
         EcrRegistryAuthorization expired = new EcrRegistryAuthorization(store, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, Clock.offset(clock, Duration.ofHours(13)));
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, Clock.offset(clock, Duration.ofHours(13)));
         assertEquals(401, assertThrows(AwsException.class,
                 () -> expired.authenticateLoginProbe(header)).getHttpStatus());
     }
@@ -147,7 +149,7 @@ class EcrRegistryAuthorizationTest {
     @Test
     void expiredTokenAndRevokedCredentialAreDenied() {
         EcrRegistryAuthorization.IssuedToken token = auth.issue(REGION);
-        EcrRegistryAuthorization later = new EcrRegistryAuthorization(store, iam, new IamPolicyEvaluator(new ObjectMapper()), request,
+        EcrRegistryAuthorization later = new EcrRegistryAuthorization(store, iam, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request,
                 config, Clock.offset(clock, Duration.ofHours(12)));
         assertEquals(401, assertThrows(AwsException.class,
                 () -> later.authenticate("Basic " + token.authorizationToken(), REGION)).getHttpStatus());
@@ -243,7 +245,7 @@ class EcrRegistryAuthorizationTest {
         AccountAwareStorageBackend<EcrRegistryAuthorization.TokenRecord> durable =
                 new AccountAwareStorageBackend<>(disk, null, ACCOUNT);
         EcrRegistryAuthorization writer = new EcrRegistryAuthorization(durable, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
         EcrRegistryAuthorization.IssuedToken token = writer.issue(REGION);
         assertFalse(Files.readString(file).contains(token.authorizationToken()));
         PersistentStorage<String, EcrRegistryAuthorization.TokenRecord> reloaded = new PersistentStorage<>(file, type);
@@ -251,12 +253,12 @@ class EcrRegistryAuthorizationTest {
         AccountAwareStorageBackend<EcrRegistryAuthorization.TokenRecord> reopened =
                 new AccountAwareStorageBackend<>(reloaded, null, ACCOUNT);
         EcrRegistryAuthorization reader = new EcrRegistryAuthorization(reopened, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
         assertEquals(ARN, reader.authenticate("Basic " + token.authorizationToken(), REGION).caller().principalArn());
         assertEquals(401, assertThrows(AwsException.class,
                 () -> reader.authenticate("Basic " + token.authorizationToken(), "us-east-1")).getHttpStatus());
         EcrRegistryAuthorization later = new EcrRegistryAuthorization(reopened, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, Clock.offset(clock, Duration.ofHours(13)));
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, Clock.offset(clock, Duration.ofHours(13)));
         assertThrows(AwsException.class, () -> later.authenticate("Basic " + token.authorizationToken(), REGION));
         later.issue(REGION);
         assertEquals(1, reopened.keys().size());
@@ -269,9 +271,9 @@ class EcrRegistryAuthorizationTest {
         PersistentStorage<String, EcrRegistryAuthorization.TokenRecord> disk = new PersistentStorage<>(file, type);
         EcrRegistryAuthorization writer = new EcrRegistryAuthorization(
                 new AccountAwareStorageBackend<>(disk, null, ACCOUNT), iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
         EcrRegistryAuthorization.IssuedToken token = writer.issue(REGION);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode legacy = mapper.readTree(Files.readString(file));
         for (JsonNode record : legacy) {
             ((ObjectNode) record).remove("region");
@@ -282,7 +284,7 @@ class EcrRegistryAuthorizationTest {
         AccountAwareStorageBackend<EcrRegistryAuthorization.TokenRecord> reopened =
                 new AccountAwareStorageBackend<>(reloaded, null, ACCOUNT);
         EcrRegistryAuthorization reader = new EcrRegistryAuthorization(reopened, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
         clearInvocations(iam);
         for (String region : List.of(REGION, "us-east-1")) {
             assertEquals(401, assertThrows(AwsException.class,
@@ -310,7 +312,7 @@ class EcrRegistryAuthorizationTest {
 
         EcrRegistryAuthorization.IssuedToken token = writer.issue(REGION);
 
-        verify(disk, times(1)).deleteAllAtomically(firstPage);
+        verify(disk, times(1)).apply(StorageBatch.deletes(firstPage));
         verify(disk, never()).delete(anyString());
         assertEquals(3, disk.keys().size());
         assertEquals(live, disk.get(retained).orElseThrow());
@@ -325,7 +327,7 @@ class EcrRegistryAuthorizationTest {
         }
         clearInvocations(disk);
         writer.issue(REGION);
-        verify(disk, times(1)).deleteAllAtomically(Set.of(expiredKey(128)));
+        verify(disk, times(1)).apply(StorageBatch.deletes(Set.of(expiredKey(128))));
         verify(disk, never()).delete(anyString());
         assertEquals(3, disk.keys().size());
         assertEquals(live, disk.get(retained).orElseThrow());
@@ -341,29 +343,29 @@ class EcrRegistryAuthorizationTest {
         EcrRegistryAuthorization writer = persistentAuthorization(disk);
         clearInvocations(disk);
         UncheckedIOException failure = new UncheckedIOException(new IOException("injected token storage failure"));
-        doThrow(failure).when(disk).deleteAllAtomically(anySet());
+        doThrow(failure).when(disk).apply(any());
 
         assertSame(failure, assertThrows(UncheckedIOException.class, () -> writer.issue(REGION)));
 
         verify(disk, never()).put(anyString(), any());
         assertEquals(129, disk.keys().size());
         assertEquals(before, Files.readString(file));
-        doCallRealMethod().when(disk).deleteAllAtomically(anySet());
+        doCallRealMethod().when(disk).apply(any());
         clearInvocations(disk);
         EcrRegistryAuthorization.IssuedToken token = writer.issue(REGION);
-        verify(disk, times(1)).deleteAllAtomically(firstPage);
+        verify(disk, times(1)).apply(StorageBatch.deletes(firstPage));
         verify(disk, never()).delete(anyString());
         assertEquals(2, disk.keys().size());
         assertEquals(ARN, writer.authenticate("Basic " + token.authorizationToken(), REGION).caller().principalArn());
         clearInvocations(disk);
         writer.issue(REGION);
-        verify(disk, times(1)).deleteAllAtomically(Set.of(expiredKey(128)));
+        verify(disk, times(1)).apply(StorageBatch.deletes(Set.of(expiredKey(128))));
     }
 
     private EcrRegistryAuthorization persistentAuthorization(
             PersistentStorage<String, EcrRegistryAuthorization.TokenRecord> disk) {
         return new EcrRegistryAuthorization(new AccountAwareStorageBackend<>(disk, null, ACCOUNT), iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
     }
 
     private Set<String> seedExpiredPage(PersistentStorage<String, EcrRegistryAuthorization.TokenRecord> disk) {

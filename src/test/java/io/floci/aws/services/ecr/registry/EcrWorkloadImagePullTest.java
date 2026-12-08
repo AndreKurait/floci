@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ecr.EcrService;
@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -64,7 +65,7 @@ class EcrWorkloadImagePullTest {
         repository.getTags().put("purpose", "workload");
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(repository));
         authorization = new EcrRegistryAuthorization(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                iam, new IamPolicyEvaluator(new ObjectMapper()), mock(RequestContext.class), config, Clock.systemUTC());
+                iam, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), mock(RequestContext.class), config, Clock.systemUTC());
         pulls = new EcrWorkloadImagePull(ecr, authorization);
         cachedPull = mock(Function.class);
     }

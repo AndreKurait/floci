@@ -1,12 +1,11 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -19,6 +18,8 @@ import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -94,17 +95,17 @@ class VpcHotAttachedDeviceDockerIntegrationTest {
                     "subnet-attached", guest, address, MAC));
             assertDefaultRouteUsesBridge(guest);
             assertTrue(run(guest, "ip", "-j", "link").contains(originalMac));
-            JsonNode links = new ObjectMapper().readTree(run(guest, "ip", "-j", "address"));
+            JsonNode links = JacksonConfig.jsonMapper().readTree(run(guest, "ip", "-j", "address"));
             JsonNode device = null;
             for (JsonNode link : links) {
-                if (MAC.equalsIgnoreCase(link.path("address").asText())) {
+                if (MAC.equalsIgnoreCase(link.path("address").asString())) {
                     device = link;
                 }
             }
             assertTrue(device != null, links.toString());
             boolean addressFound = false;
             for (JsonNode info : device.path("addr_info")) {
-                addressFound |= address.equals(info.path("local").asText());
+                addressFound |= address.equals(info.path("local").asString());
             }
             assertTrue(addressFound, device.toString());
             String peer = namespace + "-peer";
@@ -167,7 +168,7 @@ class VpcHotAttachedDeviceDockerIntegrationTest {
     }
 
     private void assertDefaultRouteUsesBridge(String guest) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         DockerDefaultRouteAssertions.assertDefaultRouteUsesBridge(
                 mapper.readTree(run(guest, "ip", "-j", "-4", "route", "show", "default")),
                 mapper.readTree(run(guest, "ip", "-j", "address")),

@@ -1,9 +1,7 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -58,7 +58,7 @@ class EcrCatalogOwnerPersistenceTest {
             Repository actual = store.getForAccount(OWNER, KEY).orElseThrow();
             Repository metadata = new Repository(actual);
             metadata.setRepositoryUri(owner.getRepositoryUri());
-            ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             assertEquals(mapper.valueToTree(owner), mapper.valueToTree(metadata));
             assertAll(
                     () -> assertEquals(owner.getRepositoryGeneration(), actual.getRepositoryGeneration()),

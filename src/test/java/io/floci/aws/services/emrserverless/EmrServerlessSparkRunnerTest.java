@@ -2453,14 +2453,14 @@ class EmrServerlessSparkRunnerTest {
             Function<AuthConfig, LaunchImage> operation = invocation.getArgument(2);
             return operation.apply(credential);
         });
-        when(lifecycle.resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, null, credential))
+        when(lifecycle.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null, credential))
                 .thenReturn(new LaunchImage("sha256:pulled", "sha256:manifest"));
 
         runner(builder, pulls).run(customImageJob(custom).withImagePullSourceArn(application), progress);
 
         verify(pulls).withEmrServerlessPull(eq(image), eq(application), any());
-        verify(lifecycle).resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, null, credential);
-        verify(lifecycle, never()).resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, null);
+        verify(lifecycle).resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null, credential);
+        verify(lifecycle, never()).resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null);
         verify(builder).newContainer("sha256:pulled");
     }
 

@@ -20,6 +20,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -100,7 +101,8 @@ class ElbV2TlsCohortTest {
         for (Listener listener : List.of(left, right, unrelated)) {
             LoadBalancer loadBalancer = new LoadBalancer();
             loadBalancer.setDnsName(listener == left ? "left.example.test" : "right.example.test");
-            when(dataPlane.elbV2Service.getLoadBalancer(region, listener.getLoadBalancerArn())).thenReturn(loadBalancer);
+            when(dataPlane.elbV2Service.getLoadBalancerForListener(
+                        region, listener.getListenerArn(), listener.getLoadBalancerArn())).thenReturn(loadBalancer);
         }
         CountDownLatch insideSecondPeer = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
@@ -166,8 +168,11 @@ class ElbV2TlsCohortTest {
             firstPublication.get(5, TimeUnit.SECONDS);
             secondPublication.get(5, TimeUnit.SECONDS);
             HttpServerRequest request = mock(HttpServerRequest.class);
+            SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
+            when(request.localAddress()).thenReturn(localAddress);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(alias);
+            when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
             handler.getValue().handle(request);
@@ -177,8 +182,11 @@ class ElbV2TlsCohortTest {
                     servedCertificate(options.getValue(), alias));
             removeRuntime(dataPlane, right.getListenerArn(), right.getPort());
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
+            SocketAddress survivingLocalAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
+            when(survivingRequest.localAddress()).thenReturn(survivingLocalAddress);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
             when(survivingRequest.getHeader("Host")).thenReturn(alias);
+            when(survivingRequest.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));
             when(survivingRequest.response()).thenReturn(survivingResponse);
             when(survivingResponse.setStatusCode(anyInt())).thenReturn(survivingResponse);
             handler.getValue().handle(survivingRequest);

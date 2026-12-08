@@ -5,8 +5,8 @@ import io.floci.aws.config.TlsProxyFixture;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -203,6 +203,7 @@ class ElbV2ListenerIsolationTest {
         when(tls.enabled()).thenReturn(true);
         when(tls.awsHttpsPort()).thenReturn(sharedPort);
         when(config.services()).thenReturn(services);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
         when(services.elbv2()).thenReturn(elbv2);
         when(elbv2.enabled()).thenReturn(true);
         when(elbv2.mock()).thenReturn(false);

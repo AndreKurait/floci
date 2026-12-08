@@ -1,6 +1,5 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HostConfig;
@@ -8,6 +7,7 @@ import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -16,12 +16,13 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -40,10 +41,10 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -74,7 +75,7 @@ class ElbClassicVpcPacketTest {
         boolean tcp = "TCP".equals(protocol) || "SSL".equals(protocol);
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(certificates.resolve("trusted"));
         GeneratedCertificate certificate = ca.issueServerCertificate("owned.classic.test",
-                List.of("owned.classic.test"), KeyAlgorithm.RSA_2048, null);
+                List.of("owned.classic.test"), KeyAlgorithm.RSA_2048.toCore(), null);
         String prefix = "classic-vpc-" + UUID.randomUUID();
         URI host = URI.create("unix:///var/run/docker.sock");
         try (FlociDockerHttpClient transport = new FlociDockerHttpClient.Builder()
@@ -189,7 +190,7 @@ class ElbClassicVpcPacketTest {
                     return action.get();
                 });
                 ElbClassicFrontendManager manager = new ElbClassicFrontendManager(config, ec2, firewall,
-                        networks, builder, lifecycle, new ObjectMapper(), mock(IamService.class),
+                        networks, builder, lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                         acm, routing, factory);
                 ClassicLoadBalancer lb = new ClassicLoadBalancer();
                 lb.setAccountId("111111111111");

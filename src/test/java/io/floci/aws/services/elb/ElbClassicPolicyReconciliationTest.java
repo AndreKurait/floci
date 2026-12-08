@@ -1,9 +1,9 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
@@ -21,6 +21,7 @@ import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -57,7 +58,7 @@ class ElbClassicPolicyReconciliationTest {
         doReturn(AccountAwareStorageBackend.inMemory(ACCOUNT)).when(factory)
                 .create(eq("elb"), eq("elb-classic-frontends.json"), any());
         manager = new ElbClassicFrontendManager(config, ec2, firewall, networks,
-                mock(ContainerBuilder.class), lifecycle, new ObjectMapper(), mock(IamService.class),
+                mock(ContainerBuilder.class), lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                 mock(AcmService.class), mock(VpcRoutingManager.class), factory);
         manager.initialize();
         loadBalancer.setAccountId(ACCOUNT);

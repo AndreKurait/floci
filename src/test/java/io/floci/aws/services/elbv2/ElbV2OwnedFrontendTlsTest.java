@@ -9,8 +9,8 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elbv2.model.Action;
@@ -31,6 +31,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -47,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static org.awaitility.Awaitility.with;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -76,6 +78,7 @@ class ElbV2OwnedFrontendTlsTest {
             return vertx.createHttpServer(options.setHost("127.0.0.1"));
         }).when(localBindings).createHttpServer(any(HttpServerOptions.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         int sharedPort = FreePorts.anyInterfacePort();
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().awsHttpsPort()).thenReturn(sharedPort);
@@ -112,8 +115,10 @@ class ElbV2OwnedFrontendTlsTest {
                     assertTrue(response.startsWith("HTTP/1.1 200") && response.contains("control-port"));
                 }
             });
-            assertTrue(request(trust(certificate), sharedPort, "127.0.0.4", null, "first.example.test",
-                    "first.example.test", true, certificate).contains("first"));
+            with().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100))
+                    .ignoreException(SSLException.class).untilAsserted(() ->
+                            assertTrue(request(trust(certificate), sharedPort, "127.0.0.4", null,
+                                    "first.example.test", "first.example.test", true, certificate).contains("first")));
             verify(networks, never()).publishFrontend(anyString(), anyString(), eq(1080), any(), any());
             removeRuntime(plane, control.getListenerArn(), 1080);
             assertFalse(manager.usesSharedListener(https.getLoadBalancerArn()));
@@ -169,6 +174,7 @@ class ElbV2OwnedFrontendTlsTest {
                 .listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         int sharedPort = FreePorts.anyInterfacePort();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().awsHttpsPort()).thenReturn(sharedPort);
         when(config.port()).thenReturn(0);

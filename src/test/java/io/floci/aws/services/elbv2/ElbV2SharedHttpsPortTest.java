@@ -8,8 +8,8 @@ import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -86,7 +86,7 @@ class ElbV2SharedHttpsPortTest {
         when(pendingServer.listen()).thenReturn(pendingBind.future());
         when(replacement.listen()).thenReturn(Future.succeededFuture(replacement));
         when(replacement.actualPort()).thenReturn(44444);
-        when(plane.vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(pendingServer, replacement);
+        ElbV2MergeTestFixtures.serverFactory(plane.vertx, pendingServer, replacement);
         try {
             publishRuntime(plane, listener, "us-west-2", 443, List.of());
             if (shutdown) {
@@ -129,7 +129,7 @@ class ElbV2SharedHttpsPortTest {
         when(server.close()).thenReturn(Future.succeededFuture());
         when(server.listen()).thenReturn(Future.succeededFuture(server));
         when(server.actualPort()).thenReturn(44444);
-        when(plane.vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(server);
+        ElbV2MergeTestFixtures.serverFactory(plane.vertx, server);
         try {
             publishRuntime(plane, listener, "us-west-2", 443, List.of(fixedResponse("native-alb")));
             ArgumentCaptor<ToIntFunction<String>> publicAlb = ArgumentCaptor.captor();
@@ -301,7 +301,7 @@ class ElbV2SharedHttpsPortTest {
 
     private static HttpServerRequest nativeRequest(String host, String address) {
         HttpServerRequest request = mock(HttpServerRequest.class);
-        when(request.host()).thenReturn(host);
+        when(request.getHeader("Host")).thenReturn(host);
         when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(443, address));
         when(request.response()).thenReturn(mock(HttpServerResponse.class, RETURNS_SELF));
         return request;
@@ -336,6 +336,7 @@ class ElbV2SharedHttpsPortTest {
         when(tls.enabled()).thenReturn(true);
         when(tls.awsHttpsPort()).thenReturn(sharedPort);
         when(config.services()).thenReturn(services);
+        ElbV2MergeTestFixtures.endpointConfiguration(config, services);
         when(services.elbv2()).thenReturn(elbv2);
         when(elbv2.mock()).thenReturn(false);
         when(config.security()).thenReturn(mock(EmulatorConfig.SecurityConfig.class));

@@ -1,9 +1,9 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -81,8 +83,8 @@ class EventBridgeLambdaPermissionTest {
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         when(services.iam()).thenReturn(iam);
         when(iam.enforcementEnabled()).thenReturn(true);
-        ObjectMapper mapper = new ObjectMapper();
-        ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mapper);
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class), mapper);
         @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());

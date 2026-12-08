@@ -1,7 +1,7 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -76,7 +77,7 @@ class EksAccessEntryUpdateServiceTest {
     void omittedAndEmptyGroupsHaveDifferentMeanings() throws Exception {
         Fixture fixture = fixture(new InMemoryStorage<>(), "aws", "us-east-1");
         AccessEntry created = create(fixture, "STANDARD");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AccessEntry omitted = fixture.service.update(ACCOUNT, fixture.cluster, PRINCIPAL,
                 UpdateAccessEntryRequest.fromJson(mapper.readTree("{}")));
         assertEquals(created, omitted);
@@ -115,7 +116,7 @@ class EksAccessEntryUpdateServiceTest {
         create(fixture, "STANDARD");
         EksAccessEntryService.StoredEntry before = store.scan(key -> true).getFirst();
         assertThrows(AwsException.class, () -> fixture.service.update(ACCOUNT, fixture.cluster, PRINCIPAL,
-                UpdateAccessEntryRequest.fromJson(new ObjectMapper().readTree(json))));
+                UpdateAccessEntryRequest.fromJson(JacksonConfig.jsonMapper().readTree(json))));
         assertEquals(before, store.scan(key -> true).getFirst());
     }
 

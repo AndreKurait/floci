@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
@@ -29,12 +28,14 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescri
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -54,9 +55,9 @@ class ElbV2HostHeaderIntegrationTest {
 
     @BeforeEach
     void createSdkListenerAndRealBackend() throws Exception {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1, endpoint);
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "321321321324", Region.EU_WEST_1, endpoint);
         cleanup.add(ec2::close);
-        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "test", Region.EU_WEST_1, endpoint);
+        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "321321321324", Region.EU_WEST_1, endpoint);
         cleanup.add(elb::close);
         String vpc = ec2.createVpc(r -> r.cidrBlock("10.84.0.0/16")).vpc().vpcId();
         cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpc)));
@@ -93,7 +94,13 @@ class ElbV2HostHeaderIntegrationTest {
         cleanup.add(() -> elb.deleteListener(r -> r.listenerArn(listener)));
         elb.registerTargets(r -> r.targetGroupArn(group)
                 .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
-        AlbFixtures.awaitListenerSocket(listenerPort);
+        await().atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> {
+                    try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
+                        assertTrue(socket.isConnected());
+                    }
+                });
     }
 
     @AfterEach

@@ -123,7 +123,7 @@ class EventBridgeLegacyByNameOwnerTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null);
+                regions, JacksonConfig.jsonMapper(), null, null, null, null, null);
     }
 
     private static Connection connection() {

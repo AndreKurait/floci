@@ -52,7 +52,7 @@ class VpcPublicAwsApiPacketIntegrationTest extends ElbClassicPublicNatPacketInte
                 FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(directory);
                 CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate(
                         "ec2.us-east-1.amazonaws.com", List.of("ec2.us-east-1.amazonaws.com"),
-                        KeyAlgorithm.RSA_2048, null);
+                        KeyAlgorithm.RSA_2048.toCore(), null);
                 Files.writeString(directory.resolve("server.crt"), leaf.certificatePem());
                 Files.writeString(directory.resolve("server.key"), leaf.privateKeyPem());
                 ContainerCaBundle.writeJavaTrustStore(ContainerCaBundle.write(directory, ca.certificatePath()));

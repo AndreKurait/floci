@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecs.container;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -20,7 +20,6 @@ import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -34,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -79,7 +79,7 @@ class EcsImagePullServiceTest {
         ec2 = mock(Ec2Service.class);
         iam = mock(IamService.class);
         request = mock(RequestContext.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         StorageFactory storage = mock(StorageFactory.class);
         doReturn(AccountAwareStorageBackend.<EcrRegistryAuthorization.TokenRecord>inMemory(ACCOUNT))
@@ -87,10 +87,8 @@ class EcsImagePullServiceTest {
         authorization = new EcrRegistryAuthorization(storage, iam, evaluator, request, config);
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(new Repository()));
-        // CDI Instance shares its name with the EC2 instance model used below.
-        jakarta.enterprise.inject.Instance<ScpProvider> scps = mock(jakarta.enterprise.inject.Instance.class);
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), scps);
+                new AssumeRolePolicyEvaluator(mapper, evaluator));
         service = new EcsImagePullService(config, ec2, iam, roles, new EcrWorkloadImagePull(ecr, authorization));
         executionRole = role("execution", "ecs-tasks.amazonaws.com");
         task = new EcsTask();

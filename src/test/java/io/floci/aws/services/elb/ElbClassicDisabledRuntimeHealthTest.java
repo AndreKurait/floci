@@ -1,6 +1,6 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -60,7 +61,7 @@ class ElbClassicDisabledRuntimeHealthTest {
         instance.setContainerBridgeIp("127.0.0.1");
         when(ec2.findInstanceById(eq(ACCOUNT), anyString())).thenReturn(instance);
         frontends = mock(ElbClassicFrontendManager.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         when(frontends.copy(any())).thenAnswer(call -> mapper.convertValue(call.getArgument(0), ClassicLoadBalancer.class));
         health = new ElbClassicHealthChecker(vertx, null, ec2, frontends);
         original = new ClassicLoadBalancer();
