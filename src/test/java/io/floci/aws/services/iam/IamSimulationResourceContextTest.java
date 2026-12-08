@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +33,7 @@ class IamSimulationResourceContextTest {
             """;
     private final IamService service = mock(IamService.class);
     private final IamQueryHandler handler = new IamQueryHandler(service,
-            new IamPolicyEvaluator(new ObjectMapper()), null, null, null, null, null, null, null,
+            new IamPolicyEvaluator(JacksonConfig.jsonMapper()), null, null, null, null, null, null, null,
             new RequestContext(), null, mock(IamCloudTrailEvents.class));
 
     @ParameterizedTest

@@ -1,14 +1,15 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -24,7 +25,7 @@ final class MemoryDbParameterGroupTestFixture {
     static final String REGION = "us-east-1";
     static final String FAMILY = "memorydb_redis6";
     static final String FILE = "memorydb-parameter-groups.json";
-    final ObjectMapper mapper = new ObjectMapper();
+    final ObjectMapper mapper = JacksonConfig.jsonMapper();
     final MemoryDbParameterCatalog catalog = new MemoryDbParameterCatalog(mapper);
     final RegionResolver regions = mock(RegionResolver.class);
     final StorageBackend<String, MemoryDbParameterGroup> raw;

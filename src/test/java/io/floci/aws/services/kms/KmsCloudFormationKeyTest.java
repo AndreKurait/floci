@@ -1,8 +1,7 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -11,6 +10,8 @@ import io.floci.aws.services.cloudformation.provisioners.KmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.kms.model.KmsKey;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class KmsCloudFormationKeyTest {
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final KmsService kms = new KmsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new InMemoryStorage<>(), new RegionResolver(REGION, "111111111111"));
     private final KmsCfnProvisioner provisioner = new KmsCfnProvisioner(kms);

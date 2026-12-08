@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.model.SessionCredential;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -79,7 +80,7 @@ class StsSessionTagsTest {
         assertThrows(UnsupportedOperationException.class, () -> transitive.put("new", "value"));
         SessionCredential session = new SessionCredential();
         session.setTransitiveSessionTags(transitive);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential restored = mapper.readValue(mapper.writeValueAsBytes(session), SessionCredential.class);
         assertEquals(transitive, restored.getTransitiveSessionTags());
         assertThrows(UnsupportedOperationException.class,
@@ -118,7 +119,7 @@ class StsSessionTagsTest {
         SessionCredential session = new SessionCredential();
         session.setSessionTags(tags);
         tags.put("project", "changed");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential restored = mapper.readValue(mapper.writeValueAsBytes(session), SessionCredential.class);
         assertEquals(Map.of("project", "session", "team", "retained"),
                 StsSessionTags.effective(role, restored.getSessionTags()));
@@ -130,7 +131,7 @@ class StsSessionTagsTest {
 
     @Test
     void legacyTransitiveTagsMigrateWithoutLosingLocalTagsInEitherPropertyOrder() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String json : List.of(
                 "{\"sessionTags\":{\"Local\":\"kept\",\"Project\":\"atlas\"},"
                         + "\"transitiveSessionTags\":{\"Project\":\"atlas\"}}",
@@ -151,7 +152,7 @@ class StsSessionTagsTest {
 
     @Test
     void canonicalTransitiveKeysRetainCaseInsensitiveSelection() throws Exception {
-        SessionCredential session = new ObjectMapper().readValue(
+        SessionCredential session = JacksonConfig.jsonMapper().readValue(
                 "{\"sessionTags\":{\"Project\":\"atlas\",\"Local\":\"kept\"},"
                         + "\"transitiveTagKeys\":[\"project\",\"Absent\"]}", SessionCredential.class);
         assertEquals(Map.of("Project", "atlas"), session.getTransitiveSessionTags());

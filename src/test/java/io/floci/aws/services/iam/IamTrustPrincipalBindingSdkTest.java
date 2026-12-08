@@ -1,9 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -51,6 +48,11 @@ import software.amazon.awssdk.services.iam.model.User;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -84,7 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 @Timeout(90)
 class IamTrustPrincipalBindingSdkTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String ROOT_ARN = "arn:aws:iam::" + ACCOUNT + ":root";
     private static final String ASSUME_POLICY = """
@@ -831,8 +833,8 @@ class IamTrustPrincipalBindingSdkTest {
         try {
             return MAPPER.readTree(document.startsWith("%")
                     ? URLDecoder.decode(document, StandardCharsets.UTF_8) : document);
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 
@@ -867,9 +869,9 @@ class IamTrustPrincipalBindingSdkTest {
         JsonNode aws = json(document).path("Statement").get(0).path("Principal").path("AWS");
         Set<String> values = new LinkedHashSet<>();
         if (aws.isArray()) {
-            aws.forEach(value -> values.add(value.asText()));
+            aws.forEach(value -> values.add(value.asString()));
         } else {
-            values.add(aws.asText());
+            values.add(aws.asString());
         }
         return values;
     }

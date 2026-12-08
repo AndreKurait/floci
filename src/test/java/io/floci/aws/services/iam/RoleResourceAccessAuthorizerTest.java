@@ -44,14 +44,13 @@ class RoleResourceAccessAuthorizerTest {
         when(functionPolicies.getResourcePolicies(anyString(), anyString(), anyString())).thenReturn(List.of());
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
-        Instance<ScpProvider> scps = mock(Instance.class);
         IamRole role = new IamRole();
         role.setArn(ROLE);
         when(iamService.findRole(ACCOUNT, "exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, scps);
+                providers);
     }
 
     @Test

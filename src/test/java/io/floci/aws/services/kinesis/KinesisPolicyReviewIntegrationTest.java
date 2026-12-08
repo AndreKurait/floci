@@ -1,8 +1,6 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,6 +11,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.InvalidArgumentException;
 import software.amazon.awssdk.services.kinesis.model.ResourceNotFoundException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
 
 import java.util.Map;
 import java.util.UUID;
@@ -25,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class KinesisPolicyReviewIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -50,7 +51,7 @@ class KinesisPolicyReviewIntegrationTest {
                                 .body(request).post("/");
                         assertEquals(400, response.statusCode());
                         JsonNode error = (cbor ? CBOR : JSON).readTree(response.asByteArray());
-                        assertTrue(error.path("__type").asText().endsWith("InvalidArgumentException"));
+                        assertTrue(error.path("__type").asString().endsWith("InvalidArgumentException"));
                         assertEquals(POLICY, client.getResourcePolicy(r -> r.resourceARN(target)).policy());
                     }
                     client.putResourcePolicy(r -> r.resourceARN(target)

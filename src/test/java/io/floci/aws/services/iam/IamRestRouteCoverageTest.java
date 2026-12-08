@@ -59,7 +59,7 @@ class IamRestRouteCoverageTest {
             JsonNode model = models.path(client);
             assertFalse(model.isMissingNode(), client + " routes must be vendored from the AWS model");
             assertEquals("appconfig", model.path("credentialScope").asText());
-            model.path("operations").fields().forEachRemaining(entry -> {
+            model.path("operations").properties().iterator().forEachRemaining(entry -> {
                 JsonNode http = entry.getValue();
                 Route route = new Route("appconfig", client, entry.getKey(),
                         http.path("method").asText(), http.path("requestUri").asText());

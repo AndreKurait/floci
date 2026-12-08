@@ -1,11 +1,13 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
@@ -38,6 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -55,6 +61,7 @@ class EventBridgeV2EventSourcesTest {
     private static final String STATIC_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\"}}";
     private static final String BASIC_AUTH = "{\"BasicHttpAuthConfiguration\":{}}";
 
+    private AccountAwareStorageBackend<EventSourceV2> sources;
     private SecretsManagerService secrets;
     private TlsCertificateManager certificateManager;
     private EventBridgeV2Service service;
@@ -73,14 +80,20 @@ class EventBridgeV2EventSourcesTest {
             return secret;
         });
         when(secrets.describeSecret(any(), any())).thenReturn(new Secret());
+        doAnswer(call -> {
+            secrets.updateSecret(call.getArgument(0), null, call.getArgument(1), call.getArgument(2));
+            call.<Runnable>getArgument(3).run();
+            return null;
+        }).when(secrets).updateManagedSecretKey(any(), any(), any(), any());
         clock = new ManualClock(NOW);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         certificateManager = mock(TlsCertificateManager.class);
         eventBridge = mock(EventBridgeService.class);
         kms = mock(KmsService.class);
+        sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
         keys = new KmsKeyStubs(kms);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
+                sources, secrets, regionResolver, clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
@@ -390,6 +403,41 @@ class EventBridgeV2EventSourcesTest {
                 "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\",\"SecretValue\":\"s3cret!!\"}}",
                 "\"ClientToken\":\"t-1\""), REGION);
         assertFalse(source.getCreateRequestHash().contains("s3cret"));
+    }
+
+    @Test
+    void failedSourceUpdateKeepsTheSecretKeyAndSourceConfigurationTogether() {
+        keys.customerKey("alias/one");
+        keys.customerKey("alias/two");
+        StorageFactory factory = mock(StorageFactory.class);
+        doReturn(AccountAwareStorageBackend.<Secret>inMemory(ACCOUNT))
+                .when(factory).create(eq("secretsmanager"), any(), any());
+        EmulatorConfig config = mock(EmulatorConfig.class,
+                RETURNS_DEEP_STUBS);
+        when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
+        SecretsManagerService realSecrets = new SecretsManagerService(factory, config,
+                new RegionResolver(REGION, ACCOUNT), null, mapper, kms);
+        AccountAwareStorageBackend<EventSourceV2> failing = spy(
+                AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(failing, realSecrets,
+                new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
+                certificateManager, eventBridge, kms);
+        EventBusV2 existing = new EventBusV2();
+        existing.setArn(bus);
+        EventSourceV2 source = eventSources.create(withKey(create("hook", bus, STATIC_AUTH), "alias/one"),
+                REGION, name -> Optional.of(existing));
+        JsonNode before = mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION));
+        IllegalStateException failure = new IllegalStateException("source storage unavailable");
+        doThrow(failure).when(failing).put(any(), any());
+        clock.advance(Duration.ofSeconds(1));
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> eventSources.update(
+                updateWithKey(source, "alias/two"), REGION, name -> Optional.of(existing))));
+        assertEquals(before, mapper.valueToTree(realSecrets.describeSecret(source.getSecretArn(), REGION)));
+        assertEquals(source.getConfiguration(), eventSources.describe(arn(source.getArn()), REGION).getConfiguration());
+        assertEquals(source.getLastModifiedTime(),
+                eventSources.describe(arn(source.getArn()), REGION).getLastModifiedTime());
     }
 
     @Test
@@ -948,6 +996,91 @@ class EventBridgeV2EventSourcesTest {
         EventSourceV2 updated = service.updateEventSource(updateWithKey(source, null), REGION);
         verify(secrets).updateSecret(source.getSecretArn(), null, "", REGION);
         assertFalse(updated.getConfiguration().get("WebhookEventsConfiguration").has("KmsKeyIdentifier"));
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresThePreviousCustomerKey() {
+        assertFailedKeyUpdateRestores("alias/one", "alias/two");
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresTheDefaultKey() {
+        assertFailedKeyUpdateRestores(null, "alias/two");
+    }
+
+    @Test
+    void failedSourcePersistenceRestoresTheKeyAfterADefaultReset() {
+        assertFailedKeyUpdateRestores("alias/one", null);
+    }
+
+    private void assertFailedKeyUpdateRestores(String previousKey, String nextKey) {
+        useRealSecrets();
+        keys.customerKey("alias/one");
+        keys.customerKey("alias/two");
+        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), previousKey), REGION);
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
+        JsonNode before = mapper.valueToTree(secrets.describeSecret(source.getSecretArn(), REGION));
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        doThrow(failure).when(sources).put(any(), any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.updateEventSource(updateWithKey(source, nextKey), REGION)));
+        assertEquals(previousKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
+        assertEquals(before, mapper.valueToTree(secrets.describeSecret(source.getSecretArn(), REGION)));
+        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
+                .getConfiguration());
+
+        doCallRealMethod().when(sources).put(any(), any());
+        service.updateEventSource(updateWithKey(source, previousKey), REGION);
+        assertEquals(previousKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
+        service.updateEventSource(updateWithKey(source, nextKey), REGION);
+        assertEquals(nextKey, secrets.describeSecret(source.getSecretArn(), REGION).getKmsKeyId());
+    }
+
+    private void useRealSecrets() {
+        StorageFactory factory = mock(StorageFactory.class);
+        doReturn(AccountAwareStorageBackend.<Secret>inMemory(ACCOUNT))
+                .when(factory).create(eq("secretsmanager"), any(), any());
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
+        RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
+        secrets = spy(new SecretsManagerService(factory, config, resolver, null,
+                JacksonConfig.jsonMapperBuilder().findAndAddModules().build(), kms));
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources, secrets, resolver, clock,
+                "http://floci.test:4566", certificateManager, eventBridge, kms);
+        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), resolver, mock(EventBridgeV2Delivery.class),
+                eventSources, clock, true);
+        bus = bus("orders");
+    }
+
+    @Test
+    void failedKeyRollbackPreservesBothFailures() {
+        useRealSecrets();
+        keys.customerKey("alias/one");
+        keys.customerKey("alias/two");
+        EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), "alias/one"), REGION);
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        IllegalStateException rollbackFailure = new IllegalStateException("key restoration failed");
+        doThrow(failure).when(sources).put(any(), any());
+        doThrow(rollbackFailure).when(secrets).restoreManagedSecret(any(), eq(REGION));
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> service.updateEventSource(updateWithKey(source, "alias/two"), REGION)));
+        assertEquals(List.of(rollbackFailure), List.of(failure.getSuppressed()));
+        assertEquals(source.getConfiguration(), service.describeEventSource(arn(source.getArn()), REGION)
+                .getConfiguration());
+    }
+
+    @Test
+    void failedDescriptionPersistenceDoesNotChangeTheSecretKey() {
+        EventSourceV2 source = service.createEventSource(create("hook", bus, STATIC_AUTH), REGION);
+        IllegalStateException failure = new IllegalStateException("source persistence failed");
+        doThrow(failure).when(sources).put(any(), any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> service.updateEventSource(
+                json("{\"EventSourceArn\":\"" + source.getArn() + "\",\"Description\":\"new\"}"), REGION)));
+        verify(secrets, never()).updateSecret(any(), any(), any(), any());
     }
 
     @Test

@@ -6,6 +6,8 @@ import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.testing.LockWaits;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
@@ -1431,23 +1433,59 @@ class KinesisServiceTest {
     void putRecord_appendCriticalSectionIsMutuallyExclusive() throws Exception {
         kinesisService.createStream("mx", 1, REGION);
 
+        CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        CompletableFuture<Thread> firstWriter = holdFirstAppend(release);
-        AtomicReference<Thread> secondWriter = new AtomicReference<>();
+        AtomicBoolean firstIn = new AtomicBoolean(true);
+        AtomicReference<Thread> t1Thread = new AtomicReference<>();
+        // Only the first producer to enter the critical section parks; it holds the stream lock
+        // until released, so any second producer on the same stream must block behind it.
+        kinesisService.putRecordAppendHook = () -> {
+            if (firstIn.compareAndSet(true, false)) {
+                t1Thread.set(Thread.currentThread());
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+
+        // T2 signals the instant before it calls putRecord and publishes its thread, so we can
+        // prove it was actually scheduled and reached the critical section (BLOCKED on the stream
+        // monitor), not merely never scheduled, which would let a timeout pass vacuously on a
+        // loaded worker even if the lock had been removed.
+        CountDownLatch t2Started = new CountDownLatch(1);
+        AtomicReference<Thread> t2Thread = new AtomicReference<>();
+
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<?> first = pool.submit(() ->
+            Future<?> t1 = pool.submit(() ->
                     kinesisService.putRecord("mx", "1".getBytes(StandardCharsets.UTF_8), "pk", REGION));
-            Thread owner = firstWriter.get(5, TimeUnit.SECONDS);
-            Future<?> second = pool.submit(() -> {
-                secondWriter.set(Thread.currentThread());
+            assertTrue(entered.await(2, TimeUnit.SECONDS), "T1 must enter the append critical section");
+
+            Future<?> t2 = pool.submit(() -> {
+                t2Thread.set(Thread.currentThread());
+                t2Started.countDown();
                 return kinesisService.putRecord("mx", "2".getBytes(StandardCharsets.UTF_8), "pk", REGION);
             });
-            ThreadStates.awaitBlockedBehind(secondWriter::get, owner, second, Duration.ofSeconds(5));
+
+            assertTrue(t2Started.await(2, TimeUnit.SECONDS),
+                    "T2 must be scheduled and reach the putRecord call");
+
+            // Deterministic barrier: T2 must actually reach and block on the stream monitor while
+            // T1 holds it. If the lock were gone T2 would run to completion instead, which fails here.
+            LockWaits.awaitBlockedBehind(t2Thread, t1Thread, t2);
+            ThreadStates.awaitBlockedBehind(t2Thread::get, t1Thread.get(), t2, Duration.ofSeconds(5));
+            assertEquals(Thread.State.BLOCKED, t2Thread.get().getState(),
+                    "T2 must block entering the append critical section while T1 holds the stream lock");
+
+            // Mutual exclusion: T2 waits for the monitor T1 holds until released, so it cannot complete.
+            assertFalse(t2.isDone(), "a second producer must block while the first holds the stream lock");
 
             release.countDown();
-            first.get(2, TimeUnit.SECONDS);
-            second.get(2, TimeUnit.SECONDS);
+            t1.get(2, TimeUnit.SECONDS);
+            t2.get(2, TimeUnit.SECONDS);
         } finally {
             release.countDown();
             pool.shutdownNow();
@@ -1458,7 +1496,7 @@ class KinesisServiceTest {
         long firstSeq = Long.parseLong(all.get(0).getSequenceNumber());
         long secondSeq = Long.parseLong(all.get(1).getSequenceNumber());
         assertTrue(firstSeq < secondSeq,
-                "the first append must have the lower sequence number");
+                "T1 completed its append first, so its lower sequence must sort first");
     }
 
     /**
@@ -1473,19 +1511,39 @@ class KinesisServiceTest {
     void deleteStream_serializesBehindInFlightAppend_andDoesNotResurrect() throws Exception {
         kinesisService.createStream("res", 1, REGION);
 
+        CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        CompletableFuture<Thread> firstWriter = holdFirstAppend(release);
+        AtomicBoolean firstIn = new AtomicBoolean(true);
+        AtomicReference<Thread> producerThread = new AtomicReference<>();
         AtomicReference<Thread> deleterThread = new AtomicReference<>();
+        kinesisService.putRecordAppendHook = () -> {
+            if (firstIn.compareAndSet(true, false)) {
+                producerThread.set(Thread.currentThread());
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> producer = pool.submit(() ->
                     kinesisService.putRecord("res", "p1".getBytes(StandardCharsets.UTF_8), "pk", REGION));
-            Thread owner = firstWriter.get(5, TimeUnit.SECONDS);
+            assertTrue(entered.await(2, TimeUnit.SECONDS), "producer must enter the append critical section");
+
+            // The deleter shares the stream monitor the parked producer holds, so it must block.
             Future<?> deleter = pool.submit(() -> {
                 deleterThread.set(Thread.currentThread());
                 kinesisService.deleteStream("res", REGION);
+                return null;
             });
-            ThreadStates.awaitBlockedBehind(deleterThread::get, owner, deleter, Duration.ofSeconds(5));
+            LockWaits.awaitBlockedBehind(deleterThread, producerThread, deleter);
+            ThreadStates.awaitBlockedBehind(deleterThread::get, producerThread.get(), deleter, Duration.ofSeconds(5));
+            assertFalse(deleter.isDone(),
+                    "deleteStream must block behind the in-flight append, not delete concurrently");
 
             release.countDown();
             producer.get(2, TimeUnit.SECONDS);
@@ -1675,7 +1733,10 @@ class KinesisServiceTest {
         private final StorageBackend<String, KinesisStream> delegate = new InMemoryStorage<>();
         private final AtomicBoolean armed = new AtomicBoolean();
         final CompletableFuture<Thread> parkedWriter = new CompletableFuture<>();
+        final CountDownLatch parked = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
+
+        final AtomicReference<Thread> parkedThread = new AtomicReference<>();
 
         void arm() {
             armed.set(true);
@@ -1684,6 +1745,8 @@ class KinesisServiceTest {
         @Override
         public Optional<KinesisStream> get(String key) {
             if (armed.compareAndSet(true, false)) {
+                parkedThread.set(Thread.currentThread());
+                parked.countDown();
                 parkedWriter.complete(Thread.currentThread());
                 try {
                     release.await();
@@ -1790,22 +1853,41 @@ class KinesisServiceTest {
         setUp.accept(service);
         store.arm();
 
+        CountDownLatch deleterStarted = new CountDownLatch(1);
         AtomicReference<Thread> deleterThread = new AtomicReference<>();
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<?> writer = pool.submit(() -> apply.accept(service));
-            Thread owner = store.parkedWriter.get(5, TimeUnit.SECONDS);
+            Future<?> writer = pool.submit(() -> {
+                apply.accept(service);
+                return null;
+            });
+            assertTrue(store.parked.await(2, TimeUnit.SECONDS),
+                    () -> label + " must park inside the stream resolve it performs under the monitor");
+
+            // The deleter publishes its thread and signals immediately before the call, so a
+            // never-scheduled deleter cannot make the blocking assertions below pass vacuously.
             Future<?> deleter = pool.submit(() -> {
                 deleterThread.set(Thread.currentThread());
+                deleterStarted.countDown();
                 service.deleteStream(META_STREAM, REGION);
+                return null;
             });
-            ThreadStates.awaitBlockedBehind(deleterThread::get, owner, deleter, Duration.ofSeconds(5));
+            assertTrue(deleterStarted.await(2, TimeUnit.SECONDS),
+                    "the deleter must be scheduled and reach the deleteStream call");
+            // deleteStream must block on the stream monitor while the writer holds it, which is what
+            // proves the resolve happens inside the lock; an unserialized delete finishes and fails here.
+            LockWaits.awaitBlockedBehind(deleterThread, store.parkedThread, deleter);
+            ThreadStates.awaitBlockedBehind(deleterThread::get, store.parkedThread.get(), deleter, Duration.ofSeconds(5));
+            assertEquals(Thread.State.BLOCKED, deleterThread.get().getState(),
+                    () -> "deleteStream must block on the stream monitor while " + label + " holds it");
+            assertFalse(deleter.isDone(),
+                    () -> "deleteStream must not complete while " + label + " holds the stream monitor");
 
             store.release.countDown();
+            // Neither may fail: the writer resolved a live stream, and the delete then removes it.
             writer.get(2, TimeUnit.SECONDS);
             deleter.get(2, TimeUnit.SECONDS);
         } finally {
-            store.release.countDown();
             pool.shutdownNow();
         }
 
@@ -2047,5 +2129,77 @@ class KinesisServiceTest {
                 clock.advance(Duration.ofSeconds(3));
             }
         }
+    }
+
+    @Test
+    void updateShardCountLimitCoversTheTwentyFourHoursBeforeTheCallOnTheServiceClock() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        ManualClock clock = new ManualClock(start);
+        KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), clock);
+        service.createStream("scaled", 128, REGION);
+
+        service.updateShardCount("scaled", 129, "UNIFORM_SCALING", REGION);
+        clock.advance(Duration.ofHours(1));
+        for (int i = 1; i < 10; i++) {
+            service.updateShardCount("scaled", 128 + (i % 2 == 0 ? 1 : -1), "UNIFORM_SCALING", REGION);
+        }
+
+        clock.advance(Duration.ofHours(23).minusMillis(1));
+        AwsException tooSoon = assertThrows(AwsException.class,
+                () -> service.updateShardCount("scaled", 129, "UNIFORM_SCALING", REGION));
+        assertEquals("LimitExceededException", tooSoon.getErrorCode());
+
+        // Exactly 24 hours after the first update it is no longer inside the window, so one more fits.
+        clock.advance(Duration.ofMillis(1));
+        service.updateShardCount("scaled", 129, "UNIFORM_SCALING", REGION);
+        AwsException fullAgain = assertThrows(AwsException.class,
+                () -> service.updateShardCount("scaled", 127, "UNIFORM_SCALING", REGION));
+        assertEquals("LimitExceededException", fullAgain.getErrorCode());
+    }
+
+    @Test
+    void aStreamAndItsConsumerAreDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        ManualClock clock = new ManualClock(start);
+        KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), clock);
+
+        service.createStream("dated", 1, REGION);
+        KinesisStream stream = service.describeStream("dated", REGION);
+        assertEquals(start, stream.getStreamCreationTimestamp());
+
+        clock.advance(Duration.ofMinutes(5));
+        KinesisConsumer consumer = service.registerStreamConsumer(stream.getStreamArn(), "reader", REGION);
+        Instant registered = start.plus(Duration.ofMinutes(5));
+        assertEquals(registered, consumer.getConsumerCreationTimestamp());
+        assertEquals(stream.getStreamArn() + "/consumer/reader:" + registered.toEpochMilli(),
+                consumer.getConsumerArn());
+    }
+
+
+    @Test
+    void splitShardWithAStartingHashKeyItCannotUseLeavesTheShardOpen() {
+        kinesisService.createStream("unsplit", 1, REGION);
+        String shardId = "shardId-000000000000";
+
+        for (String unusable : List.of("not-a-number", "0", "340282366920938463463374607431768211456")) {
+            AwsException rejected = assertThrows(AwsException.class,
+                    () -> kinesisService.splitShard("unsplit", shardId, unusable, REGION), unusable);
+            assertEquals("InvalidArgumentException", rejected.getErrorCode(), unusable);
+        }
+
+        KinesisStream stream = kinesisService.describeStream("unsplit", REGION);
+        assertEquals(1, stream.getShards().size());
+        assertFalse(stream.getShards().getFirst().isClosed());
+        assertNotNull(kinesisService.putRecord("unsplit", new byte[]{1}, "pk", REGION));
+    }
+
+    @Test
+    void createStreamRejectsAShardCountBelowOne() {
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> kinesisService.createStream("no-shards", 0, REGION));
+        assertEquals("ValidationException", rejected.getErrorCode());
+        assertThrows(AwsException.class, () -> kinesisService.describeStream("no-shards", REGION));
     }
 }

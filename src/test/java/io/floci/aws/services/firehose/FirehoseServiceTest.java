@@ -13,6 +13,7 @@ import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
@@ -1102,12 +1103,14 @@ class FirehoseServiceTest {
         // The first S3 write parks until released and then fails, like a slow S3 that
         // eventually answers with an error. Later writes succeed.
         CompletableFuture<Thread> firstWriter = new CompletableFuture<>();
+        CountDownLatch firstWriteStarted = new CountDownLatch(1);
         CountDownLatch releaseFirstWrite = new CountDownLatch(1);
         AtomicBoolean firstWrite = new AtomicBoolean(true);
         when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(),
                 anyMap(), any(PutObjectOptions.class))).thenAnswer(invocation -> {
             if (firstWrite.getAndSet(false)) {
                 firstWriter.complete(Thread.currentThread());
+                firstWriteStarted.countDown();
                 releaseFirstWrite.await();
                 throw new RuntimeException("s3 unavailable");
             }
@@ -1131,7 +1134,12 @@ class FirehoseServiceTest {
             Future<?> poll = pool.submit(firehoseService::pollKinesisSources);
             assertTrue(pollRead.await(2, TimeUnit.SECONDS), "the poll must read its page");
             // A takes "first" with its checkpoint and parks inside the S3 write.
-            Future<?> flushA = pool.submit(() -> firehoseService.flush("sourced-stream"));
+            AtomicReference<Thread> aThread = new AtomicReference<>();
+            Future<?> flushA = pool.submit(() -> {
+                aThread.set(Thread.currentThread());
+                firehoseService.flush("sourced-stream");
+            });
+            assertTrue(firstWriteStarted.await(2, TimeUnit.SECONDS), "flush A must reach its S3 write");
             Thread firstFlushThread = firstWriter.get(2, TimeUnit.SECONDS);
             // P buffers "second" and leaves a checkpoint past both records pending.
             resumePoll.countDown();
@@ -1142,6 +1150,8 @@ class FirehoseServiceTest {
                 bThread.set(Thread.currentThread());
                 firehoseService.flush("sourced-stream");
             });
+            // B is stopped at the stream's flush lock, which A keeps until its write returns.
+            LockWaits.awaitBlockedBehind(bThread, aThread, flushB);
             ThreadStates.awaitBlockedBehind(bThread::get, firstFlushThread, flushB, Duration.ofSeconds(5));
 
             // Committing B's checkpoint now would persist a position past "first" while
@@ -1150,6 +1160,7 @@ class FirehoseServiceTest {
                     "no checkpoint may be committed while an earlier batch is unresolved");
             verify(s3Service, times(1)).putObject(anyString(), anyString(), any(byte[].class), anyString(),
                     anyMap(), any(PutObjectOptions.class));
+            assertFalse(flushB.isDone(), "a later flush must wait for the earlier batch to resolve");
 
             releaseFirstWrite.countDown();
             flushA.get(2, TimeUnit.SECONDS);
@@ -1183,5 +1194,45 @@ class FirehoseServiceTest {
         firehoseService.flush("sourced-stream");
 
         assertEquals("hello\n", delivered("sink").text());
+    }
+
+    @Test
+    void aDeliveryStreamIsCreatedAndUpdatedAtTheServiceClocksTime() {
+        S3Destination s3 = new S3Destination();
+        s3.setBucketArn("arn:aws:s3:::dated-bucket");
+        Instant beforeCreate = clock.instant();
+        firehoseService.createDeliveryStream("dated", s3);
+        Instant afterCreate = clock.instant();
+
+        Instant created = firehoseService.describeDeliveryStream("dated").getCreateTimestamp();
+        assertTrue(created.isAfter(beforeCreate) && created.isBefore(afterCreate),
+                "created at " + created + ", between " + beforeCreate + " and " + afterCreate);
+
+        clock.advance(Duration.ofHours(1));
+        S3Destination prefixOnly = new S3Destination();
+        prefixOnly.setPrefix("events/");
+        Instant beforeUpdate = clock.instant();
+        firehoseService.updateDestination("dated", "1", "destinationId-000000000001", prefixOnly);
+        Instant afterUpdate = clock.instant();
+
+        DeliveryStreamDescription described = firehoseService.describeDeliveryStream("dated");
+        Instant updated = described.getLastUpdateTimestamp();
+        assertTrue(updated.isAfter(beforeUpdate) && updated.isBefore(afterUpdate),
+                "updated at " + updated + ", between " + beforeUpdate + " and " + afterUpdate);
+        assertEquals(created, described.getCreateTimestamp());
+    }
+
+
+    @Test
+    void aRecordWithoutDataIsRejectedAndLeavesTheBufferUsable() {
+        firehoseService.createDeliveryStream("no-data", destination("arn:aws:s3:::sink", null));
+
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> firehoseService.putRecord("no-data", new Record()));
+        assertEquals(400, rejected.getHttpStatus());
+
+        firehoseService.putRecord("no-data", new Record("kept".getBytes(StandardCharsets.UTF_8)));
+        firehoseService.flush("no-data");
+        assertEquals("kept\n", delivered("sink").text());
     }
 }

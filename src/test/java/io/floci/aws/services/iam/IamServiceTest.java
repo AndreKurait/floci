@@ -223,7 +223,7 @@ class IamServiceTest {
         mutableTags.put("project", "mutated");
         service.registerSession("ASIAUNTAGGED", "secret", "token", role.getArn(), expiration, null,
                 "000000000000", "untagged", role.getRoleId() + ":untagged");
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential stored = sessions.getForAccount("000000000000", "ASIATAGGED").orElseThrow();
         sessions.putForAccount("000000000000", "ASIATAGGED",
                 mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class));
@@ -4603,7 +4603,7 @@ class IamServiceTest {
                 Totp.codeAt(device.getBase32Seed(), step), now);
         service.registerSessionToken("ASIAWITHOUTMFA", "secret", "token", now.plusSeconds(3600),
                 "000000000000", key.getAccessKeyId(), null, null, now);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String sessionKey : List.of("ASIAWITHMFA", "ASIAWITHOUTMFA")) {
             SessionCredential stored = sessions.getForAccount("000000000000", sessionKey).orElseThrow();
             SessionCredential reloaded = mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class);
@@ -4629,7 +4629,7 @@ class IamServiceTest {
         service.createUser("verified-issuer", "/");
         AccessKey key = service.createAccessKey("verified-issuer");
         Instant authenticatedAt = Instant.now();
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (boolean authenticated : List.of(true, false)) {
             String sessionKey = authenticated ? "ASIAVERIFIEDMFA" : "ASIAVERIFIEDPLAIN";
             service.registerVerifiedSessionToken(sessionKey, "secret", "token", authenticatedAt.plusSeconds(3600),
@@ -4668,7 +4668,7 @@ class IamServiceTest {
             assertFalse(service.sessionTokenDeniesOperation(sessionKey, "iam", "iam:GetUser"));
             assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetAccessKeyInfo"));
         }
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SessionCredential old = mapper.readValue("{\"accessKeyId\":\"ASIAOLD\"}", SessionCredential.class);
         assertFalse(old.isSessionTokenCredential());
     }
@@ -4718,7 +4718,7 @@ class IamServiceTest {
         SessionCredential stored = sessions.getForAccount("000000000000", "ASIAMFAAGE").orElseThrow();
         stored.setMultiFactorAuthPresent(true);
         stored.setMultiFactorAuthenticatedAt(authenticated.minusSeconds(5));
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         sessions.putForAccount("000000000000", "ASIAMFAAGE",
                 mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class));
         for (long seconds : List.of(0L, 54L, 55L, 56L)) {

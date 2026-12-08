@@ -5,6 +5,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -150,10 +151,17 @@ class KinesisTerminalReadServiceTest {
         stream.getShards().set(0, parent);
         put("first");
         CompletableFuture<Thread> snapshotOwner = new CompletableFuture<>();
+        CountDownLatch captured = new CountDownLatch(1);
+        CountDownLatch writing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Thread> reader = new AtomicReference<>();
+        AtomicReference<Thread> writer = new AtomicReference<>();
         doAnswer(invocation -> {
             KinesisShard.RecordsSnapshot snapshot = (KinesisShard.RecordsSnapshot) invocation.callRealMethod();
+            reader.set(Thread.currentThread());
+            captured.countDown();
             snapshotOwner.complete(Thread.currentThread());
+            assertTrue(release.await(5, TimeUnit.SECONDS));
             assertTrue(release.await(10, TimeUnit.SECONDS));
             return snapshot;
         }).when(parent).snapshotRecords();
@@ -161,14 +169,19 @@ class KinesisTerminalReadServiceTest {
         try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
             Future<Map<String, Object>> reading = pool.submit(() -> read(account, cursor, 10));
             try {
-                Thread reader = snapshotOwner.get(5, TimeUnit.SECONDS);
-                AtomicReference<Thread> writer = new AtomicReference<>();
+                assertTrue(captured.await(5, TimeUnit.SECONDS));
+                Thread snapshotThread = snapshotOwner.get(5, TimeUnit.SECONDS);
                 Future<?> mutation = pool.submit(() -> {
                     writer.set(Thread.currentThread());
+                    writing.countDown();
                     service.putRecordForAccount(ACCOUNT, "s", new byte[]{2}, "pk", REGION);
                     split();
                 });
-                ThreadStates.awaitBlockedBehind(writer::get, reader, mutation, Duration.ofSeconds(5));
+                assertTrue(writing.await(5, TimeUnit.SECONDS));
+                // The append waits for the stream monitor the parked read holds, so it cannot finish.
+                LockWaits.awaitBlockedBehind(writer, reader, mutation);
+                assertFalse(mutation.isDone());
+                ThreadStates.awaitBlockedBehind(writer::get, snapshotThread, mutation, Duration.ofSeconds(5));
                 release.countDown();
                 Map<String, Object> open = reading.get(5, TimeUnit.SECONDS);
                 assertNotNull(open.get("NextShardIterator"));

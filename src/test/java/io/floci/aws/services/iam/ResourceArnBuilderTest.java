@@ -1569,7 +1569,7 @@ class ResourceArnBuilderTest {
         when(services.get()).thenReturn(kms);
         Instance<StoredResourceArns> stored = mock(Instance.class);
         when(stored.iterator()).thenAnswer(invocation -> List.of(new KmsStoredResourceArns(kms, regions)).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, null, services, stored);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, null, services, stored);
     }
 
     /** The resources a KMS request is checked on, as the table reads {@code operation}. */
@@ -3137,21 +3137,21 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<LambdaMicrovmsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(microvms);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, instance);
     }
 
     private static ResourceArnBuilder backedBy(SecretsManagerService secrets) {
         @SuppressWarnings("unchecked")
         Instance<SecretsManagerService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(secrets);
-        return ResourceArnBuilder.withIamAndSecretsManager(new ObjectMapper(), null, instance);
+        return ResourceArnBuilder.withIamAndSecretsManager(JacksonConfig.jsonMapper(), null, instance);
     }
 
     private static ResourceArnBuilder backedBy(EksService eks) {
         @SuppressWarnings("unchecked")
         Instance<EksService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(eks);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, instance);
     }
 
 
@@ -4566,7 +4566,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<KmsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(kms);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, null, instance);
     }
     private static ResourceArnBuilder legacyEksHolding() {
         EksService eks = mock(EksService.class);

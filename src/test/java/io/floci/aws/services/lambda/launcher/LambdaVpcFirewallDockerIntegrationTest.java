@@ -1,11 +1,10 @@
 package io.floci.aws.services.lambda.launcher;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -35,6 +34,8 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -85,7 +86,7 @@ class LambdaVpcFirewallDockerIntegrationTest {
     @TestHTTPResource("/") URI endpoint;
 
     private final Deque<Executable> cleanup = new ArrayDeque<>();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @AfterEach
     void retireOwnedResources() {
@@ -158,22 +159,22 @@ class LambdaVpcFirewallDockerIntegrationTest {
         cleanup.addFirst(deleteFunction);
 
         JsonNode connected = invoke(lambda, function, listener.address());
-        assertEquals("connected", connected.path("status").asText(),
+        assertEquals("connected", connected.path("status").asString(),
                 "A Lambda VPC execution must reach the listener's private ENI address");
         Map<String, Object> emulatorProbe = Map.of("runtimeHost", true, "connectOnly", true,
                 "port", endpoint.getPort());
-        assertEquals("connected", invoke(lambda, function, emulatorProbe).path("status").asText());
+        assertEquals("connected", invoke(lambda, function, emulatorProbe).path("status").asString());
         long accepted = acceptedConnections(listener.containerId());
         List<NetworkInterface> callerInterfaces = ec2.describeNetworkInterfaces(request -> request.filters(
                 filter -> filter.name("group-id").values(callerGroup))).networkInterfaces();
         assertFalse(callerInterfaces.isEmpty(), "the execution environments must own real ENIs");
         assertTrue(callerInterfaces.stream().anyMatch(eni ->
-                        eni.privateIpAddress().equals(connected.path("sourceAddress").asText())),
+                        eni.privateIpAddress().equals(connected.path("sourceAddress").asString())),
                 "The Lambda TCP source must be an advertised VPC ENI private address");
         CommandResult observedSource = execute(listener.containerId(), "/var/lang/bin/node", "-e",
                 "process.stdout.write(require('fs').readFileSync('/tmp/source', 'utf8'))");
         assertEquals(0, observedSource.code(), observedSource.output());
-        assertEquals(connected.path("sourceAddress").asText(), observedSource.output().trim(),
+        assertEquals(connected.path("sourceAddress").asString(), observedSource.output().trim(),
                 "The listener must observe the same private source address as the Lambda socket");
         for (NetworkInterface eni : callerInterfaces) {
             assertAll(() -> assertEquals(ACCOUNT, eni.ownerId()),
@@ -183,41 +184,41 @@ class LambdaVpcFirewallDockerIntegrationTest {
 
         ec2.revokeSecurityGroupIngress(request -> request.groupId(listenerGroup).ipPermissions(ingress));
         JsonNode blockedIngress = invoke(lambda, function, listener.address());
-        assertEquals("timeout", blockedIngress.path("status").asText());
+        assertEquals("timeout", blockedIngress.path("status").asString());
         assertTrue(blockedIngress.path("elapsedMillis").asLong() >= 850);
         assertEquals(accepted, acceptedConnections(listener.containerId()),
                 "a dropped connection must not reach the listener application");
 
         ec2.authorizeSecurityGroupIngress(request -> request.groupId(listenerGroup).ipPermissions(ingress));
-        assertEquals("connected", invoke(lambda, function, listener.address()).path("status").asText());
+        assertEquals("connected", invoke(lambda, function, listener.address()).path("status").asString());
         accepted = acceptedConnections(listener.containerId());
         List<IpPermission> originalEgress = ec2.describeSecurityGroups(request -> request.groupIds(callerGroup))
                 .securityGroups().getFirst().ipPermissionsEgress();
         ec2.revokeSecurityGroupEgress(request -> request.groupId(callerGroup).ipPermissions(originalEgress));
-        assertEquals("timeout", invoke(lambda, function, listener.address()).path("status").asText(),
+        assertEquals("timeout", invoke(lambda, function, listener.address()).path("status").asString(),
                 "the Runtime API still delivers the invocation response while application egress is blocked");
         assertEquals("connected", invoke(lambda, function, Map.of("runtime", true, "connectOnly", true))
-                .path("status").asText(), "a fresh Runtime API connection must remain possible");
-        assertEquals("timeout", invoke(lambda, function, emulatorProbe).path("status").asText(),
+                .path("status").asString(), "a fresh Runtime API connection must remain possible");
+        assertEquals("timeout", invoke(lambda, function, emulatorProbe).path("status").asString(),
                 "the Runtime API exception must not open other emulator ports on the same host");
         assertEquals(accepted, acceptedConnections(listener.containerId()));
 
         ec2.authorizeSecurityGroupEgress(request ->
                 request.groupId(callerGroup).ipPermissions(reference(listenerGroup)));
-        assertEquals("connected", invoke(lambda, function, listener.address()).path("status").asText());
+        assertEquals("connected", invoke(lambda, function, listener.address()).path("status").asString());
 
         String version = lambda.publishVersion(request -> request.functionName(function)).version();
         String publishedFunction = function + ":" + version;
-        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asText());
+        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asString());
         String deniedGroup = group(ec2, vpc, "denied-" + suffix);
         cleanup.remove(deleteFunction);
         cleanup.addFirst(deleteFunction);
         clearGroup(ec2, deniedGroup);
         lambda.updateFunctionConfiguration(request -> request.functionName(function)
                 .vpcConfig(vpcConfig -> vpcConfig.subnetIds(subnet).securityGroupIds(deniedGroup)));
-        assertEquals("timeout", invoke(lambda, function, emulatorProbe).path("status").asText(),
+        assertEquals("timeout", invoke(lambda, function, emulatorProbe).path("status").asString(),
                 "the updated latest environment must use its replacement security group");
-        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asText(),
+        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asString(),
                 "a published version retains its original VPC configuration");
 
         lambda.updateFunctionConfiguration(request -> request.functionName(function)
@@ -225,8 +226,8 @@ class LambdaVpcFirewallDockerIntegrationTest {
         assertTrue(ec2.describeNetworkInterfaces(request -> request.filters(
                 filter -> filter.name("group-id").values(deniedGroup))).networkInterfaces().isEmpty(),
                 "detaching the latest version must retire its old execution environment's ENI");
-        assertEquals("connected", invoke(lambda, function, emulatorProbe).path("status").asText());
-        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asText());
+        assertEquals("connected", invoke(lambda, function, emulatorProbe).path("status").asString());
+        assertEquals("connected", invoke(lambda, publishedFunction, listener.address()).path("status").asString());
         lambda.deleteFunction(request -> request.functionName(function).qualifier(version));
         assertTrue(ec2.describeNetworkInterfaces(request -> request.filters(
                 filter -> filter.name("group-id").values(callerGroup))).networkInterfaces().isEmpty(),

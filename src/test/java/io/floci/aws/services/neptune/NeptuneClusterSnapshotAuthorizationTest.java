@@ -1,6 +1,6 @@
 package io.floci.aws.services.neptune;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -137,7 +138,7 @@ class NeptuneClusterSnapshotAuthorizationTest {
     }
 
     private static void policy(IamClient iam, String user, String action, String... resources) throws Exception {
-        String document = new ObjectMapper().writeValueAsString(Map.of("Version", "2012-10-17",
+        String document = JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17",
                 "Statement", List.of(Map.of("Effect", "Allow", "Action", "rds:" + action, "Resource", resources))));
         iam.putUserPolicy(request -> request.userName(user).policyName("snapshot").policyDocument(document));
     }
