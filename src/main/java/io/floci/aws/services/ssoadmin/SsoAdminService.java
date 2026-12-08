@@ -72,13 +72,14 @@ import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SsoAdminService implements Resettable, StoredResourceArns {
-    private static final String BOOTSTRAP_INSTANCE = "instance/ssoins-7223b02a5d9f7c8e";
+    private static final String BOOTSTRAP_INSTANCE = SsoResourceType.INSTANCE.resource("ssoins-7223b02a5d9f7c8e");
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
     private static final String SSO_SERVICE_PRINCIPAL = ServicePrincipals.of("sso");
     /** How many identity stores no instance holds are remembered before the record starts over. */
     private static final int UNHELD_LIMIT = 10_000;
-    private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
+    private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::"
+                    + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final Pattern PERMISSION_SET_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::permissionSet/(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
@@ -93,12 +94,17 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern CUSTOMER_MANAGED_POLICY_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern CUSTOMER_MANAGED_POLICY_PATH = Pattern.compile("((/[A-Za-z0-9\\.,\\+@=_-]+)*)/");
     private static final Pattern REGION_NAME = Pattern.compile("([a-z]+-){2,3}\\d");
-    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:applicationProvider/[a-zA-Z0-9-/]+");
+    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile(
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:"
+                    + SsoResourceType.APPLICATION_PROVIDER.prefix() + "[a-zA-Z0-9-/]+");
     private static final Pattern APPLICATION_PROVIDER_ID = Pattern.compile("[a-zA-Z0-9-/]+");
-    private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:application/(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
+    private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:"
+                    + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
     private static final Pattern TRUSTED_TOKEN_ISSUER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:trustedTokenIssuer/(?:sso)?ins-[a-zA-Z0-9-.]{16}/tti-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
     private static final Pattern APPLICATION_ACCESS_SCOPE = Pattern.compile("([A-Za-z0-9_]{1,50})(:[A-Za-z0-9_]{1,50}){0,1}(:[A-Za-z0-9_]{1,50}){0,1}");
-    private static final Pattern APPLICATION_ACCESS_TARGET = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::(?:\\d{12}:application/(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:instance/(?:sso)?ins-[a-zA-Z0-9-.]{16})");
+    private static final Pattern APPLICATION_ACCESS_TARGET = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::(?:\\d{12}:"
+                    + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:"
+                    + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16})");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]+");
     private static final Pattern APPLICATION_URL = Pattern.compile("http(s)?://[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%?=~_|]");
     private static final Pattern TAG_VALUE = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
@@ -806,7 +812,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (instances.get(callerAccountId).isPresent()) {
             throw quota("Only one IAM Identity Center instance can exist in an AWS account.");
         }
-        String instanceArn = globalArn("sso", region, "", "instance/ssoins-" + shortId());
+        String instanceArn = globalArn("sso", region, "", SsoResourceType.INSTANCE.resource("ssoins-" + shortId()));
         String identityStoreId = "d-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         SsoInstance instance = new SsoInstance(instanceArn, identityStoreId, name, callerAccountId, region,
                 System.currentTimeMillis(), "ACTIVE", null, true, tags);
@@ -1512,7 +1518,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             throw validation("ApplicationProviderArn is invalid.");
         }
         if (!customApplicationProviderArn(region).equals(providerArn) && additionalApplicationProviders.stream()
-                .noneMatch(id -> globalArn("sso", region, "aws", "applicationProvider/" + id).equals(providerArn))) {
+                .noneMatch(id -> globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource(id))
+                        .equals(providerArn))) {
             throw notFound("Application provider not found: " + providerArn);
         }
         String name = required(request, "Name");
@@ -1551,7 +1558,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String instanceId = instanceArn.substring(instanceArn.lastIndexOf('/') + 1);
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String applicationArn = globalArn("sso", region, ownerAccountId,
-                "application/" + instanceId + "/apl-" + shortId());
+                SsoResourceType.APPLICATION.resource(instanceId + "/apl-" + shortId()));
         String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
                 "identitystore/" + instance.identityStoreId());
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
@@ -2769,7 +2776,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return value == null || value.isBlank() ? fallback : value;
     }
     private static String customApplicationProviderArn(String region) {
-        return globalArn("sso", region, "aws", "applicationProvider/custom");
+        return globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource("custom"));
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {

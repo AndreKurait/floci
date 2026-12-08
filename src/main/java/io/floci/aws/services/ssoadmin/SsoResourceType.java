@@ -5,6 +5,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** Resource prefixes owned by this service. */
 public enum SsoResourceType implements ArnResourcePrefix {
     INSTANCE("instance/"),
+    APPLICATION("application/"),
+    APPLICATION_PROVIDER("applicationProvider/"),
     ACCOUNT("account/");
 
     private final String prefix;

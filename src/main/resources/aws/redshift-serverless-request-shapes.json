@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_redshift_serverless_shapes.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.44.13 (local/aws/botocore)"
   },
   "operations": {
     "ConvertRecoveryPointToSnapshot": "ConvertRecoveryPointToSnapshotRequest",
@@ -9,7 +9,6 @@
     "CreateEndpointAccess": "CreateEndpointAccessRequest",
     "CreateNamespace": "CreateNamespaceRequest",
     "CreateReservation": "CreateReservationRequest",
-    "CreateRoleAssociation": "CreateRoleAssociationRequest",
     "CreateScheduledAction": "CreateScheduledActionRequest",
     "CreateSnapshot": "CreateSnapshotRequest",
     "CreateSnapshotCopyConfiguration": "CreateSnapshotCopyConfigurationRequest",
@@ -19,7 +18,6 @@
     "DeleteEndpointAccess": "DeleteEndpointAccessRequest",
     "DeleteNamespace": "DeleteNamespaceRequest",
     "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
-    "DeleteRoleAssociation": "DeleteRoleAssociationRequest",
     "DeleteScheduledAction": "DeleteScheduledActionRequest",
     "DeleteSnapshot": "DeleteSnapshotRequest",
     "DeleteSnapshotCopyConfiguration": "DeleteSnapshotCopyConfigurationRequest",
@@ -28,7 +26,6 @@
     "GetCredentials": "GetCredentialsRequest",
     "GetCustomDomainAssociation": "GetCustomDomainAssociationRequest",
     "GetEndpointAccess": "GetEndpointAccessRequest",
-    "GetExpressConfiguration": "GetExpressConfigurationRequest",
     "GetIdentityCenterAuthToken": "GetIdentityCenterAuthTokenRequest",
     "GetNamespace": "GetNamespaceRequest",
     "GetRecoveryPoint": "GetRecoveryPointRequest",
@@ -48,7 +45,6 @@
     "ListRecoveryPoints": "ListRecoveryPointsRequest",
     "ListReservationOfferings": "ListReservationOfferingsRequest",
     "ListReservations": "ListReservationsRequest",
-    "ListRoleAssociations": "ListRoleAssociationsRequest",
     "ListScheduledActions": "ListScheduledActionsRequest",
     "ListSnapshotCopyConfigurations": "ListSnapshotCopyConfigurationsRequest",
     "ListSnapshots": "ListSnapshotsRequest",
@@ -66,7 +62,6 @@
     "UntagResource": "UntagResourceRequest",
     "UpdateCustomDomainAssociation": "UpdateCustomDomainAssociationRequest",
     "UpdateEndpointAccess": "UpdateEndpointAccessRequest",
-    "UpdateExpressConfiguration": "UpdateExpressConfigurationRequest",
     "UpdateLakehouseConfiguration": "UpdateLakehouseConfigurationRequest",
     "UpdateNamespace": "UpdateNamespaceRequest",
     "UpdateScheduledAction": "UpdateScheduledActionRequest",
@@ -91,7 +86,7 @@
       "type": "string",
       "min": 1,
       "max": 64,
-      "pattern": "[a-z0-9_-]*[a-z]+[a-z0-9_-]*"
+      "pattern": "^[a-z0-9_-]*[a-z]+[a-z0-9_-]*$"
     },
     "ConfigParameter": {
       "type": "structure",
@@ -112,22 +107,22 @@
       ],
       "members": {
         "recoveryPointId": "String",
-        "snapshotName": "String",
         "retentionPeriod": "Integer",
+        "snapshotName": "String",
         "tags": "TagList"
       }
     },
     "CreateCustomDomainAssociationRequest": {
       "type": "structure",
       "required": [
-        "workgroupName",
+        "customDomainCertificateArn",
         "customDomainName",
-        "customDomainCertificateArn"
+        "workgroupName"
       ],
       "members": {
-        "workgroupName": "WorkgroupName",
+        "customDomainCertificateArn": "CustomDomainCertificateArnString",
         "customDomainName": "CustomDomainName",
-        "customDomainCertificateArn": "CustomDomainCertificateArnString"
+        "workgroupName": "WorkgroupName"
       }
     },
     "CreateEndpointAccessRequest": {
@@ -139,10 +134,10 @@
       ],
       "members": {
         "endpointName": "String",
+        "ownerAccount": "OwnerAccount",
         "subnetIds": "SubnetIdList",
-        "workgroupName": "String",
         "vpcSecurityGroupIds": "VpcSecurityGroupIdList",
-        "ownerAccount": "OwnerAccount"
+        "workgroupName": "String"
       }
     },
     "CreateNamespaceRequest": {
@@ -151,19 +146,18 @@
         "namespaceName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
-        "adminUsername": "DbUser",
+        "adminPasswordSecretKmsKeyId": "KmsKeyId",
         "adminUserPassword": "DbPassword",
+        "adminUsername": "DbUser",
         "dbName": "String",
-        "kmsKeyId": "String",
         "defaultIamRoleArn": "String",
         "iamRoles": "IamRoleArnList",
+        "kmsKeyId": "String",
         "logExports": "LogExportList",
-        "tags": "TagList",
         "manageAdminPassword": "Boolean",
-        "adminPasswordSecretKmsKeyId": "KmsKeyId",
+        "namespaceName": "NamespaceName",
         "redshiftIdcApplicationArn": "RedshiftIdcApplicationArn",
-        "identityConfiguration": "IdentityConfiguration"
+        "tags": "TagList"
       }
     },
     "CreateReservationRequest": {
@@ -174,8 +168,8 @@
       ],
       "members": {
         "capacity": "Capacity",
-        "offeringId": "CreateReservationRequestOfferingIdString",
-        "clientToken": "String"
+        "clientToken": "String",
+        "offeringId": "CreateReservationRequestOfferingIdString"
       }
     },
     "CreateReservationRequestOfferingIdString": {
@@ -183,51 +177,38 @@
       "min": 1,
       "max": 64
     },
-    "CreateRoleAssociationRequest": {
-      "type": "structure",
-      "required": [
-        "targetArn",
-        "roleType",
-        "principal"
-      ],
-      "members": {
-        "targetArn": "AmazonResourceName",
-        "roleType": "RoleTypeName",
-        "principal": "PrincipalInput"
-      }
-    },
     "CreateScheduledActionRequest": {
       "type": "structure",
       "required": [
-        "scheduledActionName",
-        "targetAction",
-        "schedule",
+        "namespaceName",
         "roleArn",
-        "namespaceName"
+        "schedule",
+        "scheduledActionName",
+        "targetAction"
       ],
       "members": {
-        "scheduledActionName": "ScheduledActionName",
-        "targetAction": "TargetAction",
-        "schedule": "Schedule",
-        "roleArn": "IamRoleArn",
-        "namespaceName": "NamespaceName",
         "enabled": "Boolean",
+        "endTime": "Timestamp",
+        "namespaceName": "NamespaceName",
+        "roleArn": "IamRoleArn",
+        "schedule": "Schedule",
         "scheduledActionDescription": "String",
+        "scheduledActionName": "ScheduledActionName",
         "startTime": "Timestamp",
-        "endTime": "Timestamp"
+        "targetAction": "TargetAction"
       }
     },
     "CreateSnapshotCopyConfigurationRequest": {
       "type": "structure",
       "required": [
-        "namespaceName",
-        "destinationRegion"
+        "destinationRegion",
+        "namespaceName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
+        "destinationKmsKeyId": "KmsKeyId",
         "destinationRegion": "String",
-        "snapshotRetentionPeriod": "Integer",
-        "destinationKmsKeyId": "KmsKeyId"
+        "namespaceName": "NamespaceName",
+        "snapshotRetentionPeriod": "Integer"
       }
     },
     "CreateSnapshotRequest": {
@@ -238,8 +219,8 @@
       ],
       "members": {
         "namespaceName": "String",
-        "snapshotName": "String",
         "retentionPeriod": "Integer",
+        "snapshotName": "String",
         "tags": "TagList"
       }
     },
@@ -251,61 +232,61 @@
       ],
       "members": {
         "namespaceName": "NamespaceName",
-        "snapshotNamePrefix": "SnapshotNamePrefix",
         "retentionPeriod": "Integer",
+        "snapshotNamePrefix": "SnapshotNamePrefix",
         "tags": "TagList"
       }
     },
     "CreateUsageLimitRequest": {
       "type": "structure",
       "required": [
+        "amount",
         "resourceArn",
-        "usageType",
-        "amount"
+        "usageType"
       ],
       "members": {
-        "resourceArn": "String",
-        "usageType": "UsageLimitUsageType",
         "amount": "Long",
+        "breachAction": "UsageLimitBreachAction",
         "period": "UsageLimitPeriod",
-        "breachAction": "UsageLimitBreachAction"
+        "resourceArn": "String",
+        "usageType": "UsageLimitUsageType"
       }
     },
     "CreateWorkgroupRequest": {
       "type": "structure",
       "required": [
-        "workgroupName",
-        "namespaceName"
+        "namespaceName",
+        "workgroupName"
       ],
       "members": {
-        "workgroupName": "WorkgroupName",
-        "namespaceName": "NamespaceName",
         "baseCapacity": "Integer",
-        "enhancedVpcRouting": "Boolean",
         "configParameters": "ConfigParameterList",
+        "enhancedVpcRouting": "Boolean",
+        "extraComputeForAutomaticOptimization": "Boolean",
+        "ipAddressType": "IpAddressType",
+        "maxCapacity": "Integer",
+        "namespaceName": "NamespaceName",
+        "port": "Integer",
+        "pricePerformanceTarget": "PerformanceTarget",
+        "publiclyAccessible": "Boolean",
         "securityGroupIds": "SecurityGroupIdList",
         "subnetIds": "SubnetIdList",
-        "publiclyAccessible": "Boolean",
         "tags": "TagList",
-        "port": "Integer",
-        "maxCapacity": "Integer",
-        "pricePerformanceTarget": "PerformanceTarget",
-        "ipAddressType": "IpAddressType",
         "trackName": "TrackName",
-        "extraComputeForAutomaticOptimization": "Boolean"
+        "workgroupName": "WorkgroupName"
       }
     },
     "CustomDomainCertificateArnString": {
       "type": "string",
       "min": 20,
       "max": 2048,
-      "pattern": ".*arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*.*"
+      "pattern": "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*"
     },
     "CustomDomainName": {
       "type": "string",
       "min": 1,
       "max": 253,
-      "pattern": "(((?!-)[A-Za-z0-9-]{0,62}[A-Za-z0-9])\\.)+((?!-)[A-Za-z0-9-]{1,62}[A-Za-z0-9])"
+      "pattern": "^(((?!-)[A-Za-z0-9-]{0,62}[A-Za-z0-9])\\.)+((?!-)[A-Za-z0-9-]{1,62}[A-Za-z0-9])$"
     },
     "DbName": {
       "type": "string"
@@ -319,12 +300,12 @@
     "DeleteCustomDomainAssociationRequest": {
       "type": "structure",
       "required": [
-        "workgroupName",
-        "customDomainName"
+        "customDomainName",
+        "workgroupName"
       ],
       "members": {
-        "workgroupName": "WorkgroupName",
-        "customDomainName": "CustomDomainName"
+        "customDomainName": "CustomDomainName",
+        "workgroupName": "WorkgroupName"
       }
     },
     "DeleteEndpointAccessRequest": {
@@ -342,9 +323,9 @@
         "namespaceName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
         "finalSnapshotName": "String",
-        "finalSnapshotRetentionPeriod": "Integer"
+        "finalSnapshotRetentionPeriod": "Integer",
+        "namespaceName": "NamespaceName"
       }
     },
     "DeleteResourcePolicyRequest": {
@@ -354,19 +335,6 @@
       ],
       "members": {
         "resourceArn": "String"
-      }
-    },
-    "DeleteRoleAssociationRequest": {
-      "type": "structure",
-      "required": [
-        "targetArn",
-        "roleType",
-        "principal"
-      ],
-      "members": {
-        "targetArn": "AmazonResourceName",
-        "roleType": "RoleTypeName",
-        "principal": "PrincipalInput"
       }
     },
     "DeleteScheduledActionRequest": {
@@ -414,20 +382,13 @@
         "workgroupName": "WorkgroupName"
       }
     },
-    "ExpressS3TableGranularity": {
-      "type": "string",
-      "enum": [
-        "workgroup",
-        "account"
-      ]
-    },
     "GetCredentialsRequest": {
       "type": "structure",
       "members": {
+        "customDomainName": "CustomDomainName",
         "dbName": "DbName",
         "durationSeconds": "Integer",
-        "workgroupName": "WorkgroupName",
-        "customDomainName": "CustomDomainName"
+        "workgroupName": "WorkgroupName"
       }
     },
     "GetCustomDomainAssociationRequest": {
@@ -449,10 +410,6 @@
       "members": {
         "endpointName": "String"
       }
-    },
-    "GetExpressConfigurationRequest": {
-      "type": "structure",
-      "members": {}
     },
     "GetIdentityCenterAuthTokenRequest": {
       "type": "structure",
@@ -530,9 +487,9 @@
     "GetSnapshotRequest": {
       "type": "structure",
       "members": {
-        "snapshotName": "String",
         "ownerAccount": "String",
-        "snapshotArn": "String"
+        "snapshotArn": "String",
+        "snapshotName": "String"
       }
     },
     "GetTableRestoreStatusRequest": {
@@ -571,15 +528,6 @@
         "workgroupName": "WorkgroupName"
       }
     },
-    "IamPrincipalInput": {
-      "type": "structure",
-      "required": [
-        "arn"
-      ],
-      "members": {
-        "arn": "IamRoleArn"
-      }
-    },
     "IamRoleArn": {
       "type": "string"
     },
@@ -587,34 +535,12 @@
       "type": "list",
       "member": "IamRoleArn"
     },
-    "IdentityConfiguration": {
-      "type": "structure",
-      "members": {
-        "identityFederation": "IdentityFederationSetting",
-        "systemRolesFederation": "SystemRolesFederationSetting"
-      }
-    },
-    "IdentityFederationMode": {
-      "type": "string",
-      "enum": [
-        "DEFAULT",
-        "FEDERATED",
-        "FEDERATED_WITH_GROUPS"
-      ]
-    },
-    "IdentityFederationSetting": {
-      "type": "structure",
-      "members": {
-        "mode": "IdentityFederationMode",
-        "inherited": "Boolean"
-      }
-    },
     "Integer": {
       "type": "integer"
     },
     "IpAddressType": {
       "type": "string",
-      "pattern": "(ipv4|dualstack)"
+      "pattern": "^(ipv4|dualstack)$"
     },
     "KmsKeyId": {
       "type": "string"
@@ -636,10 +562,10 @@
     "ListCustomDomainAssociationsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
-        "maxResults": "ListCustomDomainAssociationsRequestMaxResultsInteger",
+        "customDomainCertificateArn": "CustomDomainCertificateArnString",
         "customDomainName": "CustomDomainName",
-        "customDomainCertificateArn": "CustomDomainCertificateArnString"
+        "maxResults": "ListCustomDomainAssociationsRequestMaxResultsInteger",
+        "nextToken": "PaginationToken"
       }
     },
     "ListCustomDomainAssociationsRequestMaxResultsInteger": {
@@ -650,11 +576,11 @@
     "ListEndpointAccessRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "String",
         "maxResults": "ListEndpointAccessRequestMaxResultsInteger",
-        "workgroupName": "String",
+        "nextToken": "String",
+        "ownerAccount": "OwnerAccount",
         "vpcId": "String",
-        "ownerAccount": "OwnerAccount"
+        "workgroupName": "String"
       }
     },
     "ListEndpointAccessRequestMaxResultsInteger": {
@@ -665,9 +591,9 @@
     "ListManagedWorkgroupsRequest": {
       "type": "structure",
       "members": {
-        "sourceArn": "SourceArn",
+        "maxResults": "ListManagedWorkgroupsRequestMaxResultsInteger",
         "nextToken": "PaginationToken",
-        "maxResults": "ListManagedWorkgroupsRequestMaxResultsInteger"
+        "sourceArn": "SourceArn"
       }
     },
     "ListManagedWorkgroupsRequestMaxResultsInteger": {
@@ -678,8 +604,8 @@
     "ListNamespacesRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "String",
-        "maxResults": "ListNamespacesRequestMaxResultsInteger"
+        "maxResults": "ListNamespacesRequestMaxResultsInteger",
+        "nextToken": "String"
       }
     },
     "ListNamespacesRequestMaxResultsInteger": {
@@ -690,12 +616,12 @@
     "ListRecoveryPointsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "String",
-        "maxResults": "ListRecoveryPointsRequestMaxResultsInteger",
-        "startTime": "Timestamp",
         "endTime": "Timestamp",
+        "maxResults": "ListRecoveryPointsRequestMaxResultsInteger",
+        "namespaceArn": "String",
         "namespaceName": "NamespaceName",
-        "namespaceArn": "String"
+        "nextToken": "String",
+        "startTime": "Timestamp"
       }
     },
     "ListRecoveryPointsRequestMaxResultsInteger": {
@@ -706,8 +632,8 @@
     "ListReservationOfferingsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
-        "maxResults": "ListReservationOfferingsRequestMaxResultsInteger"
+        "maxResults": "ListReservationOfferingsRequestMaxResultsInteger",
+        "nextToken": "PaginationToken"
       }
     },
     "ListReservationOfferingsRequestMaxResultsInteger": {
@@ -718,8 +644,8 @@
     "ListReservationsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
-        "maxResults": "ListReservationsRequestMaxResultsInteger"
+        "maxResults": "ListReservationsRequestMaxResultsInteger",
+        "nextToken": "PaginationToken"
       }
     },
     "ListReservationsRequestMaxResultsInteger": {
@@ -727,22 +653,12 @@
       "min": 1,
       "max": 100
     },
-    "ListRoleAssociationsRequest": {
-      "type": "structure",
-      "required": [
-        "targetArn"
-      ],
-      "members": {
-        "targetArn": "AmazonResourceName",
-        "roleType": "RoleTypeName"
-      }
-    },
     "ListScheduledActionsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
         "maxResults": "ListScheduledActionsRequestMaxResultsInteger",
-        "namespaceName": "NamespaceName"
+        "namespaceName": "NamespaceName",
+        "nextToken": "PaginationToken"
       }
     },
     "ListScheduledActionsRequestMaxResultsInteger": {
@@ -753,9 +669,9 @@
     "ListSnapshotCopyConfigurationsRequest": {
       "type": "structure",
       "members": {
+        "maxResults": "ListSnapshotCopyConfigurationsRequestMaxResultsInteger",
         "namespaceName": "NamespaceName",
-        "nextToken": "PaginationToken",
-        "maxResults": "ListSnapshotCopyConfigurationsRequestMaxResultsInteger"
+        "nextToken": "PaginationToken"
       }
     },
     "ListSnapshotCopyConfigurationsRequestMaxResultsInteger": {
@@ -766,13 +682,13 @@
     "ListSnapshotsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "String",
+        "endTime": "Timestamp",
         "maxResults": "ListSnapshotsRequestMaxResultsInteger",
-        "namespaceName": "String",
         "namespaceArn": "String",
+        "namespaceName": "String",
+        "nextToken": "String",
         "ownerAccount": "String",
-        "startTime": "Timestamp",
-        "endTime": "Timestamp"
+        "startTime": "Timestamp"
       }
     },
     "ListSnapshotsRequestMaxResultsInteger": {
@@ -783,9 +699,9 @@
     "ListTableRestoreStatusRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
         "maxResults": "ListTableRestoreStatusRequestMaxResultsInteger",
         "namespaceName": "String",
+        "nextToken": "PaginationToken",
         "workgroupName": "String"
       }
     },
@@ -806,8 +722,8 @@
     "ListTracksRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "PaginationToken",
-        "maxResults": "ListTracksRequestMaxResultsInteger"
+        "maxResults": "ListTracksRequestMaxResultsInteger",
+        "nextToken": "PaginationToken"
       }
     },
     "ListTracksRequestMaxResultsInteger": {
@@ -818,10 +734,10 @@
     "ListUsageLimitsRequest": {
       "type": "structure",
       "members": {
-        "resourceArn": "String",
-        "usageType": "UsageLimitUsageType",
+        "maxResults": "ListUsageLimitsRequestMaxResultsInteger",
         "nextToken": "PaginationToken",
-        "maxResults": "ListUsageLimitsRequestMaxResultsInteger"
+        "resourceArn": "String",
+        "usageType": "UsageLimitUsageType"
       }
     },
     "ListUsageLimitsRequestMaxResultsInteger": {
@@ -832,8 +748,8 @@
     "ListWorkgroupsRequest": {
       "type": "structure",
       "members": {
-        "nextToken": "String",
         "maxResults": "ListWorkgroupsRequestMaxResultsInteger",
+        "nextToken": "String",
         "ownerAccount": "OwnerAccount"
       }
     },
@@ -863,17 +779,6 @@
       "max": 16,
       "member": "LogExport"
     },
-    "LoggingConfiguration": {
-      "type": "structure",
-      "members": {
-        "logExports": "LogExportList",
-        "logDestinationType": "LogDestinationType",
-        "s3TableAction": "S3TableAction",
-        "s3TableNames": "S3TableNameList",
-        "s3TableKmsKeyId": "KmsKeyId",
-        "s3TableGranularity": "ExpressS3TableGranularity"
-      }
-    },
     "Long": {
       "type": "long"
     },
@@ -881,13 +786,13 @@
       "type": "string",
       "min": 3,
       "max": 64,
-      "pattern": "[a-z0-9-]+"
+      "pattern": "^[a-z0-9-]+$"
     },
     "OwnerAccount": {
       "type": "string",
       "min": 1,
       "max": 12,
-      "pattern": ".*(\\d{12}).*"
+      "pattern": "(\\d{12})"
     },
     "PaginationToken": {
       "type": "string",
@@ -903,8 +808,8 @@
     "PerformanceTarget": {
       "type": "structure",
       "members": {
-        "status": "PerformanceTargetStatus",
-        "level": "PerformanceTargetLevelInteger"
+        "level": "PerformanceTargetLevelInteger",
+        "status": "PerformanceTargetStatus"
       }
     },
     "PerformanceTargetLevelInteger": {
@@ -919,21 +824,15 @@
         "DISABLED"
       ]
     },
-    "PrincipalInput": {
-      "type": "structure",
-      "members": {
-        "iam": "IamPrincipalInput"
-      }
-    },
     "PutResourcePolicyRequest": {
       "type": "structure",
       "required": [
-        "resourceArn",
-        "policy"
+        "policy",
+        "resourceArn"
       ],
       "members": {
-        "resourceArn": "String",
-        "policy": "String"
+        "policy": "String",
+        "resourceArn": "String"
       }
     },
     "RedshiftIdcApplicationArn": {
@@ -944,15 +843,15 @@
     "RestoreFromRecoveryPointRequest": {
       "type": "structure",
       "required": [
-        "recoveryPointId",
         "namespaceName",
+        "recoveryPointId",
         "workgroupName"
       ],
       "members": {
-        "recoveryPointId": "String",
+        "maintainIntegration": "Boolean",
         "namespaceName": "NamespaceName",
-        "workgroupName": "WorkgroupName",
-        "maintainIntegration": "Boolean"
+        "recoveryPointId": "String",
+        "workgroupName": "WorkgroupName"
       }
     },
     "RestoreFromSnapshotRequest": {
@@ -962,66 +861,61 @@
         "workgroupName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
-        "workgroupName": "WorkgroupName",
-        "snapshotName": "String",
-        "snapshotArn": "String",
-        "ownerAccount": "String",
-        "manageAdminPassword": "Boolean",
         "adminPasswordSecretKmsKeyId": "KmsKeyId",
-        "maintainIntegration": "Boolean"
+        "maintainIntegration": "Boolean",
+        "manageAdminPassword": "Boolean",
+        "namespaceName": "NamespaceName",
+        "ownerAccount": "String",
+        "snapshotArn": "String",
+        "snapshotName": "String",
+        "workgroupName": "WorkgroupName"
       }
     },
     "RestoreTableFromRecoveryPointRequest": {
       "type": "structure",
       "required": [
         "namespaceName",
-        "workgroupName",
+        "newTableName",
         "recoveryPointId",
         "sourceDatabaseName",
         "sourceTableName",
-        "newTableName"
+        "workgroupName"
       ],
       "members": {
+        "activateCaseSensitiveIdentifier": "Boolean",
         "namespaceName": "String",
-        "workgroupName": "String",
+        "newTableName": "String",
         "recoveryPointId": "String",
         "sourceDatabaseName": "String",
         "sourceSchemaName": "String",
         "sourceTableName": "String",
         "targetDatabaseName": "String",
         "targetSchemaName": "String",
-        "newTableName": "String",
-        "activateCaseSensitiveIdentifier": "Boolean"
+        "workgroupName": "String"
       }
     },
     "RestoreTableFromSnapshotRequest": {
       "type": "structure",
       "required": [
         "namespaceName",
-        "workgroupName",
+        "newTableName",
         "snapshotName",
         "sourceDatabaseName",
         "sourceTableName",
-        "newTableName"
+        "workgroupName"
       ],
       "members": {
+        "activateCaseSensitiveIdentifier": "Boolean",
         "namespaceName": "String",
-        "workgroupName": "String",
+        "newTableName": "String",
         "snapshotName": "String",
         "sourceDatabaseName": "String",
         "sourceSchemaName": "String",
         "sourceTableName": "String",
         "targetDatabaseName": "String",
         "targetSchemaName": "String",
-        "newTableName": "String",
-        "activateCaseSensitiveIdentifier": "Boolean"
+        "workgroupName": "String"
       }
-    },
-    "RoleTypeName": {
-      "type": "string",
-      "min": 1,
-      "max": 128
     },
     "S3TableAction": {
       "type": "string",
@@ -1041,7 +935,7 @@
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "(all|sys_[a-z0-9_]+)"
+      "pattern": "^(all|sys_[a-z0-9_]+)$"
     },
     "S3TableNameList": {
       "type": "list",
@@ -1060,7 +954,7 @@
       "type": "string",
       "min": 3,
       "max": 60,
-      "pattern": "[a-z0-9-]+"
+      "pattern": "^[a-z0-9-]+$"
     },
     "SecurityGroupId": {
       "type": "string"
@@ -1076,7 +970,7 @@
     },
     "SourceArn": {
       "type": "string",
-      "pattern": "arn:aws[a-z-]*:glue:[a-z0-9-]+:\\d+:(database|catalog)[a-z0-9-:]*(?:/[A-Za-z0-9-_]{1,255})*"
+      "pattern": "^arn:aws[a-z-]*:glue:[a-z0-9-]+:\\d+:(database|catalog)[a-z0-9-:]*(?:/[A-Za-z0-9-_]{1,255})*$"
     },
     "String": {
       "type": "string"
@@ -1087,24 +981,6 @@
     "SubnetIdList": {
       "type": "list",
       "member": "SubnetId"
-    },
-    "SystemRoleName": {
-      "type": "string",
-      "min": 1,
-      "max": 64
-    },
-    "SystemRoleNameList": {
-      "type": "list",
-      "min": 0,
-      "max": 20,
-      "member": "SystemRoleName"
-    },
-    "SystemRolesFederationSetting": {
-      "type": "structure",
-      "members": {
-        "roles": "SystemRoleNameList",
-        "inherited": "Boolean"
-      }
     },
     "Tag": {
       "type": "structure",
@@ -1163,7 +1039,7 @@
       "type": "string",
       "min": 1,
       "max": 256,
-      "pattern": "[a-zA-Z0-9_]+"
+      "pattern": "^[a-zA-Z0-9_]+$"
     },
     "UntagResourceRequest": {
       "type": "structure",
@@ -1179,14 +1055,14 @@
     "UpdateCustomDomainAssociationRequest": {
       "type": "structure",
       "required": [
-        "workgroupName",
+        "customDomainCertificateArn",
         "customDomainName",
-        "customDomainCertificateArn"
+        "workgroupName"
       ],
       "members": {
-        "workgroupName": "WorkgroupName",
+        "customDomainCertificateArn": "CustomDomainCertificateArnString",
         "customDomainName": "CustomDomainName",
-        "customDomainCertificateArn": "CustomDomainCertificateArnString"
+        "workgroupName": "WorkgroupName"
       }
     },
     "UpdateEndpointAccessRequest": {
@@ -1199,26 +1075,18 @@
         "vpcSecurityGroupIds": "VpcSecurityGroupIdList"
       }
     },
-    "UpdateExpressConfigurationRequest": {
-      "type": "structure",
-      "members": {
-        "configParameters": "ConfigParameterList",
-        "maxCapacity": "Integer",
-        "loggingConfiguration": "LoggingConfiguration"
-      }
-    },
     "UpdateLakehouseConfigurationRequest": {
       "type": "structure",
       "required": [
         "namespaceName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
-        "lakehouseRegistration": "LakehouseRegistration",
         "catalogName": "CatalogNameString",
-        "lakehouseIdcRegistration": "LakehouseIdcRegistration",
+        "dryRun": "Boolean",
         "lakehouseIdcApplicationArn": "String",
-        "dryRun": "Boolean"
+        "lakehouseIdcRegistration": "LakehouseIdcRegistration",
+        "lakehouseRegistration": "LakehouseRegistration",
+        "namespaceName": "NamespaceName"
       }
     },
     "UpdateNamespaceRequest": {
@@ -1227,21 +1095,20 @@
         "namespaceName"
       ],
       "members": {
-        "namespaceName": "NamespaceName",
+        "adminPasswordSecretKmsKeyId": "KmsKeyId",
         "adminUserPassword": "DbPassword",
         "adminUsername": "DbUser",
-        "kmsKeyId": "String",
         "defaultIamRoleArn": "String",
         "iamRoles": "IamRoleArnList",
+        "kmsKeyId": "String",
+        "logDestinationType": "LogDestinationType",
         "logExports": "LogExportList",
         "manageAdminPassword": "Boolean",
-        "adminPasswordSecretKmsKeyId": "KmsKeyId",
-        "logDestinationType": "LogDestinationType",
+        "namespaceName": "NamespaceName",
         "s3TableAction": "S3TableAction",
-        "s3TableNames": "S3TableNameList",
-        "s3TableKmsKeyId": "KmsKeyId",
         "s3TableGranularity": "S3TableGranularity",
-        "identityConfiguration": "IdentityConfiguration"
+        "s3TableKmsKeyId": "KmsKeyId",
+        "s3TableNames": "S3TableNameList"
       }
     },
     "UpdateScheduledActionRequest": {
@@ -1250,14 +1117,14 @@
         "scheduledActionName"
       ],
       "members": {
-        "scheduledActionName": "ScheduledActionName",
-        "targetAction": "TargetAction",
-        "schedule": "Schedule",
-        "roleArn": "IamRoleArn",
         "enabled": "Boolean",
+        "endTime": "Timestamp",
+        "roleArn": "IamRoleArn",
+        "schedule": "Schedule",
         "scheduledActionDescription": "String",
+        "scheduledActionName": "ScheduledActionName",
         "startTime": "Timestamp",
-        "endTime": "Timestamp"
+        "targetAction": "TargetAction"
       }
     },
     "UpdateSnapshotCopyConfigurationRequest": {
@@ -1276,8 +1143,8 @@
         "snapshotName"
       ],
       "members": {
-        "snapshotName": "String",
-        "retentionPeriod": "Integer"
+        "retentionPeriod": "Integer",
+        "snapshotName": "String"
       }
     },
     "UpdateUsageLimitRequest": {
@@ -1286,9 +1153,9 @@
         "usageLimitId"
       ],
       "members": {
-        "usageLimitId": "String",
         "amount": "Long",
-        "breachAction": "UsageLimitBreachAction"
+        "breachAction": "UsageLimitBreachAction",
+        "usageLimitId": "String"
       }
     },
     "UpdateWorkgroupRequest": {
@@ -1297,19 +1164,19 @@
         "workgroupName"
       ],
       "members": {
-        "workgroupName": "WorkgroupName",
         "baseCapacity": "Integer",
-        "enhancedVpcRouting": "Boolean",
         "configParameters": "ConfigParameterList",
-        "publiclyAccessible": "Boolean",
-        "subnetIds": "SubnetIdList",
-        "securityGroupIds": "SecurityGroupIdList",
-        "port": "Integer",
-        "maxCapacity": "Integer",
+        "enhancedVpcRouting": "Boolean",
+        "extraComputeForAutomaticOptimization": "Boolean",
         "ipAddressType": "IpAddressType",
+        "maxCapacity": "Integer",
+        "port": "Integer",
         "pricePerformanceTarget": "PerformanceTarget",
+        "publiclyAccessible": "Boolean",
+        "securityGroupIds": "SecurityGroupIdList",
+        "subnetIds": "SubnetIdList",
         "trackName": "TrackName",
-        "extraComputeForAutomaticOptimization": "Boolean"
+        "workgroupName": "WorkgroupName"
       }
     },
     "UsageLimitBreachAction": {
@@ -1346,7 +1213,7 @@
       "type": "string",
       "min": 3,
       "max": 64,
-      "pattern": "[a-z0-9-]+"
+      "pattern": "^[a-z0-9-]+$"
     },
     "WorkgroupNameList": {
       "type": "list",

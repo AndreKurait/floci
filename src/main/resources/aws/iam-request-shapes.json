@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_shapes.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.44.13 (local/aws/botocore)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -28,9 +28,6 @@
     "CreateServiceSpecificCredential": "CreateServiceSpecificCredentialRequest",
     "CreateUser": "CreateUserRequest",
     "CreateVirtualMFADevice": "CreateVirtualMFADeviceRequest",
-    "CreateWorkloadIdentityProvider": "CreateWorkloadIdentityProviderRequest",
-    "CreateWorkloadIdentityProviderOutboundSigner": "CreateWorkloadIdentityProviderOutboundSignerRequest",
-    "CreateWorkloadIdentityTemplate": "CreateWorkloadIdentityTemplateRequest",
     "DeactivateMFADevice": "DeactivateMFADeviceRequest",
     "DeleteAccessKey": "DeleteAccessKeyRequest",
     "DeleteGroup": "DeleteGroupRequest",
@@ -53,17 +50,10 @@
     "DeleteUserPermissionsBoundary": "DeleteUserPermissionsBoundaryRequest",
     "DeleteUserPolicy": "DeleteUserPolicyRequest",
     "DeleteVirtualMFADevice": "DeleteVirtualMFADeviceRequest",
-    "DeleteWorkloadIdentityProvider": "DeleteWorkloadIdentityProviderRequest",
-    "DeleteWorkloadIdentityProviderOutboundSigner": "DeleteWorkloadIdentityProviderOutboundSignerRequest",
-    "DeleteWorkloadIdentityProviderResourcePolicy": "DeleteWorkloadIdentityProviderResourcePolicyRequest",
-    "DeleteWorkloadIdentityTemplate": "DeleteWorkloadIdentityTemplateRequest",
-    "DeleteWorkloadIdentityTemplateAttestationPolicy": "DeleteWorkloadIdentityTemplateAttestationPolicyRequest",
     "DetachGroupPolicy": "DetachGroupPolicyRequest",
     "DetachRolePolicy": "DetachRolePolicyRequest",
     "DetachUserPolicy": "DetachUserPolicyRequest",
-    "DisableWorkloadIdentityProviderOutboundSigner": "DisableWorkloadIdentityProviderOutboundSignerRequest",
     "EnableMFADevice": "EnableMFADeviceRequest",
-    "EnableWorkloadIdentityProviderOutboundSigner": "EnableWorkloadIdentityProviderOutboundSignerRequest",
     "GenerateOrganizationsAccessReport": "GenerateOrganizationsAccessReportRequest",
     "GenerateServiceLastAccessedDetails": "GenerateServiceLastAccessedDetailsRequest",
     "GetAccessKeyLastUsed": "GetAccessKeyLastUsedRequest",
@@ -92,11 +82,6 @@
     "GetServiceLinkedRoleDeletionStatus": "GetServiceLinkedRoleDeletionStatusRequest",
     "GetUser": "GetUserRequest",
     "GetUserPolicy": "GetUserPolicyRequest",
-    "GetWorkloadIdentityProvider": "GetWorkloadIdentityProviderRequest",
-    "GetWorkloadIdentityProviderDeletionStatus": "GetWorkloadIdentityProviderDeletionStatusRequest",
-    "GetWorkloadIdentityProviderResourcePolicy": "GetWorkloadIdentityProviderResourcePolicyRequest",
-    "GetWorkloadIdentityTemplate": "GetWorkloadIdentityTemplateRequest",
-    "GetWorkloadIdentityTemplateAttestationPolicy": "GetWorkloadIdentityTemplateAttestationPolicyRequest",
     "ListAccessKeys": "ListAccessKeysRequest",
     "ListAccountAliases": "ListAccountAliasesRequest",
     "ListAttachedGroupPolicies": "ListAttachedGroupPoliciesRequest",
@@ -130,19 +115,12 @@
     "ListUserTags": "ListUserTagsRequest",
     "ListUsers": "ListUsersRequest",
     "ListVirtualMFADevices": "ListVirtualMFADevicesRequest",
-    "ListWorkloadIdentityProviderOutboundSigners": "ListWorkloadIdentityProviderOutboundSignersRequest",
-    "ListWorkloadIdentityProviderTags": "ListWorkloadIdentityProviderTagsRequest",
-    "ListWorkloadIdentityProviders": "ListWorkloadIdentityProvidersRequest",
-    "ListWorkloadIdentityTemplateTags": "ListWorkloadIdentityTemplateTagsRequest",
-    "ListWorkloadIdentityTemplates": "ListWorkloadIdentityTemplatesRequest",
     "PutAccountProperties": "PutAccountPropertiesRequest",
     "PutGroupPolicy": "PutGroupPolicyRequest",
     "PutRolePermissionsBoundary": "PutRolePermissionsBoundaryRequest",
     "PutRolePolicy": "PutRolePolicyRequest",
     "PutUserPermissionsBoundary": "PutUserPermissionsBoundaryRequest",
     "PutUserPolicy": "PutUserPolicyRequest",
-    "PutWorkloadIdentityProviderResourcePolicy": "PutWorkloadIdentityProviderResourcePolicyRequest",
-    "PutWorkloadIdentityTemplateAttestationPolicy": "PutWorkloadIdentityTemplateAttestationPolicyRequest",
     "RejectDelegationRequest": "RejectDelegationRequestRequest",
     "RemoveClientIDFromOpenIDConnectProvider": "RemoveClientIDFromOpenIDConnectProviderRequest",
     "RemoveRoleFromInstanceProfile": "RemoveRoleFromInstanceProfileRequest",
@@ -162,8 +140,6 @@
     "TagSAMLProvider": "TagSAMLProviderRequest",
     "TagServerCertificate": "TagServerCertificateRequest",
     "TagUser": "TagUserRequest",
-    "TagWorkloadIdentityProvider": "TagWorkloadIdentityProviderRequest",
-    "TagWorkloadIdentityTemplate": "TagWorkloadIdentityTemplateRequest",
     "UntagInstanceProfile": "UntagInstanceProfileRequest",
     "UntagMFADevice": "UntagMFADeviceRequest",
     "UntagOpenIDConnectProvider": "UntagOpenIDConnectProviderRequest",
@@ -172,8 +148,6 @@
     "UntagSAMLProvider": "UntagSAMLProviderRequest",
     "UntagServerCertificate": "UntagServerCertificateRequest",
     "UntagUser": "UntagUserRequest",
-    "UntagWorkloadIdentityProvider": "UntagWorkloadIdentityProviderRequest",
-    "UntagWorkloadIdentityTemplate": "UntagWorkloadIdentityTemplateRequest",
     "UpdateAccessKey": "UpdateAccessKeyRequest",
     "UpdateAccountPasswordPolicy": "UpdateAccountPasswordPolicyRequest",
     "UpdateAssumeRolePolicy": "UpdateAssumeRolePolicyRequest",
@@ -189,7 +163,6 @@
     "UpdateServiceSpecificCredential": "UpdateServiceSpecificCredentialRequest",
     "UpdateSigningCertificate": "UpdateSigningCertificateRequest",
     "UpdateUser": "UpdateUserRequest",
-    "UpdateWorkloadIdentityProviderOutboundSigner": "UpdateWorkloadIdentityProviderOutboundSignerRequest",
     "UploadSSHPublicKey": "UploadSSHPublicKeyRequest",
     "UploadServerCertificate": "UploadServerCertificateRequest",
     "UploadSigningCertificate": "UploadSigningCertificateRequest"
@@ -557,47 +530,6 @@
         "Tags": "tagListType"
       }
     },
-    "CreateWorkloadIdentityProviderOutboundSignerRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "OutboundSigner"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration",
-        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
-      }
-    },
-    "CreateWorkloadIdentityProviderRequest": {
-      "type": "structure",
-      "required": [
-        "ProviderName",
-        "Scheme"
-      ],
-      "members": {
-        "ProviderName": "workloadIdentityProviderNameType",
-        "Description": "workloadIdentityProviderDescriptionType",
-        "Scheme": "workloadIdentityProviderSchemeType",
-        "WorkloadIdentityDomain": "WorkloadIdentityDomainType",
-        "ResourceScope": "workloadIdentityProviderScopeType",
-        "Tags": "tagListType"
-      }
-    },
-    "CreateWorkloadIdentityTemplateRequest": {
-      "type": "structure",
-      "members": {
-        "Name": "WorkloadIdentityTemplateNameType",
-        "Description": "WorkloadIdentityDescriptionType",
-        "ResourceScope": "WorkloadIdentityResourceScopeType",
-        "WorkloadIdentityProviderArn": "arnType",
-        "PathPrefix": "WorkloadIdentityPathPrefixType",
-        "PathPattern": "WorkloadIdentityTemplatePathPatternType",
-        "AttestationPolicy": "policyDocumentType",
-        "Tags": "tagListType",
-        "TemplateDefinition": "WorkloadIdentityTemplateDefinitionType"
-      }
-    },
     "DeactivateMFADeviceRequest": {
       "type": "structure",
       "required": [
@@ -814,53 +746,6 @@
         "SerialNumber": "serialNumberType"
       }
     },
-    "DeleteWorkloadIdentityProviderOutboundSignerRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "OutboundSigner"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration"
-      }
-    },
-    "DeleteWorkloadIdentityProviderRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType"
-      }
-    },
-    "DeleteWorkloadIdentityProviderResourcePolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType"
-      }
-    },
-    "DeleteWorkloadIdentityTemplateAttestationPolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType"
-      }
-    },
-    "DeleteWorkloadIdentityTemplateRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType"
-      }
-    },
     "DeletionTaskIdType": {
       "type": "string",
       "min": 1,
@@ -899,17 +784,6 @@
         "PolicyArn": "arnType"
       }
     },
-    "DisableWorkloadIdentityProviderOutboundSignerRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "SignerType"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "SignerType": "workloadIdentityOutboundSignerTypeType"
-      }
-    },
     "EnableMFADeviceRequest": {
       "type": "structure",
       "required": [
@@ -923,18 +797,6 @@
         "SerialNumber": "serialNumberType",
         "AuthenticationCode1": "authenticationCodeType",
         "AuthenticationCode2": "authenticationCodeType"
-      }
-    },
-    "EnableWorkloadIdentityProviderOutboundSignerRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "SignerType"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "SignerType": "workloadIdentityOutboundSignerTypeType",
-        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
       }
     },
     "EntityType": {
@@ -1218,51 +1080,6 @@
       "type": "structure",
       "members": {
         "UserName": "existingUserNameType"
-      }
-    },
-    "GetWorkloadIdentityProviderDeletionStatusRequest": {
-      "type": "structure",
-      "required": [
-        "DeletionTaskId"
-      ],
-      "members": {
-        "DeletionTaskId": "DeletionTaskIdType"
-      }
-    },
-    "GetWorkloadIdentityProviderRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType"
-      }
-    },
-    "GetWorkloadIdentityProviderResourcePolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType"
-      }
-    },
-    "GetWorkloadIdentityTemplateAttestationPolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType"
-      }
-    },
-    "GetWorkloadIdentityTemplateRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType"
       }
     },
     "InlinePolicyIdentifierType": {
@@ -1610,60 +1427,6 @@
         "MaxItems": "maxItemsType"
       }
     },
-    "ListWorkloadIdentityProviderOutboundSignersRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "Marker": "markerType",
-        "MaxItems": "maxItemsType"
-      }
-    },
-    "ListWorkloadIdentityProviderTagsRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "Marker": "markerType",
-        "MaxItems": "maxItemsType"
-      }
-    },
-    "ListWorkloadIdentityProvidersRequest": {
-      "type": "structure",
-      "members": {
-        "ResourceScope": "workloadIdentityProviderScopeType",
-        "Marker": "markerType",
-        "MaxItems": "maxItemsType"
-      }
-    },
-    "ListWorkloadIdentityTemplateTagsRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType",
-        "Marker": "markerType",
-        "MaxItems": "maxItemsType"
-      }
-    },
-    "ListWorkloadIdentityTemplatesRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "ResourceScope": "WorkloadIdentityResourceScopeType",
-        "Marker": "markerType",
-        "MaxItems": "maxItemsType",
-        "Filter": "workloadIdentityTemplateFilterType"
-      }
-    },
     "OpenIDConnectProviderUrlType": {
       "type": "string",
       "min": 1,
@@ -1794,28 +1557,6 @@
         "UserName": "existingUserNameType",
         "PolicyName": "policyNameType",
         "PolicyDocument": "policyDocumentType"
-      }
-    },
-    "PutWorkloadIdentityProviderResourcePolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "PolicyDocument"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "PolicyDocument": "policyDocumentType"
-      }
-    },
-    "PutWorkloadIdentityTemplateAttestationPolicyRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn",
-        "AttestationPolicy"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType",
-        "AttestationPolicy": "policyDocumentType"
       }
     },
     "RejectDelegationRequestRequest": {
@@ -2079,28 +1820,6 @@
         "Tags": "tagListType"
       }
     },
-    "TagWorkloadIdentityProviderRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "Tags"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "Tags": "tagListType"
-      }
-    },
-    "TagWorkloadIdentityTemplateRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn",
-        "Tags"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType",
-        "Tags": "tagListType"
-      }
-    },
     "UntagInstanceProfileRequest": {
       "type": "structure",
       "required": [
@@ -2171,28 +1890,6 @@
       ],
       "members": {
         "UserName": "existingUserNameType"
-      }
-    },
-    "UntagWorkloadIdentityProviderRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "TagKeys"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "TagKeys": "tagKeyListType"
-      }
-    },
-    "UntagWorkloadIdentityTemplateRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityTemplateArn",
-        "TagKeys"
-      ],
-      "members": {
-        "WorkloadIdentityTemplateArn": "arnType",
-        "TagKeys": "tagKeyListType"
       }
     },
     "UpdateAccessKeyRequest": {
@@ -2370,18 +2067,6 @@
         "NewUserName": "userNameType"
       }
     },
-    "UpdateWorkloadIdentityProviderOutboundSignerRequest": {
-      "type": "structure",
-      "required": [
-        "WorkloadIdentityProviderArn",
-        "OutboundSigner"
-      ],
-      "members": {
-        "WorkloadIdentityProviderArn": "arnType",
-        "OutboundSigner": "WorkloadIdentityOutboundSignerConfiguration",
-        "SigningDelayInHours": "workloadIdentitySigningDelayInHoursType"
-      }
-    },
     "UploadSSHPublicKeyRequest": {
       "type": "structure",
       "members": {
@@ -2406,79 +2091,6 @@
         "UserName": "existingUserNameType",
         "CertificateBody": "certificateBodyType"
       }
-    },
-    "WorkloadIdentityDescriptionType": {
-      "type": "string",
-      "min": 0,
-      "max": 1000,
-      "pattern": "^[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*$"
-    },
-    "WorkloadIdentityDomainType": {
-      "type": "string",
-      "min": 1,
-      "max": 64,
-      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,31}$"
-    },
-    "WorkloadIdentityOutboundSignerConfiguration": {
-      "type": "structure",
-      "members": {
-        "X509": "WorkloadIdentityPrivateCa"
-      }
-    },
-    "WorkloadIdentityPathPrefixType": {
-      "type": "string",
-      "min": 1,
-      "max": 64,
-      "pattern": "^(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*$"
-    },
-    "WorkloadIdentityPrivateCa": {
-      "type": "structure",
-      "required": [
-        "CertificateAuthorityId",
-        "AccountId"
-      ],
-      "members": {
-        "CertificateAuthorityId": "workloadIdentityCertificateAuthorityIdType",
-        "AccountId": "accountIdType"
-      }
-    },
-    "WorkloadIdentityReplacementValueEntry": {
-      "type": "structure",
-      "required": [
-        "Values"
-      ],
-      "members": {
-        "Values": "workloadIdentityReplacementValueListType"
-      }
-    },
-    "WorkloadIdentityResourceScopeType": {
-      "type": "string",
-      "enum": [
-        "ACCOUNT",
-        "ORGANIZATION"
-      ]
-    },
-    "WorkloadIdentityTemplateDefinitionType": {
-      "type": "structure",
-      "required": [
-        "TemplateDefinitionArn"
-      ],
-      "members": {
-        "TemplateDefinitionArn": "arnType",
-        "ReplacementValues": "mapStringWorkloadIdentityReplacementValueEntry"
-      }
-    },
-    "WorkloadIdentityTemplateNameType": {
-      "type": "string",
-      "min": 1,
-      "max": 128,
-      "pattern": "^[A-Za-z0-9_-]+$"
-    },
-    "WorkloadIdentityTemplatePathPatternType": {
-      "type": "string",
-      "min": 3,
-      "max": 16384,
-      "pattern": "^(?=.*\\{)(?:\\{[A-Za-z0-9:/._-]+\\}|(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+)(?:/(?:\\{[A-Za-z0-9:/._-]+\\}|(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+))*$"
     },
     "aWSServiceNameType": {
       "type": "string",
@@ -2659,12 +2271,6 @@
       "max": 30,
       "key": "stringType",
       "value": "ReplacementValueEntry"
-    },
-    "mapStringWorkloadIdentityReplacementValueEntry": {
-      "type": "map",
-      "max": 30,
-      "key": "stringType",
-      "value": "WorkloadIdentityReplacementValueEntry"
     },
     "markerType": {
       "type": "string",
@@ -2924,11 +2530,6 @@
       "min": 0,
       "max": 128
     },
-    "tagKeyListType": {
-      "type": "list",
-      "max": 50,
-      "member": "tagKeyType"
-    },
     "tagKeyType": {
       "type": "string",
       "min": 1,
@@ -2965,60 +2566,6 @@
       "type": "string",
       "min": 1,
       "pattern": "[\\w+=,.@-]+"
-    },
-    "workloadIdentityCertificateAuthorityIdType": {
-      "type": "string",
-      "min": 1,
-      "max": 256,
-      "pattern": "^[a-zA-Z0-9_-]+$"
-    },
-    "workloadIdentityOutboundSignerTypeType": {
-      "type": "string",
-      "enum": [
-        "X509",
-        "JWT"
-      ]
-    },
-    "workloadIdentityProviderDescriptionType": {
-      "type": "string",
-      "max": 255,
-      "pattern": "^[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*$"
-    },
-    "workloadIdentityProviderNameType": {
-      "type": "string",
-      "min": 1,
-      "max": 128,
-      "pattern": "^[A-Za-z0-9_.-]+$"
-    },
-    "workloadIdentityProviderSchemeType": {
-      "type": "string",
-      "enum": [
-        "NONE",
-        "SPIFFE"
-      ]
-    },
-    "workloadIdentityProviderScopeType": {
-      "type": "string",
-      "enum": [
-        "ACCOUNT",
-        "ORGANIZATION"
-      ]
-    },
-    "workloadIdentityReplacementValueListType": {
-      "type": "list",
-      "min": 1,
-      "max": 20,
-      "member": "stringType"
-    },
-    "workloadIdentitySigningDelayInHoursType": {
-      "type": "integer",
-      "min": 1,
-      "max": 48
-    },
-    "workloadIdentityTemplateFilterType": {
-      "type": "string",
-      "min": 1,
-      "max": 256
     }
   }
 }
