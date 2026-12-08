@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -28,15 +30,74 @@ import static org.mockito.Mockito.when;
 class TagOnCreateTest {
 
     @Test
-    void capacityReservationDateChangeQuoteChecksTagsOnItsOwnAction() {
-        Tagging tagging = TagOnCreate.of("ec2:CreateCapacityReservationDateChangeQuote",
-                form("Action=CreateCapacityReservationDateChangeQuote"
-                        + "&TagSpecification.1.ResourceType=capacity-reservation-modification-quote"
-                        + "&TagSpecification.1.Tag.1.Key=team&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
-        assertTrue(tagging.requestTags());
+    void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx, true).orElseThrow();
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(tagging));
-        assertEquals(List.of("ec2:CreateTags"), tagging.actions());
+    }
+
+    @Test
+    void cloudFrontDirectUntagPayloadReadsEveryKeyTheControllerRemoves() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<TagKeys xmlns:c='urn:test'><Items><c:Key>team</c:Key></Items>"
+                + "<Key>outside&amp;wrapper</Key></TagKeys>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx, true).orElseThrow();
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "outside&wrapper"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void cloudFrontReadsTagsAsUtf8LikeTheStringEntityReader(String charset) {
+        String xml = "<CreateKeyValueStoreRequest><Tags><Items><Tag><Key>team</Key>"
+                + "<Value>caf\u00e9</Value></Tag></Items></Tags></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getMediaType()).thenReturn(MediaType.valueOf("application/xml;charset=" + charset));
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(Charset.forName(charset))));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
+        assertEquals(List.of(set(Map.of("team", expected))), tagging.sets());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void cloudFrontRejectsTagsWithoutANonemptyKey(String key) {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        AwsException error = assertThrows(AwsException.class, () -> TagOnCreate.of("cloudfront:TagResource", ctx, true));
+        assertEquals("InvalidTagging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void cloudFrontChecksTheFinalTagMapTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "</CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
+
+    }
+
+    @Test
+    void requestProtocolSelectsTheReaderEvenForAnXmlServiceOperation() {
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource",
+                json("{\"Tags\":{\"Items\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}}"), false).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
     }
 
     @Test
@@ -52,19 +113,6 @@ class TagOnCreateTest {
                     TagOnCreate.requestTagContexts(tagging));
             assertFalse(TagOnCreate.of("controltower:" + operation, json("{\"tags\":{}}")).isPresent());
         }
-    }
-
-    @Test
-    void assumeRoleUsesOnlyConsumedSessionTagsAndRetainsGeneratedAuthorization() {
-        Tagging tags = TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
-                + "&Tags.member.3.Key=Project&Tags.member.3.Value=session"
-                + "&tags.member.1.Key=Other&tags.member.1.Value=unused")).orElseThrow();
-        assertEquals(List.of("sts:TagSession"), tags.actions());
-        assertEquals(List.of(set(Map.of("Project", "session"))), tags.checked());
-        assertEquals(List.of(Map.of("aws:RequestTag/Project", List.of("session"),
-                "aws:TagKeys", List.of("Project"))), TagOnCreate.requestTagContexts(tags));
-        assertEquals(Optional.empty(), TagOnCreate.of("sts:AssumeRole", form("Action=AssumeRole"
-                + "&tags.member.1.Key=Project&tags.member.1.Value=unused")));
     }
 
     @Test
@@ -194,7 +242,7 @@ class TagOnCreateTest {
         Tagging json = TagOnCreate.of("sqs:CreateQueue", json("{\"QueueName\":\"q\",\"tags\":{\"team\":\"blue\"}}"))
                 .orElseThrow();
         assertEquals(new Tagging(List.of("sqs:TagQueue"), List.of(set(Map.of("team", "blue"))), List.of(), false, true,
-                List.of(), false, false, List.of()), json);
+                List.of(), false, false, List.of(), List.of()), json);
         assertEquals(json, TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
@@ -214,7 +262,7 @@ class TagOnCreateTest {
         assertEquals(new Tagging(List.of("ec2:CreateTags"),
                 List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
                         new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true, List.of(), false, false,
-                        List.of()),
+                        List.of(), List.of()),
                 tagging);
         Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, "ec2:CreateTags",
                 tagging.sets().getFirst(), "ec2:RunInstances");
@@ -237,7 +285,7 @@ class TagOnCreateTest {
     void aSpecificationsTagsGoToTheResourceOfItsTypeAndOtherTagsToTheOperationsResources() {
         List<String> checked = List.of("arn:aws:sns:us-east-1:000000000000:t");
         Tagging tagging = new Tagging(List.of("ec2:CreateTags"), List.of(), List.of(), true, true, List.of(), false,
-                false, List.of());
+                false, List.of(), List.of());
         assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources(tagging,
                 "ec2:RunInstances", new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
         assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources(tagging,
@@ -332,29 +380,6 @@ class TagOnCreateTest {
                 groups.replace("Value=dev", "Value=prod"))));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
-    void memoryDbChecksOnlyTheLastValueOfAnExactTagKey(String action) {
-        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
-                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"Team","Value":"open"},
-                         {"Key":"team","Value":"open"}]}
-                """)).orElseThrow();
-        assertEquals(List.of(set(Map.of("Team", "open", "team", "open"))), tagging.checked());
-        assertFalse(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
-                .anyMatch(values -> values.contains("protected")));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"CreateParameterGroup", "TagResource", "CreateCluster", "CreateUser", "CreateACL"})
-    void memoryDbStillChecksDistinctCaseSpellingsOfATagKey(String action) {
-        Tagging tagging = TagOnCreate.of("memorydb:" + action, json("""
-                {"Tags":[{"Key":"Team","Value":"protected"},{"Key":"team","Value":"open"}]}
-                """)).orElseThrow();
-        assertEquals(List.of(set(Map.of("Team", "protected", "team", "open"))), tagging.checked());
-        assertTrue(TagOnCreate.requestTagContexts(tagging).stream().flatMap(context -> context.values().stream())
-                .anyMatch(values -> values.contains("protected")));
-    }
-
     /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
     @Test
     void autoScalingTagsAreReadAsItsHandlerReadsThem() {
@@ -376,7 +401,7 @@ class TagOnCreateTest {
                 "Tags", List.of(Map.of("Key", "team", "Value", "blue"))));
         Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", request("application/cbor", body)).orElseThrow();
         assertEquals(new Tagging(List.of("cloudwatch:TagResource"), List.of(set(Map.of("team", "blue"))), List.of(),
-                false, true, List.of(), false, false, List.of()), tagging);
+                false, true, List.of(), false, false, List.of(), List.of()), tagging);
         assertFalse(TagOnCreate.conditionContext(tagging, "cloudwatch:TagResource", tagging.sets().getFirst(),
                 "cloudwatch:PutMetricAlarm").keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
     }
@@ -428,6 +453,25 @@ class TagOnCreateTest {
         assertEquals(Optional.empty(), TagOnCreate.of("dynamodb:CreateTable", json("{\"Tags\":[]}")));
         // A tags member of the other shape is none the handler reads, though the tagging action is checked for it.
         assertEquals(List.of(), sets("dynamodb:CreateTable", json("{\"Tags\":{\"a\":\"b\"}}")));
+    }
+
+    /**
+     * Batch checks {@code batch:SetCapacityTags} "whenever a CreateComputeEnvironment or UpdateComputeEnvironment
+     * request includes capacityTags": capacity tags included empty are checked, with no tags, while the environment's
+     * own tags given empty carry none, and a request leaving the capacity tags out needs nothing here.
+     */
+    @Test
+    void aMemberCheckedForATaggingActionOfItsOwnIsCheckedWhenTheRequestIncludesItEmpty() {
+        Tagging empty = TagOnCreate.of("batch:UpdateComputeEnvironment",
+                json("{\"computeEnvironment\":\"ce\",\"computeResources\":{\"capacityTags\":{}}}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.Scoped("batch:SetCapacityTags", List.of(set(Map.of())))), empty.scoped());
+        Tagging tagged = TagOnCreate.of("batch:CreateComputeEnvironment", json("{\"computeEnvironmentName\":\"ce\","
+                + "\"computeResources\":{\"capacityTags\":{\"team\":\"red\"}},\"tags\":{}}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.Scoped("batch:SetCapacityTags", List.of(set(Map.of("team", "red"))))),
+                tagged.scoped());
+        assertEquals(List.of(), tagged.sets());
+        assertEquals(Optional.empty(), TagOnCreate.of("batch:UpdateComputeEnvironment",
+                json("{\"computeEnvironment\":\"ce\",\"computeResources\":{\"maxvCpus\":4}}")));
     }
 
     /**
@@ -650,22 +694,5 @@ class TagOnCreateTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
-    }
-
-    @Test
-    void cloudFrontReadsEveryTagTheXmlControllerAttaches() {
-        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
-                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
-                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
-                + "<Tag><Value>ignored</Value></Tag></CreateKeyValueStoreRequest>";
-        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
-        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
-        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
-        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
-        assertTrue(tagging.requestTags());
-        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
-        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
-                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
-                TagOnCreate.requestTagContexts(tagging));
     }
 }

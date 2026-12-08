@@ -216,7 +216,7 @@ public final class RequestResources {
                                   String accountId, StoredResourceArns stored, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
+        if (targets != null) {
             Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
             return targetArns(targets, formats(table, operation), form,
                     form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId);
@@ -230,13 +230,9 @@ public final class RequestResources {
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
         Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
-        List<String> arns = new ArrayList<>(resources.isEmpty() ? List.of()
+        return resources.isEmpty() ? List.of()
                 : named(operation, resources, formats(table, operation), form, body, partition, region, accountId,
-                        stored, signer(resources, ctx, stored)));
-        if (targets != null) {
-            arns.addAll(targetArns(targets, formats(table, operation), sent, body, partition, region, accountId));
-        }
-        return List.copyOf(arns);
+                        stored, signer(resources, ctx, stored));
     }
 
     /**
@@ -371,7 +367,7 @@ public final class RequestResources {
                                       String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
+        if (targets != null) {
             return targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId);
         }
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
@@ -379,12 +375,7 @@ public final class RequestResources {
         if (resources == null || resources.isEmpty()) {
             return List.of();
         }
-        List<String> arns = new ArrayList<>(named(operation, resources, formats(table, operation), Map.of(), body,
-                partition, region, accountId, stored));
-        if (targets != null) {
-            arns.addAll(targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId));
-        }
-        return List.copyOf(arns);
+        return named(operation, resources, formats(table, operation), Map.of(), body, partition, region, accountId, stored);
     }
 
     /**
@@ -543,8 +534,7 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String value : values(form, body, resource.arn())) {
-                    String named = resourceSelector(operation, resource.arn(), value);
+                for (String named : values(form, body, resource.arn())) {
                     if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
@@ -573,7 +563,7 @@ public final class RequestResources {
                     stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
                 }
             } else {
-                fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
+                fill(arns, resource, formats, form, body, partition, region, accountId, stored);
             }
         }
         return List.copyOf(arns);
@@ -605,10 +595,10 @@ public final class RequestResources {
      * As {@link #created(String, ContainerRequestContext, String, String, String, Map)}, for a request whose tags need
      * the {@code tagging} action: a create whose action acts on no resource type, or on other types alone (Glue's
      * {@code CreateConnection}), tags the resource it makes ({@code makes}) where that action acts on the resource's
-     * type, as AWS checks a tagging action on the resource
-     * being tagged, and its tags go where the operation is checked otherwise (a Cloud Map namespace, whose
-     * {@code TagResource} acts on no type, on {@code *}); a null {@code tagging}, or one the table does not hold, acts
-     * on it.
+     * type, as AWS checks a tagging action on the resource being tagged; a resource it makes of a type the action does
+     * not take is tagged as the narrower type of it the action takes ({@link #taggedAs}), and its tags go where the
+     * operation is checked otherwise (a Cloud Map namespace, whose {@code TagResource} acts on no type, on {@code *});
+     * a null {@code tagging}, or one the table does not hold, acts on it.
      */
     public static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
                                        String region, String accountId, Map<String, String> labels) {
@@ -638,7 +628,8 @@ public final class RequestResources {
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()
-                        .filter(RequestResourceMembers.Resource::made).toList();
+                        .filter(RequestResourceMembers.Resource::made)
+                        .map(resource -> taggedAs(table, operation, tagging, resource)).toList();
         if (creates == null && made.isEmpty() && operation != null) {
             made = table.makes().getOrDefault(operation, List.of()).stream()
                     .filter(resource -> tagging == null || table.types().getOrDefault(tagging, resource.types())
@@ -657,8 +648,7 @@ public final class RequestResources {
         Set<String> arns = new LinkedHashSet<>();
         for (RequestResourceMembers.Created created : creates) {
             RequestResourceMembers.ArnFormat parentFormat = formats.get(created.parent());
-            for (String value : values(form, body, created.arn())) {
-                String named = resourceSelector(operation, created.arn(), value);
+            for (String named : values(form, body, created.arn())) {
                 if (!parentFormat.pattern().matcher(named).matches()) {
                     continue;
                 }
@@ -673,16 +663,23 @@ public final class RequestResources {
     }
 
     /**
-     * Execution starts accept Step Functions Local's test-case suffix. The handler runs the state machine before
-     * that suffix, so authorization and the execution ARN use that same identity. Other operations retain it.
+     * The resource a create makes as {@code tagging} takes it: itself where the action takes its type, or where no
+     * tagging action is asked about; otherwise as the one type the action takes whose format lies within its own
+     * ({@code narrowerFormats}), each variable that type adds left open. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, while {@code batch:TagResource} takes the {@code job-definition-revision} it registers,
+     * {@code job-definition/<name>:*}.
      */
-    private static String resourceSelector(String operation, RequestResourceMembers.Member member, String value) {
-        if (("states:StartExecution".equals(operation) || "states:StartSyncExecution".equals(operation))
-                && "stateMachineArn".equals(member.name())) {
-            int separator = value.indexOf('#');
-            return separator < 0 ? value : value.substring(0, separator);
+    private static RequestResourceMembers.Resource taggedAs(RequestResourceMembers.Table table, String operation,
+                                                            String tagging, RequestResourceMembers.Resource resource) {
+        List<String> taken = tagging == null ? null : table.types().get(tagging);
+        String type = resource.types().getFirst();
+        if (taken == null || taken.contains(type)) {
+            return resource;
         }
-        return value;
+        RequestResourceMembers.ArnFormat format = formats(table, operation).get(type);
+        List<String> narrower = format == null ? List.of()
+                : format.narrower().stream().filter(taken::contains).sorted().toList();
+        return narrower.size() == 1 ? resource.withTypes(narrower) : resource;
     }
 
     /**
@@ -1023,7 +1020,7 @@ public final class RequestResources {
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
      * account: an ECS service a request names with no cluster is on the default cluster.
      */
-    private static void fill(String operation, Set<String> arns, RequestResourceMembers.Resource resource,
+    private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
@@ -1109,18 +1106,17 @@ public final class RequestResources {
         }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
-            if (from == null && (account.equals(accountId) || resource.accountOnly())) {
-                arns.add(withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(),
-                        account.equals(accountId) ? stored : null, region));
+            if (from == null && account.equals(accountId)) {
+                arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
+                        account)), format, resource.types().getFirst(), filling.variables(), stored, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.
-                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
+                addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), partition, region,
                         account)), format, resource.types().getFirst(), filling.variables(), null, region),
                         format.awsOwned(), partition, region, accountId, stored);
             } else {
-                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), from.partition(),
+                addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), from.partition(),
                         from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId())), format,
                         resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(), partition,
@@ -1387,17 +1383,10 @@ public final class RequestResources {
      * characters open (a secret's {@code -??????}, as a create names the secret it makes), and any other type's is
      * as rendered.
      */
-    private static String withId(String operation, String arn, RequestResourceMembers.ArnFormat format, String type,
+    private static String withId(String arn, RequestResourceMembers.ArnFormat format, String type,
                                  Map<String, String> filling, StoredResourceArns stored, String region) {
-        if (stored != null) {
-            if (filling.size() == 1) {
-                String name = filling.values().iterator().next();
-                Optional<String> resolved = stored.resolveNamedForOperation(operation, type, name, region);
-                if (resolved.isPresent()) {
-                    return resolved.get();
-                }
-            }
-            Optional<String> found = stored.findByVariables(type, filling, region);
+        if (stored != null && filling.size() == 1) {
+            Optional<String> found = stored.find(type, List.of(filling.values().iterator().next()), region);
             if (found.isPresent()) {
                 return found.get();
             }
