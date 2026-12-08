@@ -286,6 +286,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   health threshold. Probe ownership survives deregistration until the worker exits.
 - `CreateTargetGroup` and `ModifyTargetGroup` validate `HealthCheckIntervalSeconds`
   against the AWS range of 5 to 300 before changing stored settings or active timers.
+  An omitted interval preserves the target group's existing value on updates.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.

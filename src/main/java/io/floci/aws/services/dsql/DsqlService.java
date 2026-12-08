@@ -536,7 +536,8 @@ public class DsqlService implements Resettable {
         if (parsed == null) {
             throw new AwsException("AccessDeniedException", "Invalid input for 'resourceArn'. The cluster ARN that you"
                     + " specified isn't valid. Provide the cluster ARN in the format"
-                    + " 'arn:partition:dsql:region:account-id:cluster/cluster-id' and try again."
+                    + " 'arn:partition:dsql:region:account-id:" + DsqlResourceType.CLUSTER.prefix()
+                    + "cluster-id' and try again."
                     + AccessDeniedMessages.notAuthorized(caller, "dsql:" + action, "*",
                             PolicyType.RESOURCE_BASED_POLICY.explicitDeny()), 403);
         }

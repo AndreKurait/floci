@@ -35,7 +35,6 @@ import java.util.regex.Pattern;
 public class RumService implements ResourceProvider {
 
     private static final String SERVICE = "rum";
-    private static final String RESOURCE_APP_MONITOR = "appmonitor";
 
     private static final int DEFAULT_MAX_RESULTS = 50;
     private static final int MAX_RESULTS = 100;
@@ -206,9 +205,9 @@ public class RumService implements ResourceProvider {
                     ? monitor.getOwnerAccountId()
                     : regionResolver.getAccountId();
             String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId,
-                    RESOURCE_APP_MONITOR + "/" + monitor.getName()).toString();
+                    RumResourceType.APP_MONITOR.resource(monitor.getName())).toString();
             resources.add(new ExplorerResource(
-                    arn, SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE,
+                    arn, SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE,
                     region, accountId,
                     reportedAt(monitor.getCreated()),
                     monitor.getTags() != null ? monitor.getTags() : Map.of()));
@@ -224,7 +223,7 @@ public class RumService implements ResourceProvider {
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType(
-                SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE, true));
+                SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE, true));
     }
 
     private static Instant reportedAt(String created) {

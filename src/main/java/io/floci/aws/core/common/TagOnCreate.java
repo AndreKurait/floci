@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.services.appconfig.AppConfigResourceType;
 import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 
@@ -553,14 +554,14 @@ final class TagOnCreate {
      */
     static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
                                   List<String> resources) {
-        String createdType = switch (operation) {
-            case "appconfig:CreateApplication" -> "application";
-            case "appconfig:CreateDeploymentStrategy" -> "deploymentstrategy";
+        AppConfigResourceType createdType = switch (operation) {
+            case "appconfig:CreateApplication" -> AppConfigResourceType.APPLICATION;
+            case "appconfig:CreateDeploymentStrategy" -> AppConfigResourceType.DEPLOYMENT_STRATEGY;
             case null, default -> null;
         };
         if (createdType != null) {
             return List.of(new AwsArnUtils.Arn(partition, "appconfig", region, accountId,
-                    createdType + "/*").toString());
+                    createdType.resource("*")).toString());
         }
         if (set.resourceType() == null
                 || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {
