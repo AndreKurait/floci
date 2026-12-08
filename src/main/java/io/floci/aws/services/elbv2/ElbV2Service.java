@@ -860,31 +860,35 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void setSecurityGroups(String region, String arn, List<String> sgIds) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         synchronized (lb) {
-            if (loadBalancers.getOrDefault(region, Map.of()).get(arn) != lb) {
-                throw new AwsException("LoadBalancerNotFound", "The load balancer was deleted.", 400);
-            }
             List<String> previous = lb.getSecurityGroups();
-            lb.setSecurityGroups(new ArrayList<>(sgIds));
+            updateBackendNetwork(region, lb, () -> lb.setSecurityGroups(new ArrayList<>(sgIds)), () -> lb.setSecurityGroups(previous));
+        }
+        emulatorOriginsChanged(lb);
+    }
+
+    private void updateBackendNetwork(String region, LoadBalancer lb, Runnable change, Runnable rollback) {
+        if (loadBalancers.getOrDefault(region, Map.of()).get(lb.getLoadBalancerArn()) != lb) {
+            throw new AwsException("LoadBalancerNotFound", "The load balancer was deleted.", 400);
+        }
+        change.run();
+        try {
+            if (vpcNetworks != null) {
+                vpcNetworks.reconcile(lb, () -> persistRegion(loadBalancers, region));
+            }
+            persistRegion(loadBalancers, region);
+        } catch (RuntimeException failure) {
+            rollback.run();
             try {
                 if (vpcNetworks != null) {
                     vpcNetworks.reconcile(lb, () -> persistRegion(loadBalancers, region));
                 }
                 persistRegion(loadBalancers, region);
-            } catch (RuntimeException failure) {
-                lb.setSecurityGroups(previous);
-                try {
-                    if (vpcNetworks != null) {
-                        vpcNetworks.reconcile(lb, () -> persistRegion(loadBalancers, region));
-                    }
-                    persistRegion(loadBalancers, region);
-                } catch (RuntimeException rollbackFailure) {
-                    failure.addSuppressed(rollbackFailure);
-                    retainFailedBackend(lb, region, failure);
-                }
-                throw failure;
+            } catch (RuntimeException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+                retainFailedBackend(lb, region, failure);
             }
+            throw failure;
         }
-        emulatorOriginsChanged(lb);
     }
 
     /**
@@ -974,8 +978,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void setIpAddressType(String region, String arn, String ipAddressType) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
-        lb.setIpAddressType(ipAddressType);
-        persistRegion(loadBalancers, region);
+        synchronized (lb) {
+            String previous = lb.getIpAddressType();
+            updateBackendNetwork(region, lb, () -> lb.setIpAddressType(ipAddressType), () -> lb.setIpAddressType(previous));
+        }
     }
 
     // ── Target Groups ─────────────────────────────────────────────────────────
