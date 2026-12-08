@@ -157,6 +157,18 @@ public final class SecurityGroupNftCompiler {
 
         List<AddressIdentity> identities(boolean includeAdditionalAddresses) {
             List<AddressIdentity> identities = identities();
+            if (includeAdditionalAddresses && literal(logicalAddress)
+                    && additionalTransportAddresses.contains(logicalAddress)) {
+                // On its native VPC interface a guest sends from its own VPC addresses. Guest IPv6 puts the ENI's
+                // IPv6 there too, so that address is its own transport, as its IPv4 VPC address already is. It never
+                // pairs with the IPv4 Docker transport.
+                for (String address : logicalIpv6Addresses) {
+                    AddressIdentity own = new AddressIdentity(address, address);
+                    if (literal(address) && !identities.contains(own)) {
+                        identities.add(own);
+                    }
+                }
+            }
             if (includeAdditionalAddresses) {
                 for (String address : additionalTransportAddresses) {
                     if (address.equals(logicalAddress) || logicalIpv6Addresses.contains(address)) {
