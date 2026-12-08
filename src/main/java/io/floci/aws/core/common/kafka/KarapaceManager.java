@@ -42,7 +42,7 @@ public class KarapaceManager implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(KarapaceManager.class);
     private static final int REST_PORT = 8082;
-    private static final Duration READY_TIMEOUT = Duration.ofSeconds(30);
+    static final Duration READY_TIMEOUT = Duration.ofSeconds(30);
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -52,7 +52,7 @@ public class KarapaceManager implements ContainerTeardown {
     private final DockerHostResolver dockerHostResolver;
     private final Duration readyTimeout;
     private final LongSupplier nanoTime;
-    private final ReadinessPause readinessPause;
+    private final Sleeper sleeper;
     private final Map<String, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
     private final Map<String, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
     private final Object lifecycleLock = new Object();
@@ -63,9 +63,10 @@ public class KarapaceManager implements ContainerTeardown {
     private record ManagedContainer(String id, int hostPort) {
     }
 
+    /** The pause between two readiness probes. */
     @FunctionalInterface
-    interface ReadinessPause {
-        void sleep(Duration duration) throws InterruptedException;
+    interface Sleeper {
+        void sleepMillis(long millis) throws InterruptedException;
     }
 
     @Inject
@@ -85,9 +86,21 @@ public class KarapaceManager implements ContainerTeardown {
                     EmulatorConfig config,
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver,
+                    Duration readyTimeout) {
+        this(containerBuilder, lifecycleManager, containerDetector, config, portAllocator, dockerHostResolver,
+                readyTimeout, System::nanoTime, Thread::sleep);
+    }
+
+    /** For tests that decide when the readiness timeout runs out: the elapsed-time source and the pause. */
+    KarapaceManager(ContainerBuilder containerBuilder,
+                    ContainerLifecycleManager lifecycleManager,
+                    ContainerDetector containerDetector,
+                    EmulatorConfig config,
+                    PortAllocator portAllocator,
+                    DockerHostResolver dockerHostResolver,
                     Duration readyTimeout,
                     LongSupplier nanoTime,
-                    ReadinessPause readinessPause) {
+                    Sleeper sleeper) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -96,7 +109,7 @@ public class KarapaceManager implements ContainerTeardown {
         this.dockerHostResolver = dockerHostResolver;
         this.readyTimeout = readyTimeout;
         this.nanoTime = nanoTime;
-        this.readinessPause = readinessPause;
+        this.sleeper = sleeper;
     }
 
     public URI ensureStarted(String bootstrapServers) {
@@ -228,7 +241,7 @@ public class KarapaceManager implements ContainerTeardown {
                 return;
             }
             try {
-                readinessPause.sleep(interval);
+                sleeper.sleepMillis(interval.toMillis());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for Karapace to become ready at " + restBaseUri, e);

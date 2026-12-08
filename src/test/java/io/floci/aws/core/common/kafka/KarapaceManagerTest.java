@@ -30,6 +30,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -69,7 +70,9 @@ class KarapaceManagerTest {
     @Mock private DockerHostResolver dockerHostResolver;
     @Mock private EmbeddedDnsServer embeddedDnsServer;
 
+    /** The readiness wait runs on the calling thread, so its pauses move this timeline themselves. */
     private final TestTime time = TestTime.create();
+    private final AtomicInteger healthProbes = new AtomicInteger();
     private KarapaceManager manager;
     private HttpServer fakeRestServer;
 
@@ -99,7 +102,8 @@ class KarapaceManagerTest {
     private KarapaceManager newManager(PortAllocator allocator) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
-                dockerHostResolver, Duration.ofMillis(500), time::nanoTime, time::sleepAdvancing);
+                dockerHostResolver, KarapaceManager.READY_TIMEOUT,
+                time::nanoTime, millis -> time.sleepAdvancing(Duration.ofMillis(millis)));
     }
 
     @AfterEach
@@ -115,9 +119,14 @@ class KarapaceManagerTest {
         return startFakeRestServer(0, () -> 200);
     }
 
+    private int startFakeRestServer(AtomicInteger healthStatus) throws Exception {
+        return startFakeRestServer(0, healthStatus::get);
+    }
+
     private int startFakeRestServer(int port, IntSupplier healthStatus) throws Exception {
         fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         fakeRestServer.createContext("/_health", exchange -> {
+            healthProbes.incrementAndGet();
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
             exchange.getResponseBody().write(body);
@@ -283,11 +292,52 @@ class KarapaceManagerTest {
                 Map.of(REST_PORT, new EndpointInfo("localhost", 1)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
+        Instant started = time.now();
         assertThrows(IllegalStateException.class,
                 () -> manager.ensureStarted("broker-1:9092"));
 
+        assertEquals(started.plus(KarapaceManager.READY_TIMEOUT), time.now(),
+                "the wait gives up when the 30 s readiness timeout is up, not before and not after");
         verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
         verify(portAllocator).release(54321);
+    }
+
+    @Test
+    void readinessIsProbedEvery200MillisecondsUntilTheTimeoutIsUp() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        Instant started = time.now();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker:9092"));
+
+        assertTrue(failure.getMessage().contains("did not become ready within 30000ms"), failure.getMessage());
+        assertEquals(started.plusSeconds(30), time.now());
+        assertEquals(150, healthProbes.get(), "one probe at the start and one every 200 ms before the 30 s mark");
+    }
+
+    @Test
+    void aProxyThatTurnsReadyOnTheLastProbeBeforeTheTimeoutIsStarted() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+        Instant started = time.now();
+        Instant lastProbe = started.plus(KarapaceManager.READY_TIMEOUT).minusMillis(200);
+        time.scheduler().schedule(() -> healthStatus.set(200),
+                Duration.between(started, lastProbe).toMillis(), TimeUnit.MILLISECONDS);
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), manager.ensureStarted("broker:9092"));
+
+        assertEquals(lastProbe, time.now());
+        assertEquals(150, healthProbes.get());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
 
     @Test
