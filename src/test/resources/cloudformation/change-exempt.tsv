@@ -192,6 +192,7 @@ AWS::SSM::Association	compares native association identity; applies a version-ch
 AWS::SSM::Document	compares native name/type/content and UpdateMethod; selects replacement or a new default version locally
 AWS::SSM::PatchBaseline	compares native operating system; replaces request fields and reconciles owned tags, groups and default registration
 AWS::SSM::ResourceDataSync	compares persisted create-only inputs; rejects changed inputs under an existing name and owns replacement cleanup
+AWS::SSO::Instance	compares the live instance name and tags; no create-only property, so every update reconciles in place
 AWS::SecretsManager::Secret	reads only droppedProperties; not yet on ctx.changes
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)

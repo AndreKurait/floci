@@ -141,6 +141,10 @@ the portal can issue credentials for it.
 See [AWS permission-set role names and lifecycle](https://docs.aws.amazon.com/singlesignon/latest/userguide/referencingpermissionsets.html)
 and [AWS customer managed policy requirements](https://docs.aws.amazon.com/singlesignon/latest/userguide/howtocmp.html).
 
+## CloudFormation
+
+`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region, and deleting the stack removes it through `DeleteInstance`. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. `Name` and `Tags` update in place: a changed name through `UpdateInstance`, and the tags driven to the template's set. A dropped `Name` keeps the current name, as `UpdateInstance` cannot clear one. The account limit of one instance still applies, so a stack in an account that already has one fails with `ServiceQuotaExceededException`.
+
 ## AWS-compatible failures and state
 
 Permission-set names, ARNs, session durations, managed-policy ARNs, inline-policy sizes, account IDs, principal types, pagination, and duplicate assignments are validated before state is changed. Missing resources return `ResourceNotFoundException`; duplicate or incompatible state returns `ConflictException`; invalid input returns `ValidationException`; enforced local limits return `ServiceQuotaExceededException`.
