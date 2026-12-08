@@ -3,6 +3,7 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -122,10 +123,10 @@ public class CognitoIdentityTokens {
     public boolean recognizes(String token) {
         JsonNode header = part(token, 0);
         JsonNode claims = part(token, 1);
-        return header.path("kid").asString().startsWith("cognito-")
-                || claims.path("iss").asString().contains("cognito-identity.")
-                || (CognitoIdentityService.isIdentityId(claims.path("aud").asString())
-                    && CognitoIdentityService.isIdentityId(claims.path("sub").asString()));
+        return JsonNodes.asText(header.path("kid"), "").startsWith("cognito-")
+                || JsonNodes.asText(claims.path("iss"), "").contains("cognito-identity.")
+                || (CognitoIdentityService.isIdentityId(JsonNodes.asText(claims.path("aud"), ""))
+                    && CognitoIdentityService.isIdentityId(JsonNodes.asText(claims.path("sub"), "")));
     }
 
     public Verified verify(String token) {
