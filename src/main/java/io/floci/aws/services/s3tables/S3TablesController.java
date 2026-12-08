@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -28,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path(S3TablesRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class S3TablesController {
     private final S3TablesService service;
@@ -86,24 +87,6 @@ public class S3TablesController {
     }
 
     @PUT
-    @Path("/buckets/{tableBucketARN}/storage-class")
-    public Response putTableBucketStorageClass(@Context HttpHeaders headers,
-                                               @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                               Map<String, Object> request) {
-        service.putTableBucketStorageClass(decode(tableBucketArn),
-                request == null ? null : request.get("storageClassConfiguration"), region(headers));
-        return Response.ok().build();
-    }
-
-    @PUT
-    @Path("/buckets/{tableBucketARN}/policy")
-    public Response putTableBucketPolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                         Map<String, Object> request) {
-        service.putTableBucketPolicy(decode(tableBucketArn), string(request, "resourcePolicy"), region(headers));
-        return Response.ok().build();
-    }
-
-    @PUT
     @Path("/buckets/{tableBucketARN}/metrics")
     public Response putTableBucketMetricsConfiguration(@Context HttpHeaders headers,
             @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
@@ -124,6 +107,14 @@ public class S3TablesController {
             @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
         service.deleteTableBucketMetricsConfiguration(decode(tableBucketArn), region(headers));
         return Response.noContent().build();
+    }
+
+    @PUT
+    @Path("/buckets/{tableBucketARN}/policy")
+    public Response putTableBucketPolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                         Map<String, Object> request) {
+        service.putTableBucketPolicy(decode(tableBucketArn), string(request, "resourcePolicy"), region(headers));
+        return Response.ok().build();
     }
 
     @GET
@@ -214,15 +205,6 @@ public class S3TablesController {
                 ? service.getTableByArn(tableArn, region(headers))
                 : service.getTable(tableBucketArn, namespace, name, region(headers));
         return Response.ok(tableRepresentation(table)).build();
-    }
-
-    @GET
-    @Path("/tables/{tableBucketARN}/{namespace}/{name}/storage-class")
-    public Response getTableStorageClass(@Context HttpHeaders headers,
-                                         @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                         @PathParam("namespace") String namespace, @PathParam("name") String name) {
-        return Response.ok(Map.of("storageClassConfiguration",
-                service.getTableStorageClass(decode(tableBucketArn), namespace, name, region(headers)))).build();
     }
 
     @GET

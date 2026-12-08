@@ -1,20 +1,20 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.services.ses.model.TenantResourceAssociation;
 import io.floci.aws.services.ses.model.TenantSuppressionAttributes;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -109,7 +109,7 @@ public class SesTenantService implements SesTaggable {
                 validateSuppressionAttributesPair(suppressedReasons, suppressionScope);
         String key = tenantKey(region, tenantName);
         String tenantId = generateTenantId();
-        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.TENANT.resource(tenantName + "/" + tenantId)).toString();
+        String tenantArn = AwsArnUtils.Arn.of("ses", region, accountId, "tenant/" + tenantName + "/" + tenantId).toString();
         Tenant tenant = new Tenant(tenantName, tenantId, tenantArn, Instant.now(clock), tags,
                 "ENABLED", attrs, null, null);
         // Only the check-then-put needs to be atomic, so two concurrent creates for the same name can't

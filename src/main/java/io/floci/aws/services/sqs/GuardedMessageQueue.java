@@ -1,11 +1,9 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.concurrent.VersionedSignal;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -14,9 +12,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -28,17 +24,13 @@ import java.util.stream.Collectors;
 class GuardedMessageQueue {
 
     private final ReentrantLock lock = new ReentrantLock();
-    private final VersionedSignal changes = new VersionedSignal();
     private MessageList messages;
     private final StorageBackend<String, List<Message>> messageStore;
     private final String storageKey;
     private final String receiptHandleSecret;
-    private final Object persistenceLock;
-    private final BooleanSupplier currentGeneration;
-    private final boolean detachedSnapshots;
-    private final SqsQueueActivity activity;
-    /** Reads the time a visibility deadline is set from and checked against. */
     private final Clock clock;
+    private final boolean detachedSnapshots;
+    private final SqsQueueActivity activity = new SqsQueueActivity();
     private volatile boolean closed;
 
     @FunctionalInterface
@@ -53,31 +45,15 @@ class GuardedMessageQueue {
     }
 
     GuardedMessageQueue(StorageBackend<String, List<Message>> messageStore, String storageKey) {
-        this(new ArrayList<>(), messageStore, storageKey, ReceiptHandle.DEFAULT_SECRET);
+        this(new ArrayList<>(), messageStore, storageKey);
     }
 
     GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey) {
-        this(initial, messageStore, storageKey, ReceiptHandle.DEFAULT_SECRET);
+        this(initial, messageStore, storageKey, ReceiptHandle.DEFAULT_SECRET, Clock.systemUTC());
     }
 
     GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
-                        String receiptHandleSecret) {
-        this(initial, messageStore, storageKey, receiptHandleSecret, new Object(), () -> true);
-    }
-
-    GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
-                        String receiptHandleSecret, Object persistenceLock, BooleanSupplier currentGeneration) {
-        this(initial, messageStore, storageKey, receiptHandleSecret, persistenceLock, currentGeneration,
-                Clock.systemUTC());
-    }
-
-    GuardedMessageQueue(List<Message> initial, StorageBackend<String, List<Message>> messageStore, String storageKey,
-                        String receiptHandleSecret, Object persistenceLock, BooleanSupplier currentGeneration,
-                        Clock clock) {
-        this.clock = clock;
-        this.activity = new SqsQueueActivity(clock);
-        this.persistenceLock = persistenceLock;
-        this.currentGeneration = currentGeneration;
+                        String receiptHandleSecret, Clock clock) {
         this.detachedSnapshots = messageStore != null
                 && !(messageStore instanceof InMemoryStorage<?, ?>
                 || messageStore instanceof AccountAwareStorageBackend<?> aware && aware.isInMemory());
@@ -85,6 +61,7 @@ class GuardedMessageQueue {
         this.messageStore = messageStore;
         this.storageKey = storageKey;
         this.receiptHandleSecret = receiptHandleSecret;
+        this.clock = clock;
     }
 
     record ClaimResult(List<Message> claimed, List<Message> dlqCandidates) {
@@ -92,22 +69,13 @@ class GuardedMessageQueue {
 
     void addMessage(Message message) {
         try (Guard _ = hold()) {
-            requireOpen();
             commit(messages.plus(message));
         }
     }
 
     void addAll(List<Message> toAdd) {
         try (Guard _ = hold()) {
-            requireOpen();
             commit(messages.plusAll(toAdd));
-        }
-    }
-
-    private void requireOpen() {
-        if (closed) {
-            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                    "The specified queue does not exist.", 400);
         }
     }
 
@@ -115,14 +83,11 @@ class GuardedMessageQueue {
                                      boolean fifo, int maxReceiveCount,
                                      String deadLetterTargetArn) {
         try (Guard _ = hold()) {
-            if (closed) {
-                return new ClaimResult(List.of(), List.of());
-            }
             List<Message> claimed = new ArrayList<>();
             List<Message> dlqCandidates = new ArrayList<>();
 
-            List<DeliveryState> previous = new ArrayList<>();
             Instant now = clock.instant();
+            List<DeliveryState> previous = new ArrayList<>();
             try {
                 if (fifo) {
                     claimFifo(now, maxMessages, effectiveTimeout, maxReceiveCount, deadLetterTargetArn,
@@ -132,7 +97,7 @@ class GuardedMessageQueue {
                             claimed, dlqCandidates, previous);
                 }
                 if (!dlqCandidates.isEmpty()) {
-                    commit(messages.withoutAll(dlqCandidates::contains), false);
+                    commit(messages.withoutAll(dlqCandidates::contains));
                 } else if (!claimed.isEmpty()) {
                     persist(messages);
                 }
@@ -184,8 +149,12 @@ class GuardedMessageQueue {
                                int maxReceiveCount, String deadLetterTargetArn,
                                List<Message> claimed, List<Message> dlqCandidates, List<DeliveryState> previous) {
         for (Message msg : messages) {
-            if (claimed.size() >= maxMessages) break;
-            if (!msg.isVisible(now)) continue;
+            if (claimed.size() >= maxMessages) {
+                break;
+            }
+            if (!msg.isVisible(now)) {
+                continue;
+            }
             tryClaim(now, msg, effectiveTimeout, maxReceiveCount, deadLetterTargetArn, claimed, dlqCandidates, previous);
         }
     }
@@ -207,11 +176,17 @@ class GuardedMessageQueue {
                         .map(Message::getMessageGroupId).collect(Collectors.toSet());
 
         for (Message msg : messages) {
-            if (claimed.size() >= maxMessages) break;
-            if (!msg.isVisible(now)) continue;
+            if (claimed.size() >= maxMessages) {
+                break;
+            }
+            if (!msg.isVisible(now)) {
+                continue;
+            }
 
             String groupId = msg.getMessageGroupId();
-            if (groupId != null && groupsWithInFlight.contains(groupId)) continue;
+            if (groupId != null && groupsWithInFlight.contains(groupId)) {
+                continue;
+            }
 
             tryClaim(now, msg, effectiveTimeout, maxReceiveCount, deadLetterTargetArn, claimed, dlqCandidates, previous);
         }
@@ -225,7 +200,7 @@ class GuardedMessageQueue {
     Removal removeByReceiptHandle(ReceiptHandle handle, boolean fifo) {
         try (Guard _ = hold()) {
             Message msg = findByMessageId(handle.messageId());
-            HandleResult result = checkHandle(msg, handle, fifo);
+            HandleResult result = checkHandle(msg, handle, fifo, clock.instant());
             if (result != HandleResult.APPLIED) {
                 return new Removal(result, null);
             }
@@ -254,13 +229,13 @@ class GuardedMessageQueue {
             if (msg != null && expectedVisibleAt != null && !expectedVisibleAt.equals(msg.getVisibleAt())) {
                 return HandleResult.VISIBILITY_CHANGED;
             }
-            HandleResult result = checkHandle(msg, handle, fifo);
+            Instant now = clock.instant();
+            HandleResult result = checkHandle(msg, handle, fifo, now);
             if (result == HandleResult.APPLIED) {
                 Instant previous = msg.getVisibleAt();
-                msg.setVisibleAt(clock.instant().plusSeconds(visibilityTimeout));
+                msg.setVisibleAt(now.plusSeconds(visibilityTimeout));
                 try {
                     persist(messages);
-                    changes.signal();
                 } catch (RuntimeException exception) {
                     msg.setVisibleAt(previous);
                     throw exception;
@@ -283,11 +258,11 @@ class GuardedMessageQueue {
      * On a standard queue an older handle of the message still works. On a FIFO queue only the
      * handle of the receive still in flight does.
      */
-    private HandleResult checkHandle(Message msg, ReceiptHandle handle, boolean fifo) {
+    private static HandleResult checkHandle(Message msg, ReceiptHandle handle, boolean fifo, Instant now) {
         if (msg == null) {
             return HandleResult.MESSAGE_GONE;
         }
-        if (fifo && (!handle.encode().equals(msg.getReceiptHandle()) || msg.isVisible(clock.instant()))) {
+        if (fifo && (!handle.encode().equals(msg.getReceiptHandle()) || msg.isVisible(now))) {
             return HandleResult.HANDLE_EXPIRED;
         }
         return HandleResult.APPLIED;
@@ -338,19 +313,6 @@ class GuardedMessageQueue {
         }
     }
 
-    /** Restore a rejected automatic redrive in its original order without reviving a deleted queue. */
-    void restoreFirst(List<Message> rejected) {
-        try (Guard _ = hold()) {
-            requireOpen();
-            List<Message> restored = new ArrayList<>(rejected);
-            restored.addAll(messages);
-            // Retain recovered messages in memory if the storage retry also fails.
-            messages = MessageList.copyOf(restored);
-            persist(messages);
-            changes.signal();
-        }
-    }
-
     record MessageCounts(long visible, long inFlight, long delayed) {
     }
 
@@ -364,21 +326,24 @@ class GuardedMessageQueue {
      */
     MessageCounts messageCounts() {
         try (Guard _ = hold()) {
-            long visible = 0;
-            long inFlight = 0;
-            long delayed = 0;
-            Instant now = clock.instant();
-            for (Message m : messages) {
-                if (m.isVisible(now)) {
-                    visible++;
-                } else if (m.getReceiptHandle() == null) {
-                    delayed++;
-                } else {
-                    inFlight++;
-                }
-            }
-            return new MessageCounts(visible, inFlight, delayed);
+            return countMessages(clock.instant());
         }
+    }
+
+    private MessageCounts countMessages(Instant now) {
+        long visible = 0;
+        long inFlight = 0;
+        long delayed = 0;
+        for (Message m : messages) {
+            if (m.isVisible(now)) {
+                visible++;
+            } else if (m.getReceiptHandle() == null) {
+                delayed++;
+            } else {
+                inFlight++;
+            }
+        }
+        return new MessageCounts(visible, inFlight, delayed);
     }
 
     record Gauges(MessageCounts counts, long ageOfOldestMessageSeconds, long groupsWithInflightMessages) {
@@ -394,9 +359,9 @@ class GuardedMessageQueue {
      */
     Gauges gauges(Instant now) {
         try (Guard _ = hold()) {
+            Instant visibleBy = clock.instant();
             Instant oldest = null;
             Set<String> groupsInFlight = new HashSet<>();
-            Instant visibleBy = clock.instant();
             for (Message m : messages) {
                 if (!m.isVisible(visibleBy) && m.getReceiptHandle() != null && m.getMessageGroupId() != null) {
                     groupsInFlight.add(m.getMessageGroupId());
@@ -410,7 +375,7 @@ class GuardedMessageQueue {
                 }
             }
             long age = oldest == null ? 0 : Math.max(0, Duration.between(oldest, now).toSeconds());
-            return new Gauges(messageCounts(), age, groupsInFlight.size());
+            return new Gauges(countMessages(visibleBy), age, groupsInFlight.size());
         }
     }
 
@@ -445,47 +410,12 @@ class GuardedMessageQueue {
     }
 
     void close() {
-        try (Guard _ = hold()) {
-            closed = true;
-            changes.signal();
-        }
-    }
-
-    boolean isClosed() {
-        return closed;
-    }
-
-    void signalChange() {
-        changes.signal();
-    }
-
-    long changeVersion() {
-        return changes.version();
-    }
-
-    void awaitChange(long observed, long timeoutNanos) throws InterruptedException {
-        changes.awaitChange(observed, pollPause(timeoutNanos));
-    }
-
-    /** How long a receiver with {@code timeoutNanos} left waits for a change before it scans again. */
-    long pollPause(long timeoutNanos) {
-        try (Guard _ = hold()) {
-            // Empty queues need no clock-driven scans. Nonempty queues retain recovery for
-            // visibility/retention expiry and failed redrive attempts, which may enable work.
-            return messages.isEmpty() ? timeoutNanos : Math.min(timeoutNanos, TimeUnit.SECONDS.toNanos(1));
-        }
+        closed = true;
     }
 
     private void commit(MessageList candidate) {
-        commit(candidate, true);
-    }
-
-    private void commit(MessageList candidate, boolean notifyReceivers) {
         persist(candidate);
         messages = candidate;
-        if (notifyReceivers) {
-            changes.signal();
-        }
     }
 
     private List<Message> snapshot(List<Message> source) {
@@ -496,25 +426,18 @@ class GuardedMessageQueue {
     }
 
     private void persist(List<Message> candidate) {
-        // Old and new generations serialize writes on the same storage-key stripe.
-        synchronized (persistenceLock) {
-            if (closed || !currentGeneration.getAsBoolean() || messageStore == null || storageKey == null) {
+        if (closed || messageStore == null || storageKey == null) {
+            return;
+        }
+        List<Message> snapshot = snapshot(candidate);
+        if (messageStore instanceof AccountAwareStorageBackend<List<Message>> aware) {
+            String accountId = extractAccountFromStorageKey(storageKey);
+            if (accountId != null) {
+                aware.putForAccount(accountId, storageKey, snapshot);
                 return;
             }
-            List<Message> snapshot = snapshot(candidate);
-            String accountId = extractAccountFromStorageKey(storageKey);
-            if (messageStore instanceof AccountAwareStorageBackend<List<Message>> aware && accountId != null) {
-                aware.putForAccount(accountId, storageKey, snapshot);
-                if (!currentGeneration.getAsBoolean()) {
-                    aware.deleteForAccount(accountId, storageKey);
-                }
-            } else {
-                messageStore.put(storageKey, snapshot);
-                if (!currentGeneration.getAsBoolean()) {
-                    messageStore.delete(storageKey);
-                }
-            }
         }
+        messageStore.put(storageKey, snapshot);
     }
 
     /**

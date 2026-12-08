@@ -1,14 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Optional;
 import java.util.Set;
@@ -50,7 +49,7 @@ public class NestedTaskCredentials {
                     "Task Credentials account routing is supported only for Lambda and AWS service integrations");
         }
         validateShape(credentials);
-        String roleArn = credentials.path("RoleArn").asText();
+        String roleArn = JsonNodes.asText(credentials.path("RoleArn"));
         AwsArnUtils.Arn role;
         try {
             role = AwsArnUtils.parse(roleArn);
@@ -59,7 +58,7 @@ public class NestedTaskCredentials {
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (!"iam".equals(role.service()) || !role.region().isEmpty()
-                || !role.resource().startsWith(IamResourceType.ROLE.prefix()) || !role.accountId().matches("\\d{12}")
+                || !role.resource().startsWith("role/") || !role.accountId().matches("\\d{12}")
                 || !role.partition().equals(owner.partition())) {
             throw new AslExecutor.FailStateException("States.Runtime",
                     "Task Credentials must name an IAM role in the execution partition");
@@ -77,7 +76,7 @@ public class NestedTaskCredentials {
                         machine.getStateMachineArn());
                 if (refusal.isPresent()) {
                     // The Lambda task's own check refuses an assumption this way, so the error stays the same.
-                    throw isLambda(resource, integration) || SdkComputeTaskInvoker.supports(integration)
+                    throw isLambda(resource, integration)
                             ? new AslExecutor.FailStateException("States.Permissions", refusal.get())
                             : assumptionDenied(machine, roleArn);
                 }
@@ -88,7 +87,7 @@ public class NestedTaskCredentials {
             throw assumptionDenied(machine, roleArn);
         }
         validateTarget(resource, input, machine, role.accountId());
-        String target = input.path("StateMachineArn").asText(null);
+        String target = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (AwsArnUtils.isArn(target)) {
             String action = integration.isSdk("sfn", "startSyncExecution")
                     ? "states:StartSyncExecution" : "states:StartExecution";
@@ -120,7 +119,7 @@ public class NestedTaskCredentials {
      * and its delivery both read it, so they reach the same bus.
      */
     static String putEventsAccount(JsonNode entry, String machineAccount) {
-        String bus = entry.path("EventBusName").asText(null);
+        String bus = JsonNodes.asText(entry.path("EventBusName"), null);
         return AwsArnUtils.isArnFor(bus, "events") && machineAccount.equals(AwsArnUtils.parse(bus).accountId())
                 ? machineAccount : null;
     }
@@ -146,11 +145,11 @@ public class NestedTaskCredentials {
     }
 
     private static boolean isLambdaFunctionArn(String resource) {
-        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix());
+        return AwsArnUtils.isArnFor(resource, "lambda") && resource.contains(":function:");
     }
 
     static void validateShape(JsonNode credentials) {
-        if (!credentials.isObject() || credentials.size() != 1 || !credentials.path("RoleArn").isTextual()) {
+        if (!credentials.isObject() || credentials.size() != 1 || !credentials.path("RoleArn").isString()) {
             throw new AslExecutor.FailStateException("States.Runtime",
                     "Task Credentials must resolve to an object containing RoleArn");
         }
@@ -173,7 +172,7 @@ public class NestedTaskCredentials {
         boolean callback = StatesIntegration.isCallback(resource);
         StatesIntegration integration = StatesIntegration.parse(StatesIntegration.withoutCallback(resource))
                 .orElse(null);
-        String target = input.path("StateMachineArn").asText(null);
+        String target = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (!isNested(integration) || !AwsArnUtils.isArn(target)) {
             return;
         }

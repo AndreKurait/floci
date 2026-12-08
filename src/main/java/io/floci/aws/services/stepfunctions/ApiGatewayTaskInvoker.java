@@ -1,13 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
-import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -23,6 +19,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -56,12 +56,11 @@ public class ApiGatewayTaskInvoker {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private final HttpServer httpServer;
-    private final TlsProxyServer proxy;
 
     @Inject
     public ApiGatewayTaskInvoker(ApiGatewayService apiGateway, IamService iam,
                                  AssumeRolePolicyEvaluator trust, LambdaTaskAuthorizer authorizer, EmulatorConfig config,
-                                 ObjectMapper mapper, HttpServer httpServer, TlsProxyServer proxy) {
+                                 ObjectMapper mapper, HttpServer httpServer) {
         this.apiGateway = apiGateway;
         this.iam = iam;
         this.trust = trust;
@@ -69,7 +68,6 @@ public class ApiGatewayTaskInvoker {
         this.config = config;
         this.mapper = mapper;
         this.httpServer = httpServer;
-        this.proxy = proxy;
     }
 
     @PreDestroy
@@ -78,13 +76,13 @@ public class ApiGatewayTaskInvoker {
     }
 
     public JsonNode invoke(JsonNode input, StateMachine machine, String credentialsRoleArn) throws Exception {
-        if (!"IAM_ROLE".equals(input.path("AuthType").asText())
-                || !"POST".equals(input.path("Method").asText())
+        if (!"IAM_ROLE".equals(JsonNodes.asText(input.path("AuthType")))
+                || !"POST".equals(JsonNodes.asText(input.path("Method")))
                 || input.has("QueryParameters") || input.has("AllowNullValues")) {
             throw unsupported("only REST POST with IAM_ROLE and JSON request body is supported");
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        String endpoint = input.path("ApiEndpoint").asText();
+        String endpoint = JsonNodes.asText(input.path("ApiEndpoint"));
         int separator = endpoint.indexOf('.');
         String apiId = separator < 0 ? "" : endpoint.substring(0, separator);
         if (!apiId.matches("[a-z0-9]+")
@@ -101,10 +99,11 @@ public class ApiGatewayTaskInvoker {
                 && api.getEndpointConfiguration().getTypes().contains(EndpointType.PRIVATE)) {
             throw unsupported("private APIs are not supported by this integration");
         }
-        // An API's resource policy is not checked here: the request goes to the execute-api listener,
-        // which evaluates it as execute-api:Invoke for the signed caller like any other request.
-        String stage = input.path("Stage").asText();
-        String path = input.path("Path").asText();
+        if (api.getPolicy() != null && !api.getPolicy().isBlank()) {
+            throw unsupported("API resource policies are not supported by this integration");
+        }
+        String stage = JsonNodes.asText(input.path("Stage"));
+        String path = JsonNodes.asText(input.path("Path"));
         if (path.startsWith("/")) {
             path = path.substring(1);
         }
@@ -129,7 +128,7 @@ public class ApiGatewayTaskInvoker {
         if (length != null && !length.equals(List.of(Integer.toString(payload.length)))) {
             throw unsupported("Content-Length must match the serialized request body");
         }
-        URI listener = proxy.localApiEndpoint(httpServer.getLocalBaseUri());
+        URI listener = httpServer.getLocalBaseUri();
         if (listener == null) {
             throw new AslExecutor.FailStateException("ApiGateway.IllegalStateException", "API listener is not ready");
         }
@@ -159,11 +158,11 @@ public class ApiGatewayTaskInvoker {
             result.set("Headers", mapper.valueToTree(response.headers().map()));
             try {
                 result.set("ResponseBody", mapper.readTree(text));
-            } catch (IOException ignored) {
+            } catch (JacksonException ignored) {
                 result.put("ResponseBody", text);
             }
             return result;
-        } catch (IOException error) {
+        } catch (JacksonException | IOException error) {
             throw new AslExecutor.FailStateException("ApiGateway." + error.getClass().getSimpleName(),
                     "API request could not complete");
         }
@@ -176,7 +175,7 @@ public class ApiGatewayTaskInvoker {
         }
         AwsArnUtils.Arn executionRole = AwsArnUtils.parse(machine.getRoleArn());
         if (!"iam".equals(executionRole.service()) || !executionRole.region().isEmpty()
-                || !executionRole.resource().startsWith(IamResourceType.ROLE.prefix())
+                || !executionRole.resource().startsWith("role/")
                 || !executionRole.accountId().equals(owner.accountId())
                 || !executionRole.partition().equals(owner.partition())) {
             throw failure(403, "Execution role must belong to the state machine account");
@@ -228,10 +227,10 @@ public class ApiGatewayTaskInvoker {
             }
             List<String> strings = new ArrayList<>();
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
+                if (!value.isString() || JsonNodes.asText(value).chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
                     throw unsupported("header name or value is not supported");
                 }
-                strings.add(value.asText());
+                strings.add(JsonNodes.asText(value));
             }
             result.put(name, strings);
         });

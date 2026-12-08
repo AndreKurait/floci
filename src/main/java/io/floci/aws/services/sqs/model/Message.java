@@ -63,7 +63,6 @@ public class Message {
         this(body, Instant.now());
     }
 
-    /** A message sent at {@code sentTimestamp}, for a caller that keeps its own clock. */
     public Message(String body, Instant sentTimestamp) {
         this.messageId = UUID.randomUUID().toString();
         this.body = body;
@@ -119,8 +118,7 @@ public class Message {
         return copyForRedrive(Instant.now());
     }
 
-    /** {@link #copyForRedrive()} with the retention period starting over at {@code now}. */
-    public Message copyForRedrive(Instant now) {
+    public Message copyForRedrive(Instant retentionStart) {
         Message copy = copy();
         copy.messageId = UUID.randomUUID().toString();
         if (copy.messageAttributes == null) {
@@ -130,7 +128,7 @@ public class Message {
         copy.firstReceiveTimestamp = null;
         copy.receiptHandle = null;
         copy.visibleAt = null;
-        copy.retentionStartTimestamp = now;
+        copy.retentionStartTimestamp = retentionStart;
         return copy;
     }
 
@@ -196,8 +194,6 @@ public class Message {
         return isVisible(Instant.now());
     }
 
-    /** Whether the message can be received at {@code now}: it is, from the instant {@code visibleAt} on. */
-    @JsonIgnore
     public boolean isVisible(Instant now) {
         return visibleAt == null || !now.isBefore(visibleAt);
     }

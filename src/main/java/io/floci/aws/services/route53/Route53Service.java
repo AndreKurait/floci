@@ -1,6 +1,5 @@
 package io.floci.aws.services.route53;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
@@ -10,7 +9,6 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
@@ -22,8 +20,10 @@ import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.security.SecureRandom;
@@ -31,7 +31,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +56,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private static final int MAX_VPC_ASSOCIATION_AUTHORIZATIONS = 1000;
 
     public record CreateZoneResult(HostedZone zone, ChangeInfo change) {}
-    public record TestDnsAnswerResult(String nameserver, String protocol, String recordName, String recordType,
-                                      String responseCode, List<String> recordData) {}
     private record OwnedZone(String accountId, HostedZone zone) {}
 
     private final StorageBackend<String, HostedZone> zoneStore;
@@ -78,7 +75,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private final Map<String, Long> authorizationMutationBusyUntilNanos = new ConcurrentHashMap<>();
     private final Map<String, Integer> privateZoneNameCounts = new ConcurrentHashMap<>();
     private final Map<String, Integer> publicZoneNameCounts = new ConcurrentHashMap<>();
-    private final Map<String, List<PublicAliasZone>> publicAliasZones = new ConcurrentHashMap<>();
 
     @Inject
     public Route53Service(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
@@ -120,20 +116,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         for (OwnedZone owned : allHostedZonesAcrossAccounts()) {
             zoneNameCounts(owned.zone().isPrivateZone()).merge(
                     normalizeName(owned.zone().getName()).toLowerCase(), 1, Integer::sum);
-            indexPublicAliases(owned.zone(), owned.accountId(),
-                    getRecordsForZoneAcrossAccounts(owned.accountId(), owned.zone().getId()));
         }
-    }
-
-    public TestDnsAnswerResult testDnsAnswer(String hostedZoneId, String recordName, String recordType,
-                                             String resolverIp, String subnetIp, String subnetMask) {
-        String id = Route53TestDnsAnswer.validate(hostedZoneId, recordName, recordType, resolverIp, subnetIp, subnetMask);
-        HostedZone zone = getHostedZoneOwnedByCaller(id);
-        if (zone.isPrivateZone()) {
-            throw new AwsException("InvalidInput", "TestDNSAnswer supports public hosted zones only.", 400);
-        }
-        return Route53TestDnsAnswer.answer(zone, recordStore.get(id).orElse(List.of()),
-                assignedNameServers(zone), recordName, recordType);
     }
 
     public synchronized DelegationSet createReusableDelegationSet(String callerReference, String hostedZoneId) {
@@ -272,7 +255,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     public synchronized CreateZoneResult createHostedZone(String name, String callerReference, String comment,
                                                            VpcAssociation vpcAssociation, String delegationSetId) {
-        String normalizedName = normalizeName(name);
+        // Route 53 stores alphabetic characters of a domain name lowercased
+        String normalizedName = lowerName(name);
 
         for (HostedZone existing : zoneStore.scan(k -> true)) {
             if (existing.getCallerReference().equals(callerReference)) {
@@ -302,9 +286,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         }
         zoneNameCounts(zone.isPrivateZone()).merge(normalizedName.toLowerCase(), 1, Integer::sum);
         zoneStore.put(id, zone);
-        List<ResourceRecordSet> records = buildDefaultRecords(normalizedName, zone.getDelegationNameServers());
-        recordStore.put(id, records);
-        indexPublicAliases(zone, callerAccountId, records);
+        recordStore.put(id, buildDefaultRecords(normalizedName, zone.getDelegationNameServers()));
         ChangeInfo change = newChange(null);
         return new CreateZoneResult(zone, change);
     }
@@ -355,11 +337,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         vpcAuthorizationStore.delete(id);
         zoneNameCounts(zone.isPrivateZone()).computeIfPresent(normalizeName(zone.getName()).toLowerCase(),
                 (k, v) -> v > 1 ? v - 1 : null);
-        publicAliasZones.computeIfPresent(normalizeRecordName(zone.getName()), (name, zones) -> {
-            List<PublicAliasZone> remaining = zones.stream()
-                    .filter(candidate -> !candidate.ownedBy(ownerAccountId(zone), zone.getId())).toList();
-            return remaining.isEmpty() ? null : remaining;
-        });
         return newChange(null);
     }
 
@@ -407,7 +384,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             zone.setResourceRecordSetCount(recordCount(zone.getId()));
         }
         if (dnsName != null && !dnsName.isEmpty()) {
-            String startName = reversedDnsName(normalizeName(dnsName));
+            String startName = reversedDnsName(dnsName);
             all.removeIf(zone -> {
                 int comparison = reversedDnsName(zone.getName()).compareTo(startName);
                 return comparison < 0 || (comparison == 0 && hostedZoneId != null && !hostedZoneId.isEmpty()
@@ -419,7 +396,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     static String reversedDnsName(String name) {
-        String normalized = normalizeName(name);
+        String normalized = lowerName(name);
         List<String> labels = new ArrayList<>();
         int labelStart = 0;
         boolean escaped = false;
@@ -663,12 +640,22 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         zone.setResourceRecordSetCount(current.size());
         zoneStore.put(zoneId, zone);
         recordStore.put(zoneId, current);
-        indexPublicAliases(zone, ownerAccountId(zone), current);
         return newChange(comment);
     }
 
     public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName,
                                                            String startType, int maxItems) {
+        return listResourceRecordSets(zoneId, startName, startType, null, maxItems);
+    }
+
+    /**
+     * Record sets in the order the listing returns them: the name lowercased and decoded, then the type, then the
+     * routing set identifier, because one name and type can hold several weighted, latency, failover or geolocation
+     * record sets. A page that ends inside such a group can only name where the next one starts through
+     * {@code NextRecordIdentifier}, so the identifier joins the order and the start filter alike.
+     */
+    public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName, String startType,
+                                                          String startIdentifier, int maxItems) {
         getHostedZone(zoneId);
         List<ResourceRecordSet> records = new ArrayList<>(
                 recordStore.get(zoneId).orElse(List.of()));
@@ -676,20 +663,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         records.sort((a, b) -> {
             int cmp = Route53RecordName.sortKey(a.getName()).compareTo(Route53RecordName.sortKey(b.getName()));
             if (cmp != 0) return cmp;
-            return a.getType().compareTo(b.getType());
+            cmp = a.getType().compareTo(b.getType());
+            if (cmp != 0) {
+                return cmp;
+            }
+            return identifierSortKey(a.getSetIdentifier()).compareTo(identifierSortKey(b.getSetIdentifier()));
         });
 
         if (startName != null && !startName.isEmpty()) {
             String startKey = Route53RecordName.sortKey(startName);
+            String startId = blankToNull(startIdentifier);
             final String finalStartType = startType;
             records = records.stream()
                     .filter(r -> {
                         int cmp = Route53RecordName.sortKey(r.getName()).compareTo(startKey);
-                        if (cmp > 0) return true;
                         if (cmp == 0 && finalStartType != null && !finalStartType.isEmpty()) {
-                            return r.getType().compareTo(finalStartType) >= 0;
+                            cmp = r.getType().compareTo(finalStartType);
+                            if (cmp == 0 && startId != null) {
+                                return identifierSortKey(r.getSetIdentifier()).compareTo(startId) >= 0;
+                            }
                         }
-                        return cmp == 0;
+                        return cmp >= 0;
                     })
                     .toList();
             records = new ArrayList<>(records);
@@ -699,6 +693,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             return records.subList(0, maxItems);
         }
         return records;
+    }
+
+    /** The routing set identifier as listed: an absent or blank one holds the first place in its group. */
+    private static String identifierSortKey(String setIdentifier) {
+        return blankToNull(setIdentifier) == null ? "" : setIdentifier;
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────
@@ -786,6 +785,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         tagStore.put(key, tags);
     }
 
+    /**
+     * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
+     * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
+     * source, a type the tag operations already take, has its tags read here once this service holds one.
+     */
+    public Map<String, String> heldTags(String type, String id, String accountId) {
+        boolean held = switch (type) {
+            case "hostedzone" -> AccountAwareStorageBackend.readInAccount(zoneStore, accountId, id).isPresent();
+            case "healthcheck" -> AccountAwareStorageBackend.readInAccount(healthCheckStore, accountId, id).isPresent();
+            default -> false;
+        };
+        if (!held) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     public List<String> getNameServers() {
@@ -839,7 +859,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return !privateDnsZones(qname, origin).isEmpty();
     }
 
-    /** Includes only the most specific private zones associated with the querying VPC. */
+    /** Selects the most specific private zones, filtering associations when the caller VPC is known. */
     public Set<String> privateDnsZoneIds(String qname, ClientVpc origin) {
         return privateDnsZones(qname, origin).stream()
                 .map(owned -> owned.zone().getId()).collect(Collectors.toSet());
@@ -864,11 +884,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     private List<OwnedZone> privateDnsZones(String qname, ClientVpc origin) {
-        if (origin == null || qname == null || qname.isBlank()) {
+        if (qname == null || qname.isBlank()) {
             return List.of();
         }
-        return mostSpecificZones(normalizeName(qname).toLowerCase(), true, owned ->
-                owned.zone().getVpcAssociations().stream().anyMatch(association ->
+        return mostSpecificZones(normalizeName(qname).toLowerCase(), true, owned -> origin == null
+                || owned.zone().getVpcAssociations().stream().anyMatch(association ->
                         origin.vpcId().equals(association.getVpcId())
                                 && origin.region().equals(association.getVpcRegion())
                                 && origin.accountId().equals(association.getOwnerAccountId() != null
@@ -876,7 +896,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                                 : resolveVpcOwnerAccount(association).orElse(owned.accountId()))));
     }
 
-    static List<ResourceRecordSet> findRecordsForName(String normalizedQname,
+    private static List<ResourceRecordSet> findRecordsForName(String normalizedQname,
                                                               List<List<ResourceRecordSet>> zoneRecords) {
         List<ResourceRecordSet> nameMatches = new ArrayList<>();
         List<ResourceRecordSet> wildcardMatches = new ArrayList<>();
@@ -940,28 +960,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     record PublicDnsZone(String name, List<ResourceRecordSet> matchingRecords, List<ResourceRecordSet> records) {}
 
-    /** A service registration can fill a missing record only inside one undelegated public zone. */
-    public Optional<String> publicDnsRegistrationZoneId(String qname, String recordType) {
-        if (qname == null || qname.isBlank()) {
-            return Optional.empty();
-        }
-        String normalized = normalizeName(qname).toLowerCase(Locale.ROOT);
-        List<OwnedZone> zones = mostSpecificZones(normalized, false);
-        if (zones.size() != 1) {
-            return Optional.empty();
-        }
-        OwnedZone owned = zones.getFirst();
-        String apex = normalizeName(owned.zone().getName()).toLowerCase(Locale.ROOT);
-        List<ResourceRecordSet> records = getRecordsForZoneAcrossAccounts(
-                owned.accountId(), owned.zone().getId());
-        boolean delegated = records.stream().anyMatch(record -> "NS".equals(record.getType())
-                && !normalizeName(record.getName()).equalsIgnoreCase(apex)
-                && DomainNames.isWithin(normalized, normalizeName(record.getName())));
-        boolean stored = findRecordsForName(normalized, List.of(records)).stream()
-                .anyMatch(record -> "CNAME".equals(record.getType()) || record.getType().equals(recordType));
-        return delegated || stored ? Optional.empty() : Optional.of(owned.zone().getId());
-    }
-
     List<PublicDnsZone> publicDnsZones(String qname) {
         String normalized = normalizeName(qname).toLowerCase();
         return mostSpecificZones(normalized, false).stream()
@@ -975,149 +973,50 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     /**
-     * A configured public DNS answer. A null target means that DNS claims the name but its
-     * answer cannot select a service, so consumers must not fall back to an unrelated listener.
+     * The record sets of {@code type} that answer for {@code name} in the public hosted zone authoritative for
+     * it, whichever account holds that zone: what Floci's DNS server answers a public lookup of the name from.
+     * Empty when no zone is: none contains the name, two equally specific ones do, or the name lies at or below
+     * a delegation in the zone, which the DNS server refuses to answer for as well.
      */
-    public record PublicAlias(String dnsName, String hostedZoneId) {}
-
-    private static final PublicAlias UNRESOLVED_PUBLIC_ALIAS = new PublicAlias(null, null);
-
-    private record PublicAliasZone(String accountId, String id, String name,
-                                   Map<String, PublicAlias> targets, Set<String> names, Set<String> delegations) {
-        boolean ownedBy(String account, String zoneId) {
-            return accountId.equals(account) && id.equals(zoneId);
-        }
-
-        PublicAlias lookup(String qname) {
-            for (String ancestor = qname; !ancestor.equals(name); ancestor = parentName(ancestor)) {
-                if (delegations.contains(ancestor)) {
-                    return UNRESOLVED_PUBLIC_ALIAS;
-                }
-            }
-            if (names.contains(qname)) {
-                return targets.getOrDefault(qname, UNRESOLVED_PUBLIC_ALIAS);
-            }
-            for (String ancestor = parentName(qname); !ancestor.isEmpty(); ancestor = parentName(ancestor)) {
-                if (names.contains(ancestor)) {
-                    String wildcard = normalizeRecordName("*." + ancestor);
-                    return names.contains(wildcard) ? targets.getOrDefault(wildcard, UNRESOLVED_PUBLIC_ALIAS) : null;
-                }
-            }
-            return null;
-        }
+    public List<ResourceRecordSet> publicRecordSets(String name, String type) {
+        return authoritativePublicZone(name)
+                .map(zone -> zone.matchingRecords().stream()
+                        .filter(record -> type.equalsIgnoreCase(record.getType()))
+                        .toList())
+                .orElse(List.of());
     }
 
-    /** Derived, immutable DNS indexes are published on writes, never built on the HTTP event loop. */
-    private void indexPublicAliases(HostedZone zone, String accountId, List<ResourceRecordSet> records) {
-        if (zone.isPrivateZone()) {
-            return;
-        }
-        String zoneName = normalizeRecordName(zone.getName());
-        Map<String, PublicAlias> targets = new LinkedHashMap<>();
-        Set<String> names = new HashSet<>();
-        Set<String> delegations = new HashSet<>();
-        for (ResourceRecordSet record : records) {
-            String name = normalizeRecordName(record.getName());
-            for (String ancestor = name; DomainNames.isWithin(ancestor, zoneName); ancestor = parentName(ancestor)) {
-                names.add(ancestor);
-                if (ancestor.equals(zoneName)) {
-                    break;
-                }
-            }
-            if ("NS".equals(record.getType()) && !name.equals(zoneName)) {
-                delegations.add(name);
-            }
-            if ("A".equals(record.getType()) || "AAAA".equals(record.getType()) || "CNAME".equals(record.getType())) {
-                PublicAlias target = publicAliasTarget(record);
-                targets.merge(name, target, (left, right) -> left.equals(right) ? left : UNRESOLVED_PUBLIC_ALIAS);
-            }
-        }
-        PublicAliasZone indexed = new PublicAliasZone(accountId, zone.getId(), zoneName,
-                Map.copyOf(targets), Set.copyOf(names), Set.copyOf(delegations));
-        publicAliasZones.compute(zoneName, (name, previous) -> {
-            List<PublicAliasZone> updated = new ArrayList<>();
-            if (previous != null) {
-                previous.stream().filter(candidate -> !candidate.ownedBy(accountId, zone.getId())).forEach(updated::add);
-            }
-            updated.add(indexed);
-            return List.copyOf(updated);
-        });
+    /** Whether {@code name} is the apex of the public hosted zone authoritative for it. */
+    public boolean isPublicZoneApex(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(name)
+                .filter(zone -> normalizeName(zone.name()).toLowerCase(Locale.ROOT).equals(normalized))
+                .isPresent();
     }
 
-    private static PublicAlias publicAliasTarget(ResourceRecordSet record) {
-        if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null) {
-            return UNRESOLVED_PUBLIC_ALIAS;
-        }
-        AliasTarget alias = record.getAliasTarget();
-        if (("A".equals(record.getType()) || "AAAA".equals(record.getType())) && alias != null
-                && alias.getDnsName() != null && !alias.getDnsName().isBlank()) {
-            String zoneId = alias.getHostedZoneId();
-            if (zoneId != null && zoneId.startsWith("/hostedzone/")) {
-                zoneId = zoneId.substring("/hostedzone/".length());
-            }
-            return new PublicAlias(normalizeRecordName(alias.getDnsName()), zoneId);
-        }
-        if ("CNAME".equals(record.getType()) && record.getRecords() != null && record.getRecords().size() == 1) {
-            String target = record.getRecords().getFirst().getValue();
-            if (target != null && !target.isBlank()) {
-                return new PublicAlias(normalizeRecordName(target), null);
-            }
-        }
-        return UNRESOLVED_PUBLIC_ALIAS;
+    /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
+    public boolean hasAuthoritativePublicZone(String name) {
+        return authoritativePublicZone(name).isPresent();
     }
 
-    private static String parentName(String name) {
-        int dot = name.indexOf('.');
-        return dot < 0 ? "" : name.substring(dot + 1);
-    }
-
-    private List<PublicAliasZone> publicAliasZonesFor(String name) {
-        for (String ancestor = name; !ancestor.isEmpty(); ancestor = parentName(ancestor)) {
-            List<PublicAliasZone> zones = publicAliasZones.get(ancestor);
-            if (zones != null) {
-                return zones;
-            }
+    private Optional<PublicDnsZone> authoritativePublicZone(String name) {
+        List<PublicDnsZone> zones = publicDnsZones(name);
+        if (zones.size() != 1 || isDelegated(zones.getFirst(), name)) {
+            return Optional.empty();
         }
-        return List.of();
+        return Optional.of(zones.getFirst());
     }
 
     /**
-     * Follows unambiguous public A/AAAA aliases and CNAMEs without upstream DNS or storage scans.
-     * Null means no configured answer claims the name. An unresolved configured answer has a
-     * null DNS target. Consumers must match a resolved target to their own resource before routing.
+     * Whether {@code name} lies at or below an NS record set of {@code zone} other than the apex one: a delegation
+     * that ends the zone's authority for the name.
      */
-    public PublicAlias lookupPublicAlias(String name) {
-        String current = normalizeRecordName(name);
-        Set<String> visited = new HashSet<>();
-        String targetZoneId = null;
-        boolean followed = false;
-        for (int depth = 0; depth < 8; depth++) {
-            if (!visited.add(current)) {
-                break;
-            }
-            List<PublicAliasZone> zones = publicAliasZonesFor(current);
-            if (zones.isEmpty()) {
-                return followed ? new PublicAlias(current, targetZoneId) : null;
-            }
-            if (zones.size() != 1) {
-                break;
-            }
-            PublicAliasZone zone = zones.getFirst();
-            if (targetZoneId != null && !zone.id().equals(targetZoneId)) {
-                break;
-            }
-            PublicAlias next = zone.lookup(current);
-            if (next == null) {
-                return followed ? UNRESOLVED_PUBLIC_ALIAS : null;
-            }
-            if (next.dnsName() == null) {
-                break;
-            }
-            followed = true;
-            current = next.dnsName();
-            targetZoneId = next.hostedZoneId();
-        }
-        return UNRESOLVED_PUBLIC_ALIAS;
+    static boolean isDelegated(PublicDnsZone zone, String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        String apex = normalizeName(zone.name());
+        return zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
+                && !normalizeName(record.getName()).equalsIgnoreCase(apex)
+                && DomainNames.isWithin(normalized, normalizeName(record.getName())));
     }
 
     private Map<String, Integer> zoneNameCounts(boolean privateZone) {
@@ -1486,6 +1385,13 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return Objects.equals(normalizeRecordName(a), normalizeRecordName(b));
     }
 
+    /** Lowercase only: {@code normalizeRecordName} would escape characters such as {@code ~} and a backslash. */
+    private static String lowerName(String name) {
+        String normalized = normalizeName(name);
+        return normalized == null ? null : normalized.chars()
+                .collect(StringBuilder::new, (b, c) -> b.append(asciiLower((char) c)), StringBuilder::append).toString();
+    }
+
     private static char asciiLower(char c) {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
@@ -1502,7 +1408,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         authorizationMutationBusyUntilNanos.clear();
         privateZoneNameCounts.clear();
         publicZoneNameCounts.clear();
-        publicAliasZones.clear();
     }
 
     /** The namespace whose request members this spells, as the generated condition key table names it. */
