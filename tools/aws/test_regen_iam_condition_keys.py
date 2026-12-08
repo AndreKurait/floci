@@ -206,7 +206,9 @@ def reference_from_document(document):
     for entry in document["fromResource"]:
         name = entry["action"].removeprefix("iam:")
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
-        action["Resources"].append({"Name": entry["type"], "ConditionKeys": [entry["key"]]})
+        # As the reference publishes iam:DelegationRequestOwner now: on the action, which acts on the type.
+        action["ActionConditionKeys"].append(entry["key"])
+        action["Resources"].append({"Name": entry["type"]})
         formats[entry["type"]] = entry["arn"]
     for entry in (document["read"] + document["fromTarget"] + document["fromResourceTags"] + document["fromMapKeys"]
                   + document["notRead"]):
@@ -454,6 +456,117 @@ def test_iam_s_tagging_operations_take_their_request_tags_from_the_tag_on_create
         assert tag_on_create["iam:Untag" + resource]["tagKeys"] == [{"member": "TagKeys[]"}]
 
 
+def test_a_key_tied_to_a_member_is_read_from_the_record_of_the_type_its_action_acts_on():
+    """The six delegation actions the reference gives iam:DelegationRequestOwner name the delegation request rather
+    than its owner, so they read the key from the stored request at OwnerId, the member the vendored pages tie it to on
+    ListDelegationRequests, whose own request carries it."""
+    document = json.loads(OUTPUT.read_text())
+    rows = {entry["action"]: entry for entry in document["fromResource"]}
+    assert set(rows) == {f"iam:{name}" for name in (
+        "AcceptDelegationRequest", "AssociateDelegationRequest", "GetDelegationRequest", "RejectDelegationRequest",
+        "SendDelegationToken", "UpdateDelegationRequest")}
+    for entry in rows.values():
+        assert entry["key"] == "iam:DelegationRequestOwner"
+        assert entry["type"] == "delegation-request"
+        assert entry["member"] == "OwnerId"
+        assert entry["arn"] == DELEGATION_ARN
+    unread = {(e["action"], e["key"]) for e in document["notRead"]}
+    assert not [pair for pair in unread if pair[1] == "iam:DelegationRequestOwner"]
+    assert ("iam:ListDelegationRequests", "iam:DelegationRequestOwner") in {
+        (e["action"], e["key"]) for e in document["read"]}
+
+
+DELEGATION_ARN = "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"
+OWNER = "iam:DelegationRequestOwner"
+TIED = {("iam:ListDelegationRequests", OWNER): "OwnerId"}
+
+
+@pytest.mark.parametrize("on_action", [True, False])
+def test_the_record_is_read_wherever_the_reference_publishes_the_key(on_action):
+    """The reference may publish the key on the action or on the type the action acts on: the value is the stored
+    record's either way."""
+    resource = {"Name": "delegation-request"} if on_action else {"Name": "delegation-request", "ConditionKeys": [OWNER]}
+    reference = {"Resources": [{"Name": "delegation-request", "ARNFormats": [DELEGATION_ARN]}],
+                 "Actions": [{"Name": "AcceptDelegationRequest", "ActionConditionKeys": [OWNER] if on_action else [],
+                              "Resources": [resource]}],
+                 "ConditionKeys": [{"Name": OWNER, "Types": ["ARN"]}]}
+    model = {"operations": {**MODEL["operations"], "AcceptDelegationRequest": {"input": {"shape": "AcceptInput"}}},
+             "shapes": {**MODEL["shapes"], "AcceptInput": {"type": "structure", "members": {
+                 "DelegationRequestId": {"shape": "Name"}}}}}
+    pairs, types = action_keys(reference)
+    _, _, stored, _, not_read = classify(pairs, types, model, records=regen_iam_condition_keys.resource_records(
+        reference), named=TIED)
+    assert stored == [{"action": "iam:AcceptDelegationRequest", "key": OWNER, "type": "delegation-request",
+                       "member": "OwnerId", "arn": DELEGATION_ARN}]
+    assert not_read == []
+
+
+def test_a_record_is_read_only_where_one_type_holds_the_tied_member_as_a_string():
+    """No stored value is read for a key the pages tie to no member or to two, a type with no ARN format or whose
+    record botocore does not hold, a member that is no string, or a member two of the action's types hold."""
+    stored = regen_iam_condition_keys.stored_record
+    records = {"delegation-request": DELEGATION_ARN}
+    assert stored(MODEL, records, OWNER, TIED) == ("delegation-request", "OwnerId", DELEGATION_ARN)
+    assert stored(MODEL, records, OWNER, {}) is None
+    assert stored(MODEL, records, OWNER, {**TIED, ("iam:GetDelegationRequest", OWNER): "OwnedBy"}) is None
+    assert stored(MODEL, {"delegation-request": None}, OWNER, TIED) is None
+    assert stored(MODEL, {"user": "arn:${Partition}:iam::${Account}:user/${UserName}"}, OWNER, TIED) is None
+    assert stored(MODEL, records, OWNER, {("iam:ListDelegationRequests", OWNER): "Permissions"}) is None
+    both = {**MODEL, "shapes": {**MODEL["shapes"], "DelegationTemplate": MODEL["shapes"]["DelegationRequest"]}}
+    assert stored(both, {**records, "delegation-template": "arn:template"}, OWNER, TIED) is None
+
+
+ACCOUNT_PROPERTIES = {"operations": {
+    "PutAccountProperties": {"input": {"shape": "PutPropertiesInput"}},
+    "GetAccountProperties": {"input": {"shape": "GetPropertiesInput"}},
+}, "shapes": {
+    "PutPropertiesInput": {"type": "structure", "members": {"Properties": {"shape": "PropertiesMap"}}},
+    "GetPropertiesInput": {"type": "structure", "members": {}},
+    "PropertiesMap": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
+    "Key": {"type": "string"},
+}}
+VENDORED = {"keys": [{"operation": "PutAccountProperties", "member": "Properties", "key": "iam:AccountPropertyNamespaces",
+                      "format": "Namespace/PropertyName", "separator": "/", "part": "Namespace",
+                      "row": "Each key uses the format Namespace/PropertyName."}]}
+NAMESPACES = {"iam:AccountPropertyNamespaces": ["ArrayOfString"]}
+PAIRS = [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces"),
+         ("iam:PutAccountProperties", "iam:AccountPropertyNamespaces")]
+
+
+def test_a_key_the_vendored_pages_place_in_a_map_keys_part_is_read_from_that_part():
+    map_keys = regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
+    assert map_keys == [{"action": "iam:PutAccountProperties", "key": "iam:AccountPropertyNamespaces",
+                         "member": "Properties", "keyMember": "key", "format": "Namespace/PropertyName",
+                         "separator": "/", "part": "Namespace"}]
+    # The operation whose request names no properties keeps the key unread.
+    rest = regen_iam_condition_keys.unclaimed(PAIRS, map_keys)
+    assert rest == [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces")]
+    assert classify(rest, NAMESPACES, ACCOUNT_PROPERTIES)[-1][0]["action"] == "iam:GetAccountProperties"
+
+
+def test_a_pair_the_reference_does_not_list_is_refused():
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        regen_iam_condition_keys.map_key_parts(PAIRS[:1], NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
+
+
+@pytest.mark.parametrize("shape, types, message", [
+    ({"type": "list", "member": {"shape": "Key"}}, NAMESPACES, "not a map of string keys"),
+    ({"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
+     {"iam:AccountPropertyNamespaces": ["ArrayOfARN"]}, "does not fit"),
+])
+def test_a_member_or_key_a_map_key_part_does_not_fit_is_refused(shape, types, message):
+    model = json.loads(json.dumps(ACCOUNT_PROPERTIES))
+    model["shapes"]["PropertiesMap"] = shape
+    with pytest.raises(ValueError, match=message):
+        regen_iam_condition_keys.map_key_parts(PAIRS, types, model, VENDORED)
+
+
+def test_a_member_botocore_does_not_model_is_refused():
+    vendored = {"keys": [{**VENDORED["keys"][0], "member": "Settings"}]}
+    with pytest.raises(ValueError, match="Settings is not in botocore"):
+        regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, vendored)
+
+
 def delegation_owner_reference(action_level=False):
     """Both AWS reference layouts for the same stored delegation owner."""
     key = "iam:DelegationRequestOwner"
@@ -525,54 +638,3 @@ def test_a_measured_entry_is_refused_without_a_link_or_a_member_botocore_holds(m
                         ("Permissions", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
     with pytest.raises(ValueError, match="not a string member"):
         regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
-
-
-ACCOUNT_PROPERTIES = {"operations": {
-    "PutAccountProperties": {"input": {"shape": "PutPropertiesInput"}},
-    "GetAccountProperties": {"input": {"shape": "GetPropertiesInput"}},
-}, "shapes": {
-    "PutPropertiesInput": {"type": "structure", "members": {"Properties": {"shape": "PropertiesMap"}}},
-    "GetPropertiesInput": {"type": "structure", "members": {}},
-    "PropertiesMap": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
-    "Key": {"type": "string"},
-}}
-VENDORED = {"keys": [{"operation": "PutAccountProperties", "member": "Properties", "key": "iam:AccountPropertyNamespaces",
-                      "format": "Namespace/PropertyName", "separator": "/", "part": "Namespace",
-                      "row": "Each key uses the format Namespace/PropertyName."}]}
-NAMESPACES = {"iam:AccountPropertyNamespaces": ["ArrayOfString"]}
-PAIRS = [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces"),
-         ("iam:PutAccountProperties", "iam:AccountPropertyNamespaces")]
-
-
-def test_a_key_the_vendored_pages_place_in_a_map_keys_part_is_read_from_that_part():
-    map_keys = regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
-    assert map_keys == [{"action": "iam:PutAccountProperties", "key": "iam:AccountPropertyNamespaces",
-                         "member": "Properties", "keyMember": "key", "format": "Namespace/PropertyName",
-                         "separator": "/", "part": "Namespace"}]
-    # The operation whose request names no properties keeps the key unread.
-    rest = regen_iam_condition_keys.unclaimed(PAIRS, map_keys)
-    assert rest == [("iam:GetAccountProperties", "iam:AccountPropertyNamespaces")]
-    assert classify(rest, NAMESPACES, ACCOUNT_PROPERTIES)[-1][0]["action"] == "iam:GetAccountProperties"
-
-
-def test_a_pair_the_reference_does_not_list_is_refused():
-    with pytest.raises(ValueError, match="which the reference does not list"):
-        regen_iam_condition_keys.map_key_parts(PAIRS[:1], NAMESPACES, ACCOUNT_PROPERTIES, VENDORED)
-
-
-@pytest.mark.parametrize("shape, types, message", [
-    ({"type": "list", "member": {"shape": "Key"}}, NAMESPACES, "not a map of string keys"),
-    ({"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Key"}},
-     {"iam:AccountPropertyNamespaces": ["ArrayOfARN"]}, "does not fit"),
-])
-def test_a_member_or_key_a_map_key_part_does_not_fit_is_refused(shape, types, message):
-    model = json.loads(json.dumps(ACCOUNT_PROPERTIES))
-    model["shapes"]["PropertiesMap"] = shape
-    with pytest.raises(ValueError, match=message):
-        regen_iam_condition_keys.map_key_parts(PAIRS, types, model, VENDORED)
-
-
-def test_a_member_botocore_does_not_model_is_refused():
-    vendored = {"keys": [{**VENDORED["keys"][0], "member": "Settings"}]}
-    with pytest.raises(ValueError, match="Settings is not in botocore"):
-        regen_iam_condition_keys.map_key_parts(PAIRS, NAMESPACES, ACCOUNT_PROPERTIES, vendored)

@@ -47,10 +47,13 @@ final class TagOnCreateMembers {
      * named {@code key} and {@code value}, or a map, for which both are null. {@code steps} lead to it in a
      * JSON or CBOR body, the last one into the list or the map, and {@code querySteps} in the Query protocol's
      * form parameters. A list of tag specifications names the member of each specification that gives the type
-     * of the resource its tags go to as {@code resourceType}, null for any other member.
+     * of the resource its tags go to as {@code resourceType}, null for any other member. {@code tagging} is the
+     * tagging action AWS checks for this member's tags alone, in place of the entry's, and whose tags the operation's
+     * own action does not take ({@code batch:SetCapacityTags} for a compute environment's
+     * {@code computeResources.capacityTags}); empty for a member whose tags need the entry's.
      */
     record Member(String path, List<PassedRoleMembers.Step> steps, List<PassedRoleMembers.Step> querySteps,
-                  String key, String value, String resourceType) {
+                  String key, String value, String resourceType, List<String> tagging) {
 
         /** Whether a form can carry the member: a top-level tag list or map, or a list of tag specifications. */
         boolean inForm() {
@@ -120,11 +123,14 @@ final class TagOnCreateMembers {
             if (entry.has("notRead")) {
                 notRead.add(operation.getKey());
             } else if (entry.path("tags").isArray() && !entry.path("tags").isEmpty()
-                    && entry.path("tagging").isArray()
-                    && (!entry.path("tagging").isEmpty() || JsonNodes.asBoolean(entry.path("requestTags"), false))) {
+                    && entry.path("tagging").isArray()) {
                 List<Member> members = new ArrayList<>();
                 for (JsonNode member : entry.path("tags")) {
                     members.add(member(operation.getKey(), member));
+                }
+                if (entry.path("tagging").isEmpty() && !JsonNodes.asBoolean(entry.path("requestTags"), false)
+                        && members.stream().allMatch(member -> member.tagging().isEmpty())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
                 }
                 boolean requestTags = JsonNodes.asBoolean(entry.path("requestTags"), false);
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -243,7 +249,12 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " by resource type, though they are no list of tag specifications");
         }
-        return new Member(path, steps, querySteps, key, value, resourceType);
+        List<String> tagging = member.path("tagging").valueStream().map(JsonNodes::asText).toList();
+        if (member.has("tagging") && (tagging.isEmpty() || resourceType != null)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + "'s tags at " + path
+                    + " a tagging action of their own that is none, or by resource type");
+        }
+        return new Member(path, steps, querySteps, key, value, resourceType, tagging);
     }
 
     /**
@@ -267,7 +278,14 @@ final class TagOnCreateMembers {
 
     private static KeyList keyList(String operation, JsonNode list) {
         String path = JsonNodes.asText(list.path("member"), "");
-        PassedRoleMembers.Step step = listStep(PassedRoleMembers.steps(path));
+        List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
+        PassedRoleMembers.Step step = listStep(steps);
+        // An XML payload can wrap its key list in TagKeys.Items[Key].
+        if (step == null && steps != null && steps.size() == 2
+                && steps.getFirst().name() != null && steps.getFirst().into() == PassedRoleMembers.Into.NONE
+                && "Items".equals(steps.getLast().name())) {
+            step = listStep(List.of(steps.getLast()));
+        }
         PassedRoleMembers.Step queryStep = list.hasNonNull("query")
                 ? listStep(PassedRoleMembers.steps(JsonNodes.asText(list.get("query")))) : step;
         String location = list.hasNonNull("location") ? JsonNodes.asText(list.get("location")) : null;

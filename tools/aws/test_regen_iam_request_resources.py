@@ -3666,6 +3666,36 @@ def test_a_create_acting_on_other_types_alone_tags_what_it_makes_when_it_names_i
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=widget_model(True)) == []
 
 
+def change_set_model(tags: bool = True, answered: bool = True) -> dict:
+    """A create acting on a kind alone, carrying its tags in a `TagList` under a name of its own and answering the
+    `WidgetId` of what it makes, as Marketplace's StartChangeSet carries `ChangeSetTags` and answers `ChangeSetId`."""
+    service = widget_model(False)
+    shapes = service["svc"]["shapes"]
+    shapes["TagList"] = {"type": "list", "member": {"shape": "String"}}
+    if tags:
+        shapes["CreateWidgetIn"]["members"]["WidgetTags"] = {"shape": "TagList"}
+    if answered:
+        shapes["CreateWidgetOut"] = {"type": "structure", "members": {"WidgetId": {"shape": "String"}}}
+        service["svc"]["operations"]["CreateWidget"]["output"] = {"shape": "CreateWidgetOut"}
+    return service
+
+
+def test_tags_in_a_tag_list_of_another_name_and_an_id_answered_after_the_type_give_what_a_create_makes():
+    """A member holding botocore's tag list under a name of its own carries tags, and the one id variable of what the
+    create makes is one its service mints when its response answers the id named after that type, whatever the format
+    names the variable: StartChangeSet answers the `ChangeSetId` of the change set whose ARN ends in `${ResourceId}`."""
+    formats = {"widget": "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}",
+               "kind": "arn:${Partition}:svc:${Region}:${Account}:kind/${KindName}"}
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == [
+        {"type": "widget", "fill": {"KindName": "KindName"}}]
+    # Carrying no tags, or answering no id named after the type, it makes nothing the reading can name.
+    for modeled in (change_set_model(tags=False), change_set_model(answered=False)):
+        assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=modeled) == []
+    # A format of two id variables leaves which one the answered id is open.
+    formats["widget"] = "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}/${PartId}"
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == []
+
+
 def test_an_arn_identifying_a_type_is_not_read_as_its_name():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
@@ -5470,3 +5500,50 @@ def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
     formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
     assert any("accountOnly" in problem for problem in r._resource_problems(
         "sqs:GetQueueUrl", resource, {"queue"}, formats))
+
+
+def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
+    formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
+    upstream = {"action": "cloudfront:CreateDistribution", "types": []}
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
+                     "makes": [{"type": "distribution", "fill": {}}]}
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="other:CreateDistribution") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="cloudfront:TagResource") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {"DistributionId": "Tagged.Id"},
+                       action=upstream["action"]) == [
+                           {"type": "distribution", "fill": {"DistributionId": "Tagged.Id"}}]
+
+
+def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_pinned_models():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["cloudfront"]))
+    operation = "cloudfront:CreateDistributionWithTags"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["action"] == "cloudfront:CreateDistribution"
+    assert derived["resources"] == []
+    assert derived["makes"] == [{"type": "distribution", "fill": {}}]
+
+
+def test_a_mapped_create_acting_on_other_types_does_not_gain_a_created_resource():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["quicksight"]))
+    operation = "quicksight:CreateTopicV2"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert "makes" not in derived

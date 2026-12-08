@@ -329,6 +329,13 @@ final class RequestResourceMembers {
                     signer, apis, only);
         }
 
+        /** This resource as one of the types given, read as it is otherwise. */
+        Resource withTypes(List<String> kinds) {
+            return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
+                    endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
+                    names, path, renames, signer, apis, accountOnly);
+        }
+
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,

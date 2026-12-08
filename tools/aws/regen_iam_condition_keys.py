@@ -21,10 +21,13 @@ fails on any difference, added pairs included: a key missing from the context st
 conditioned Allow matching and a conditioned Deny applying, and checks the vendored pages still say what the file
 copied. --source reads a saved reference.
 
-A key read from a stored resource may be published on its resource type or on the action.
-MEASURED names the member of that type's record it is read from, which neither botocore nor
-the reference says; its pairs go in fromResource with the type, that member and the type's ARN format,
-and the reader asks the type's service for what the record holds there.
+A key whose action's request names no member after it, and which the vendored pages tie to a request member of
+another operation (iam:DelegationRequestOwner to ListDelegationRequests' OwnerId, "The owner ID to filter delegation
+requests by."), is the value the stored resource the action acts on holds at that member: where botocore's record of
+exactly one of the resource types the reference gives the action (the shape named after the type) holds the member as
+a string, the pair goes in fromResource with that type, the member and the type's ARN format, and the reader asks the
+type's service for what the record holds there. The reference may publish the key on the type or on the action; the
+value is the record's either way.
 
 A key the IAM user guide and the IAM API reference place in a part of each key of a request's map is read from that
 part: tools/aws/fetch_iam_account_property_namespaces.py copies the guide's sentence on iam:AccountPropertyNamespaces
@@ -231,11 +234,46 @@ def measured_resources(reference):
                 found[pair] = target
     return dict(sorted(found.items()))
 
+def resource_records(reference):
+    """For each action, the resource types the reference gives it with their ARN formats."""
+    formats = {r["Name"]: (r.get("ARNFormats") or [None])[0] for r in reference["Resources"]}
+    return {"iam:" + action["Name"]: {named["Name"]: formats.get(named["Name"])
+                                      for named in action.get("Resources", [])}
+            for action in reference["Actions"] if action.get("Resources")}
+
 def record_shape(model, resource_type):
     """The botocore shape holding a resource type's record, named after the type (delegation-request
     is DelegationRequest), or None when the model has none."""
     name = "".join(part[:1].upper() + part[1:] for part in resource_type.split("-"))
     return model["shapes"].get(name)
+
+def stored_record(model, records, key, named):
+    """The resource type of `records`, an action's types and their ARN formats, whose botocore record holds as a
+    string the member the vendored pages tie `key` to on another operation's request, with that member and the type's
+    ARN format: iam:DelegationRequestOwner is tied to ListDelegationRequests' OwnerId, the owner botocore's
+    DelegationRequest record holds. None unless the pages tie the key to one member and exactly one type holds it."""
+    members = {member for (_, tied), member in named.items() if tied == key}
+    if len(members) != 1:
+        return None
+    member = members.pop()
+    found = []
+    for resource_type, arn in sorted(records.items()):
+        held = (record_shape(model, resource_type) or {}).get("members", {}).get(member)
+        if arn is not None and held is not None and model["shapes"][held["shape"]]["type"] == "string":
+            found.append((resource_type, member, arn))
+    return found[0] if len(found) == 1 else None
+
+def entity_target(action, key, resource_types, entities, targets):
+    """The member naming the IAM entity whose stored value an entity key or a resource tag key is on `action`: the one
+    the request-resources table names a resource of the key's entity types by (a resource tag key's: those of the
+    entity types the reference lists it on), or None when it names none."""
+    kinds = set(entities[key]) if key in entities \
+        else set(resource_types.get((action, key), [])) & {kind for listed in entities.values() for kind in listed}
+    found = sorted({member for kind, members in targets.get(action, {}).items() if kind in kinds for member in members})
+    if len(found) > 1:
+        raise ValueError(f"{action}: the request names more than one IAM entity {key} could be read from: {found}")
+    return found[0] if found else None
+
 
 def require_measured_admitted(model, measured):
     """A MEASURED entry is refused unless botocore names its member on the type's record as a string and
@@ -257,25 +295,17 @@ def require_measured_admitted(model, measured):
             raise ValueError(f"MEASURED reads {key} from {member}, which is not a string member")
         del action
 
-def entity_target(action, key, resource_types, entities, targets):
-    """The member naming the IAM entity whose stored value an entity key or a resource tag key is on `action`: the one
-    the request-resources table names a resource of the key's entity types by (a resource tag key's: those of the
-    entity types the reference lists it on), or None when it names none."""
-    kinds = set(entities[key]) if key in entities \
-        else set(resource_types.get((action, key), [])) & {kind for listed in entities.values() for kind in listed}
-    found = sorted({member for kind, members in targets.get(action, {}).items() if kind in kinds for member in members})
-    if len(found) > 1:
-        raise ValueError(f"{action}: the request names more than one IAM entity {key} could be read from: {found}")
-    return found[0] if found else None
-
-
-def classify(pairs, types, model, resource_types=None, measured=None, tagged=None, creates=None, named=None,
-             entities=None, targets=None):
-    """The read, fromTarget, fromResource, fromResourceTags and notRead entries for the reference's pairs: `named` the
-    vendored request members by pair, `entities` the vendored entity keys' types, `targets` the members the
-    request-resources table names each action's resources by."""
+def classify(pairs, types, model, resource_types=None, records=None, tagged=None, creates=None, named=None,
+             entities=None, targets=None, *, measured=None):
+    """The read, fromTarget, fromResource, fromResourceTags and notRead entries for the reference's pairs: `records`
+    each action's resource types and their ARN formats, `named` the vendored request members by pair, `entities` the
+    vendored entity keys' types, `targets` the members the request-resources table names each action's resources
+    by."""
     resource_types = resource_types or {}
     measured = measured or {}
+    if measured:
+        require_measured_admitted(model, measured)
+    records = records or {}
     tagged = tagged or {}
     creates = creates or set()
     named = named or {}
@@ -330,6 +360,10 @@ def classify(pairs, types, model, resource_types=None, measured=None, tagged=Non
             from_resource.append({"action": action, "key": key, "type": resource_type,
                                   "member": MEASURED[key][0], "arn": arn})
             continue
+        elif member is None and (stored := stored_record(model, records.get(action, {}), key, named)) is not None:
+            resource_type, held, arn = stored
+            from_resource.append({"action": action, "key": key, "type": resource_type, "member": held, "arn": arn})
+            continue
         elif member is None:
             reason = NOT_IN_REQUEST.get(key, "no member named after the key")
         elif not set(types.get(key, [])) <= READ_TYPES:
@@ -343,7 +377,6 @@ def classify(pairs, types, model, resource_types=None, measured=None, tagged=Non
     for entry in from_target + from_resource_tags + not_read:
         if entry["key"] in RESOURCE_TAG_KEYS:
             entry["resources"] = resource_types.get((entry["action"], entry["key"]), [])
-    require_measured_admitted(model, measured)
     return read, from_target, from_resource, from_resource_tags, not_read
 
 def load_map_keys():
@@ -471,12 +504,14 @@ def main(argv=None):
         resource_types = {(e["action"], e["key"]): e["resources"]
                           for e in document["fromTarget"] + document["fromResourceTags"] + document["notRead"]
                           if e["key"] in RESOURCE_TAG_KEYS}
-        measured = {(e["action"], e["key"]): (e["type"], e["arn"]) for e in document["fromResource"]}
+        records = {}
+        for entry in document["fromResource"]:
+            records.setdefault(entry["action"], {})[entry["type"]] = entry["arn"]
         map_keys = map_key_parts(pairs, document["types"], model, load_map_keys())
         if map_keys != document["fromMapKeys"]:
             raise ValueError("IAM map key condition keys differ from pinned botocore and the vendored pages")
         tagged, creates, targets = load_generated()
-        if classify(unclaimed(pairs, map_keys), document["types"], model, resource_types, measured, tagged,
+        if classify(unclaimed(pairs, map_keys), document["types"], model, resource_types, records, tagged,
                     creates, named, entities, targets) != (document["read"], document["fromTarget"],
                                                            document["fromResource"], document["fromResourceTags"],
                                                            document["notRead"]):
@@ -521,7 +556,7 @@ def main(argv=None):
             raise ValueError("IAM map key condition keys differ from AWS Service Reference")
         tagged, creates, targets = load_generated()
         if classify(unclaimed(pairs, map_keys), types, model, resource_tag_types(reference),
-                    measured_resources(reference), tagged, creates, named, entities, targets) != (
+                    resource_records(reference), tagged, creates, named, entities, targets) != (
                 document["read"], document["fromTarget"], document["fromResource"], document["fromResourceTags"],
                 document["notRead"]):
             raise ValueError("IAM condition key targets differ from AWS Service Reference")
@@ -535,7 +570,7 @@ def main(argv=None):
     map_keys = map_key_parts(pairs, types, model, load_map_keys())
     tagged, creates, targets = load_generated()
     read, from_target, from_resource, from_resource_tags, not_read = classify(
-        unclaimed(pairs, map_keys), types, model, resource_tag_types(reference), measured_resources(reference),
+        unclaimed(pairs, map_keys), types, model, resource_tag_types(reference), resource_records(reference),
         tagged, creates, named, entities, targets)
     OUTPUT.write_text(render({"source": URL, "botocore": provenance, "types": types,
                               "read": read, "fromTarget": from_target, "fromResource": from_resource,

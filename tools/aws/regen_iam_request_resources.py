@@ -3459,7 +3459,8 @@ def creates_for(operation: str, types: list[str], formats: dict[str, str], membe
 
 def makes_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str],
               arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
-              aliased: set[str] | None = None, models: dict[str, dict] | None = None) -> list[dict]:
+              aliased: set[str] | None = None, models: dict[str, dict] | None = None,
+              action: str | None = None) -> list[dict]:
     """The resource a create whose action acts on no resource type makes: of the one type of its namespace named as
     the operation is past its verb, or else related to that name, named as the rule names a type an action acts on,
     its variables nothing fills open. AWS checks the tagging action a create's tags need on the resource being
@@ -3476,13 +3477,22 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     created = stem(CREATING_RE.sub("", name))
     kinds = [kind for kind in formats if stem(kind) == created] \
         or [kind for kind in formats if related(created, stem(kind))]
+    resource_operation = operation
+    # A tagged operation may be authorized as the ordinary create (CreateDistributionWithTags).
+    # Use that action only to identify the created type; keep the operation's own request and response shapes.
+    if not kinds and not types and action and namespace_of(action) == namespace_of(operation):
+        action_name = action.split(":", 1)[1]
+        if CREATING_RE.match(action_name):
+            created = stem(CREATING_RE.sub("", action_name))
+            kinds = [kind for kind in formats if stem(kind) == created]
+            resource_operation = action
     if len(kinds) != 1:
         return []
     if types:
         made = made_by_a_create_of_other_types(operation, types, formats, kinds[0], members, arn_members, labels,
                                                aliased, models)
     else:
-        made = [resource for resource in resources_for(operation, kinds, formats, members, arn_members, labels,
+        made = [resource for resource in resources_for(resource_operation, kinds, formats, members, arn_members, labels,
                                                        aliased=aliased)
                 if resource.get("type") == kinds[0]][:1]
     minted = minted_by_the_create(models, name)
@@ -3506,6 +3516,18 @@ def minted_as_its_own_id(models: dict[str, dict] | None, operation: str, kind: s
         if any(bare in answered and bare not in requested for bare in ("Id", "Identifier")):
             found |= {variable for variable in variables if stem(variable) == stem(kind) and kind_of(variable) == "id"}
     return found
+
+
+def minted_as_the_types_id(models: dict[str, dict] | None, operation: str, kind: str,
+                           variables: list[str]) -> set[str]:
+    """The one id variable of the type a create makes, whatever its format names it, when the create's response answers
+    the id named after that type as a top-level member its request carries none of: one its service mints.
+    Marketplace's `StartChangeSet` answers the `ChangeSetId` of the change set whose ARN ends in `${ResourceId}`."""
+    ids = [variable for variable in variables if kind_of(variable) == "id"]
+    if len(ids) != 1:
+        return set()
+    return set(ids) if any(stem(member) == stem(kind) and kind_of(member) == "id"
+                           for member in minted_by_the_create(models, operation)) else set()
 
 
 def made_as_answered(operation: str, types: list[str], formats: dict[str, str],
@@ -3563,12 +3585,15 @@ def made_by_a_create_of_other_types(operation: str, types: list[str], formats: d
     if kind in types or any(related(created, stem(other)) for other in types if other not in joined) or not models:
         return []
     shapes = member_shapes(models, name)
-    if not any(stem(member) == "tag" for member in shapes):
+    # A member carries tags when it is named so, or holds botocore's tag list under a name of its own: Marketplace's
+    # `ChangeSetTags` holds a `TagList`.
+    if not any(stem(member) == "tag" or stem(shape) == "tag" for member, shape in shapes.items()):
         return []
     found = with_documented(operation, [kind], formats, models,
                             resources_for(operation, [kind], formats, members, arn_members, labels, shapes, aliased))
     variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-    named = set(variables) - minted_by_the_create(models, name) - minted_as_its_own_id(models, name, kind, variables)
+    named = (set(variables) - minted_by_the_create(models, name) - minted_as_its_own_id(models, name, kind, variables)
+             - minted_as_the_types_id(models, name, kind, variables))
     return [resource for resource in found if resource.get("type") == kind and variables
             and set(resource.get("fill", {})) | (set(variables) - named) == set(variables)
             and set(resource) == {"type", "fill"}][:1]
@@ -4063,7 +4088,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         entry["creates"] = creates
     makes = without_passed_roles(with_recorded_mints(makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
-        alias_members(models, operation.split(":", 1)[1]), models), operation), operation)
+        alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)

@@ -4166,16 +4166,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // them outside it lets a concurrent delete land in between, leaving an attachment that
         // names a gateway, VPC or subnet which no longer exists.
         synchronized (attachmentTopologyLock(region)) {
+            // SubnetIds is required on the request, and modify refuses to leave an attachment
+            // without any, so creation must not be a way to produce what modify forbids. AWS refuses every missing
+            // parameter first, naming them all (measured in us-east-1, the real call and its dry run alike).
+            List<String> missing = new ArrayList<>();
+            if (subnetIds == null || subnetIds.isEmpty()) {
+                missing.add("SubnetIds");
+            }
+            if (!isSet(transitGatewayId)) {
+                missing.add("TransitGatewayId");
+            }
+            if (!isSet(vpcId)) {
+                missing.add("VpcId");
+            }
+            if (missing.size() == 1) {
+                // AWS's wording for this call (AWS's emulator evaluation suite, tgwc-traj-vpc-attachment-to-absent-tgw).
+                throw new AwsException("MissingParameter", "The request must include the " + missing.get(0)
+                        + " parameter. Add the required parameter and retry the request.", 400);
+            }
+            if (!missing.isEmpty()) {
+                // AWS's wording, measured.
+                throw new AwsException("MissingParameter", "The request must include the following parameters: "
+                        + String.join(", ", missing) + ". Add the required parameters and retry the request.", 400);
+            }
+            // Then it looks the subnets up, before the gateway and the VPC, even a malformed gateway id, and a
+            // malformed subnet id is one that doesn't exist (measured as above).
+            for (String subnetId : subnetIds) {
+                requireSubnet(region, subnetId);
+            }
             // A consumer may attach its own VPC to a gateway shared through an accepted RAM share.
             // The gateway itself stays owner-only; see getRequiredTransitGateway.
             TransitGateway gateway = findTransitGatewayForRead(region, transitGatewayId);
             getRequiredVpc(region, vpcId);
-            // SubnetIds is required on the request, and modify refuses to leave an attachment
-            // without any, so creation must not be a way to produce what modify forbids.
-            if (subnetIds == null || subnetIds.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter SubnetIds.", 400);
-            }
             requireAttachableSubnets(region, vpcId, subnetIds, List.of());
             boolean alreadyAttached = liveVpcAttachments().stream()
                     .filter(existing -> region.equals(existing.getRegion()))
@@ -13467,19 +13489,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Refuses a name another image of the Region holds. Callers hold {@code imageRegistryLock}. */
+    /**
+     * Refuses a name another image of the Region holds, naming that image as AWS does. Callers hold
+     * {@code imageRegistryLock}.
+     */
     private void requireImageNameFree(String region, String name) {
-        boolean duplicateName = registeredImages.scan(k -> true).stream()
+        Optional<Image> holder = registeredImages.scan(k -> true).stream()
                 .filter(img -> region.equals(img.getRegion()))
                 // A deregistered AMI no longer holds its name: "If you have recently deregistered
                 // an AMI with the same name, allow enough time for the change to propagate"
                 // (InvalidAMIName.Duplicate). Floci has no propagation delay, so the name is free
                 // immediately -- which is what Packer's force_deregister then rebuild relies on.
                 .filter(img -> !DEREGISTERED_STATE.equals(img.getState()))
-                .anyMatch(img -> name.equals(img.getName()));
-        if (duplicateName) {
+                .filter(img -> name.equals(img.getName()))
+                .findFirst();
+        if (holder.isPresent()) {
             throw new AwsException("InvalidAMIName.Duplicate",
-                    "AMI name '" + name + "' is already in use.", 400);
+                    "AMI name " + name + " is already in use by AMI " + holder.get().getImageId(), 400);
         }
     }
 

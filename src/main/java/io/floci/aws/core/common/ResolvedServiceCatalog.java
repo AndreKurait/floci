@@ -57,6 +57,7 @@ import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
+import io.floci.aws.services.iot.IotCommandController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
@@ -862,7 +863,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
                                 IotLoggingController.class, IotPackageController.class,
-                                IotDynamicThingGroupController.class, IotJobTemplateController.class))
+                                IotDynamicThingGroupController.class, IotJobTemplateController.class,
+                                IotCommandController.class))
                         .withRequiredRestAuthentication()
                         .withEndpointOwnedRestMethods(Map.of(IotController.class, Set.of(
                                 "listJobExecutionsForThing", "describeJobExecution",
