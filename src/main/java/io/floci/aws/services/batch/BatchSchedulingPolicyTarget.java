@@ -38,7 +38,7 @@ public final class BatchSchedulingPolicyTarget {
         if (!AwsArnUtils.isArn(value)) {
             return false;
         }
-        return AwsArnUtils.parse(value).resource().startsWith("scheduling-policy");
+        return AwsArnUtils.parse(value).resource().startsWith(BatchResourceType.SCHEDULING_POLICY.stem());
     }
 
     /** The same decoded path parameter injected into the matched shared tag controller. */

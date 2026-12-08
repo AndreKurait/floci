@@ -149,7 +149,8 @@ public class CloudWatchLogsCrossAccountService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return AccountAwareStorageBackend.readInAccount(destinations, parsed.accountId(),
-                        destinationKey(parsed.region(), parsed.resource().substring("destination:".length())))
+                        destinationKey(parsed.region(),
+                                parsed.resource().substring(CloudWatchLogsResourceType.DESTINATION.prefix().length())))
                 .filter(destination -> arn.equals(destination.getArn()))
                 .map(LogDestination::getAccessPolicy);
     }

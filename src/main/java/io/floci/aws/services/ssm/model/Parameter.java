@@ -116,7 +116,7 @@ public class Parameter {
         // Retained flat-name records written before the ARN fix lack the resource separator.
         if (name != null && !name.startsWith("/") && AwsArnUtils.isArnFor(arn, "ssm")) {
             AwsArnUtils.Arn stored = AwsArnUtils.parse(arn);
-            if (stored.resource().equals("parameter" + name)) {
+            if (stored.resource().equals(SsmResourceType.PARAMETER.stem() + name)) {
                 return new AwsArnUtils.Arn(stored.partition(), stored.service(), stored.region(),
                         stored.accountId(), SsmResourceType.PARAMETER.prefix() + name).toString();
             }
