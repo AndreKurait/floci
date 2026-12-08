@@ -18,17 +18,32 @@ sources, each answering what the other cannot:
   https://github.com/boto/botocore, the pinned release), which gives the request's members but
   not which of them AWS checks.
 
-An operation is read when it is not a tagging action itself and the reference lists, beside its
-own, an action that only tags and adds tags: one whose name starts with Tag, Add, Create, Put, Set or
-Replicate. That leaves out the untagging actions an update lists, which remove tags rather than
-attach them. A member of the operation's request carries the tags when it is a top-level member named
+An operation is read when the reference lists, beside its own action, an action that only tags and
+adds tags: one whose name starts with Tag, Add, Create, Put, Set or Replicate. That leaves out the
+untagging actions an update lists, which remove tags rather than attach them. It is read as well when
+its own action takes `aws:RequestTag/${TagKey}` or `aws:TagKeys` and the reference lists no such
+action beside it, with no tagging action: Elastic Beanstalk's CreateApplication. An operation whose
+own action only tags, such as SQS's TagQueue, makes nothing, so it needs no tagging action beside its
+own, which takes the tags for the resource the request names: CloudWatch's TagResource tags "the
+specified CloudWatch resource", though the reference lists `oam:TagResource` beside it. A member of the operation's request carries the tags when it is a top-level member named
 `Tags`, `TagList`, `TagsList`, `TagSpecification` or `TagSpecifications`, or ending in `Tags`
 (`ResourceTags`, `UserPoolTags`), and it holds a map of strings, a list of structures with a key and a
 value, or a list of structures holding one of those, as EC2's tag specifications do. A member nested
-deeper tags something else: the tasks a pipe starts, a workflow step's files. What the rule gets wrong
-for an operation is corrected here, each with its reason: a member it sees that carries no tags the
-operation attaches (`EXCLUDED_MEMBERS`), and the name a member goes by in the Query protocol where the
-model no longer gives it (`QUERY_MEMBERS`).
+deeper tags something else: the tasks a pipe starts, a workflow step's files. An operation whose own action takes the
+request's tags and whose request carries none, such as SQS's UntagQueue, is read for the keys of the tags it removes,
+as `aws:TagKeys` gives them: a top-level member holding a list of strings, named `TagKeys`, `TagKey` or `TagKeyList` in
+any case, or with a word naming tags or keys (`Keys`, `TagsToRemove`, `ResourceTagKeys`), in the body or the query
+string. Two things the model does not say come from vendored sources, never from a list here:
+
+- A member named other than a bare tag name (`ResourceTags`, `AllocationResourceTag`) holds the tags of what the
+  operation makes only where its API reference description says so. `fetch_tag_member_descriptions.py` copies the
+  sentence that says it, or that the tags are something else's, into `TAG_MEMBER_DESCRIPTIONS`: CreateIpamPool's
+  `AllocationResourceTag` holds "Tags that are required for resources that use CIDRs from this IPAM pool", so it is not
+  read. So does a list of strings named other than a bare tag-keys name: Glue's UntagResource `TagsToRemove` lists "Tags
+  to remove from this resource". `description_requests` gives the members asked about.
+- A client Floci serves over the Query protocol (`regen_query_services.SERVICES`) whose pinned model no longer speaks it
+  gives no member its Query name, so a member's name in a Query request comes from the last botocore release whose model
+  of the client speaks Query, which `fetch_query_member_names.py` copies into `QUERY_NAMES`: SQS's `tags` goes by `Tag`.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with a
 tagging action, whether Floci serves it or not, so an operation Floci adds is checked from the start.
@@ -42,14 +57,25 @@ that need that action, and is marked `requestTags` when that action takes the re
 `CreateElasticsearchDomain` beside `es:AddTags`, as the OpenSearch Service developer guide's policy for
 creating a domain only with a tag grants `es:CreateDomain` and `es:AddTags`. One with no action of its
 name, or no tagging action going with that action, is left out.
-Each of those operations ends up in exactly one of three places:
+Each of those operations is read for its tags, the keys of the tags it removes, or both, or is left unread:
 
 - `tags`: the members it reads.
-- `byHand`: operations Floci checks itself, because they need one of several tagging actions.
-  `TagOnCreateMembersTest` holds the two lists to each other.
-- `notRead`: the model has no tag member, the model lacks the operation, or the operation has an
-  explicit exception because its tags are nested deeper than this file reads. An unreadable protocol
-  or opaque payload gets its reason from the model as well.
+- `tagKeys`: the members listing the keys of the tags it removes, for an operation whose own action takes the
+  request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
+  `TagsToRemove`.
+- `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
+  reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
+  reason from the model as well.
+
+An operation the reference lists with several tagging actions is read only where a vendored source says which of them
+the tags it carries need, and they are the ones the reference lists. Where a source copied from an AWS page
+(`TAG_ACTION_SOURCES`) says they need all of them, its `tagging` names each, and Floci checks every one of them. Where
+that page grants them on any resource (`*`), as the Aurora User Guide grants the two a data group's create needs, the
+operation is marked `anyResource` and Floci checks them on `*`, not on the resource the create acts on. Where the
+operation's API reference (`TAG_MEMBER_DESCRIPTIONS`) says they need either of them, as CreateLogGroup's says "you must
+have either the logs:TagResource or logs:TagLogGroup permission", it is marked `anyTagging`, its `tagging` names them
+in the order the sentence does, and Floci lets the request through when the caller may take any one of them, refusing
+it as the first when none may.
 
 An operation whose tagging action takes the namespace's `CreateAction` condition key, as EC2's
 `ec2:CreateTags` does, is marked `createAction`, and Floci gives that key the operation's name. One
@@ -58,6 +84,13 @@ it acts on, is marked `requestTags`, and Floci checks that action with the reque
 checks the tagging action. Its own action is the one of the operation's name, in any case
 (MemoryDB's `CreateACL` is `memorydb:CreateAcl`), or else the other actions of its namespace that
 the reference lists for it (Budgets' `CreateBudget` is `budgets:ModifyBudget`).
+
+A key that names a resource type's tags acts on the tags of the resource the request acts on, which a create does not
+have yet. Where a vendored source (`REQUEST_TAG_KEY_SOURCES`), copied from an AWS page, says such a key acts on the tags
+in the request when a create makes its resource, and the reference gives the create's own action that key, the
+operation's `requestTagKeys` names it, and Floci gives it each tag of the request, as it gives `aws:RequestTag`: the S3
+User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
+the tags in the request".
 
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
@@ -76,7 +109,10 @@ byte-identical. The two gates split along the sources:
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
   tagging actions, with the same `createAction` and `requestTags`, for the same SDK clients, and
-  every resource type in `resourceArns` must still have its ARN. An operation AWS has added
+  every resource type in `resourceArns` must still have its ARN, every vendored source
+  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`, `QUERY_NAMES`) must still say what its
+  page or release does, and the
+  reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
   was before this file existed.
 
@@ -95,11 +131,17 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fetch_query_member_names
+import fetch_rds_tag_actions
+import fetch_s3tables_tag_keys
+import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
-                                    namespace_of, namespace_problems)
+                                    namespace_of, namespace_problems, serialized_name, verify_vendored_sources)
 from regen_partitions import resolve_botocore_data
-from regen_rest_routes import MODELS as REST_MODELS
+from regen_query_services import SERVICES as QUERY_SERVICES
+from regen_rest_routes import MODELS as REST_CLIENTS
+from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
@@ -107,49 +149,33 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "acm", "acm-pca", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
-    "autoscaling", "backup", "batch", "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "budgets", "ce",
-    "cloudformation", "cloudhsm", "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer",
-    "codepipeline", "cognito-identity", "cognito-idp", "comprehend", "config", "controltower", "cur",
-    "datasync", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticfilesystem",
-    "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator",
-    "glue",
-    "guardduty", "iam", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
-    "network-firewall", "oam", "organizations", "payment-cryptography", "pipes", "ram", "rds", "redshift",
-    "redshift-serverless", "rekognition", "resource-explorer-2", "resource-groups", "route53resolver", "s3tables",
-    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicediscovery", "ses", "signer", "sns",
-    "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb", "transcribe", "transfer",
-    "translate", "wafv2",
-    "xray",
+    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
+    "appsync", "aps", "athena", "autoscaling", "backup", "bcm-data-exports", "bcm-pricing-calculator", "bedrock",
+    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
+    "codebuild", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp", "comprehend",
+    "config", "connect", "controltower", "cur", "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr",
+    "ecs", "eks", "elasticache", "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
+    "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty",
+    "iam", "inspector2", "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail",
+    "logs", "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
+    "payment-cryptography", "pipes", "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition",
+    "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3tables", "s3vectors", "sagemaker",
+    "scheduler", "secretsmanager", "securityhub", "servicediscovery", "servicequotas", "ses", "signer", "sns", "sqs",
+    "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb", "transcribe", "transfer", "translate",
+    "verifiedpermissions", "wafv2", "xray",
 )
 
-# An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
-PARTIAL_NAMESPACES = {
-    "appconfig": [
-        "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
-        "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
-        "StartExperimentRun",
-    ],
-    "batch": ["CreateSchedulingPolicy"],
-}
-
-_NO_ROUTES = "REST routes no rule maps yet"
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "airflow": _NO_ROUTES, "app-integrations": _NO_ROUTES,
-    "aws-marketplace": _NO_ROUTES,
-    "batch": "only CreateSchedulingPolicy is read; CreateComputeEnvironment is checked as batch:TagResource "
-             "or batch:SetCapacityTags, and nothing says "
+    "aws-marketplace": "StartChangeSet's API reference says of ChangeSetTags only \"A list of objects specifying "
+                       "each key name and value for the ChangeSetTags property\"; the Catalog API's access control "
+                       "page says the tags go to the change set the request creates, which no vendored source reads "
+                       "yet",
+    "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
-    "bedrock-agentcore": _NO_ROUTES,
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
-    "connect": _NO_ROUTES,
-    "detective": _NO_ROUTES, "dlm": _NO_ROUTES,
-    "inspector2": _NO_ROUTES, "iot": _NO_ROUTES, "kafka": _NO_ROUTES,
-    "mq": _NO_ROUTES,
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
-    "rum": _NO_ROUTES,
     "s3": "authorized by route; S3 checks s3:PutObjectTagging for an object it creates with tags itself",
     "servicecatalog": "its operations that tag are AppRegistry's, whose REST routes no rule maps yet",
 }
@@ -158,6 +184,18 @@ NOT_COVERED = {
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")
 # A request member that carries the tags the operation attaches.
 TAG_MEMBER_RE = re.compile(r"^(\w*tags|tags?list|tagspecifications?)$", re.IGNORECASE)
+# The words of a member's name, as camel case splits it: `TagsToAdd` is Tags, To, Add.
+NAME_WORD_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+TAG_WORDS = {"tag", "tags"}
+# A step of a tag member's path named as tags and nothing else; a member with any other step (`ResourceTags`,
+# `AllocationResourceTag`) is read only where its API reference says it holds the tags of what the operation makes.
+BARE_TAG_STEP_RE = re.compile(r"^(tags?|tags?list|tagspecifications?)$", re.IGNORECASE)
+STEP_NAME_RE = re.compile(r"^(\w+)(?:\[\w*]|\{})?$")
+# A request member listing the keys of the tags an operation removes: a list of strings named as tag keys, read as
+# them, or one with a word of its name naming tags or keys, read where its API reference says it lists them.
+BARE_TAG_KEY_LIST_RE = re.compile(r"^tagkeys?(list)?$", re.IGNORECASE)
+TAG_KEY_WORDS = TAG_WORDS | {"key", "keys"}
+KEY_LIST_LOCATIONS = (None, "", "querystring")
 # The members of a tag structure that hold its key and its value.
 KEY_NAMES = {"key", "tagkey"}
 VALUE_NAMES = {"value", "tagvalue"}
@@ -172,34 +210,53 @@ RESOURCE_TYPE = "resourcetype"
 ARN_VARIABLE_RE = re.compile(r"\$\{(\w+)}")
 KNOWN_ARN_VARIABLES = {"Partition", "Region", "Account"}
 
-# Operations Floci checks itself, and why.
-BY_HAND = {
-    "logs:CreateLogGroup": "either logs:TagResource on the log group's ARN or the older logs:TagLogGroup",
+# The vendored sources saying, for a create the reference lists several tagging actions for, which the tags it
+# carries need, each granted for the namespace its page is about. Granted for RDS: the Aurora User Guide's
+# prerequisites for data groups grant rds:CreateDataGroup "To create, view, modify, and delete data groups", and "To
+# add tags when you create a data group, grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *", the two the
+# reference lists for CreateDataGroup; tools/aws/fetch_rds_tag_actions.py vendors that page and `vendored_tagging`
+# reads it. The file is written by its script from the page, unchanged, and nothing about an operation is stated here.
+# An operation it gives needs every one of those actions, and Floci checks each.
+TAG_ACTION_SOURCES: dict[str, Path] = {
+    "rds": REPO_ROOT / "tools/aws/sources/rds-tag-actions.json",
+}
+# The script that writes each namespace's source, whose page `verify_tag_action_sources` reads it against.
+TAG_ACTION_FETCHERS = {
+    "rds": fetch_rds_tag_actions,
 }
 
+# The vendored sources saying a key naming a resource type's tags acts on the tags in the request when a create makes
+# that resource, each granted for the namespace its page is about. Granted for S3 Tables: the S3 User Guide's page on
+# tagging table buckets says, under `s3tables:TableBucketTag/tag-key`, "When you create a table bucket with tags, this
+# condition key acts on the tags in the request", and, under `aws:RequestTag/key-name`, that it applies "when tag keys
+# are passed in a TagResource or CreateTableBucket API operation request, or when tagging or creating a table bucket
+# with tags"; tools/aws/fetch_s3tables_tag_keys.py vendors that page and `vendored_request_tag_keys` reads it. The file
+# is written by its script from the page, unchanged, and nothing about an operation is stated here.
+REQUEST_TAG_KEY_SOURCES: dict[str, Path] = {
+    "s3tables": REPO_ROOT / "tools/aws/sources/s3tables-tag-keys.json",
+}
+# The script that writes each namespace's source, whose page `verify_vendored_sources` reads it against.
+REQUEST_TAG_KEY_FETCHERS = {
+    "s3tables": fetch_s3tables_tag_keys,
+}
+
+# What each operation's API reference says of its tag members: whether one named other than a bare tag name holds the
+# tags of what the operation makes, and which of several tagging actions the tags need where the reference lists more
+# than one. tools/aws/fetch_tag_member_descriptions.py copies each sentence from the page, unchanged; the members it asks
+# about are `description_requests`'.
+TAG_MEMBER_DESCRIPTIONS = fetch_tag_member_descriptions.OUTPUT
+# The names request members go by in the Query protocol, for each client Floci serves over Query whose pinned model no
+# longer speaks it, from the last botocore release whose model does: tools/aws/fetch_query_member_names.py copies them.
+QUERY_NAMES = fetch_query_member_names.OUTPUT
+
 NO_TAGS = "no member of the request carries tags"
+# For a request whose only tags are in a member nested deeper than the ones this file reads.
+NESTED_TAGS = "its tags are in a member nested deeper than the ones this file reads"
 # For an operation AWS has shipped since the botocore pin. A bump bringing the operation in
 # replaces this verdict with its tag members (or NO_TAGS).
 NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its request cannot be read"
 UNREADABLE_PROTOCOL = "the request uses a protocol this file does not read"
 OPAQUE_PAYLOAD = "the request has an opaque payload this file does not read"
-# Operations whose tags need an operation-specific reason instead of the model-derived verdict.
-NOT_READ = {
-    "ec2:RequestSpotFleet": "its tags are in spotFleetRequestConfig, deeper than the members this file reads",
-}
-
-# Members the rule reads that carry no tags the operation attaches, each with why.
-EXCLUDED_MEMBERS = {
-    "ec2:CreateIpamPool": {"AllocationResourceTag[item]": "the tags a resource needs to allocate from the pool, "
-                                                          "\"Tags that are required for resources that use CIDRs from "
-                                                          "this IPAM pool\""},
-}
-
-# The name a member goes by in the Query protocol, which Floci serves the namespace in as well, where
-# the model, now JSON only, no longer gives it.
-QUERY_MEMBERS = {
-    "sqs:CreateQueue": {"tags{}": ("Tag{}", "Floci's SQS Query handler reads the tags as Tag.N.Key and Tag.N.Value")},
-}
 
 
 # --------------------------------------------------------------------------- #
@@ -256,9 +313,9 @@ def _takes_request_tags(namespace: str, name: str, authorized: list[dict], actio
 
 
 def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
-    """Every operation of every namespace that lists an action adding tags beside its own, with those
-    actions, whether one takes its namespace's CreateAction key, whether the operation's own action takes
-    the request's tags, and the SDK clients it is listed for."""
+    """Every operation of every namespace that lists an action adding tags beside its own, or whose own action takes
+    the request's tags, with those actions, whether one takes its namespace's CreateAction key, whether the
+    operation's own action takes the request's tags, and the SDK clients it is listed for."""
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
@@ -269,15 +326,15 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
             name = operation.get("Name") if isinstance(operation, dict) else None
             if not isinstance(name, str):
                 raise ValueError(f"{namespace}: operation entry without a usable 'Name': {operation!r}")
-            if _tagging_only(actions.get(f"{namespace}:{name}")):
-                continue
             authorized = operation.get("AuthorizedActions") or []
             if not isinstance(authorized, list) or not all(isinstance(entry, dict) for entry in authorized):
                 raise ValueError(f"{namespace}:{name}: 'AuthorizedActions' is not a list of objects")
-            tagging = sorted({f"{entry.get('Service')}:{entry.get('Name')}" for entry in authorized
-                              if isinstance(entry.get("Name"), str) and ADDING_ACTION_RE.match(entry["Name"])
-                              and _tagging_only(actions.get(f"{entry.get('Service')}:{entry.get('Name')}"))})
-            if not tagging:
+            tagging = [] if _tagging_only(lowered.get(f"{namespace}:{name}".lower())) else sorted(
+                {f"{entry.get('Service')}:{entry.get('Name')}" for entry in authorized
+                 if isinstance(entry.get("Name"), str) and ADDING_ACTION_RE.match(entry["Name"])
+                 and _tagging_only(actions.get(f"{entry.get('Service')}:{entry.get('Name')}"))})
+            request_tags = _takes_request_tags(namespace, name, authorized, actions, lowered, resource_keys)
+            if not tagging and not request_tags:
                 continue
             create_action = any(f"{namespace_of(action)}:{CREATE_ACTION}"
                                 in actions[action].get("ActionConditionKeys", []) for action in tagging)
@@ -288,9 +345,7 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
                                            "clients": set()})
             entry["tagging"] |= set(tagging)
             entry["createAction"] = entry["createAction"] or create_action
-            entry["requestTags"] = (entry["requestTags"]
-                                    or _takes_request_tags(namespace, name, authorized, actions, lowered,
-                                                           resource_keys))
+            entry["requestTags"] = entry["requestTags"] or request_tags
             entry["clients"] |= clients
     return {key: {"tagging": sorted(value["tagging"]), "createAction": value["createAction"],
                   "requestTags": value["requestTags"], "clients": sorted(value["clients"])}
@@ -300,18 +355,19 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
 def rest_operations(data: Path) -> dict[str, set[str]]:
     """The operation names of each botocore model whose REST routes Floci reads under a namespace the file reads."""
     return {client: set(model["operations"])
-            for client, model in load_models(data, {client for client, namespace in REST_MODELS.items()
+            for client, model in load_models(data, {client for client, namespace in rest_scopes(data).items()
                                                     if namespace in NAMESPACES}).items()}
 
 
-def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
-                         given: dict[str, set[str]]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each
-    given as its operation names: an operation `upstream` has gets the model among its clients, and one the reference
-    lists for none of its clients is read as the action of its own name, needing the tagging actions `upstream` gives
-    the operations of its namespace that the reference lists that action for, and taking the request's tags when that
-    action does. One with no action of its name, or no tagging action going with it, is left out, so `--verify`
-    reports a vendored one as no longer listed."""
+def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
+                         scopes: dict[str, str]) -> dict[str, dict]:
+    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    as its operation names and read under the namespace `scopes` gives it: an operation `upstream` has gets the model
+    among its clients, and one the reference lists for none of its clients is read as the action of its own name,
+    needing the tagging actions `upstream` gives the operations of its namespace that the reference lists that action
+    for, and taking the request's tags when that action does. One with no action of its name, or neither a tagging action
+    going with it nor an action taking the request's tags, is left out, so `--verify` reports a vendored one as no
+    longer listed."""
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
@@ -327,7 +383,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
                         f"{namespace}:{operation['Name']}")
     found = dict(upstream)
     for client, names in sorted(given.items()):
-        namespace = REST_MODELS[client]
+        namespace = scopes[client]
         for name in sorted(names):
             operation = f"{namespace}:{name}"
             if operation in found:
@@ -335,17 +391,19 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
                     found[operation] = {**found[operation], "clients": sorted(found[operation]["clients"] + [client])}
                 continue
             action = lowered.get(operation.lower())
-            if operation in listed or action is None or _tagging_only(action):
+            if operation in listed or action is None:
                 continue
-            tagging = sorted({tag for other in needing.get(operation.lower(), set()) if other in upstream
-                              for tag in upstream[other]["tagging"]})
-            if not tagging:
+            tagging = [] if _tagging_only(action) else sorted(
+                {tag for other in needing.get(operation.lower(), set()) if other in upstream
+                 for tag in upstream[other]["tagging"]})
+            request_tags = bool(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys))
+            if not tagging and not request_tags:
                 continue
             found[operation] = {
                 "tagging": tagging,
                 "createAction": any(f"{namespace_of(tag)}:{CREATE_ACTION}"
                                     in actions[tag].get("ActionConditionKeys", []) for tag in tagging),
-                "requestTags": bool(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys)),
+                "requestTags": request_tags,
                 "clients": [client],
             }
     return dict(sorted(found.items()))
@@ -364,17 +422,6 @@ def readable(model: dict) -> bool:
     return bool(READ_PROTOCOLS & _protocols(model))
 
 
-def _serialized(name: str, member: dict, model: dict) -> str:
-    """The name the member goes by on the wire: EC2's Query names are capitalized, and give way to a
-    `queryName`; everything else goes by its `locationName`."""
-    if "ec2" in _protocols(model):
-        if "queryName" in member:
-            return member["queryName"]
-        location = member.get("locationName", name)
-        return location[:1].upper() + location[1:]
-    return member.get("locationName", name)
-
-
 def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
     """The wire names of a tag structure's key and value members; None for any other structure."""
     if shape["type"] != "structure":
@@ -384,7 +431,7 @@ def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
     value = [name for name in members if name.lower() in VALUE_NAMES]
     if len(key) != 1 or len(value) != 1:
         return None
-    return _serialized(key[0], members[key[0]], model), _serialized(value[0], members[value[0]], model)
+    return serialized_name(key[0], members[key[0]], model), serialized_name(value[0], members[value[0]], model)
 
 
 def _collection(model: dict, shape_name: str) -> dict | None:
@@ -418,9 +465,9 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         return [], OPAQUE_PAYLOAD
     found = []
     for name, member in root.get("members", {}).items():
-        if member.get("location") not in BODY_LOCATIONS or not TAG_MEMBER_RE.match(name):
+        if member.get("location") not in BODY_LOCATIONS or not names_tags(name):
             continue
-        serialized = _serialized(name, member, model)
+        serialized = serialized_name(name, member, model)
         collection = _collection(model, member["shape"])
         if collection is not None:
             found.append({"member": serialized + collection.pop("step"), **collection})
@@ -433,12 +480,99 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
             inner_collection = _collection(model, inner["shape"]) if TAG_MEMBER_RE.match(inner_name) else None
             if inner_collection is not None:
                 path = (serialized + "[" + shape["member"].get("locationName", "") + "]."
-                        + _serialized(inner_name, inner, model) + inner_collection.pop("step"))
+                        + serialized_name(inner_name, inner, model) + inner_collection.pop("step"))
                 kinds = [name for name in element["members"] if name.lower() == RESOURCE_TYPE]
                 if len(kinds) == 1:
-                    inner_collection["resourceType"] = _serialized(kinds[0], element["members"][kinds[0]], model)
+                    inner_collection["resourceType"] = serialized_name(kinds[0], element["members"][kinds[0]], model)
                 found.append({"member": path, **inner_collection})
-    return found, None if found else NO_TAGS
+    if found:
+        return found, None
+    return [], NESTED_TAGS if _nested_tags(model, root) else NO_TAGS
+
+
+def names_tags(name: str) -> bool:
+    """Whether a top-level member's name says it may hold tags: named as tags (`Tags`, `ResourceTags`, `TagList`), or
+    with a word for tags among others of its own (Glue's `TagsToAdd`), which, being named otherwise, is read only where
+    its API reference says it holds the tags the operation attaches."""
+    words = [word.lower() for word in NAME_WORD_RE.findall(name)]
+    return bool(TAG_MEMBER_RE.match(name)) or (len(words) > 1 and bool(TAG_WORDS & set(words)))
+
+
+def _nested_tags(model: dict, root: dict) -> bool:
+    """Whether a structure nested in the request, below the members `tag_members` reads, has a member holding tags,
+    as RequestSpotFleet's `SpotFleetRequestConfig` holds its `TagSpecifications`."""
+    seen: set[str] = set()
+    pending = [member["shape"] for member in root.get("members", {}).values()]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        shape = model["shapes"][name]
+        if shape["type"] == "structure":
+            for inner_name, inner in shape.get("members", {}).items():
+                if TAG_MEMBER_RE.match(inner_name) and _collection(model, inner["shape"]) is not None:
+                    return True
+                pending.append(inner["shape"])
+        elif shape["type"] == "list":
+            pending.append(shape["member"]["shape"])
+        elif shape["type"] == "map":
+            pending.append(shape["value"]["shape"])
+    return False
+
+
+def tag_key_members(model: dict, operation: str) -> list[dict]:
+    """The request's top-level lists of strings that may list the keys of the tags the operation removes: each named
+    with a word naming tags or keys (`TagKeys`, `Keys`, `TagsToRemove`), in the body or the query string, as the path
+    of a list (`TagKeys[]`) and, for one in the query string, its location. None for a request `tag_members` reads no
+    member of for a reason the model gives."""
+    spec = model["operations"].get(operation)
+    if not isinstance(spec, dict) or "input" not in spec or not readable(model):
+        return []
+    root = model["shapes"][spec["input"]["shape"]]
+    if root.get("payload") is not None:
+        return []
+    found = []
+    for name, member in root.get("members", {}).items():
+        shape = model["shapes"][member["shape"]]
+        if (member.get("location") not in KEY_LIST_LOCATIONS or shape["type"] != "list"
+                or model["shapes"][shape["member"]["shape"]]["type"] != "string"
+                or not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}):
+            continue
+        if shape.get("flattened") and speaks_query(model) and shape["member"].get("locationName"):
+            raise ValueError(f"{operation}: {name} is a flattened list naming its elements, whose Query name this "
+                             f"file does not read")
+        listed = {"member": serialized_name(name, member, model) + "[" + shape["member"].get("locationName", "") + "]"}
+        if member.get("location") == "querystring":
+            listed["location"] = "querystring"
+        found.append(listed)
+    return found
+
+
+def named_as_tag_keys(path: str) -> bool:
+    """Whether the list of tag keys at `path` goes by a bare tag-keys name (`TagKeys`, `tagKeys`, `TagKeyList`)."""
+    return bool(BARE_TAG_KEY_LIST_RE.match(_steps(path)[0]))
+
+
+def _steps(path: str) -> list[str]:
+    """The names of a tag member's path's steps: `TagSpecification[item].Tag[item]` is TagSpecification, Tag."""
+    steps = []
+    for step in path.split("."):
+        found = STEP_NAME_RE.match(step)
+        if found is None:
+            raise ValueError(f"{path} is no path to a tag list or map")
+        steps.append(found.group(1))
+    return steps
+
+
+def named_otherwise(path: str) -> bool:
+    """Whether a step of the tag member at `path` goes by a name other than a bare tag name (`ResourceTags`)."""
+    return any(not BARE_TAG_STEP_RE.match(step) for step in _steps(path))
+
+
+def speaks_query(model: dict) -> bool:
+    """Whether the model's requests come in the Query protocol, EC2's among them."""
+    return bool(fetch_query_member_names.QUERY_PROTOCOLS & _protocols(model))
 
 
 def resource_arns(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, str]]:
@@ -465,48 +599,265 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
         head["createAction"] = True
     if upstream["requestTags"]:
         head["requestTags"] = True
-    if operation in BY_HAND:
-        return {**head, "byHand": BY_HAND[operation]}
+    keys = vendored_request_tag_keys(operation)
+    if keys:
+        head["requestTagKeys"] = keys
     name = operation.split(":", 1)[1]
-    if operation in NOT_READ:
-        return {**head, "notRead": NOT_READ[operation]}
-    if len(upstream["tagging"]) != 1:
-        raise ValueError(f"{operation}: needs one of {upstream['tagging']}; check it by hand (BY_HAND)")
-    readings = [tag_members(model, name) for model in models.values()]
+    readings = {client: tag_members(model, name) for client, model in models.items()}
     members: dict[str, dict] = {}
-    for found, _reason in readings:
+    for client, (found, _reason) in readings.items():
         for member in found:
-            members.setdefault(member["member"], member)
-    for path in EXCLUDED_MEMBERS.get(operation, {}):
-        members.pop(path, None)
-    for path, (query, _reason) in QUERY_MEMBERS.get(operation, {}).items():
-        if path not in members:
-            raise ValueError(f"{operation}: QUERY_MEMBERS names {path}, which its request does not have")
-        members[path] = {**members[path], "query": query}
+            if named_otherwise(member["member"]) and not attaches(operation, member["member"]):
+                continue
+            members.setdefault(member["member"], with_query_name(member, operation, client, models[client]))
+    tag_keys = key_lists(operation, models) if upstream["requestTags"] else []
+    if not members and tag_keys:
+        return {**head, "tagKeys": tag_keys}
     if not members:
-        reasons = [reason for _found, reason in readings]
-        reason = next((item for item in reasons if item in (UNREADABLE_PROTOCOL, OPAQUE_PAYLOAD)),
-                      NO_TAGS if NO_TAGS in reasons or any(found for found, _reason in readings)
+        reasons = [reason for _found, reason in readings.values()]
+        reason = next((item for item in reasons if item in (UNREADABLE_PROTOCOL, OPAQUE_PAYLOAD, NESTED_TAGS)),
+                      NO_TAGS if NO_TAGS in reasons or any(found for found, _reason in readings.values())
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
-    return {**head, "tags": [members[path] for path in sorted(members)]}
+    # Which of several tagging actions checks the tags is a question only for tags the request carries.
+    if len(upstream["tagging"]) > 1:
+        needed, either = vendored_tagging(operation), vendored_either(operation)
+        if needed is None and either is None:
+            raise ValueError(f"{operation}: needs some of {upstream['tagging']}, and neither TAG_ACTION_SOURCES nor its "
+                             f"API reference ({TAG_MEMBER_DESCRIPTIONS.name}) says which")
+        if needed is not None and either is not None:
+            raise ValueError(f"{operation}: TAG_ACTION_SOURCES gives every one of {needed}, while its API reference "
+                             f"({TAG_MEMBER_DESCRIPTIONS.name}) gives either of {either}")
+        source = TAG_ACTION_SOURCES[namespace_of(operation)].name if needed is not None else TAG_MEMBER_DESCRIPTIONS.name
+        given = needed if needed is not None else either
+        if sorted(given) != sorted(upstream["tagging"]):
+            raise ValueError(f"{operation}: {source} gives {given} for the tags it carries, while the reference lists "
+                             f"{upstream['tagging']}")
+        if needed is not None and vendored_entry(operation).get("grantedOn") == "*":
+            head["anyResource"] = True
+        if either is not None:
+            # In the order the API reference names them, so a refusal names the action it names first.
+            head["tagging"] = either
+            head["anyTagging"] = True
+    return {**head, "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
 
 
-def in_partial_scope(operation: str, partial: dict[str, list[str]]) -> bool:
-    namespace, name = operation.split(":", 1)
-    return namespace not in partial or name in partial[namespace]
+def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
+    """The lists of the keys of the tags `operation` removes, in the body or the query string of any of its models:
+    one named as tag keys, or one its API reference says lists them."""
+    name = operation.split(":", 1)[1]
+    keys: dict[tuple[str, str], dict] = {}
+    for client, model in models.items():
+        for listed in tag_key_members(model, name):
+            if named_as_tag_keys(listed["member"]) or lists_tag_keys(operation, listed["member"]):
+                keys.setdefault((listed.get("location", ""), listed["member"]),
+                                with_query_name(listed, operation, client, model))
+    return [keys[key] for key in sorted(keys)]
 
 
-def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data))
-    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
-    covered = {operation: value for operation, value in upstream.items()
-               if namespace_of(operation) in NAMESPACES and in_partial_scope(operation, partial)}
-    _check_overrides(covered)
+def _descriptions() -> dict:
+    return json.loads(TAG_MEMBER_DESCRIPTIONS.read_text(encoding="utf-8"))
+
+
+def attaches(operation: str, path: str) -> bool:
+    """Whether the operation's API reference says the tag member at `path`, named other than a bare tag name, holds the
+    tags of what the operation makes (`TAG_MEMBER_DESCRIPTIONS`)."""
+    parameter = _steps(path)[0]
+    found = [entry for entry in _descriptions().get("members", [])
+             if entry.get("operation") == operation and entry.get("parameter") == parameter]
+    if len(found) != 1 or not isinstance(found[0].get("attaches"), bool):
+        raise ValueError(f"{operation}: {TAG_MEMBER_DESCRIPTIONS.name} says nothing of whether {parameter} holds the "
+                         f"tags of what it makes: run tools/aws/fetch_tag_member_descriptions.py")
+    return found[0]["attaches"]
+
+
+def lists_tag_keys(operation: str, path: str) -> bool:
+    """Whether the operation's API reference says the list of strings at `path`, named other than a bare tag-keys name,
+    lists the keys of the tags it removes (`TAG_MEMBER_DESCRIPTIONS`)."""
+    parameter = _steps(path)[0]
+    found = [entry for entry in _descriptions().get("keys", [])
+             if entry.get("operation") == operation and entry.get("parameter") == parameter]
+    if len(found) != 1 or not isinstance(found[0].get("keys"), bool):
+        raise ValueError(f"{operation}: {TAG_MEMBER_DESCRIPTIONS.name} says nothing of whether {parameter} lists the "
+                         f"keys of the tags it removes: run tools/aws/fetch_tag_member_descriptions.py")
+    return found[0]["keys"]
+
+
+def vendored_either(operation: str) -> list[str] | None:
+    """The tagging actions the operation's API reference says the tags it carries need either of
+    (`TAG_MEMBER_DESCRIPTIONS`), in the order it names them; None for an operation it says this of for no member."""
+    given = {tuple(entry.get("eitherOf", [])) for entry in _descriptions().get("tagging", [])
+             if entry.get("operation") == operation}
+    if len(given) > 1:
+        raise ValueError(f"{operation}: {TAG_MEMBER_DESCRIPTIONS.name} gives its tag members different tagging actions")
+    return list(given.pop()) if given else None
+
+
+def query_clients() -> set[str]:
+    """The botocore clients Floci serves over the Query protocol (`regen_query_services.SERVICES`)."""
+    return {client for clients in QUERY_SERVICES.values() for client in clients}
+
+
+def with_query_name(member: dict, operation: str, client: str, model: dict) -> dict:
+    """The member, with the name its first step goes by in a Query request where `client` is served over Query, its
+    pinned model no longer speaks it, and the last release that does gives the step another name (`QUERY_NAMES`)."""
+    if client not in query_clients() or speaks_query(model):
+        return member
+    clients = json.loads(QUERY_NAMES.read_text(encoding="utf-8")).get("clients", {})
+    if client not in clients:
+        raise ValueError(f"{operation}: {QUERY_NAMES.name} gives no Query names of {client}, which Floci serves over "
+                         f"Query: add it to fetch_query_member_names.RELEASES and run the script")
+    step = _steps(member["member"])[0]
+    renamed = clients[client].get("operations", {}).get(operation.split(":", 1)[1], {}).get(step)
+    if renamed is None:
+        return member
+    return {**member, "query": renamed + member["member"][len(step):]}
+
+
+def vendored_tagging(operation: str) -> list[str] | None:
+    """The tagging actions the vendored source of the operation's namespace (`TAG_ACTION_SOURCES`) says the tags it
+    carries need, all of them, sorted; None for an operation it does not give."""
+    entry = vendored_entry(operation)
+    return None if entry is None else sorted(entry["tagging"])
+
+
+def vendored_entry(operation: str) -> dict | None:
+    """What the vendored source of the operation's namespace (`TAG_ACTION_SOURCES`) says of it, as its page says it:
+    the tagging actions the tags it carries need and the resource it grants them on (`grantedOn`); None for an
+    operation it does not give."""
+    path = TAG_ACTION_SOURCES.get(namespace_of(operation))
+    if path is None:
+        return None
+    name = operation.split(":", 1)[1]
+    return next((entry for entry in json.loads(path.read_text(encoding="utf-8")).get("operations", [])
+                 if entry.get("operation") == name), None)
+
+
+def vendored_request_tag_keys(operation: str) -> list[str]:
+    """The keys naming a resource type's tags that the vendored source of the operation's namespace
+    (`REQUEST_TAG_KEY_SOURCES`) says act on the tags in its request, as prefixes, sorted; empty for an operation it
+    does not give."""
+    path = REQUEST_TAG_KEY_SOURCES.get(namespace_of(operation))
+    if path is None:
+        return []
+    name = operation.split(":", 1)[1]
+    return sorted(entry["key"] for entry in json.loads(path.read_text(encoding="utf-8")).get("keys", [])
+                  if entry.get("operation") == name)
+
+
+def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -> list[str]:
+    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`) gives a key to an operation the reference does not list with
+    a tagging action whose own action takes the request's tags, or whose own action the reference does not give the
+    key."""
+    actions = {key.lower(): action for key, action in _actions(documents).items()}
+    resource_keys = _resource_keys(documents)
+    problems = []
+    for namespace, path in sorted(REQUEST_TAG_KEY_SOURCES.items()):
+        for entry in json.loads(path.read_text(encoding="utf-8")).get("keys", []):
+            operation = f"{namespace}:{entry.get('operation')}"
+            key = entry.get("key")
+            action = actions.get(operation.lower())
+            if not upstream.get(operation, {}).get("requestTags"):
+                problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not list "
+                                f"with a tagging action and the request's tags")
+            elif action is None or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
+                problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not give "
+                                f"its action")
+    return problems
+
+
+def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dict], dict[str, dict],
+                                                                     dict[str, list[str]]]:
+    """Every operation the reference lists with a tagging action, the ones of the namespaces this file reads, and the
+    SDK clients of each of those namespaces."""
+    upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data),
+                                    rest_scopes(data))
+    covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
                                         if namespace_of(operation) == namespace for client in value["clients"]})
+    return upstream, covered, namespaces
+
+
+def requests_for(tagging: dict[str, list[str]], namespaces: dict[str, list[str]], data: Path,
+                 request_tags: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+    """What each operation's API reference must say of its tag members (`fetch_tag_member_descriptions`), for the
+    operations `tagging` gives with their tagging actions: whether a member named other than a bare tag name holds the
+    tags of what the operation makes (`attaches`), and, for an operation with several tagging actions no source in
+    `TAG_ACTION_SOURCES` gives, which of them the tags need (`eitherOf`). Of an operation in `request_tags`, whose own
+    action takes the request's tags, it must say whether a list of strings named other than a bare tag-keys name lists
+    the keys of the tags it removes (`keys`). Each comes with the botocore uid of the model whose member it is, which
+    names the page."""
+    requests: dict[tuple[str, str, str], dict] = {}
+    for operation, actions in sorted(tagging.items()):
+        name = operation.split(":", 1)[1]
+        several = len(actions) > 1 and vendored_entry(operation) is None
+        models = load_models(data, set(namespaces.get(namespace_of(operation), []))).values()
+        for model in models:
+            for member in tag_members(model, name)[0]:
+                parameter = _steps(member["member"])[0]
+                questions = (["attaches"] if named_otherwise(member["member"]) else []) + (["eitherOf"] if several
+                                                                                            else [])
+                for question in questions:
+                    requests.setdefault((operation, parameter, question), {
+                        "operation": operation, "parameter": parameter, "question": question,
+                        "uid": model["metadata"]["uid"]})
+        if operation not in request_tags:
+            continue
+        for model in models:
+            for listed in tag_key_members(model, name):
+                if not named_as_tag_keys(listed["member"]):
+                    parameter = _steps(listed["member"])[0]
+                    requests.setdefault((operation, parameter, "keys"), {
+                        "operation": operation, "parameter": parameter, "question": "keys",
+                        "uid": model["metadata"]["uid"]})
+    return [requests[key] for key in sorted(requests)]
+
+
+def description_requests(documents: list[dict], data: Path) -> list[dict]:
+    """What the API reference must say of the tag members of every operation this file reads (`requests_for`)."""
+    _, covered, namespaces = covered_operations(documents, data)
+    return requests_for({operation: value["tagging"] for operation, value in covered.items()}, namespaces, data,
+                        {operation for operation, value in covered.items() if value["requestTags"]})
+
+
+def description_problems(requests: list[dict]) -> list[str]:
+    """Where the members `TAG_MEMBER_DESCRIPTIONS` was fetched for, or the pages it read them on, are not the ones
+    `requests` asks about: a model whose uid changes moves its operations to other pages."""
+    asked = {(request["operation"], request["parameter"], request["question"],
+              fetch_tag_member_descriptions.page_for(request["operation"], request["uid"])) for request in requests}
+    fetched = {(request.get("operation"), request.get("parameter"), request.get("question"), request.get("page"))
+               for request in _descriptions().get("requests", [])}
+    return [f"{TAG_MEMBER_DESCRIPTIONS.name} {'lacks' if key in asked else 'still holds'} what the API reference says "
+            f"of {key[0]}'s {key[1]} ({key[2]}) on {key[3]}: run tools/aws/fetch_tag_member_descriptions.py"
+            for key in sorted(asked ^ fetched, key=lambda key: tuple(str(part) for part in key))]
+
+
+def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[str]:
+    """Where the clients `QUERY_NAMES` gives are not the ones Floci serves over Query, among those the file reads,
+    whose pinned model does not speak it."""
+    read = {client for clients in namespaces.values() for client in clients}
+    needed = {client for client, model in load_models(data, read & query_clients()).items() if not speaks_query(model)}
+    given = set(json.loads(QUERY_NAMES.read_text(encoding="utf-8")).get("clients", {}))
+    return [f"{QUERY_NAMES.name} {'lacks' if client in needed else 'still gives'} the Query names of {client}: "
+            f"{'add it to' if client in needed else 'take it out of'} fetch_query_member_names.RELEASES and run the "
+            f"script" for client in sorted(needed ^ given)]
+
+
+def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
+    upstream, covered, namespaces = covered_operations(documents, data)
+    _check_overrides(covered)
+    keyed = request_tag_key_problems(documents, covered)
+    if keyed:
+        raise ValueError("; ".join(keyed))
+    stale = (description_problems(requests_for({operation: value["tagging"] for operation, value in covered.items()},
+                                               namespaces, data,
+                                               {operation for operation, value in covered.items()
+                                                if value["requestTags"]}))
+             + query_name_problems(namespaces, data))
+    if stale:
+        raise ValueError("\n".join(stale))
     operations = {}
     unread = []
     for operation, value in covered.items():
@@ -515,13 +866,12 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
             operations[operation] = entry_for(operation, value, models)
         except ValueError as e:
             unread.append(str(e))
-    unread += _unmatched_exclusions(covered, namespaces, data)
     if unread:
         raise ValueError("\n".join(unread))
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
-    document = {
+    return {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
             "reference": provenance,
@@ -536,9 +886,6 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "resourceArns": resource_arns(documents, typed),
         "operations": operations,
     }
-    if partial:
-        document["partialNamespaces"] = partial
-    return document
 
 
 def stale_namespaces(document: dict) -> list[str]:
@@ -547,28 +894,16 @@ def stale_namespaces(document: dict) -> list[str]:
                               NOT_COVERED)
 
 
-def _unmatched_exclusions(covered: dict[str, dict], namespaces: dict[str, list[str]], data: Path) -> list[str]:
-    """An exclusion that its operation's request does not have, so none outlives its member."""
-    problems = []
-    for operation, paths in EXCLUDED_MEMBERS.items():
-        if operation not in covered:
-            continue
-        name = operation.split(":", 1)[1]
-        found = {member["member"] for model in load_models(data, set(namespaces[namespace_of(operation)])).values()
-                 for member in tag_members(model, name)[0]}
-        problems += [f"EXCLUDED_MEMBERS names {path} for {operation}, which its request does not have"
-                     for path in paths if path not in found]
-    return problems
-
-
 def _check_overrides(covered: dict[str, dict]) -> None:
-    """Every correction names an operation the reference lists with a tagging action, so none outlives it."""
+    """Every operation a source in `TAG_ACTION_SOURCES` gives is one the reference lists with several tagging actions,
+    so none outlives it."""
     stale = []
-    for table_name, table in (("BY_HAND", BY_HAND), ("NOT_READ", NOT_READ),
-                              ("EXCLUDED_MEMBERS", EXCLUDED_MEMBERS), ("QUERY_MEMBERS", QUERY_MEMBERS)):
-        stale += [f"{table_name} names {key}, which the reference does not list with a tagging action"
-                  for key in table if key not in covered]
-    stale += [f"{operation} is both checked by hand and not read" for operation in sorted(set(BY_HAND) & set(NOT_READ))]
+    for namespace, path in sorted(TAG_ACTION_SOURCES.items()):
+        for entry in json.loads(path.read_text(encoding="utf-8")).get("operations", []):
+            operation = f"{namespace}:{entry.get('operation')}"
+            if len(covered.get(operation, {}).get("tagging", [])) < 2:
+                stale.append(f"TAG_ACTION_SOURCES gives {operation}, which the reference does not list with several "
+                             f"tagging actions")
     if stale:
         raise ValueError("; ".join(stale))
 
@@ -578,8 +913,6 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
-    if "partialNamespaces" in document:
-        lines.append(f'  "partialNamespaces": {json.dumps(document["partialNamespaces"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -605,20 +938,6 @@ def validate(document: dict) -> list[str]:
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
-    partial = document.get("partialNamespaces", {})
-    if not isinstance(partial, dict):
-        problems.append("partialNamespaces must be an object")
-        partial = {}
-    for namespace, names in partial.items():
-        if (namespace not in namespaces or not isinstance(names, list) or not names
-                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in names)
-                or len(set(names)) != len(names)):
-            problems.append(f"partialNamespaces has invalid operation names for {namespace!r}")
-            continue
-        permitted = {namespace + ":" + name for name in names}
-        present = {operation for operation in operations if namespace_of(operation) == namespace}
-        if permitted != present:
-            problems.append(f"partialNamespaces does not exactly match the operations read for {namespace}")
     arns = document.get("resourceArns", {})
     if not isinstance(arns, dict) or not all(
             namespace in namespaces and isinstance(types, dict) and types and all(
@@ -631,25 +950,58 @@ def validate(document: dict) -> list[str]:
         if not OPERATION_RE.match(operation) or namespace_of(operation) not in namespaces:
             problems.append(f"{operation!r} is not an operation of a namespace the file reads")
             continue
-        kinds = [kind for kind in ("tags", "byHand", "notRead") if kind in entry]
-        if len(kinds) != 1:
-            problems.append(f"{operation} is not exactly one of tags, byHand and notRead")
+        kinds = [kind for kind in ("tags", "tagKeys", "notRead") if kind in entry]
+        if not kinds or ("notRead" in kinds and len(kinds) > 1):
+            problems.append(f"{operation} is neither read for its tags or tag keys nor notRead, or is both")
             continue
         tagging = entry.get("tagging")
-        if not isinstance(tagging, list) or not tagging or not all(
+        if not isinstance(tagging, list) or not all(
                 isinstance(action, str) and OPERATION_RE.match(action) for action in tagging):
             problems.append(f"{operation} has no usable tagging")
             continue
-        if (set(entry) - {"tagging", "createAction", "requestTags", kinds[0]}
-                or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True):
+        if not tagging and entry.get("requestTags") is not True:
+            problems.append(f"{operation} needs no tagging action and its own action takes no tags of the request")
+            continue
+        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "anyResource", "anyTagging",
+                          *kinds}
+                or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
+                or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
+        if entry.get("requestTagKeys", []) != vendored_request_tag_keys(operation) or (
+                "requestTagKeys" in entry and not entry.get("requestTags")):
+            problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
+                            f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
+        granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
+        if entry.get("anyResource", False) != (granted == "*"):
+            problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "
+                            f"while TAG_ACTION_SOURCES {'grants' if granted == '*' else 'does not grant'} its tagging "
+                            f"actions on *")
+        either = vendored_either(operation) if "tags" in kinds else None
+        given = either is not None and sorted(either) == sorted(tagging)
+        if entry.get("anyTagging", False) != (len(tagging) > 1 and given):
+            problems.append(f"{operation} is {'' if entry.get('anyTagging') else 'not '}let through on any one of its "
+                            f"tagging actions, while its API reference ({TAG_MEMBER_DESCRIPTIONS.name}) "
+                            f"{'gives' if given else 'does not give'} them as either of them")
+        if "tagKeys" in kinds:
+            if entry.get("requestTags") is not True:
+                problems.append(f"{operation} reads the keys of the tags it removes, though its own action takes no "
+                                f"tags of the request")
+            listed = entry["tagKeys"]
+            if not isinstance(listed, list) or not listed:
+                problems.append(f"{operation} reads no list of tag keys")
+                continue
+            for member in listed:
+                problems += _key_member_problems(operation, member)
+            if "tags" not in kinds:
+                continue
         if kinds[0] != "tags":
             if not isinstance(entry[kinds[0]], str) or not entry[kinds[0]]:
                 problems.append(f"{operation} gives no reason for {kinds[0]}")
             continue
-        if len(tagging) != 1:
-            problems.append(f"{operation} reads its tags for {tagging}, not one tagging action")
+        if len(tagging) > 1 and vendored_tagging(operation) != tagging and either != tagging:
+            problems.append(f"{operation} reads its tags for {tagging}, not one tagging action or the ones "
+                            f"TAG_ACTION_SOURCES or its API reference give")
         members = entry["tags"]
         if not isinstance(members, list) or not members:
             problems.append(f"{operation} reads no tags")
@@ -684,9 +1036,29 @@ def _member_problems(operation: str, member: object) -> list[str]:
     return problems
 
 
+def _key_member_problems(operation: str, member: object) -> list[str]:
+    path = member.get("member") if isinstance(member, dict) else None
+    if not isinstance(path, str) or not re.match(r"^\w+\[\w*]$", path):
+        return [f"{operation} reads {member!r}, which is no path to a top-level list of tag keys"]
+    problems = []
+    query = member.get("query")
+    if query is not None and (not isinstance(query, str) or not re.match(r"^\w+\[\w*]$", query)):
+        problems.append(f"{operation}: the tag keys at {path} go by {query!r} in the Query protocol, which is no path")
+    if member.get("location", "querystring") != "querystring":
+        problems.append(f"{operation}: the tag keys at {path} are in {member.get('location')!r}, which this file does "
+                        f"not read")
+    if set(member) - {"member", "query", "location"}:
+        problems.append(f"{operation}: the tag keys at {path} carry an unknown field")
+    return problems
+
+
 def derive(document: dict, data: Path) -> list[str]:
-    """Where the members the file gives differ from what botocore gives for the models it names."""
-    problems: list[str] = []
+    """Where the members the file gives differ from what botocore gives for the models it names, and where the vendored
+    descriptions and Query names were fetched for other members or clients than the file's operations need."""
+    problems: list[str] = (description_problems(requests_for(
+        {operation: entry["tagging"] for operation, entry in document["operations"].items()}, document["namespaces"],
+        data, {operation for operation, entry in document["operations"].items() if entry.get("requestTags")}))
+        + query_name_problems(document["namespaces"], data))
     for operation, entry in document["operations"].items():
         models = load_models(data, set(document["namespaces"][namespace_of(operation)]))
         upstream = {"tagging": entry["tagging"], "createAction": entry.get("createAction", False),
@@ -699,6 +1071,33 @@ def derive(document: dict, data: Path) -> list[str]:
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     return problems
+
+
+def verify_tag_action_sources() -> list[str]:
+    """A vendored source (`TAG_ACTION_SOURCES`) whose page AWS has changed."""
+    return verify_vendored_sources(TAG_ACTION_SOURCES, TAG_ACTION_FETCHERS)
+
+
+def verify_vendored_inputs() -> list[str]:
+    """A vendored input read for every namespace (`TAG_MEMBER_DESCRIPTIONS`, `QUERY_NAMES`) whose pages or botocore
+    releases now say something else."""
+    untrue = []
+    for fetcher, path in ((fetch_tag_member_descriptions, TAG_MEMBER_DESCRIPTIONS), (fetch_query_member_names,
+                                                                                    QUERY_NAMES)):
+        source = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            changed = fetcher.stale(source, *fetcher.fetch_all())
+        except OSError as e:
+            raise OSError(f"could not read what {path.name} was copied from ({e})") from e
+        except ValueError as e:
+            # Wording or a layout the fetcher does not know is a change in what it was copied from, not an outage.
+            untrue.append(f"what {path.name} was copied from no longer reads as it did ({e}): run "
+                          f"{source['_source']['fetcher']}")
+            continue
+        if changed:
+            untrue.append(f"what {path.name} was copied from no longer says what it holds: run "
+                          f"{source['_source']['fetcher']}")
+    return untrue
 
 
 def verify_against(vendored: dict, upstream: dict[str, dict],
@@ -714,8 +1113,9 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
     for operation, entry in vendored["operations"].items():
         actual = upstream.get(operation)
         if actual is None:
-            untrue.append(f"AWS no longer lists a tagging action for {operation}")
-        elif actual["tagging"] != entry["tagging"]:
+            untrue.append(f"AWS no longer lists a tagging action for {operation}, nor gives its own action the "
+                          f"request's tags")
+        elif actual["tagging"] != sorted(entry["tagging"]):
             untrue.append(f"AWS lists {actual['tagging']} for {operation}, not {entry['tagging']}")
         elif actual["createAction"] != entry.get("createAction", False):
             untrue.append(f"AWS's tagging action for {operation} {'takes' if actual['createAction'] else 'no longer takes'} "
@@ -726,9 +1126,7 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
         elif not set(actual["clients"]) <= set(vendored["namespaces"][namespace_of(operation)]):
             untrue.append(f"AWS lists {operation} for {actual['clients']}, which the file does not read")
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"]
-                   and in_partial_scope(operation, vendored.get("partialNamespaces", {}))
-                   and operation not in vendored["operations"])
+                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
     return untrue, added
 
 
@@ -763,15 +1161,25 @@ def main(argv: list[str] | None = None) -> int:
         try:
             documents, provenance = fetch_references(args.source_dir)
             listed = tag_on_create_operations(documents)
+            scopes = rest_scopes(resolve_botocore_data(args.botocore_data)[0])
             upstream = with_rest_operations(listed, documents, {
                 client: {operation.split(":", 1)[1] for operation in document["operations"]
                          if namespace_of(operation) == namespace and operation not in listed}
-                for client, namespace in REST_MODELS.items() if client in document["namespaces"].get(namespace, [])})
+                for client, namespace in scopes.items() if client in document["namespaces"].get(namespace, [])}, scopes)
             arns = resource_arns(documents, set(document.get("resourceArns", {})))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
+        try:
+            sources = (verify_tag_action_sources()
+                       + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
+                       + verify_vendored_inputs()
+                       + request_tag_key_problems(documents, upstream))
+        except OSError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         untrue, added = verify_against(document, upstream, arns)
+        untrue += sources
         for claim in untrue:
             print(f"error: {claim}", file=sys.stderr)
         if untrue:
