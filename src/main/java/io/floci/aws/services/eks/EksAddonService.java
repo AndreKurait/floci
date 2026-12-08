@@ -1,16 +1,12 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
-import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonHealth;
@@ -26,10 +22,14 @@ import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,7 +48,7 @@ public class EksAddonService {
     static final String TOKEN_REUSED = "clientRequestToken was already used with different parameters";
 
     private static final Logger LOG = Logger.getLogger(EksAddonService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 100;
 
@@ -490,7 +490,7 @@ public class EksAddonService {
         }
         try {
             return MAPPER.writeValueAsString(associations);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "[]";
         }
     }
@@ -521,7 +521,7 @@ public class EksAddonService {
                 arns.add(created.associationArn());
             } else {
                 String assocId = "a-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
-                arns.add(childArn(cluster, EksResourceType.POD_IDENTITY_ASSOCIATION.prefix() + cluster.getName() + "/" + assocId));
+                arns.add(childArn(cluster, "podidentityassociation/" + cluster.getName() + "/" + assocId));
             }
         }
         return arns;
@@ -584,8 +584,7 @@ public class EksAddonService {
     }
 
     private static String generateAddonArn(Cluster cluster, String addonName) {
-        return childArn(cluster, EksResourceType.ADDON.prefix() + cluster.getName() + "/" + addonName + "/"
-                + UUID.randomUUID());
+        return childArn(cluster, "addon/" + cluster.getName() + "/" + addonName + "/" + UUID.randomUUID());
     }
 
     /** An EKS resource in the cluster's partition, region and account. */
@@ -612,7 +611,7 @@ public class EksAddonService {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
+                || !arn.resource().startsWith("role/") || arn.resource().startsWith("role/aws-service-role/")
                 || roleArn.endsWith("/")) {
             throw new AwsException("InvalidParameterException", fieldName + " must identify an IAM role", 400);
         }

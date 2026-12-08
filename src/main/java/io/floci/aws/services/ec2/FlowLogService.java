@@ -1,13 +1,10 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -15,12 +12,14 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -159,14 +158,22 @@ public class FlowLogService {
                                  String logDestination, String deliverLogsPermissionArn,
                                  String logFormat, int maxAggregationInterval) {
         return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
-                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval);
+                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
+                null, null, null);
+    }
+
+    /** The file format a flow log reports when none was sent. */
+    public static String effectiveFileFormat(String fileFormat) {
+        return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
     }
 
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
                                  String logDestination, String logGroupName,
                                  String deliverLogsPermissionArn,
-                                 String logFormat, int maxAggregationInterval) {
+                                 String logFormat, int maxAggregationInterval,
+                                 String fileFormat, Boolean hiveCompatiblePartitions,
+                                 Boolean perHourPartition) {
         String groupName = effectiveLogGroupName(logDestination, logGroupName);
         FlowLog fl = new FlowLog();
         fl.setFlowLogId("fl-" + randomHex(17));
@@ -180,6 +187,13 @@ public class FlowLogService {
         fl.setBucketName(bucketFromArn(logDestination));
         fl.setLogFormat(logFormat);
         fl.setMaxAggregationInterval(maxAggregationInterval);
+        // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
+        boolean s3 = "s3".equals(fl.getLogDestinationType());
+        if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
+            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
+            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
+            fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
+        }
         fl.setRegion(region);
         fl.setAccountId(ec2Service.callerAccountId());
         flowLogs.put(fl.getFlowLogId(), fl);
@@ -566,8 +580,8 @@ public class FlowLogService {
         String ts = FILE_TS_FMT.format(when);
         String file = fl.getAccountId() + "_vpcflowlogs_" + fl.getRegion() + "_" + fl.getFlowLogId()
                 + "_" + ts + "_" + randomHex(8) + ".log.gz";
-        return String.format("%sAWSLogs/%s/vpcflowlogs/%s/%s/%s",
-                keyPrefixFromArn(fl.getLogDestination()), fl.getAccountId(), fl.getRegion(), datePath, file);
+        return String.format("AWSLogs/%s/vpcflowlogs/%s/%s/%s",
+                fl.getAccountId(), fl.getRegion(), datePath, file);
     }
 
     /**
@@ -595,10 +609,10 @@ public class FlowLogService {
      */
     static String logGroupFromArn(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "logs").orElse("");
-        if (!resource.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
+        if (!resource.startsWith("log-group:")) {
             return null;
         }
-        String name = resource.substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
+        String name = resource.substring("log-group:".length());
         name = name.endsWith(":*") ? name.substring(0, name.length() - 2) : name;
         return name.isBlank() ? null : name;
     }
@@ -612,23 +626,6 @@ public class FlowLogService {
         String name = AwsArnUtils.resourceIfArnFor(arn, "s3").orElse(arn);
         int slash = name.indexOf('/');
         return slash >= 0 ? name.substring(0, slash) : name;
-    }
-
-    /**
-     * The folder a destination names after its bucket, ending in {@code /}, or the empty string
-     * when it names the bucket alone. The files go under it, ahead of {@code AWSLogs/}.
-     */
-    static String keyPrefixFromArn(String arn) {
-        if (arn == null) {
-            return "";
-        }
-        String name = AwsArnUtils.resourceIfArnFor(arn, "s3").orElse(arn);
-        int slash = name.indexOf('/');
-        String folder = slash >= 0 ? name.substring(slash + 1) : "";
-        while (folder.endsWith("/")) {
-            folder = folder.substring(0, folder.length() - 1);
-        }
-        return folder.isEmpty() ? "" : folder + "/";
     }
 
     /** Random peer IP: ~half inside the same /16 (intra-VPC), half "external". */

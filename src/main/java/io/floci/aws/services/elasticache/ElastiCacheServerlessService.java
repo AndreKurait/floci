@@ -1,6 +1,5 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +16,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.List;
@@ -114,7 +114,7 @@ public class ElastiCacheServerlessService implements Resettable {
                 cache.setDescription(request.description() == null ? "" : request.description());
                 cache.setStatus("available");
                 cache.setCreateTime(Instant.now());
-                cache.setArn(resolver.buildArn("elasticache", region, ElastiCacheResourceType.SERVERLESS_CACHE.resource(name)));
+                cache.setArn(resolver.buildArn("elasticache", region, "serverlesscache:" + name));
                 cache.setEndpoint(backing.getConfigurationEndpoint());
                 cache.setReaderEndpoint(backing.getConfigurationEndpoint());
                 cache.setRegion(region);
@@ -262,12 +262,12 @@ public class ElastiCacheServerlessService implements Resettable {
             return Map.of();
         }
         String resource = parsed.resource();
-        if (!"elasticache".equals(parsed.service()) || !resource.startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
+        if (!"elasticache".equals(parsed.service()) || !resource.startsWith("serverlesscache:")
                 || !resolver.getAccountId().equals(parsed.accountId())) {
             return Map.of();
         }
         // The handlers find a cache by its name in lower case, whatever case a request spells it in.
-        String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length()).toLowerCase(Locale.ROOT);
+        String name = resource.substring("serverlesscache:".length()).toLowerCase(Locale.ROOT);
         return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
                 .filter(cache -> arn.equalsIgnoreCase(cache.getArn()))
                 .map(ServerlessCache::getTags)
