@@ -188,6 +188,41 @@ class RestIntegrationCallerTest {
         verifyNoInteractions(lambda, direct);
     }
 
+    @ParameterizedTest
+    @CsvSource({"AWS,ALLOW,200", "AWS,DENY,500", "AWS_PROXY,ALLOW,200", "AWS_PROXY,DENY,500"})
+    void unsignedNoneRouteUsesOnlyTheBackendServicePolicy(String type, Decision policy, int expectedStatus) {
+        integration.setType(type);
+        integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                + FUNCTION + "/invocations");
+        when(signature.authorize(anyString(), any(), any(), any(), any()))
+                .thenReturn(new ExecuteApiSigV4Authorizer.Result(
+                        ExecuteApiSigV4Authorizer.Failure.MISSING, "unsigned", null));
+        when(direct.authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(FUNCTION), anyString(), eq(OWNER)))
+                .thenReturn(policy);
+
+        assertEquals(expectedStatus, invoke());
+        verify(direct).authorize("apigateway", "lambda:InvokeFunction", FUNCTION,
+                "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/POST/", OWNER);
+        if (policy == Decision.DENY) {
+            verifyNoInteractions(lambda);
+        } else {
+            verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MALFORMED", "UNKNOWN_KEY", "INVALID_TOKEN", "EXPIRED", "MISMATCH"})
+    void anInvalidSignatureCannotFallBackToTheBackendServicePolicy(String failure) {
+        when(signature.authorize(anyString(), any(), any(), any(), any()))
+                .thenReturn(new ExecuteApiSigV4Authorizer.Result(
+                        ExecuteApiSigV4Authorizer.Failure.valueOf(failure), "invalid", null));
+        when(direct.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Decision.ALLOW);
+
+        assertEquals(500, invoke());
+        verifyNoInteractions(lambda, direct);
+    }
+
     @Test
     void verifiedIamRouteIdentityIsReusedWithoutSecondVerification() {
         method.setAuthorizationType("AWS_IAM");

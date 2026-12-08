@@ -40,6 +40,13 @@ conditions. Caller-passthrough credentials, HTTP/WebSocket integrations and Lamb
 authorizers remain separate paths. IAM enforcement disabled retains the existing
 permissive behavior.
 
+For REST Lambda integrations using the documented caller-passthrough credentials,
+a method explicitly configured as `NONE` can accept an unsigned request only when
+the function policy grants the API Gateway service principal access to the exact
+target and source ARN. A request with an invalid signature never falls back to
+that service grant. Verified callers retain their identity, boundary, session,
+resource-policy and SCP checks. `AWS_IAM` methods still require a valid signature.
+
 
 ## JWT issuer network policy
 
