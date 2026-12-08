@@ -14,7 +14,6 @@ import io.floci.aws.services.account.model.ContactInformation;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryContact;
 import io.floci.aws.services.organizations.AccountPlacementListener;
-import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -351,8 +350,21 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             return Optional.empty();
         }
         return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
-                organization.getMasterAccountId(), OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + requestedAccountId)
+                organization.getMasterAccountId(), AccountResourceType.ACCOUNT.prefix() + organization.getId() + "/" + requestedAccountId)
                 .toString());
+    }
+
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "account")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.region().isEmpty() || !parsed.resource().startsWith(AccountResourceType.ACCOUNT.prefix())) {
+            return false;
+        }
+        String target = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+        return regionMemberArn(accountId, target).filter(arn::equals).isPresent();
     }
 
     @Override
@@ -389,7 +401,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             return Optional.empty();
         }
         return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
-                organization.getMasterAccountId(), OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + names.getFirst())
+                organization.getMasterAccountId(), AccountResourceType.ACCOUNT.prefix() + organization.getId() + "/" + names.getFirst())
                 .toString());
     }
 
