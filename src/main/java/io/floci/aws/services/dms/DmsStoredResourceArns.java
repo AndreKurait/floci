@@ -12,13 +12,13 @@ import java.util.Optional;
 
 /**
  * What IAM asks DMS of the resources a request names: the tags it keeps on an endpoint, a replication instance, a
- * replication task or a replication subnet group, which the request-resources table's resource-tag keys for those types
+ * replication task, a certificate or a replication subnet group, which the request-resources table's resource-tag keys for those types
  * take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class DmsStoredResourceArns implements StoredResourceArns {
 
-    private static final String SUBNET_GROUP = DmsResourceType.SUBNET_GROUP.prefix();
+    private static final String SUBNET_GROUP = "subgrp:";
 
     private final DmsService dms;
 
@@ -33,9 +33,9 @@ public class DmsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The caller's endpoint, replication instance, replication task or replication subnet group a request names by its
-     * identifier or its ARN, as DMS stores it: an endpoint's, an instance's or a task's ARN ends in the id DMS minted,
-     * not in the identifier a request may name it by.
+     * The caller's endpoint, replication instance, replication task, certificate or replication subnet group a request
+     * names by its identifier or its ARN, as DMS stores it: an endpoint's, an instance's, a task's or a certificate's ARN
+     * ends in the id DMS minted, not in the identifier a request may name it by.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {

@@ -1,11 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -14,6 +11,10 @@ import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -29,14 +30,16 @@ import java.util.Set;
  *
  * <p>An update that keeps every create-only property changes the entity in place. Every mutable
  * property is written, so one the template drops is cleared or back at its default, and what the
- * update replaces is kept on the resource so a failed stack update can put it back; each
- * resource's tags are driven to the template's set. An update that changes a create-only
+ * update replaces is kept on the resource so a failed stack update can put it back; an
+ * application's tags are driven to the template's set. An update that changes a create-only
  * property (the {@code ApplicationId} of an environment or profile, a profile's {@code LocationUri}
  * or {@code Type}, a strategy's {@code Name} or {@code ReplicateTo}) creates the new entity and
  * leaves the displaced one to the {@link ReplacementCleanup} record. Whether one changed is judged on
  * the resolved template values the entity was made from, as CloudFormation compares them.
  *
- * <p>A profile's {@code KmsKeyIdentifier}, and the
+ * <p>This provisioner applies {@code Tags} to applications only: on the other three types they are
+ * accepted and not stored. So are a profile's
+ * {@code KmsKeyIdentifier}, {@code RetrievalRoleArn} and {@code Validators}, and the
  * {@code DeletionProtectionCheck} of an environment or profile, which Floci's create operations do
  * not keep either.
  */
@@ -47,7 +50,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     private static final String ENVIRONMENT = "AWS::AppConfig::Environment";
     private static final String PROFILE = "AWS::AppConfig::ConfigurationProfile";
     private static final String STRATEGY = "AWS::AppConfig::DeploymentStrategy";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The registry schemas' length limits. */
     private static final int NAME_MAX_LENGTH = 64;
@@ -128,7 +131,6 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> request = new HashMap<>();
         request.put("Name", name);
         request.put("Description", description);
-        request.put("Tags", tags);
         Application app = service.createApplication(request);
         r.setPhysicalId(app.getId());
         r.getAttributes().put("ApplicationId", app.getId());
@@ -144,7 +146,6 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String name = requiredText(ENVIRONMENT, props, "Name", NAME_MAX_LENGTH, ctx);
         String description = optionalText(ENVIRONMENT, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
         Object monitors = jsonValue(resolved(props, "Monitors", ctx));
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         allowed(ENVIRONMENT, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
                 DELETION_PROTECTION_CHECKS);
         ObjectNode createOnly = MAPPER.createObjectNode().put("ApplicationId", applicationId);
@@ -152,17 +153,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             Environment current = service.findEnvironment(ctx.priorPhysicalId())
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
             snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateEnvironment(current.getApplicationId(), current.getId(), name, description, monitors);
-                service.setResourceTags("environment", current.getApplicationId(), current.getId(), tags);
-            });
+            service.updateEnvironment(current.getApplicationId(), current.getId(), name, description, monitors);
             return;
         }
         Map<String, Object> request = new HashMap<>();
         request.put("Name", name);
         request.put("Description", description);
         request.put("Monitors", monitors);
-        request.put("Tags", tags);
         Environment env = service.createEnvironment(applicationId, request);
         r.setPhysicalId(env.getId());
         r.getAttributes().put("EnvironmentId", env.getId());
@@ -176,15 +173,8 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String locationUri = requiredText(PROFILE, props, "LocationUri", LOCATION_URI_MAX_LENGTH, ctx);
         String type = text(props, "Type", ctx);
         String description = optionalText(PROFILE, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
-        String retrievalRoleArn = optionalText(PROFILE, props, "RetrievalRoleArn", 2048, ctx);
-        Object validators = jsonValue(resolved(props, "Validators", ctx));
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         allowed(PROFILE, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
                 DELETION_PROTECTION_CHECKS);
-        ObjectNode createOnly = MAPPER.createObjectNode()
-                .put("ApplicationId", applicationId)
-                .put("LocationUri", locationUri)
-                .put("Type", type);
         // The engine's change decides: ApplicationId and LocationUri are create-only in the registry.
         // A Type change is accepted and not applied: UpdateConfigurationProfile has no Type member.
         if (updating && !ctx.changes(PROFILE, props).requiresReplacement()) {
@@ -192,15 +182,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Configuration profile not found", 404));
             snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                Map<String, Object> update = new HashMap<>();
-                update.put("Name", name);
-                update.put("Description", description);
-                update.put("RetrievalRoleArn", retrievalRoleArn);
-                update.put("Validators", validators);
-                service.updateConfigurationProfile(current.getApplicationId(), current.getId(), update);
-                service.setResourceTags("configurationprofile", current.getApplicationId(), current.getId(), tags);
-            });
+            service.updateConfigurationProfile(current.getApplicationId(), current.getId(), name, description);
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -208,20 +190,6 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("Description", description);
         request.put("LocationUri", locationUri);
         request.put("Type", type);
-        request.put("RetrievalRoleArn", retrievalRoleArn);
-        request.put("Validators", validators);
-        request.put("Tags", tags);
-        if (updating && madeFrom(r, createOnly)) {
-            ConfigurationProfile current = service.findConfigurationProfile(ctx.priorPhysicalId())
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Configuration profile not found", 404));
-            snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateConfigurationProfile(current.getApplicationId(), current.getId(), request);
-                service.setResourceTags("configurationprofile", current.getApplicationId(), current.getId(), tags);
-            });
-            return;
-        }
         ConfigurationProfile profile = service.createConfigurationProfile(applicationId, request);
         r.setPhysicalId(profile.getId());
         r.getAttributes().put("ConfigurationProfileId", profile.getId());
@@ -246,16 +214,12 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String growthType = allowed(STRATEGY, "GrowthType", text(props, "GrowthType", ctx), GROWTH_TYPES);
         String effectiveGrowthType = growthType == null ? "LINEAR" : growthType;
         String description = optionalText(STRATEGY, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         ObjectNode createOnly = MAPPER.createObjectNode().put("Name", name).put("ReplicateTo", replicateTo);
         if (updating && madeFrom(r, createOnly)) {
             String id = ctx.priorPhysicalId();
             snapshotBeforeUpdate(r, service.getDeploymentStrategy(id));
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes, growthFactor,
-                        effectiveGrowthType);
-                service.setResourceTags("deploymentstrategy", null, id, tags);
-            });
+            service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes, growthFactor,
+                    effectiveGrowthType);
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -266,7 +230,6 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("GrowthFactor", growthFactor);
         request.put("GrowthType", effectiveGrowthType);
         request.put("ReplicateTo", replicateTo);
-        request.put("Tags", tags);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
         r.setPhysicalId(strategy.getId());
         r.getAttributes().put("Id", strategy.getId());
@@ -285,26 +248,12 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
      */
     private static boolean madeFrom(StackResource r, ObjectNode createOnly) {
         String recorded = r.getAttributes().get(CREATE_ONLY_ATTR);
-        boolean legacy = recorded == null;
-        if (legacy) {
-            recorded = r.getAttributes().get("_floci_appconfig_properties");
-        }
         if (recorded == null) {
             return false;
         }
         try {
-            JsonNode prior = MAPPER.readTree(recorded);
-            if (legacy) {
-                for (Map.Entry<String, JsonNode> property : createOnly.properties()) {
-                    JsonNode old = prior.path(property.getKey());
-                    if (!(old.isMissingNode() ? MAPPER.nullNode() : old).equals(property.getValue())) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            return prior.equals(createOnly);
-        } catch (JsonProcessingException e) {
+            return MAPPER.readTree(recorded).equals(createOnly);
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -331,7 +280,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static String text(JsonNode props, String name, ProvisionContext ctx) {
         JsonNode value = resolved(props, name, ctx);
-        return value == null ? null : value.asText();
+        return value == null ? null : JsonNodes.asText(value);
     }
 
     /** A required string; {@code maxLength} 0 means the schema sets no limit. */
@@ -383,7 +332,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (number == null || number.signum() < 0 || number.compareTo(BigDecimal.valueOf(MAX_MINUTES)) > 0
                 || number.stripTrailingZeros().scale() > 0) {
             throw new AwsException("ValidationError", STRATEGY + " " + name
-                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + value.asText(), 400);
+                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + JsonNodes.asText(value), 400);
         }
         return number.intValueExact();
     }
@@ -397,7 +346,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         BigDecimal number = number(value);
         if (number == null || number.compareTo(BigDecimal.ONE) < 0 || number.compareTo(BigDecimal.valueOf(100)) > 0) {
             throw new AwsException("ValidationError",
-                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + value.asText(), 400);
+                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + JsonNodes.asText(value), 400);
         }
         return number.floatValue();
     }
@@ -407,7 +356,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             return value.decimalValue();
         }
         try {
-            return new BigDecimal(value.asText().trim());
+            return new BigDecimal(JsonNodes.asText(value).trim());
         } catch (NumberFormatException e) {
             return null;
         }
@@ -416,20 +365,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     /** A stub left from before these types had a provisioner names nothing, so nothing is deleted. */
     @Override
     public void delete(StackResource resource, String region) {
-        if (resource.getPhysicalId() == null || resource.getPhysicalId().isBlank()
-                || CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
-            return;
-        }
-        String applicationId = resource.getAttributes().getOrDefault(APPLICATION_ATTR,
-                resource.getAttributes().get("_floci_appconfig_application"));
-        if (applicationId != null && Set.of(ENVIRONMENT, PROFILE).contains(resource.getResourceType())) {
-            CfnDeletes.safeDelete(resource.getResourceType(), resource.getPhysicalId(), () -> {
-                if (ENVIRONMENT.equals(resource.getResourceType())) {
-                    service.deleteEnvironmentById(applicationId, resource.getPhysicalId());
-                } else {
-                    service.deleteConfigurationProfileById(applicationId, resource.getPhysicalId());
-                }
-            }, "ResourceNotFoundException");
+        if (CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
@@ -449,15 +385,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (physicalId == null || physicalId.isBlank()) {
             return;
         }
-        CfnDeletes.safeDelete(resourceType, physicalId, () -> {
-            switch (resourceType) {
-                case APPLICATION -> service.deleteApplicationById(physicalId);
-                case ENVIRONMENT -> service.deleteEnvironmentById(physicalId);
-                case PROFILE -> service.deleteConfigurationProfileById(physicalId);
-                case STRATEGY -> service.deleteDeploymentStrategy(physicalId);
-                default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + resourceType);
-            }
-        }, "ResourceNotFoundException");
+        switch (resourceType) {
+            case APPLICATION -> service.deleteApplicationById(physicalId);
+            case ENVIRONMENT -> service.deleteEnvironmentById(physicalId);
+            case PROFILE -> service.deleteConfigurationProfileById(physicalId);
+            case STRATEGY -> service.deleteDeploymentStrategy(physicalId);
+            default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + resourceType);
+        }
     }
 
     @Override
@@ -518,14 +452,14 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             restore(resource.getResourceType(), snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the AppConfig update snapshot for "
                     + resource.getLogicalId(), e);
         }
         resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
     }
 
-    private void restore(String resourceType, JsonNode snapshot) throws JsonProcessingException {
+    private void restore(String resourceType, JsonNode snapshot) {
         switch (resourceType) {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);
@@ -536,20 +470,17 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 Environment prior = MAPPER.treeToValue(snapshot, Environment.class);
                 service.updateEnvironment(prior.getApplicationId(), prior.getId(), prior.getName(),
                         prior.getDescription(), jsonValue(snapshot.get("Monitors")));
-                service.setResourceTags("environment", prior.getApplicationId(), prior.getId(), prior.getTags());
             }
             case PROFILE -> {
                 ConfigurationProfile prior = MAPPER.treeToValue(snapshot, ConfigurationProfile.class);
-                service.updateConfigurationProfile(prior.getApplicationId(), prior.getId(),
-                        MAPPER.convertValue(snapshot, new TypeReference<>() {}));
-                service.setResourceTags("configurationprofile", prior.getApplicationId(), prior.getId(), prior.getTags());
+                service.updateConfigurationProfile(prior.getApplicationId(), prior.getId(), prior.getName(),
+                        prior.getDescription());
             }
             case STRATEGY -> {
                 DeploymentStrategy prior = MAPPER.treeToValue(snapshot, DeploymentStrategy.class);
                 service.updateDeploymentStrategy(prior.getId(), prior.getDescription(),
                         prior.getDeploymentDurationInMinutes(), prior.getFinalBakeTimeInMinutes(),
                         prior.getGrowthFactor(), prior.getGrowthType());
-                service.setResourceTags("deploymentstrategy", null, prior.getId(), prior.getTags());
             }
             default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + resourceType);
         }

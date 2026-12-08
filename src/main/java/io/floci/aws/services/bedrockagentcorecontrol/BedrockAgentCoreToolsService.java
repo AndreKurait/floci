@@ -1,19 +1,19 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -71,7 +71,7 @@ public class BedrockAgentCoreToolsService {
         Instant now = Instant.now();
         ObjectNode browser = request.deepCopy();
         browser.put("browserId", id);
-        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_CUSTOM.resource(id)));
+        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-custom/" + id));
         browser.put("status", "READY");
         browser.put("createdAt", now.toString());
         browser.put("lastUpdatedAt", now.toString());
@@ -83,7 +83,7 @@ public class BedrockAgentCoreToolsService {
         if ("aws.browser.v1".equals(browserId)) {
             ObjectNode browser = JsonNodeFactory.instance.objectNode();
             browser.put("browserId", browserId);
-            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER.resource(browserId)));
+            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser/" + browserId));
             browser.put("name", browserId);
             browser.put("status", "READY");
             browser.put("createdAt", "1970-01-01T00:00:00Z");
@@ -126,7 +126,7 @@ public class BedrockAgentCoreToolsService {
         Instant now = Instant.now();
         ObjectNode profile = request.deepCopy();
         profile.put("profileId", id);
-        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_PROFILE.resource(id)));
+        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-profile/" + id));
         profile.put("status", "READY");
         profile.put("createdAt", now.toString());
         profile.put("lastUpdatedAt", now.toString());
@@ -165,7 +165,7 @@ public class BedrockAgentCoreToolsService {
         ObjectNode interpreter = request.deepCopy();
         interpreter.put("codeInterpreterId", id);
         interpreter.put("codeInterpreterArn", regionResolver.buildArn(
-                "bedrock-agentcore", region, BedrockAgentCoreResourceType.CODE_INTERPRETER_CUSTOM.prefix() + id));
+                "bedrock-agentcore", region, "code-interpreter-custom/" + id));
         interpreter.put("status", "READY");
         interpreter.put("createdAt", now.toString());
         interpreter.put("lastUpdatedAt", now.toString());
@@ -178,7 +178,7 @@ public class BedrockAgentCoreToolsService {
             ObjectNode interpreter = JsonNodeFactory.instance.objectNode();
             interpreter.put("codeInterpreterId", codeInterpreterId);
             interpreter.put("codeInterpreterArn", AwsArnUtils.Arn.of("bedrock-agentcore", region, "aws",
-                    BedrockAgentCoreResourceType.CODE_INTERPRETER.resource("aws.codeinterpreter.v1")).toString());
+                    "code-interpreter/aws.codeinterpreter.v1").toString());
             interpreter.put("name", codeInterpreterId);
             interpreter.put("status", "READY");
             interpreter.put("createdAt", "1970-01-01T00:00:00Z");
@@ -212,7 +212,7 @@ public class BedrockAgentCoreToolsService {
                     .forEach(interpreters::add);
         }
         return Pagination.paginate(interpreters,
-                node -> node.path("codeInterpreterId").asText(), maxResults, nextToken,
+                node -> JsonNodes.asText(node.path("codeInterpreterId")), maxResults, nextToken,
                 100, 100, "ValidationException");
     }
 
@@ -261,7 +261,7 @@ public class BedrockAgentCoreToolsService {
                 .filter(node -> name == null || name.isBlank() || name.equals(optionalText(node, "name")))
                 .toList();
         return Pagination.paginate(profiles,
-                node -> node.path("profileId").asText(), maxResults, nextToken,
+                node -> JsonNodes.asText(node.path("profileId")), maxResults, nextToken,
                 100, 100, "ValidationException");
     }
 
@@ -324,7 +324,7 @@ public class BedrockAgentCoreToolsService {
                     .forEach(browsers::add);
         }
         return Pagination.paginate(browsers,
-                node -> node.path("browserId").asText(), maxResults, nextToken,
+                node -> JsonNodes.asText(node.path("browserId")), maxResults, nextToken,
                 100, 100, "ValidationException");
     }
 
@@ -349,13 +349,12 @@ public class BedrockAgentCoreToolsService {
         BedrockAgentCoreTagValidation.validateTags(request.get("tags"));
         JsonNode executionRoleArn = request.get("executionRoleArn");
         if (executionRoleArn != null && !executionRoleArn.isNull()) {
-            if (!executionRoleArn.isTextual()) {
+            if (!executionRoleArn.isString()) {
                 throw new AwsException("ValidationException", "executionRoleArn must be a string", 400);
             }
-            String arn = executionRoleArn.asText();
+            String arn = JsonNodes.asText(executionRoleArn);
             if (arn.length() < 1 || arn.length() > 2048
-                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
-                        + IamResourceType.ROLE.prefix() + ".+")) {
+                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+")) {
                 throw new AwsException("ValidationException", "executionRoleArn is invalid", 400);
             }
         }
@@ -370,8 +369,8 @@ public class BedrockAgentCoreToolsService {
         if (description == null || description.isNull()) {
             return;
         }
-        if (!description.isTextual() || description.asText().length() < 1
-                || description.asText().length() > 4096) {
+        if (!description.isString() || JsonNodes.asText(description).length() < 1
+                || JsonNodes.asText(description).length() > 4096) {
             throw new AwsException("ValidationException", "description must be between 1 and 4096 characters", 400);
         }
     }
@@ -388,10 +387,10 @@ public class BedrockAgentCoreToolsService {
 
     private static void validateNetworkConfiguration(JsonNode networkConfiguration, boolean codeInterpreter) {
         JsonNode modeNode = networkConfiguration.get("networkMode");
-        if (modeNode == null || !modeNode.isTextual() || modeNode.asText().isBlank()) {
+        if (modeNode == null || !modeNode.isString() || JsonNodes.asText(modeNode).isBlank()) {
             throw new AwsException("ValidationException", "networkConfiguration.networkMode is required", 400);
         }
-        String mode = modeNode.asText();
+        String mode = JsonNodes.asText(modeNode);
         boolean valid = codeInterpreter
                 ? "PUBLIC".equals(mode) || "SANDBOX".equals(mode) || "VPC".equals(mode)
                 : "PUBLIC".equals(mode) || "VPC".equals(mode);
@@ -419,7 +418,7 @@ public class BedrockAgentCoreToolsService {
             throw new AwsException("ValidationException", field + " must contain between 1 and 16 items", 400);
         }
         for (JsonNode item : value) {
-            if (!item.isTextual() || !item.asText().matches(pattern)) {
+            if (!item.isString() || !JsonNodes.asText(item).matches(pattern)) {
                 throw new AwsException("ValidationException", field + " contains an invalid identifier", 400);
             }
         }
@@ -443,7 +442,7 @@ public class BedrockAgentCoreToolsService {
 
     private static String optionalText(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
 

@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.appsync.AppSyncResourceType;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -21,9 +18,12 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -33,7 +33,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -78,7 +77,7 @@ import java.util.function.Supplier;
 public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(AppSyncCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> OBJECT_MAP = new TypeReference<>() { };
 
     private static final String GRAPHQL_API = "AWS::AppSync::GraphQLApi";
@@ -161,28 +160,14 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      * a wedged worker cannot hang a stack operation forever, and a schema that hits this is reported
      * as a resource failure rather than left in an unknown state.
      */
-    private static final Duration SCHEMA_TIMEOUT = Duration.ofSeconds(120);
-    private static final Duration SCHEMA_POLL = Duration.ofMillis(25);
+    private static final long SCHEMA_TIMEOUT_MILLIS = 120_000L;
+    private static final long SCHEMA_POLL_MILLIS = 25L;
 
     private final AppSyncService appSyncService;
-    private final LongSupplier nanoTime;
-    private final Sleeper sleeper;
 
     @Inject
     public AppSyncCfnProvisioner(AppSyncService appSyncService) {
-        this(appSyncService, System::nanoTime, Thread::sleep);
-    }
-
-    /** For tests that put the wait for schema compilation on a timeline they control. */
-    AppSyncCfnProvisioner(AppSyncService appSyncService, LongSupplier nanoTime, Sleeper sleeper) {
         this.appSyncService = appSyncService;
-        this.nanoTime = nanoTime;
-        this.sleeper = sleeper;
-    }
-
-    @FunctionalInterface
-    interface Sleeper {
-        void sleep(Duration delay) throws InterruptedException;
     }
 
     @Override
@@ -238,7 +223,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 ? Map.of() : templateEnvironment;
         GraphqlApi api;
         if (ctx.isUpdate()) {
-            String priorApiId = ctx.priorPhysicalId();
+            String priorApiId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getGraphqlApi(priorApiId),
                     Map.of("apiId", priorApiId), req, appSyncService.getEnvironmentVariables(priorApiId));
             api = updateInPlace(r, ctx, () -> {
@@ -255,12 +240,12 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        r.setPhysicalId(api.getApiId());
+        r.setPhysicalId(api.getArn());
         r.getAttributes().put("ApiId", api.getApiId());
         r.getAttributes().put("Arn", api.getArn());
         AwsArnUtils.Arn apiArn = AwsArnUtils.parse(api.getArn());
         r.getAttributes().put("GraphQLEndpointArn", new AwsArnUtils.Arn(apiArn.partition(), apiArn.service(),
-                apiArn.region(), apiArn.accountId(), AppSyncResourceType.GRAPHQL_ENDPOINT.resource(api.getApiId())).toString());
+                apiArn.region(), apiArn.accountId(), "endpoints/graphql-api/" + api.getApiId()).toString());
         Map<String, String> uris = api.getUris() == null ? Map.of() : api.getUris();
         String graphqlUrl = uris.get("GRAPHQL");
         String realtimeUrl = uris.get("REALTIME");
@@ -312,7 +297,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      * ACTIVE is the status a schema loaded from a previous run carries.
      */
     private void awaitSchemaCreation(String apiId) {
-        long started = nanoTime.getAsLong();
+        long deadline = System.currentTimeMillis() + SCHEMA_TIMEOUT_MILLIS;
         while (true) {
             SchemaCreationStatus status = appSyncService.getSchemaCreationStatus(apiId);
             SchemaCreationStatusType type = status == null ? null : status.getStatus();
@@ -324,13 +309,13 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 throw new AwsException("ValidationError", "Schema creation failed for API " + apiId
                         + (blank(details) ? "" : ": " + details), 400);
             }
-            if (nanoTime.getAsLong() - started >= SCHEMA_TIMEOUT.toNanos()) {
+            if (System.currentTimeMillis() >= deadline) {
                 throw new AwsException("ValidationError", "Schema creation for API " + apiId
-                        + " did not complete within " + SCHEMA_TIMEOUT.toSeconds() + "s (status "
+                        + " did not complete within " + (SCHEMA_TIMEOUT_MILLIS / 1000) + "s (status "
                         + type + ").", 400);
             }
             try {
-                sleeper.sleep(SCHEMA_POLL);
+                Thread.sleep(SCHEMA_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("ValidationError",
@@ -424,7 +409,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (update) {
             clearDropped(req, props, ctx, RESOLVER);
             // A UNIT resolver needs its data source (createResolver refuses none): clear it only on a pipeline.
-            if (ctx.droppedProperties(props).contains("DataSourceName")
+            if (ctx.changes(RESOLVER, props).dropped().contains("DataSourceName")
                     && isPipeline(req, apiId, typeName, fieldName)) {
                 req.put("dataSourceName", null);
             }
@@ -453,7 +438,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         ApiKey key;
         if (update) {
             clearDropped(req, props, ctx, API_KEY);
-            String priorKeyId = ctx.priorPhysicalId();
+            String priorKeyId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getApiKey(apiId, priorKeyId),
                     Map.of("apiId", apiId, "keyId", priorKeyId), req, null);
             key = updateInPlace(r, ctx, () -> appSyncService.updateApiKey(apiId, priorKeyId, req));
@@ -461,13 +446,14 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             key = appSyncService.createApiKey(apiId, req);
         }
 
-        r.setPhysicalId(key.getId());
+        String keyArn = AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
+                "apis/" + apiId + "/apikeys/" + key.getId()).toString();
+        r.setPhysicalId(keyArn);
         // On AWS the key id and the key value are the same string (the da2-… secret), and both
         // attributes are published: ApiKey is what a client sends as x-api-key.
         r.getAttributes().put("ApiKey", key.getId());
         r.getAttributes().put("ApiKeyId", key.getId());
-        r.getAttributes().put("Arn", AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
-                AppSyncResourceType.API_KEY.resource(apiId, key.getId())).toString());
+        r.getAttributes().put("Arn", keyArn);
         r.getAttributes().put("ApiId", apiId);
     }
 
@@ -552,7 +538,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             r.getAttributes().put(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not record the AppSync update snapshot for "
                     + r.getLogicalId(), e);
         }
@@ -625,8 +611,11 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         String apiId = attribute(r, "ApiId");
         switch (r.getResourceType()) {
-            case GRAPHQL_API -> CfnDeletes.safeDelete("GraphQL API", physicalId,
-                    () -> appSyncService.deleteGraphqlApi(physicalId), NOT_FOUND);
+            case GRAPHQL_API -> {
+                String graphqlApiId = trailingId(physicalId);
+                CfnDeletes.safeDelete("GraphQL API", graphqlApiId,
+                        () -> appSyncService.deleteGraphqlApi(graphqlApiId), NOT_FOUND);
+            }
             // The schema is part of its API and goes when the API does; AWS likewise deletes the
             // AWS::AppSync::GraphQLSchema resource without a control-plane call of its own.
             case GRAPHQL_SCHEMA -> { }
@@ -639,7 +628,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                     attribute(r, "FieldName"),
                     fieldName -> appSyncService.deleteResolver(apiId, attribute(r, "TypeName"),
                             fieldName));
-            case API_KEY -> deleteChild(r, apiId, "API key", physicalId,
+            case API_KEY -> deleteChild(r, apiId, "API key", trailingId(physicalId),
                     keyId -> appSyncService.deleteApiKey(apiId, keyId));
             default -> LOG.warnv("No delete implemented for {0}", r.getResourceType());
         }
@@ -683,7 +672,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     private void clearDropped(Map<String, Object> req, JsonNode props, ProvisionContext ctx,
                               String resourceType) {
         Map<String, Object> defaults = DEFAULT_ON_DROP.getOrDefault(resourceType, Map.of());
-        for (String name : ctx.droppedProperties(props)) {
+        for (String name : ctx.changes(resourceType, props).dropped()) {
             if (NEVER_CLEARED.contains(name)) {
                 continue;
             }
@@ -758,7 +747,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (resolved == null || !resolved.isObject()) {
             return req;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = resolved.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = resolved.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             // The property name is always translated; whether the names *inside* it are depends on
@@ -780,7 +769,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String key = cameliseKeys ? apiMemberName(field.getKey()) : field.getKey();
@@ -797,12 +786,12 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             return node.booleanValue();
         }
         if (node.isIntegralNumber()) {
-            return node.longValue();
+            return JsonNodes.longValue(node);
         }
         if (node.isNumber()) {
             return node.doubleValue();
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     /**
@@ -828,6 +817,20 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> strings = new LinkedHashMap<>();
         map.forEach((k, v) -> strings.put(String.valueOf(k), v == null ? "" : String.valueOf(v)));
         return strings;
+    }
+
+    /**
+     * The id behind a GraphQL API's or API key's physical id. Both are ARNs, as on AWS, where
+     * {@code Ref} returns the ARN ({@code apis/<apiId>} or {@code apis/<apiId>/apikeys/<keyId>}),
+     * so the id is the ARN's last segment. A stack created before the ARN became the physical id
+     * still holds the bare id, which passes through unchanged.
+     */
+    private static String trailingId(String physicalId) {
+        if (!AwsArnUtils.isArn(physicalId)) {
+            return physicalId;
+        }
+        String resource = AwsArnUtils.parse(physicalId).resource();
+        return resource.substring(resource.lastIndexOf('/') + 1);
     }
 
     private static String attribute(StackResource r, String name) {

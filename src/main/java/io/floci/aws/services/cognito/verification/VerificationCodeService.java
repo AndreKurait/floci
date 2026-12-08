@@ -1,10 +1,9 @@
 package io.floci.aws.services.cognito.verification;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.common.StripedLocks;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -51,7 +50,7 @@ public final class VerificationCodeService {
      * one, never a Lambda trigger or a Cognito lock, so no lock a caller holds around these methods can form
      * a cycle with it.
      */
-    private final StripedLocks codeLocks = new StripedLocks(CODE_LOCK_STRIPES);
+    private final Object[] codeLocks = newCodeLocks();
 
     public VerificationCodeService(StorageFactory storageFactory, Clock clock) {
         this.store = storageFactory.create(
@@ -238,7 +237,15 @@ public final class VerificationCodeService {
     }
 
     private Object lockFor(String key) {
-        return codeLocks.lockFor(key);
+        return codeLocks[Math.floorMod(key.hashCode(), CODE_LOCK_STRIPES)];
+    }
+
+    private static Object[] newCodeLocks() {
+        Object[] locks = new Object[CODE_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     private byte[] randomBytes(int n) {

@@ -1,11 +1,8 @@
 package io.floci.aws.services.configservice;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.AggregationAuthorization;
@@ -30,9 +27,12 @@ import io.floci.aws.services.configservice.model.EvaluationResultIdentifier;
 import io.floci.aws.services.configservice.model.EvaluationResultQualifier;
 import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -235,7 +235,7 @@ public class AwsConfigService {
         } else {
             ruleId = "config-rule-" + shortId();
             ruleArn = AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                    AwsConfigResourceType.CONFIG_RULE.prefix() + ruleId).toString();
+                    "config-rule/" + ruleId).toString();
             state = isBlank(requested.configRuleState()) ? "ACTIVE" : requested.configRuleState();
             ruleFirstActivatedTime.putIfAbsent(ruleKey(region, ruleName), now());
         }
@@ -618,7 +618,7 @@ public class AwsConfigService {
             boolean created = existing == null || !existing.name().equals(name);
             String arn = created || existing.arn() == null
                     ? AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                            AwsConfigResourceType.CONFIGURATION_RECORDER.prefix() + name + "/" + shortId()).toString()
+                            "configuration-recorder/" + name + "/" + shortId()).toString()
                     : existing.arn();
             // Tags before the recorder, as storeConfigRule does: a retry after a failed tag write
             // finds no recorder and creates both.
@@ -821,26 +821,44 @@ public class AwsConfigService {
 
     // --- Conformance Packs ---
 
+    public ConformancePack putConformancePack(String region, String packName,
+                                              String templateS3Uri, String templateBody) {
+        return putConformancePack(region,
+                new ConformancePack(packName, null, null, templateS3Uri, templateBody, null, null, null), null);
+    }
+
     /** Put on an existing pack is a get-then-put, so it runs under the lock delete takes. Unlocked,
      *  a delete landing between the get and the put would remove the pack and its tags, and the
      *  put would then re-insert it under its old ARN: a successful delete, a pack that survives,
-     *  and tags silently gone. */
-    public ConformancePack putConformancePack(String region, String packName,
-                                              String templateS3Uri, String templateBody) {
+     *  and tags silently gone. An update replaces the members the pack was put with, and request
+     *  tags are applied at creation only: the PutConformancePack reference says a later Put with
+     *  different Tags leaves them unchanged. */
+    public ConformancePack putConformancePack(String region, ConformancePack requested,
+                                              List<Map<String, String>> tagList) {
+        String packName = requested.conformancePackName();
         synchronized (lockFor(conformancePackLockKey(region, packName))) {
             Map<String, ConformancePack> store = packsFor(region);
             ConformancePack existing = store.get(packName);
             if (existing != null) {
                 ConformancePack updated = new ConformancePack(existing.conformancePackName(),
-                        existing.conformancePackArn(), existing.conformancePackId(), templateS3Uri, templateBody);
+                        existing.conformancePackArn(), existing.conformancePackId(), requested.templateS3Uri(),
+                        requested.templateBody(), requested.deliveryS3Bucket(), requested.deliveryS3KeyPrefix(),
+                        requested.conformancePackInputParameters());
                 store.put(packName, updated);
                 persistRegion(conformancePacks, region);
                 return updated;
             }
             String packId = "conformance-pack-" + shortId();
             String packArn = AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                    AwsConfigResourceType.CONFORMANCE_PACK.prefix() + packName + "/" + packId).toString();
-            ConformancePack pack = new ConformancePack(packName, packArn, packId, templateS3Uri, templateBody);
+                    "conformance-pack/" + packName + "/" + packId).toString();
+            ConformancePack pack = new ConformancePack(packName, packArn, packId, requested.templateS3Uri(),
+                    requested.templateBody(), requested.deliveryS3Bucket(), requested.deliveryS3KeyPrefix(),
+                    requested.conformancePackInputParameters());
+            // Tags before the pack, as storeConfigRule does: a retry after a failed tag write finds
+            // no pack and creates both.
+            if (tagList != null && !tagList.isEmpty()) {
+                applyTags(packArn, tagList);
+            }
             store.put(packName, pack);
             persistRegion(conformancePacks, region);
             return pack;
@@ -969,7 +987,7 @@ public class AwsConfigService {
     private String aggregationAuthorizationArn(String region, String authorizedAccountId,
             String authorizedAwsRegion) {
         return AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                AwsConfigResourceType.AGGREGATION_AUTHORIZATION.prefix() + authorizedAccountId + "/" + authorizedAwsRegion).toString();
+                "aggregation-authorization/" + authorizedAccountId + "/" + authorizedAwsRegion).toString();
     }
 
     private static void requireAuthorizedAwsRegion(String authorizedAwsRegion) {
@@ -1018,7 +1036,7 @@ public class AwsConfigService {
                             hasAccounts ? accountSources : null, orgSource, existing.creationTime(), now, filters)
                     : new ConfigurationAggregator(name,
                             AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                                    AwsConfigResourceType.CONFIGURATION_AGGREGATOR.prefix() + "config-aggregator-" + shortId()).toString(),
+                                    "config-aggregator/config-aggregator-" + shortId()).toString(),
                             hasAccounts ? accountSources : null, orgSource, now, now, filters);
             if (existing == null && tagList != null && !tagList.isEmpty()) {
                 applyTags(aggregator.configurationAggregatorArn(), tagList);

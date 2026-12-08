@@ -1,14 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.TextNode;
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -28,30 +27,6 @@ public interface CfnResourceProvisioner {
 
     Set<String> resourceTypes();
 
-    /** Only a real provider read can qualify drift; unimplemented readers must not report IN_SYNC. */
-    default CfnDriftProjection readDrift(CloudFormationDriftSnapshot.Resource resource, JsonNode properties,
-                                        String account, String region) {
-        throw new AwsException("ValidationError", "Drift detection is not implemented for " + resource.type(), 400);
-    }
-
-    /** Ref can expose one part of a resource's compound physical identity. */
-    default String referenceValue(String physicalId) {
-        return physicalId;
-    }
-
-    /**
-     * Replacement rules that depend on the desired properties, which may still contain unresolved
-     * expressions. This read-only preview cannot override unconditional create-only schema properties.
-     */
-    default Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
-        return Map.of();
-    }
-
-    /** Public CFN responses can expose one part of an internally compound physical identity. */
-    default String publicPhysicalId(String physicalId) {
-        return physicalId;
-    }
-
     /** GetAtt attributes the registry schema types as integers, by resource type. */
     default Map<String, Set<String>> integerAttributes() {
         return Map.of();
@@ -70,26 +45,14 @@ public interface CfnResourceProvisioner {
         if (jsonAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             try {
                 return StoredJson.MAPPER.readTree(value);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid stored " + resourceType + " attribute " + attributeName, e);
             }
         }
-        return TextNode.valueOf(value);
+        return StringNode.valueOf(value);
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
-
-    /** Read-only identifier properties accepted when importing an existing resource. */
-    default Set<String> importIdentifiers(String resourceType) {
-        return Set.of();
-    }
-
-    /** Reads an existing entity and sets its reference attributes without changing the entity. */
-    default void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
-                                ProvisionContext ctx) {
-        throw new AwsException("ValidationError",
-                "Resource import is not supported for " + resource.getResourceType(), 400);
-    }
 
     /**
      * True when the service this provisioner wraps is turned off. {@link CloudFormationResourceRegistry}
@@ -102,16 +65,6 @@ public interface CfnResourceProvisioner {
     /** The config property that turns this provisioner's service on, named in messages about it being off. */
     default String serviceEnabledFlag() {
         return null;
-    }
-
-    /** Whether a stored resource lacks ownership metadata needed for its next lifecycle operation. */
-    default boolean requiresOwnershipRecovery(StackResource resource) {
-        return false;
-    }
-
-    /** Recovers metadata on a copy, using only the stack's previous template and resource identities. */
-    default void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
-        // Existing provisioners already retain their required ownership metadata.
     }
 
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */
@@ -132,7 +85,7 @@ public interface CfnResourceProvisioner {
      * Puts the physical entity back to the configuration it had before the failed stack update
      * that is now rolling back, and returns whether it did. Only a provisioner that snapshots
      * that configuration before it mutates can answer true; {@code CloudFormationService} reports
-     * the resource as UPDATE_FAILED with "Rollback is not implemented" on false.
+     * "Rollback is not implemented" on false unless {@link #rollsBackByPreviousProperties} applies.
      */
     default boolean rollbackUpdate(StackResource resource) {
         return false;
@@ -140,6 +93,11 @@ public interface CfnResourceProvisioner {
 
     default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return rollbackUpdate(resource);
+    }
+
+    /** True if an update writes every property it applies in one call and clears omitted properties. */
+    default boolean rollsBackByPreviousProperties(String resourceType) {
+        return false;
     }
 
     /**
@@ -242,7 +200,7 @@ public interface CfnResourceProvisioner {
 
     /** Keeps the mapper private, which an interface field cannot be. */
     final class StoredJson {
-        private static final ObjectMapper MAPPER = new ObjectMapper();
+        private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
         private StoredJson() {
         }

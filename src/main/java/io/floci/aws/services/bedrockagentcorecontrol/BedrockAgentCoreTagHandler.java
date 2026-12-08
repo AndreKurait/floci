@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
@@ -14,7 +13,9 @@ import java.util.Map;
  * Tagging for AgentCore resources, dispatched from the shared {@code /tags/{resourceArn}}
  * route. All AgentCore resources share the ARN service segment {@code bedrock-agentcore},
  * so this handler further dispatches by the resource type in the ARN. AWS supports tagging
- * for runtimes, runtime endpoints, gateways, memories and harnesses.
+ * for runtimes, runtime endpoints, gateways, memories and harnesses, each named by the ARN its
+ * own format writes, so the {@code agent/<uuid>} and {@code agentEndpoint/<uuid>} forms Floci
+ * minted before it wrote AgentCore's own are refused, as no AWS resource is named that way.
  */
 @ApplicationScoped
 public class BedrockAgentCoreTagHandler implements TagHandler {
@@ -96,42 +97,21 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
             throw new AwsException("ValidationException",
                     "Tagging is not supported for this AgentCore resource: " + arn, 400);
         }
-        requireLocalIdentity(region, arn, AwsArnUtils.parse(arn));
-        if (resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
+        BedrockAgentCoreArns.requireLocal(regionResolver, region, arn);
+        if (resource.startsWith("gateway/")) {
             return ResourceKind.GATEWAY;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix())) {
-            return ResourceKind.ENDPOINT;
-        }
-        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix())) {
-            return ResourceKind.RUNTIME;
-        }
-        if (resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
+        if (resource.startsWith("runtime/")) {
             return resource.contains("/runtime-endpoint/") ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
+        if (resource.startsWith("memory/")) {
             return ResourceKind.MEMORY;
         }
-        if (resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
+        if (resource.startsWith("harness/")) {
             return ResourceKind.HARNESS;
         }
         // Not a runtime, gateway, memory or harness → not a taggable AgentCore resource.
         throw new AwsException("ValidationException",
                 "Tagging is not supported for this AgentCore resource: " + arn, 400);
-    }
-
-    /**
-     * The runtime, gateway, memory and harness services resolve a resource from the ARN's id
-     * suffix alone, so without this a caller could reach a local runtime, runtime endpoint,
-     * gateway, memory or harness through an ARN naming another account, region or partition and
-     * read or change its tags. Reported as not found rather than a
-     * validation error, so the response does not confirm what exists behind the foreign identity.
-     */
-    private void requireLocalIdentity(String region, String arn, AwsArnUtils.Arn parsed) {
-        if (!regionResolver.partitionForRegion(region).equals(parsed.partition())
-                || !region.equals(parsed.region()) || !regionResolver.getAccountId().equals(parsed.accountId())) {
-            throw new AwsException("ResourceNotFoundException",
-                    "AgentCore resource not found: " + arn, 404);
-        }
     }
 }

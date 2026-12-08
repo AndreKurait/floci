@@ -16,6 +16,7 @@ import javax.xml.stream.XMLStreamReader;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -346,7 +347,8 @@ public class CloudFrontController {
                     tenantCustomizations(request),
                     tenantParameters(request),
                     tenantText(request, "ConnectionGroupId"),
-                    xmlBoolean(tenantText(request, "Enabled")));
+                    xmlBoolean(tenantText(request, "Enabled")),
+                    managedCertificateRequest(request));
             return Response.created(URI.create("/2020-05-31/distribution-tenant/" + tenant.getId()))
                     .type(XML)
                     .header("ETag", tenant.getEtag())
@@ -361,7 +363,7 @@ public class CloudFrontController {
     @Path("/distribution-tenant/{Identifier}")
     public Response getDistributionTenant(@PathParam("Identifier") String identifier) {
         try {
-            DistributionTenant tenant = service.getDistributionTenant(identifier);
+            DistributionTenant tenant = service.readDistributionTenant(identifier);
             return Response.ok(xmlDistributionTenant(tenant), XML)
                     .header("ETag", tenant.getEtag())
                     .build();
@@ -383,6 +385,82 @@ public class CloudFrontController {
         }
     }
 
+    @GET
+    @Path("/managed-certificate/{Identifier}")
+    public Response getManagedCertificateDetails(@PathParam("Identifier") String identifier) {
+        try {
+            ManagedCertificateDetails details = service.getManagedCertificateDetails(identifier);
+            XmlBuilder xml = new XmlBuilder().start("ManagedCertificateDetails", NS)
+                    .elem("CertificateArn", details.certificateArn())
+                    .elem("CertificateStatus", details.certificateStatus());
+            if (!details.validationTokenDetails().isEmpty()) {
+                // The list declares no member name either, so the SDKs read its items as member elements.
+                xml.start("ValidationTokenDetails");
+                for (ManagedCertificateDetails.ValidationTokenDetail token : details.validationTokenDetails()) {
+                    xml.start("member")
+                            .elem("Domain", token.domain())
+                            .elem("RedirectFrom", token.redirectFrom())
+                            .elem("RedirectTo", token.redirectTo())
+                            .end("member");
+                }
+                xml.end("ValidationTokenDetails");
+            }
+            xml.elem("ValidationTokenHost", details.validationTokenHost());
+            return Response.ok(xml.end("ManagedCertificateDetails").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/verify-dns-configuration")
+    public Response verifyDnsConfiguration(String body) {
+        try {
+            XmlParser.XmlElement request = XmlParser.extractElementTree(body, "VerifyDnsConfigurationRequest");
+            List<DnsConfiguration> configurations = service.verifyDnsConfiguration(
+                    tenantText(request, "Identifier"), tenantText(request, "Domain"));
+            XmlBuilder xml = new XmlBuilder().start("VerifyDnsConfigurationResult", NS).start("DnsConfigurationList");
+            for (DnsConfiguration configuration : configurations) {
+                xml.start("DnsConfiguration")
+                        .elem("Domain", configuration.domain())
+                        .elem("Reason", configuration.reason())
+                        .elem("Status", configuration.status())
+                        .end("DnsConfiguration");
+            }
+            xml.end("DnsConfigurationList");
+            return Response.ok(xml.end("VerifyDnsConfigurationResult").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/domain-conflicts")
+    public Response listDomainConflicts(String body) {
+        try {
+            XmlParser.XmlElement request = XmlParser.extractElementTree(body, "ListDomainConflictsRequest");
+            XmlParser.XmlElement resource = request == null ? null : request.child("DomainControlValidationResource");
+            int pageSize = pageSizeOf(parseMaxItems(tenantText(request, "MaxItems")));
+            Page<DomainConflict> page = page(service.listDomainConflicts(tenantText(request, "Domain"),
+                            tenantText(resource, "DistributionId"), tenantText(resource, "DistributionTenantId"),
+                            tenantText(request, "Marker"), paginationFetchLimit(pageSize)),
+                    pageSize, DomainConflict::marker);
+            XmlBuilder xml = new XmlBuilder().start("ListDomainConflictsResult", NS).start("DomainConflicts");
+            for (DomainConflict conflict : page.items()) {
+                xml.start("DomainConflicts")
+                        .elem("AccountId", conflict.accountId())
+                        .elem("Domain", conflict.domain())
+                        .elem("ResourceId", conflict.resourceId())
+                        .elem("ResourceType", conflict.resourceType())
+                        .end("DomainConflicts");
+            }
+            xml.end("DomainConflicts").elem("NextMarker", page.nextMarker());
+            return Response.ok(xml.end("ListDomainConflictsResult").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
     @PUT
     @Path("/distribution-tenant/{Id}")
     public Response updateDistributionTenant(@PathParam("Id") String id,
@@ -396,7 +474,8 @@ public class CloudFrontController {
                     tenantCustomizations(request),
                     tenantParameters(request),
                     tenantText(request, "ConnectionGroupId"),
-                    xmlBoolean(tenantText(request, "Enabled")));
+                    xmlBoolean(tenantText(request, "Enabled")),
+                    managedCertificateRequest(request));
             return Response.ok(xmlDistributionTenant(tenant), XML)
                     .header("ETag", tenant.getEtag())
                     .build();
@@ -459,6 +538,87 @@ public class CloudFrontController {
         }
     }
 
+    @PUT
+    @Path("/distribution-tenant/{Id}/associate-web-acl")
+    public Response associateDistributionTenantWebAcl(@PathParam("Id") String id,
+                                                      @HeaderParam("If-Match") String ifMatch,
+                                                      String body) {
+        try {
+            XmlParser.XmlElement request =
+                    XmlParser.extractElementTree(body, "AssociateDistributionTenantWebACLRequest");
+            String webAclArn = tenantText(request, "WebACLArn");
+            DistributionTenant tenant = service.associateDistributionTenantWebAcl(id, webAclArn, ifMatch);
+            String xml = new XmlBuilder()
+                    .start("AssociateDistributionTenantWebACLResult", NS)
+                    .elem("Id", tenant.getId())
+                    .elem("WebACLArn", webAclArn)
+                    .end("AssociateDistributionTenantWebACLResult")
+                    .build();
+            return Response.ok(xml, XML).header("ETag", tenant.getEtag()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @PUT
+    @Path("/distribution-tenant/{Id}/disassociate-web-acl")
+    public Response disassociateDistributionTenantWebAcl(@PathParam("Id") String id,
+                                                         @HeaderParam("If-Match") String ifMatch) {
+        try {
+            DistributionTenant tenant = service.disassociateDistributionTenantWebAcl(id, ifMatch);
+            String xml = new XmlBuilder()
+                    .start("DisassociateDistributionTenantWebACLResult", NS)
+                    .elem("Id", tenant.getId())
+                    .end("DisassociateDistributionTenantWebACLResult")
+                    .build();
+            return Response.ok(xml, XML).header("ETag", tenant.getEtag()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/distribution-tenant/{Id}/invalidation")
+    public Response createInvalidationForDistributionTenant(@PathParam("Id") String id, String body) {
+        try {
+            Invalidation inv = service.createInvalidationForDistributionTenant(id, () -> parseInvalidation(body));
+            return Response.created(
+                            URI.create("/2020-05-31/distribution-tenant/" + id + "/invalidation/" + inv.getId()))
+                    .type(XML)
+                    .entity(xmlInvalidation(inv))
+                    .build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/distribution-tenant/{DistributionTenantId}/invalidation/{Id}")
+    public Response getInvalidationForDistributionTenant(@PathParam("DistributionTenantId") String tenantId,
+                                                         @PathParam("Id") String invId) {
+        try {
+            return Response.ok(xmlInvalidation(service.getInvalidationForDistributionTenant(tenantId, invId)), XML)
+                    .build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/distribution-tenant/{Id}/invalidation")
+    public Response listInvalidationsForDistributionTenant(@PathParam("Id") String id,
+                                                           @QueryParam("Marker") String marker,
+                                                           @QueryParam("MaxItems") @DefaultValue("100") int maxItems) {
+        try {
+            Page<Invalidation> page = page(
+                    service.listInvalidationsForDistributionTenant(id, marker, paginationFetchLimit(maxItems)),
+                    maxItems, Invalidation::getId);
+            return invalidationListResponse(page, marker, maxItems);
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
     private static int pageSizeOf(Integer maxItems) {
         return maxItems == null ? 100 : maxItems;
     }
@@ -482,15 +642,10 @@ public class CloudFrontController {
         try {
             Invalidation inv = parseInvalidation(body);
             inv = service.createInvalidation(id, inv);
-            String xml = new XmlBuilder()
-                    .start("Invalidation", NS)
-                    .raw(xmlInvalidationBody(inv))
-                    .end("Invalidation")
-                    .build();
             return Response.created(
                             URI.create("/2020-05-31/distribution/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
-                    .entity(xml)
+                    .entity(xmlInvalidation(inv))
                     .build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -502,13 +657,7 @@ public class CloudFrontController {
     public Response getInvalidation(@PathParam("Id") String id,
                                     @PathParam("InvId") String invId) {
         try {
-            Invalidation inv = service.getInvalidation(id, invId);
-            String xml = new XmlBuilder()
-                    .start("Invalidation", NS)
-                    .raw(xmlInvalidationBody(inv))
-                    .end("Invalidation")
-                    .build();
-            return Response.ok(xml, XML).build();
+            return Response.ok(xmlInvalidation(service.getInvalidation(id, invId)), XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
@@ -523,27 +672,30 @@ public class CloudFrontController {
             Page<Invalidation> page = page(
                     service.listInvalidations(id, marker, paginationFetchLimit(maxItems)),
                     maxItems, Invalidation::getId);
-
-            XmlBuilder xml = new XmlBuilder()
-                    .start("InvalidationList", NS)
-                    .elem("Marker", marker != null ? marker : "")
-                    .elem("NextMarker", page.nextMarker())
-                    .elem("MaxItems", maxItems)
-                    .elem("IsTruncated", page.truncated())
-                    .elem("Quantity", page.items().size())
-                    .start("Items");
-            for (Invalidation inv : page.items()) {
-                xml.start("InvalidationSummary")
-                        .elem("Id", inv.getId())
-                        .elem("Status", inv.getStatus())
-                        .elem("CreateTime", inv.getCreateTime() != null ? inv.getCreateTime().toString() : "")
-                        .end("InvalidationSummary");
-            }
-            xml.end("Items").end("InvalidationList");
-            return Response.ok(xml.build(), XML).build();
+            return invalidationListResponse(page, marker, maxItems);
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    private static Response invalidationListResponse(Page<Invalidation> page, String marker, int maxItems) {
+        XmlBuilder xml = new XmlBuilder()
+                .start("InvalidationList", NS)
+                .elem("Marker", marker != null ? marker : "")
+                .elem("NextMarker", page.nextMarker())
+                .elem("MaxItems", maxItems)
+                .elem("IsTruncated", page.truncated())
+                .elem("Quantity", page.items().size())
+                .start("Items");
+        for (Invalidation inv : page.items()) {
+            xml.start("InvalidationSummary")
+                    .elem("Id", inv.getId())
+                    .elem("Status", inv.getStatus())
+                    .elem("CreateTime", inv.getCreateTime() != null ? inv.getCreateTime().toString() : "")
+                    .end("InvalidationSummary");
+        }
+        xml.end("Items").end("InvalidationList");
+        return Response.ok(xml.build(), XML).build();
     }
 
     // ── Cache Policies ────────────────────────────────────────────────────────
@@ -1667,7 +1819,7 @@ public class CloudFrontController {
     @Path("/key-group/{Id}")
     public Response getKeyGroup(@PathParam("Id") String id) {
         try {
-            KeyGroup group = service.getKeyGroup(id);
+            KeyGroup group = service.describeKeyGroup(id);
             return Response.ok(xmlKeyGroupResponse(group), XML).header("ETag", group.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -1970,9 +2122,7 @@ public class CloudFrontController {
     public Response getFieldLevelEncryptionConfig(@PathParam("Id") String id) {
         try {
             FieldLevelEncryptionConfig cfg = service.getFieldLevelEncryptionConfig(id);
-            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionConfig", NS);
-            FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
-            return Response.ok(xml.end("FieldLevelEncryptionConfig").build(), XML)
+            return Response.ok(withNamespace(fleConfigXml(cfg), "FieldLevelEncryptionConfig"), XML)
                     .header("ETag", cfg.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -2031,7 +2181,8 @@ public class CloudFrontController {
                     .elem("Quantity", page.items().size())
                     .start("Items");
             for (FieldLevelEncryptionConfig c : page.items()) {
-                xml.raw(xmlFieldLevelEncryptionConfigResponse(c));
+                xmlFieldLevelEncryptionSummary(xml, "FieldLevelEncryptionSummary", c.getId(),
+                        c.getLastModifiedTime(), fleConfigXml(c), "FieldLevelEncryptionConfig");
             }
             xml.end("Items").end("FieldLevelEncryptionList");
             return Response.ok(xml.build(), XML).build();
@@ -2064,7 +2215,7 @@ public class CloudFrontController {
     @Path("/field-level-encryption-profile/{Id}")
     public Response getFieldLevelEncryptionProfile(@PathParam("Id") String id) {
         try {
-            FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
+            FieldLevelEncryptionProfile profile = service.describeFieldLevelEncryptionProfile(id);
             return Response.ok(xmlFieldLevelEncryptionProfileResponse(profile), XML)
                     .header("ETag", profile.getEtag()).build();
         } catch (AwsException e) {
@@ -2077,9 +2228,7 @@ public class CloudFrontController {
     public Response getFieldLevelEncryptionProfileConfig(@PathParam("Id") String id) {
         try {
             FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
-            XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfileConfig", NS);
-            FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
-            return Response.ok(xml.end("FieldLevelEncryptionProfileConfig").build(), XML)
+            return Response.ok(withNamespace(fleProfileConfigXml(profile), "FieldLevelEncryptionProfileConfig"), XML)
                     .header("ETag", profile.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -2138,7 +2287,8 @@ public class CloudFrontController {
                     .elem("Quantity", page.items().size())
                     .start("Items");
             for (FieldLevelEncryptionProfile p : page.items()) {
-                xml.raw(xmlFieldLevelEncryptionProfileResponse(p));
+                xmlFieldLevelEncryptionSummary(xml, "FieldLevelEncryptionProfileSummary", p.getId(),
+                        p.getLastModifiedTime(), fleProfileConfigXml(p), "FieldLevelEncryptionProfileConfig");
             }
             xml.end("Items").end("FieldLevelEncryptionProfileList");
             return Response.ok(xml.build(), XML).build();
@@ -2212,14 +2362,17 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
+        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
+        boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Enabled", cfg.isEnabled())
                 .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
                 .elem("DefaultRootObject", cfg.getDefaultRootObject() != null ? cfg.getDefaultRootObject() : "")
                 .elem("HttpVersion", cfg.getHttpVersion() != null ? cfg.getHttpVersion() : "http2")
-                .elem("PriceClass", cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
-                .elem("IsIPV6Enabled", cfg.isIPV6Enabled())
+                .elem("PriceClass", multiTenant ? null
+                        : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
+                .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
                 .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
 
         List<Origin> origins = cfg.getOrigins();
@@ -2228,7 +2381,7 @@ public class CloudFrontController {
         xml.raw(xmlEmptyOriginGroups());
 
         if (cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior()));
+            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
         }
 
         List<CacheBehavior> cacheBehaviors = cfg.getCacheBehaviors();
@@ -2237,7 +2390,7 @@ public class CloudFrontController {
         if (cbCount > 0) {
             xml.start("Items");
             for (CacheBehavior cb : cacheBehaviors) {
-                xml.raw(xmlCacheBehavior(cb));
+                xml.raw(xmlCacheBehavior(cb, multiTenant));
             }
             xml.end("Items");
         }
@@ -2270,15 +2423,17 @@ public class CloudFrontController {
 
         List<String> aliases = cfg.getAliases();
         int aliasCount = aliases != null ? aliases.size() : 0;
-        xml.start("Aliases").elem("Quantity", aliasCount);
-        if (aliasCount > 0) {
-            xml.start("Items");
-            for (String a : aliases) {
-                xml.elem("CNAME", a);
+        if (!multiTenant) {
+            xml.start("Aliases").elem("Quantity", aliasCount);
+            if (aliasCount > 0) {
+                xml.start("Items");
+                for (String a : aliases) {
+                    xml.elem("CNAME", a);
+                }
+                xml.end("Items");
             }
-            xml.end("Items");
+            xml.end("Aliases");
         }
-        xml.end("Aliases");
 
         xml.raw(xmlViewerCertificate(cfg.getViewerCertificate()));
         xml.raw(xmlRestrictions(cfg.getGeoRestriction()));
@@ -2470,7 +2625,7 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlDefaultCacheBehavior(DefaultCacheBehavior dcb) {
+    private String xmlDefaultCacheBehavior(DefaultCacheBehavior dcb, boolean multiTenant) {
         XmlBuilder xml = new XmlBuilder()
                 .start("DefaultCacheBehavior")
                 .elem("TargetOriginId", dcb.getTargetOriginId())
@@ -2492,7 +2647,7 @@ public class CloudFrontController {
                 dcb.isTrustedKeyGroupsEnabled(), dcb.getTrustedKeyGroups()));
 
         xml.raw(xmlAllowedMethods(dcb.getAllowedMethods(), dcb.getCachedMethods()));
-        xml.raw(xmlCacheBehaviorForwardedValues(dcb.getCachePolicyId(), dcb.getForwardedValues()));
+        xml.raw(xmlCacheBehaviorForwardedValues(dcb.getCachePolicyId(), dcb.getForwardedValues(), multiTenant));
 
         xml.raw(xmlFunctionAssociations(dcb.getFunctionAssociations()));
         xml.raw(xmlLambdaFunctionAssociations(dcb.getLambdaFunctionAssociations()));
@@ -2501,7 +2656,7 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlCacheBehavior(CacheBehavior cb) {
+    private String xmlCacheBehavior(CacheBehavior cb, boolean multiTenant) {
         XmlBuilder xml = new XmlBuilder()
                 .start("CacheBehavior")
                 .elem("PathPattern", cb.getPathPattern())
@@ -2524,7 +2679,7 @@ public class CloudFrontController {
                 cb.isTrustedKeyGroupsEnabled(), cb.getTrustedKeyGroups()));
 
         xml.raw(xmlAllowedMethods(cb.getAllowedMethods(), cb.getCachedMethods()));
-        xml.raw(xmlCacheBehaviorForwardedValues(cb.getCachePolicyId(), cb.getForwardedValues()));
+        xml.raw(xmlCacheBehaviorForwardedValues(cb.getCachePolicyId(), cb.getForwardedValues(), multiTenant));
 
         xml.raw(xmlFunctionAssociations(cb.getFunctionAssociations()));
         xml.raw(xmlLambdaFunctionAssociations(cb.getLambdaFunctionAssociations()));
@@ -2635,8 +2790,11 @@ public class CloudFrontController {
     // When a cache behavior uses the legacy (non-cache-policy) form, AWS echoes a full ForwardedValues
     // object. Floci dropped it, so the provider's read either lost the config or, on newer provider
     // versions, dereferenced the missing object. Emit the submitted values in the shape AWS returns.
-    private String xmlCacheBehaviorForwardedValues(String cachePolicyId, Map<String, Object> forwardedValues) {
-        if (cachePolicyId != null && !cachePolicyId.isEmpty()) {
+    // A multi-tenant distribution can't have the legacy form, so it gets none: echoing one would make
+    // the config it reads back one its update refuses.
+    private String xmlCacheBehaviorForwardedValues(String cachePolicyId, Map<String, Object> forwardedValues,
+                                                   boolean multiTenant) {
+        if (multiTenant || cachePolicyId != null && !cachePolicyId.isEmpty()) {
             return "";
         }
         boolean queryString = forwardedValues != null
@@ -2778,6 +2936,14 @@ public class CloudFrontController {
 
         xml.end("DistributionSummary");
         return xml.build();
+    }
+
+    private String xmlInvalidation(Invalidation inv) {
+        return new XmlBuilder()
+                .start("Invalidation", NS)
+                .raw(xmlInvalidationBody(inv))
+                .end("Invalidation")
+                .build();
     }
 
     private String xmlInvalidationBody(Invalidation inv) {
@@ -3008,7 +3174,8 @@ public class CloudFrontController {
                 .start("Error")
                 .elem("Type", "Client")
                 .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage())
+                // AWS omits the element for an empty message (botocore reads it back as "")
+                .elem("Message", e.getMessage().isEmpty() ? null : e.getMessage())
                 .end("Error")
                 .elem("RequestId", "00000000-0000-0000-0000-000000000000")
                 .end("ErrorResponse")
@@ -3033,6 +3200,8 @@ public class CloudFrontController {
                 values.getOrDefault("PriceClass", "PriceClass_All"));
         cfg.setIPV6Enabled("true".equalsIgnoreCase(
                 values.getOrDefault("IsIPV6Enabled", "true")));
+        CloudFrontService.refuseIpv6OnAMultiTenantDistribution(
+                values.get("ConnectionMode"), values.get("IsIPV6Enabled"));
         cfg.setWebAclId(values.containsKey("WebACLId")
                 ? values.get("WebACLId") : values.get("WebAclId"));
         cfg.setContinuousDeploymentPolicyId(
@@ -3145,12 +3314,7 @@ public class CloudFrontController {
                         String value = captureText.toString();
                         switch (captureField) {
                             case "Name" -> parameterDefinition.setName(value.trim());
-                            case "Required" -> stringSchema.setRequired(switch (value.trim()) {
-                                case "true", "1" -> true;
-                                case "false", "0" -> false;
-                                default -> throw invalidTenantConfig(
-                                        "The Required value in StringSchema must be a Boolean.");
-                            });
+                            case "Required" -> stringSchema.setRequired(xmlBoolean(value.trim()));
                             case "DefaultValue" -> stringSchema.setDefaultValue(value);
                             case "Comment" -> stringSchema.setComment(value);
                             default -> {
@@ -3734,29 +3898,6 @@ public class CloudFrontController {
         }
     }
 
-    private static Map<String, Object> forwardedValuesModel(
-            Boolean queryString,
-            String cookiesForward,
-            List<String> cookieNames,
-            List<String> headers,
-            List<String> queryStringCacheKeys) {
-        Map<String, Object> forwardedValues = new LinkedHashMap<>();
-        forwardedValues.put("QueryString", queryString != null && queryString);
-        if (cookiesForward != null) {
-            forwardedValues.put("CookiesForward", cookiesForward);
-        }
-        if (cookieNames != null && !cookieNames.isEmpty()) {
-            forwardedValues.put("CookieNames", List.copyOf(cookieNames));
-        }
-        if (headers != null && !headers.isEmpty()) {
-            forwardedValues.put("Headers", List.copyOf(headers));
-        }
-        if (queryStringCacheKeys != null && !queryStringCacheKeys.isEmpty()) {
-            forwardedValues.put("QueryStringCacheKeys", List.copyOf(queryStringCacheKeys));
-        }
-        return forwardedValues;
-    }
-
     private DefaultCacheBehavior parseDefaultCacheBehavior(String body) {
         DefaultCacheBehavior dcb = new DefaultCacheBehavior();
         if (body == null || body.isEmpty()) {
@@ -4022,7 +4163,7 @@ public class CloudFrontController {
             target.setCachedMethods(cachedMethods);
         }
         if (sawForwardedValues) {
-            target.setForwardedValues(forwardedValuesModel(
+            target.setForwardedValues(CacheBehaviorSettings.forwardedValues(
                     forwardedQueryString,
                     forwardedCookiesForward,
                     forwardedCookieNames,
@@ -4088,20 +4229,14 @@ public class CloudFrontController {
                     400);
         }
         if (quantity != itemCount) {
-            throw new AwsException(
-                    "InconsistentQuantities",
-                    "The value of Quantity does not match the number of items.",
-                    400);
+            throw CloudFrontErrors.inconsistentTrustedKeyGroupQuantity(quantity, itemCount);
         }
     }
 
     private static void validateEnabledTrustedKeyGroups(
             boolean enabled, int itemCount) {
         if (enabled && itemCount == 0) {
-            throw new AwsException(
-                    "InvalidArgument",
-                    "TrustedKeyGroups cannot be enabled without a key group.",
-                    400);
+            throw CloudFrontErrors.trustedKeyGroupsEnabledWithoutItems();
         }
     }
 
@@ -4164,17 +4299,68 @@ public class CloudFrontController {
         return result;
     }
 
-    private Invalidation parseInvalidation(String body) {
+    /**
+     * The batch a CreateInvalidation or CreateInvalidationForDistributionTenant request carries, checked as AWS
+     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML, and a Quantity that
+     * is not the number of paths given is InconsistentQuantities.
+     */
+    private static Invalidation parseInvalidation(String body) {
+        XmlParser.XmlElement batch = XmlParser.extractElementTree(body, "InvalidationBatch");
+        if (batch == null) {
+            throw missingInvalidationMember("invalidationBatch");
+        }
+        String callerReference = directChildText(batch, "CallerReference");
+        if (callerReference == null) {
+            throw missingInvalidationMember("invalidationBatch.callerReference");
+        }
+        XmlParser.XmlElement paths = batch.child("Paths");
+        if (paths == null) {
+            throw missingInvalidationMember("invalidationBatch.paths");
+        }
+        String quantity = directChildText(paths, "Quantity");
+        if (quantity == null) {
+            throw missingInvalidationMember("invalidationBatch.paths.quantity");
+        }
+        XmlParser.XmlElement items = paths.child("Items");
+        List<String> pathItems = items == null ? List.of() : items.children().stream()
+                .filter(child -> "Path".equals(child.name()))
+                .map(XmlParser.XmlElement::rawText)
+                .toList();
+        int declared;
+        try {
+            declared = Integer.parseInt(quantity.trim());
+        } catch (NumberFormatException e) {
+            throw inconsistentQuantities();
+        }
+        if (declared != pathItems.size()) {
+            throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
+                    + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
+        }
         Invalidation inv = new Invalidation();
-        inv.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        inv.setPaths(XmlParser.extractAll(body, "Path"));
+        inv.setCallerReference(callerReference);
+        inv.setPaths(pathItems);
         return inv;
+    }
+
+    private static AwsException missingInvalidationMember(String member) {
+        return new AwsException("MalformedXML", "1 validation error detected: Value null at '" + member
+                + "' failed to satisfy constraint: Member must not be null", 400);
     }
 
     /**
      * Text of a direct child of the config root. Policy configs nest other {@code Name} elements
      * (cookie, header and query-string items) that a flat first-match lookup would pick up.
      */
+    /** The one child of {@code parent} named {@code name}, or null for none; more than one is refused. */
+    private static XmlParser.XmlElement onlyChild(XmlParser.XmlElement parent, String name) {
+        List<XmlParser.XmlElement> named = parent.children().stream().filter(child -> name.equals(child.name())).toList();
+        if (named.size() > 1) {
+            throw new AwsException("InvalidArgument", "An argument is invalid: a " + parent.name() + " holds one "
+                    + name + ", but the request submits " + named.size(), 400);
+        }
+        return named.isEmpty() ? null : named.getFirst();
+    }
+
     private static String directChildText(XmlParser.XmlElement root, String name) {
         XmlParser.XmlElement child = root == null ? null : root.child(name);
         return child == null ? null : child.rawText();
@@ -4237,16 +4423,7 @@ public class CloudFrontController {
         fn.setComment(XmlParser.extractFirst(body, "Comment", null));
         fn.setRuntime(XmlParser.extractFirst(body, "Runtime", "cloudfront-js-2.0"));
         fn.setFunctionCode(XmlParser.extractFirst(body, "FunctionCode", null));
-        List<String> storeArns = XmlParser.extractAll(body, "KeyValueStoreARN");
-        XmlParser.XmlElement associations = XmlParser.extractElementTree(body, "KeyValueStoreAssociations");
-        if (associations != null) {
-            XmlParser.XmlElement quantity = associations.child("Quantity");
-            if (quantity == null) {
-                throw new AwsException("InvalidArgument", "KeyValueStoreAssociations must include Quantity.", 400);
-            }
-            validateAssociationsQuantity(parseAssociationsQuantity(quantity.text()), storeArns.size());
-        }
-        fn.setKeyValueStoreArns(new ArrayList<>(storeArns));
+        fn.setKeyValueStoreArns(new ArrayList<>(XmlParser.extractAll(body, "KeyValueStoreARN")));
         return fn;
     }
 
@@ -4396,26 +4573,58 @@ public class CloudFrontController {
     }
 
     private String xmlFieldLevelEncryptionConfigResponse(FieldLevelEncryptionConfig cfg) {
-        XmlBuilder xml = new XmlBuilder()
+        return new XmlBuilder()
                 .start("FieldLevelEncryption", NS)
                 .elem("Id", cfg.getId())
-                .elem("LastModifiedTime",
-                        cfg.getLastModifiedTime() != null ? cfg.getLastModifiedTime().toString() : "")
-                .start("FieldLevelEncryptionConfig");
-        FieldLevelEncryptionConfigCodec.serialize(xml, cfg);
-        return xml.end("FieldLevelEncryptionConfig")
+                .elem("LastModifiedTime", cfg.getLastModifiedTime().toString())
+                .raw(fleConfigXml(cfg))
                 .end("FieldLevelEncryption")
                 .build();
     }
 
     private String xmlFieldLevelEncryptionProfileResponse(FieldLevelEncryptionProfile profile) {
-        XmlBuilder xml = new XmlBuilder().start("FieldLevelEncryptionProfile", NS)
+        return new XmlBuilder()
+                .start("FieldLevelEncryptionProfile", NS)
                 .elem("Id", profile.getId())
-                .elem("LastModifiedTime", profile.getLastModifiedTime() != null
-                        ? profile.getLastModifiedTime().toString() : "")
-                .start("FieldLevelEncryptionProfileConfig");
-        FieldLevelEncryptionConfigCodec.serializeProfile(xml, profile);
-        return xml.end("FieldLevelEncryptionProfileConfig").end("FieldLevelEncryptionProfile").build();
+                .elem("LastModifiedTime", profile.getLastModifiedTime().toString())
+                .raw(fleProfileConfigXml(profile))
+                .end("FieldLevelEncryptionProfile")
+                .build();
+    }
+
+    /** A list entry is the stored config's members, minus CallerReference, under Id and LastModifiedTime. */
+    private void xmlFieldLevelEncryptionSummary(XmlBuilder xml, String element, String id,
+                                                Instant lastModified, String configXml,
+                                                String configElement) {
+        xml.start(element).elem("Id", id).elem("LastModifiedTime", lastModified.toString());
+        XmlParser.XmlElement config = XmlParser.extractElementTree(configXml, configElement);
+        for (XmlParser.XmlElement child : config.children()) {
+            if (!"CallerReference".equals(child.name())) {
+                xml.raw(xmlTree(child));
+            }
+        }
+        xml.end(element);
+    }
+
+    private static String xmlTree(XmlParser.XmlElement element) {
+        return xmlTree(element, null);
+    }
+
+    /** Serializes the tree; a non-null {@code xmlns} goes on the root element only. */
+    private static String xmlTree(XmlParser.XmlElement element, String xmlns) {
+        XmlBuilder xml = new XmlBuilder();
+        writeXmlTree(xml, element, xmlns);
+        return xml.build();
+    }
+
+    private static void writeXmlTree(XmlBuilder xml, XmlParser.XmlElement element, String xmlns) {
+        if (element.children().isEmpty() && xmlns == null) {
+            xml.elem(element.name(), element.rawText());
+            return;
+        }
+        xml.start(element.name(), xmlns);
+        element.children().forEach(child -> writeXmlTree(xml, child, null));
+        xml.end(element.name());
     }
 
     private String xmlMonitoringSubscriptionResponse(MonitoringSubscription sub) {
@@ -4476,12 +4685,23 @@ public class CloudFrontController {
         cfg.setSamplingRate(rate);
         cfg.setFields(XmlParser.extractAll(body, "Field"));
         List<Map<String, Object>> endPoints = new ArrayList<>();
-        XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
-        for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
+        // Each endpoint is a <member> of the request's own EndPoints, as botocore's EndPointList serializes it, where IAM
+        // checks the role it names; an element under another name, or an EndPoints elsewhere in the body, is none, as
+        // AWS's deserializer reads none of it.
+        XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(body);
+        List<XmlParser.XmlElement> members = root == null ? List.of() : root.children().stream()
+                .filter(child -> "EndPoints".equals(child.name()))
+                .flatMap(list -> list.children().stream())
+                .filter(child -> "member".equals(child.name()))
+                .toList();
+        for (XmlParser.XmlElement member : members) {
             Map<String, Object> ep = new LinkedHashMap<>();
             String streamType = directChildText(member, "StreamType");
             ep.put("StreamType", streamType);
-            XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            // IAM reads the role of every KinesisStreamConfig's every RoleARN and reads none from a body where one holds
+            // elements, so an endpoint holding more than one of either, or an ARN holding elements, is refused rather
+            // than saved from one the check did not read.
+            XmlParser.XmlElement k = onlyChild(member, "KinesisStreamConfig");
             if (!"Kinesis".equals(streamType)) {
                 throw new AwsException("InvalidArgument", "An argument is invalid: the only valid EndPoint "
                         + "StreamType is Kinesis but the request submits " + streamType, 400);
@@ -4493,6 +4713,11 @@ public class CloudFrontController {
             }
             Map<String, Object> kin = new LinkedHashMap<>();
             for (String child : List.of("RoleARN", "StreamARN")) {
+                XmlParser.XmlElement held = onlyChild(k, child);
+                if (held != null && !held.children().isEmpty()) {
+                    throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig's "
+                            + child + " holds elements rather than an ARN", 400);
+                }
                 String v = directChildText(k, child);
                 if (v == null || v.isEmpty()) {
                     throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig "
@@ -4520,11 +4745,54 @@ public class CloudFrontController {
     }
 
     private FieldLevelEncryptionConfig parseFieldLevelEncryptionConfig(String body) {
-        return FieldLevelEncryptionConfigCodec.parse(body);
+        FieldLevelEncryptionConfig cfg = new FieldLevelEncryptionConfig();
+        cfg.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
+        cfg.setComment(XmlParser.extractFirst(body, "Comment", null));
+        cfg.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionConfig"));
+        return cfg;
     }
 
     private FieldLevelEncryptionProfile parseFieldLevelEncryptionProfile(String body) {
-        return FieldLevelEncryptionConfigCodec.parseProfile(body);
+        FieldLevelEncryptionProfile profile = new FieldLevelEncryptionProfile();
+        profile.setName(XmlParser.extractFirst(body, "Name", null));
+        profile.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
+        profile.setComment(XmlParser.extractFirst(body, "Comment", null));
+        profile.setConfigXml(storedConfigXml(body, "FieldLevelEncryptionProfileConfig"));
+        return profile;
+    }
+
+    /** Puts the CloudFront namespace on a stored config element served as a response root. */
+    private static String withNamespace(String configXml, String element) {
+        return xmlTree(XmlParser.extractElementTree(configXml, element), NS);
+    }
+
+    /** Records stored before the config was kept whole carry only these fields; rebuild what that build kept. */
+    static String fleConfigXml(FieldLevelEncryptionConfig cfg) {
+        if (cfg.getConfigXml() != null) {
+            return cfg.getConfigXml();
+        }
+        return new XmlBuilder().start("FieldLevelEncryptionConfig")
+                .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
+                .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
+                .end("FieldLevelEncryptionConfig").build();
+    }
+
+    static String fleProfileConfigXml(FieldLevelEncryptionProfile profile) {
+        if (profile.getConfigXml() != null) {
+            return profile.getConfigXml();
+        }
+        return new XmlBuilder().start("FieldLevelEncryptionProfileConfig")
+                .elem("Name", profile.getName() != null ? profile.getName() : "")
+                .elem("CallerReference", profile.getCallerReference() != null ? profile.getCallerReference() : "")
+                .elem("Comment", profile.getComment() != null ? profile.getComment() : "")
+                .start("EncryptionEntities").elem("Quantity", 0).end("EncryptionEntities")
+                .end("FieldLevelEncryptionProfileConfig").build();
+    }
+
+    /** Keeps the whole config element, so nested Quantity/Items lists read back as they were sent. */
+    private static String storedConfigXml(String body, String element) {
+        XmlParser.XmlElement config = XmlParser.extractElementTree(body, element);
+        return config == null ? "<" + element + "/>" : xmlTree(config);
     }
 
     private MonitoringSubscription parseMonitoringSubscription(String body) {
@@ -4629,6 +4897,17 @@ public class CloudFrontController {
         return result;
     }
 
+    /** The {@code ManagedCertificateRequest}, or null when the request carries none. */
+    private static ManagedCertificateRequest managedCertificateRequest(XmlParser.XmlElement request) {
+        XmlParser.XmlElement element = request == null ? null : request.child("ManagedCertificateRequest");
+        if (element == null) {
+            return null;
+        }
+        return new ManagedCertificateRequest(tenantText(element, "ValidationTokenHost"),
+                tenantText(element, "PrimaryDomainName"),
+                tenantText(element, "CertificateTransparencyLoggingPreference"));
+    }
+
     private static Map<String, String> tenantParameters(XmlParser.XmlElement request) {
         XmlParser.XmlElement parameters = request == null ? null : request.child("Parameters");
         if (parameters == null) {
@@ -4726,16 +5005,18 @@ public class CloudFrontController {
     }
 
     /**
-     * Every domain reads back {@code active}: Floci performs no DNS or certificate validation. The
+     * A domain reads back {@code inactive} while the tenant's managed certificate is not issued, and
+     * {@code active} otherwise. The
      * {@code Domains} and {@code Parameters} lists declare no member name, so the SDKs read their
      * items as {@code member} elements; requests are read by position, whatever the items are called.
      */
     private static void appendTenantDomains(XmlBuilder xml, DistributionTenant tenant) {
         xml.start("Domains");
+        String status = tenant.awaitsManagedCertificate() ? "inactive" : "active";
         for (String domain : tenant.getDomains()) {
             xml.start("member")
                     .elem("Domain", domain)
-                    .elem("Status", "active")
+                    .elem("Status", status)
                     .end("member");
         }
         xml.end("Domains");

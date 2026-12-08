@@ -1,22 +1,23 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,14 +25,14 @@ import java.util.UUID;
 
 /**
  * CloudFormation provisioning for SQS: {@code AWS::SQS::Queue} and {@code AWS::SQS::QueuePolicy}.
+ * Extracted verbatim from the former CloudFormation monolith (item 15 decomposition).
  */
 @ApplicationScoped
 public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(SqsCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String POLICY_QUEUES = "__FlociQueuePolicyQueues";
-    private static final String POLICY_SNAPSHOT = "__FlociQueuePolicySnapshot";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
     /** The schema's mutable properties that map one to one onto a queue attribute of the same name. */
     private static final List<String> SCALAR_ATTRIBUTES = List.of(
             "ContentBasedDeduplication", "DeduplicationScope", "DelaySeconds", "FifoThroughputLimit",
@@ -80,32 +81,20 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if ("AWS::SQS::Queue".equals(resourceType)) {
-            CfnDeletes.safeDelete("SQS queue", physicalId, () -> sqsService.deleteQueue(physicalId, region),
-                    "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
+            sqsService.deleteQueue(physicalId, region);
         }
         // AWS::SQS::QueuePolicy's physical id does not name its queues; see delete(StackResource, String).
     }
 
     @Override
     public void delete(StackResource resource, String region) {
-        if (!"AWS::SQS::QueuePolicy".equals(resource.getResourceType())) {
-            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+        if ("AWS::SQS::QueuePolicy".equals(resource.getResourceType())) {
+            for (String queueUrl : readQueueUrls(resource)) {
+                clearQueuePolicy(queueUrl, region);
+            }
             return;
         }
-        if (resource.getAttributes().containsKey(POLICY_SNAPSHOT)) {
-            restoreQueuePolicies(resource, true);
-            if ("true".equals(resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-                return;
-            }
-        }
-        for (String queue : policyQueues(resource)) {
-            removeQueuePolicy(queue, region);
-        }
-    }
-
-    @Override
-    public boolean retainsFailedUpdateState(StackResource resource) {
-        return resource.getAttributes().containsKey(POLICY_SNAPSHOT);
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
@@ -125,24 +114,12 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(POLICY_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
     @Override
-    public void clearDeleteCleanup(StackResource resource) {
-        if (!"AWS::SQS::QueuePolicy".equals(resource.getResourceType())) {
-            clearUpdate(resource);
-        }
-    }
-
-    @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (resource.getAttributes().containsKey(POLICY_SNAPSHOT)) {
-            restoreQueuePolicies(resource, false);
-            return true;
-        }
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
@@ -150,18 +127,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (rawSnapshot != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(rawSnapshot);
-                String queueUrl = snapshot.get("queueUrl").asText();
-                String region = snapshot.get("region").asText();
+                String queueUrl = JsonNodes.asText(snapshot.get("queueUrl"));
+                String region = JsonNodes.asText(snapshot.get("region"));
                 Map<String, String> restoreAttrs = new HashMap<>();
-                snapshot.path("attributes").fields().forEachRemaining(e -> restoreAttrs.put(e.getKey(), e.getValue().asText()));
+                snapshot.path("attributes").properties().iterator().forEachRemaining(e -> restoreAttrs.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 if (!restoreAttrs.isEmpty()) {
                     sqsService.setQueueAttributes(queueUrl, restoreAttrs, region);
                 }
                 Map<String, String> restoreTags = new HashMap<>();
-                snapshot.path("tags").fields().forEachRemaining(e -> restoreTags.put(e.getKey(), e.getValue().asText()));
+                snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 reconcileTags(queueUrl, restoreTags, region);
                 return true;
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not parse SQS update snapshot for {0}: {1}", resource.getLogicalId(), e.getMessage());
                 return false;
             }
@@ -314,94 +291,77 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void provisionQueuePolicy(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        List<String> queues = ctx.resolveStringList(props, "Queues").stream().filter(queue -> !queue.isBlank()).distinct().toList();
+    private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        List<String> queues = ctx.resolveStringList(props, "Queues").stream()
+                .filter(q -> !q.isBlank())
+                .toList();
         if (queues.isEmpty()) {
-            throw new AwsException("ValidationError", "AWS::SQS::QueuePolicy requires at least one queue URL.", 400);
+            throw new AwsException("ValidationError",
+                    "AWS::SQS::QueuePolicy requires at least one queue URL in Queues.", 400);
         }
         if (props == null || !props.hasNonNull("PolicyDocument")) {
-            throw new AwsException("ValidationError", "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
+            throw new AwsException("ValidationError",
+                    "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+        if (policy == null || policy.isBlank()) {
+            throw new AwsException("ValidationError",
+                    "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
+        }
+        List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
+        for (String queueUrl : queues) {
+            sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), ctx.region());
+        }
+        Set<String> currentQueues = new HashSet<>(queues);
+        for (String priorQueue : priorQueues) {
+            if (!currentQueues.contains(priorQueue)) {
+                clearQueuePolicy(priorQueue, ctx.region());
+            }
+        }
+        // A policy has no backing entity, so its id only has to stay put across updates.
+        r.setPhysicalId(ctx.isUpdate()
+                ? ctx.priorPhysicalId()
+                : "queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
+        r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
+    }
+
+    private void clearQueuePolicy(String queueUrl, String region) {
+        CfnDeletes.safeDelete("SQS queue policy", queueUrl,
+                () -> sqsService.setQueueAttributes(queueUrl, Map.of("Policy", ""), region),
+                "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
+    }
+
+    private static String writeQueueUrls(List<String> queues) {
         try {
-            JsonNode document = policy == null ? null : MAPPER.readTree(policy);
-            if (document == null || !document.isObject()) {
-                throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
-            }
-        } catch (JsonProcessingException e) {
-            throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
-        }
-
-        List<String> previousQueues = policyQueues(resource);
-        Set<String> affected = new LinkedHashSet<>(queues);
-        affected.addAll(previousQueues);
-        Map<String, String> previousPolicies = new LinkedHashMap<>();
-        for (String queue : affected) {
-            try {
-                previousPolicies.put(queue,
-                        sqsService.getQueueAttributes(queue, List.of("Policy"), ctx.region()).getOrDefault("Policy", ""));
-            } catch (AwsException e) {
-                if (queues.contains(queue) || !"AWS.SimpleQueueService.NonExistentQueue".equals(e.getErrorCode())) {
-                    throw e;
-                }
-                LOG.debugv("Removed QueuePolicy target is already gone: {0}", queue);
-            }
-        }
-        // Read every destination before the first write. Keep the actual policies, including a
-        // newly added queue's existing policy, for a failed write or a later stack rollback.
-        ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
-        snapshot.set("queues", MAPPER.valueToTree(previousQueues));
-        snapshot.set("policies", MAPPER.valueToTree(previousPolicies));
-        resource.getAttributes().put(POLICY_SNAPSHOT, snapshot.toString());
-        String id = ctx.isUpdate() ? ctx.priorPhysicalId() : "queue-policy-" + UUID.randomUUID();
-        resource.setPhysicalId(id);
-        resource.getAttributes().put("Id", id);
-
-        CfnRollback.guarded(resource, ctx, !ctx.isUpdate(),
-                () -> restoreQueuePolicies(resource, false), () -> restoreQueuePolicies(resource, false), () -> {
-                    for (String queue : queues) {
-                        sqsService.setQueueAttributes(queue, Map.of("Policy", policy), ctx.region());
-                    }
-                    for (String queue : previousQueues) {
-                        if (!queues.contains(queue)) {
-                            removeQueuePolicy(queue, ctx.region());
-                        }
-                    }
-                    resource.getAttributes().put(POLICY_QUEUES, MAPPER.valueToTree(queues).toString());
-                });
-        if (!ctx.isUpdate()) {
-            resource.getAttributes().remove(POLICY_SNAPSHOT);
+            return MAPPER.writeValueAsString(queues);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not serialize queue policy URLs", e);
         }
     }
 
-    private static List<String> policyQueues(StackResource resource) {
-        JsonNode queues = CfnRollback.updateSnapshot(resource, POLICY_QUEUES);
-        if (queues == null) {
+    private static List<String> readQueueUrls(StackResource r) {
+        if (r.getAttributes() == null) {
             return List.of();
         }
-        return MAPPER.convertValue(queues, MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
-    }
-
-    private void restoreQueuePolicies(StackResource resource, boolean deleting) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, POLICY_SNAPSHOT);
-        String region = snapshot.path("region").asText();
-        snapshot.path("policies").fields().forEachRemaining(entry -> {
-            Runnable restore = () ->
-                    sqsService.setQueueAttributes(entry.getKey(), Map.of("Policy", entry.getValue().asText()), region);
-            if (deleting) {
-                CfnDeletes.safeDelete("queue policy rollback", entry.getKey(), restore,
-                        "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
-            } else {
-                restore.run();
+        String raw = r.getAttributes().get(POLICY_QUEUES_ATTR);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode node = MAPPER.readTree(raw);
+            if (!node.isArray()) {
+                return List.of();
             }
-        });
-        resource.getAttributes().put(POLICY_QUEUES, snapshot.path("queues").toString());
-        resource.getAttributes().remove(POLICY_SNAPSHOT);
-    }
-
-    private void removeQueuePolicy(String queue, String region) {
-        CfnDeletes.safeDelete("queue policy", queue,
-                () -> sqsService.setQueueAttributes(queue, Map.of("Policy", ""), region),
-                "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
+            List<String> urls = new ArrayList<>();
+            for (JsonNode entry : node) {
+                if (entry.isString() && !JsonNodes.asText(entry).isBlank()) {
+                    urls.add(JsonNodes.asText(entry));
+                }
+            }
+            return urls;
+        } catch (JacksonException e) {
+            LOG.errorv("Could not parse queue policy URLs for {0}: {1}", r.getLogicalId(), e.getMessage());
+            return List.of();
+        }
     }
 }

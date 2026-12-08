@@ -19,16 +19,14 @@ public class ChangeSet {
     private String executionStatus = "AVAILABLE";
     private String statusReason;
     private String templateBody;
-    /** The transform result captured when this change set was created; absent for older stored change sets. */
-    private String processedTemplateBody;
-    /** A requested execution-role change is applied only when this change set executes. */
-    private String roleArn;
+    private String includedTemplateBody;
     private Map<String, String> parameters;
     private List<String> capabilities;
+    // The resource types the request said it works with (ResourceTypes): a template resource of any other type fails
+    // the stack when the change set executes. Empty for every type, as when the request names none.
+    private List<String> resourceTypes;
     private Map<String, String> tags;
-    private String changeSetType; // CREATE, UPDATE or IMPORT
-    private List<ResourceToImport> resourcesToImport = List.of();
-    private Map<String, String> importPhysicalIds = Map.of();
+    private String changeSetType; // CREATE or UPDATE
     private Instant creationTime = Instant.now();
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
@@ -50,26 +48,25 @@ public class ChangeSet {
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
     public String getTemplateBody() { return templateBody; }
     public void setTemplateBody(String templateBody) { this.templateBody = templateBody; }
-    public String getProcessedTemplateBody() { return processedTemplateBody; }
-    public void setProcessedTemplateBody(String processedTemplateBody) { this.processedTemplateBody = processedTemplateBody; }
-    public String getRoleArn() { return roleArn; }
-    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
+    public String getIncludedTemplateBody() { return includedTemplateBody; }
+    public void setIncludedTemplateBody(String includedTemplateBody) { this.includedTemplateBody = includedTemplateBody; }
+
+    public String templateForExecution() {
+        return includedTemplateBody != null ? includedTemplateBody : templateBody;
+    }
+
     public Map<String, String> getParameters() { return parameters; }
     public void setParameters(Map<String, String> parameters) { this.parameters = parameters; }
     public List<String> getCapabilities() { return capabilities; }
     public void setCapabilities(List<String> capabilities) { this.capabilities = capabilities; }
+    public List<String> getResourceTypes() { return resourceTypes == null ? List.of() : resourceTypes; }
+    public void setResourceTypes(List<String> resourceTypes) {
+        this.resourceTypes = resourceTypes == null ? null : List.copyOf(resourceTypes);
+    }
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? null : new LinkedHashMap<>(tags); }
     public String getChangeSetType() { return changeSetType; }
     public void setChangeSetType(String changeSetType) { this.changeSetType = changeSetType; }
-    public List<ResourceToImport> getResourcesToImport() { return resourcesToImport; }
-    public Map<String, String> getImportPhysicalIds() { return importPhysicalIds; }
-    public void setImportPhysicalIds(Map<String, String> importPhysicalIds) {
-        this.importPhysicalIds = Map.copyOf(importPhysicalIds);
-    }
-    public void setResourcesToImport(List<ResourceToImport> resourcesToImport) {
-        this.resourcesToImport = List.copyOf(resourcesToImport);
-    }
     public Instant getCreationTime() { return creationTime; }
     public void setCreationTime(Instant creationTime) { this.creationTime = creationTime; }
     public String getStackPolicyBody() { return stackPolicyBody; }

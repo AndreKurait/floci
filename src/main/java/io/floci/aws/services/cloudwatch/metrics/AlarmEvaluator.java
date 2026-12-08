@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -13,24 +14,39 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
- * Evaluates single-metric and supported metric-math CloudWatch alarms, transitions their
+ * Evaluates every CloudWatch alarm that carries metric-math configuration
+ * (namespace/metricName/period/evaluationPeriods/comparisonOperator), transitions its
  * {@code StateValue} the way real CloudWatch would, and while it is in {@code ALARM}
  * dispatches {@code AlarmActions} through {@link AlarmActionHandler} on every tick — not
  * just the first transition into that state, so an action deferred by a handler (e.g. a
  * scaling policy still in cooldown) is retried on a later tick rather than dropped for as
  * long as the breach continues.
+ *
+ * <p>A PromQL alarm is evaluated instead by running its query every {@code EvaluationInterval}
+ * ({@link #evaluatePromQl}), on threads apart from the tick, one per account at most
+ * ({@link #runPromQl}).</p>
  *
  * <p>Generic on purpose: this class has no notion of Application Auto Scaling or ECS. An
  * alarm created by hand (e.g. for a {@code StepScaling} policy, which AWS does not
@@ -49,36 +65,58 @@ import java.util.concurrent.TimeUnit;
 public class AlarmEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AlarmEvaluator.class);
-    static final long INITIAL_DELAY_SECONDS = 5;
-    static final long TICK_SECONDS = 10;
+
+    /** How often the evaluator runs. */
+    private static final long TICK_MILLIS = 10_000;
+    /** How many accounts' PromQL alarms run at once. */
+    private static final int PROMQL_THREADS = 4;
+    /**
+     * How long an account's turn on a PromQL thread starts queries for: the alarms it has not reached wait for its next
+     * turn, behind the accounts queued meanwhile.
+     */
+    static final Duration PROMQL_TURN = Duration.ofMillis(TICK_MILLIS);
+    /** The comparison operators an Auto Scaling action reads from a query's comparison, by PromQL operator. */
+    private static final Map<String, String> COMPARISONS = Map.of(">", "GreaterThanThreshold",
+            ">=", "GreaterThanOrEqualToThreshold", "<", "LessThanThreshold", "<=", "LessThanOrEqualToThreshold");
+    /** Each comparison as it reads with its operands swapped. */
+    private static final Map<String, String> SWAPPED = Map.of(">", "<", ">=", "<=", "<", ">", "<=", ">=");
 
     private final CloudWatchMetricsService metricsService;
     private final Instance<AlarmActionHandler> handlers;
-    private final Clock clock;
-    private final ScheduledExecutorService scheduler;
+    private final PromQlQueries queries;
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
+            r -> new Thread(r, "alarm-evaluator"));
+    /** Runs PromQL alarms' queries apart from the tick, so a slow query delays no other kind of alarm. */
+    private final ExecutorService promQlRuns = Executors.newFixedThreadPool(PROMQL_THREADS,
+            r -> new Thread(r, "alarm-evaluator-promql"));
+    /** The accounts whose PromQL alarms are running, at most one run of them each, so each holds one thread. */
+    private final Set<String> promQlAccounts = ConcurrentHashMap.newKeySet();
+    private final LongSupplier nanoTime;
 
     @Inject
-    AlarmEvaluator(CloudWatchMetricsService metricsService, @Any Instance<AlarmActionHandler> handlers) {
-        this(metricsService, handlers, Clock.systemUTC(), Executors.newSingleThreadScheduledExecutor(
-                r -> new Thread(r, "alarm-evaluator")));
+    AlarmEvaluator(CloudWatchMetricsService metricsService, @Any Instance<AlarmActionHandler> handlers,
+                   PromQlQueries queries) {
+        this(metricsService, handlers, queries, System::nanoTime);
     }
 
+    /** As above, timing an account's PromQL turn with {@code nanoTime}. */
     AlarmEvaluator(CloudWatchMetricsService metricsService, Instance<AlarmActionHandler> handlers,
-                   Clock clock, ScheduledExecutorService scheduler) {
+                   PromQlQueries queries, LongSupplier nanoTime) {
         this.metricsService = metricsService;
         this.handlers = handlers;
-        this.clock = clock;
-        this.scheduler = scheduler;
+        this.queries = queries;
+        this.nanoTime = nanoTime;
     }
 
     @PostConstruct
     void start() {
-        scheduler.scheduleAtFixedRate(this::evaluateAll, INITIAL_DELAY_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
+        scheduler.scheduleAtFixedRate(this::evaluateAll, 5, 10, TimeUnit.SECONDS);
     }
 
     @PreDestroy
     void stop() {
         scheduler.shutdownNow();
+        promQlRuns.shutdownNow();
     }
 
     void onStart(@Observes StartupEvent event) {
@@ -91,20 +129,76 @@ public class AlarmEvaluator {
      * forever if the submitted task throws, so a transient failure fetching the alarm list
      * itself (not just evaluating one alarm) must not be allowed to kill every future tick.
      * Each alarm is evaluated as the account that owns it, in its region, so its metric, its
-     * state change and its actions are that account's.
+     * state change and its actions are that account's. PromQL alarms that are due are handed to
+     * {@link #runPromQl}, each account's together.
      */
     void evaluateAll() {
         try {
+            long now = Instant.now().toEpochMilli();
+            Map<String, List<MetricAlarm>> duePromQl = new LinkedHashMap<>();
             for (AccountAwareStorageBackend.AccountEntry<MetricAlarm> entry : metricsService.metricAlarmsInEveryAccount()) {
                 MetricAlarm alarm = entry.value();
+                if (alarm.promQlCriteria() != null) {
+                    if (isDue(alarm, now)) {
+                        duePromQl.computeIfAbsent(entry.accountId(), account -> new ArrayList<>()).add(alarm);
+                    }
+                    continue;
+                }
                 try {
                     RequestScopes.runAs(entry.accountId(), alarm.getRegion(), () -> evaluate(alarm));
                 } catch (Exception e) {
                     LOG.warnv("Alarm evaluation failed for {0}: {1}", alarm.getAlarmName(), e.getMessage());
                 }
             }
-        } catch (Throwable e) {
+            duePromQl.forEach(this::runPromQl);
+        } catch (Exception e) {
             LOG.warnv(e, "Alarm evaluation tick failed: {0}", e.getMessage());
+        }
+    }
+
+    /**
+     * Gives an account's due PromQL alarms a turn on a thread of their own, unless its turn from an earlier tick has
+     * not ended, when they wait for the next tick. The alarms run longest ago go first, so a turn that ends before
+     * reaching them all leaves the others first for the next one.
+     */
+    private void runPromQl(String accountId, List<MetricAlarm> alarms) {
+        if (!promQlAccounts.add(accountId)) {
+            return;
+        }
+        List<MetricAlarm> ordered = alarms.stream()
+                .sorted(Comparator.comparingLong(MetricAlarm::getLastEvaluatedAt))
+                .toList();
+        try {
+            promQlRuns.execute(() -> {
+                try {
+                    promQlTurn(accountId, ordered);
+                } finally {
+                    promQlAccounts.remove(accountId);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            promQlAccounts.remove(accountId);
+            LOG.debugv("PromQL alarms of {0} not run: {1}", accountId, e.getMessage());
+        }
+    }
+
+    /**
+     * Runs {@code alarms} one after the other, as {@code accountId}, starting no query once the turn has lasted
+     * {@link #PROMQL_TURN}. A query may run for as long as the engine lets it, so an account whose queries are slow
+     * holds one thread for at most a turn and that query, and the accounts queued behind it wait about as long.
+     */
+    void promQlTurn(String accountId, List<MetricAlarm> alarms) {
+        long started = nanoTime.getAsLong();
+        for (MetricAlarm alarm : alarms) {
+            if (nanoTime.getAsLong() - started >= PROMQL_TURN.toNanos()) {
+                return;
+            }
+            try {
+                RequestScopes.runAs(accountId, alarm.getRegion(),
+                        () -> evaluatePromQl(alarm, Instant.now().toEpochMilli()));
+            } catch (Exception e) {
+                LOG.warnv("Alarm evaluation failed for {0}: {1}", alarm.getAlarmName(), e.getMessage());
+            }
         }
     }
 
@@ -129,61 +223,33 @@ public class AlarmEvaluator {
             return;
         }
         String region = alarm.getRegion();
-        MetricMath math = alarm.getMetrics().isEmpty() ? null : metricsService.alarmMath(alarm);
-        int period = math == null ? alarm.getPeriod() : math.alarmPeriod();
+        int period = alarm.getPeriod();
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
-        long nowBucket = (clock.instant().getEpochSecond() / period) * period;
+        long nowBucket = (Instant.now().getEpochSecond() / period) * period;
         long lastCompleteBucket = nowBucket - period;
         long oldestBucket = lastCompleteBucket - (long) period * (range - 1);
         Instant start = Instant.ofEpochSecond(oldestBucket);
         Instant end = Instant.ofEpochSecond(lastCompleteBucket + period);
-        Map<Instant, Double> samples = new HashMap<>();
-        Map<Instant, Double> sampleCounts = new HashMap<>();
-        if (math == null) {
-            String statistic = alarm.getExtendedStatistic() != null
-                    ? alarm.getExtendedStatistic() : alarm.getStatistic();
-            for (CloudWatchMetricsService.Datapoint point : metricsService.getMetricStatistics(
-                    alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
-                    start, end, period, List.of(statistic), alarm.getUnit(), region)) {
-                samples.put(point.timestamp(), CloudWatchMetricsService.resolveStatValue(point, statistic));
-                sampleCounts.put(point.timestamp(), point.sampleCount());
-            }
-        } else {
-            CloudWatchMetricsService.MetricDataResult result =
-                    metricsService.metricMathData(math, start, end, region).getFirst();
-            for (int i = 0; i < result.timestamps().size(); i++) {
-                samples.put(result.timestamps().get(i), result.values().get(i));
-            }
-        }
+
+        List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
+                alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
+                start, end, period, List.of(alarm.getStatistic()), alarm.getUnit(), region);
+
         Double[] buckets = new Double[range];
-        Double[] bucketSampleCounts = new Double[range];
-        for (Map.Entry<Instant, Double> sample : samples.entrySet()) {
-            long bucket = (sample.getKey().getEpochSecond() / period) * period;
+        for (CloudWatchMetricsService.Datapoint dp : retrieved) {
+            long bucket = (dp.timestamp().getEpochSecond() / period) * period;
             int index = (int) ((bucket - oldestBucket) / period);
             if (index >= 0 && index < range) {
-                buckets[index] = sample.getValue();
-                bucketSampleCounts[index] = sampleCounts.get(sample.getKey());
+                buckets[index] = CloudWatchMetricsService.resolveStatValue(dp, alarm.getStatistic());
             }
         }
 
         List<Double> real = new ArrayList<>();
-        List<Double> realSampleCounts = new ArrayList<>();
-        for (int index = 0; index < range; index++) {
-            if (buckets[index] != null) {
-                real.add(buckets[index]);
-                realSampleCounts.add(bucketSampleCounts[index]);
+        for (Double value : buckets) {
+            if (value != null) {
+                real.add(value);
             }
-        }
-
-        if (lowSampleCountHolds(alarm, realSampleCounts, evaluationPeriods)) {
-            // Held like TreatMissingData=ignore: an ALARM keeps dispatching, with the latest breach
-            // among the datapoints that would have decided the state (NaN when none of them breaches).
-            if ("ALARM".equals(alarm.getStateValue()) && alarm.isActionsEnabled()) {
-                List<Double> deciding = real.subList(Math.max(0, real.size() - evaluationPeriods), real.size());
-                dispatch(alarm, latestBreachingValue(deciding, alarm), region);
-            }
-            return;
         }
 
         String newState;
@@ -239,29 +305,125 @@ public class AlarmEvaluator {
     }
 
     /**
-     * {@code EvaluateLowSampleCountPercentile=ignore} on a single-metric percentile alarm: AWS keeps
-     * the alarm state "during periods with too few data points to be statistically significant".
-     * AWS does not say how that combines with M of N, so this is Floci's reading: the datapoints that
-     * would decide the state are checked (the most recent {@code evaluationPeriods} real ones, or all
-     * of them when there are fewer), and if any of them holds fewer samples than {@link
-     * MetricPercentiles#minimumSamples} the state is left as it is. A period with no samples at all
-     * is missing data, which {@code TreatMissingData} still governs. Metric math alarms are not held.
+     * Runs a PromQL alarm's query at {@code now} once its {@code EvaluationInterval} has passed since it last ran, to
+     * within half a tick, so an interval that is a whole number of ticks is kept. The guide's "PromQL alarms" page: the
+     * query is an instant query, and each series it returns is a breaching contributor, identified by its attributes,
+     * here its labels without the metric name, as Prometheus labels an alert. The guide's PromQL limits make the alarm
+     * {@code PARTIAL_DATA} when the query returns more than {@value PromQlQueries#MAX_SERIES} series; the model makes
+     * one that does not return a vector, or that fails, an evaluation error.
+     *
+     * <p>While the alarm is in {@code ALARM}, its Auto Scaling actions run with the value of its one series, the
+     * threshold and the operator of the comparison its query ends in: the guide's "Create an alarm using a PromQL
+     * query" says a PromQL alarm that triggers an Auto Scaling action "must return a single time series and include a
+     * comparison". An alarm whose query does neither triggers none.
      */
-    private static boolean lowSampleCountHolds(MetricAlarm alarm, List<Double> realSampleCounts,
-                                               int evaluationPeriods) {
-        if (!MetricPercentiles.IGNORE.equals(alarm.getEvaluateLowSampleCountPercentile())
-                || alarm.getExtendedStatistic() == null || !alarm.getMetrics().isEmpty()) {
-            return false;
+    void evaluatePromQl(MetricAlarm alarm, long now) {
+        if (!isDue(alarm, now)) {
+            return;
         }
-        double floor = MetricPercentiles.minimumSamples(alarm.getExtendedStatistic());
-        int from = Math.max(0, realSampleCounts.size() - evaluationPeriods);
-        for (Double count : realSampleCounts.subList(from, realSampleCounts.size())) {
-            // Null cannot occur on the single-metric path; guarded so a future caller cannot unbox it.
-            if (count != null && count < floor) {
-                return true;
+        // Read before the query runs: the stored alarm may change while it does.
+        String revision = alarm.getRevision();
+        long previousEvaluatedAt = alarm.getLastEvaluatedAt();
+        Map<String, SortedMap<String, String>> returned = new LinkedHashMap<>();
+        Map<String, Double> values = new HashMap<>();
+        CloudWatchMetricsService.PromQlRun run;
+        try (PromQlQueries.Result result = queries.instant(alarm.promQlCriteria().query(), now,
+                PromQlQueries.MAX_SERIES + 1)) {
+            run = run(result.value(), returned, values);
+        } catch (PromQlException e) {
+            run = CloudWatchMetricsService.PromQlRun.failed(e.getMessage());
+        }
+        List<AlarmContributor> inAlarm = metricsService.applyPromQlRun(alarm.getAlarmName(), alarm.getRegion(),
+                revision, previousEvaluatedAt, now, run);
+        if (run.error() != null || inAlarm == null || inAlarm.size() != 1 || returned.size() != 1
+                || !values.containsKey(inAlarm.getFirst().id())) {
+            return;
+        }
+        // Scaling reads the definition the query ran with, so an alarm stored again since then triggers none.
+        MetricAlarm scaling = metricsService.enabledMetricAlarm(alarm.getAlarmName(), alarm.getRegion())
+                .filter(current -> Objects.equals(revision, current.getRevision()))
+                .map(AlarmEvaluator::scalingView)
+                .orElse(null);
+        if (scaling != null) {
+            dispatch(scaling, values.get(inAlarm.getFirst().id()), alarm.getRegion());
+        }
+    }
+
+    /** Whether a PromQL alarm's {@code EvaluationInterval} has passed since it last ran, to within half a tick. */
+    private static boolean isDue(MetricAlarm alarm, long now) {
+        Integer interval = alarm.getEvaluationInterval();
+        return interval != null && alarm.getRegion() != null
+                && now - alarm.getLastEvaluatedAt() >= interval * 1000L - TICK_MILLIS / 2;
+    }
+
+    /** What a query's result gives the alarm: its series by contributor id, and each one's value, in order. */
+    private static CloudWatchMetricsService.PromQlRun run(PromQlValue value, Map<String, SortedMap<String, String>> returned,
+                                                          Map<String, Double> values) {
+        if (!(value instanceof PromQlValue.Vector vector)) {
+            return CloudWatchMetricsService.PromQlRun.failed("The query must return a result of vector type.");
+        }
+        List<PromQlValue.Sample> samples = vector.samples();
+        for (PromQlValue.Sample sample : samples.subList(0, Math.min(samples.size(), PromQlQueries.MAX_SERIES))) {
+            SortedMap<String, String> attributes = new TreeMap<>(sample.labels());
+            attributes.remove(PromQlSeries.NAME);
+            String id = PromQlAlarmContributors.contributorId(attributes);
+            if (returned.putIfAbsent(id, attributes) != null) {
+                // Prometheus refuses an alerting rule's result the same way once the metric names are gone.
+                return CloudWatchMetricsService.PromQlRun.failed(
+                        "vector contains metrics with the same labelset after applying alert labels");
             }
+            values.put(id, sample.value());
         }
-        return false;
+        return new CloudWatchMetricsService.PromQlRun(returned, samples.size() > PromQlQueries.MAX_SERIES, null);
+    }
+
+    /**
+     * The alarm as its Auto Scaling actions read it: with the threshold and the operator of the comparison with a
+     * number that its query ends in, or null for a query that ends in none.
+     */
+    private static MetricAlarm scalingView(MetricAlarm alarm) {
+        PromQlExpr expr;
+        try {
+            expr = unwrapped(PromQlQueries.parse(alarm.promQlCriteria().query()));
+        } catch (PromQlException e) {
+            return null;
+        }
+        if (!(expr instanceof PromQlExpr.Binary binary) || binary.returnBool()) {
+            return null;
+        }
+        Double right = number(binary.rhs());
+        Double left = number(binary.lhs());
+        if ((right == null) == (left == null)) {
+            return null;
+        }
+        String operator = COMPARISONS.get(right != null ? binary.op() : SWAPPED.getOrDefault(binary.op(), ""));
+        if (operator == null) {
+            return null;
+        }
+        MetricAlarm view = new MetricAlarm();
+        view.setAlarmName(alarm.getAlarmName());
+        view.setAlarmArn(alarm.getAlarmArn());
+        view.setRegion(alarm.getRegion());
+        view.setAlarmActions(alarm.getAlarmActions());
+        view.setThreshold(right != null ? right : left);
+        view.setComparisonOperator(operator);
+        return view;
+    }
+
+    private static PromQlExpr unwrapped(PromQlExpr expr) {
+        return expr instanceof PromQlExpr.Paren paren ? unwrapped(paren.expr()) : expr;
+    }
+
+    /** The number an operand is, a literal in any parentheses and signs, or null for any other operand. */
+    private static Double number(PromQlExpr expr) {
+        return switch (unwrapped(expr)) {
+            case PromQlExpr.NumberLiteral literal -> literal.value();
+            case PromQlExpr.Unary unary -> {
+                Double inner = number(unary.expr());
+                yield inner == null ? null : unary.negate() ? -inner : inner;
+            }
+            default -> null;
+        };
     }
 
     /**
@@ -350,13 +512,13 @@ public class AlarmEvaluator {
 
     private static boolean isEvaluable(MetricAlarm alarm) {
         return alarm.getRegion() != null
+                && alarm.getMetrics().isEmpty()
+                && alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
+                && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
+                && alarm.getStatistic() != null && !alarm.getStatistic().isBlank()
+                && alarm.getPeriod() != null && alarm.getPeriod() > 0
                 && alarm.getEvaluationPeriods() > 0
-                && alarm.getComparisonOperator() != null
-                && (!alarm.getMetrics().isEmpty()
-                    || (alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
-                        && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
-                        && alarm.getPeriod() != null && alarm.getPeriod() > 0
-                        && (alarm.getStatistic() != null || alarm.getExtendedStatistic() != null)));
+                && alarm.getComparisonOperator() != null;
     }
 
     private static boolean breaches(double value, String comparisonOperator, double threshold) {

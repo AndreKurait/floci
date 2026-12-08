@@ -1,22 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
-import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
-import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackEvent;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -31,39 +28,17 @@ import java.util.function.UnaryOperator;
  * then. A dynamic reference, an export or another stack's output still reads its current value. A
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
- *
- * <p>{@code updatePolicy} belongs to this operation; {@code priorUpdatePolicy} was resolved against
- * the previous deployment before the update began. Both travel with a copied context.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
-                               CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+                               CloudFormationTemplateEngine priorEngine) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
-    }
-
-    /** The context without update policies, as used by existing provisioners. */
-    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
-                            String accountId, String stackName, String priorPhysicalId,
-                            Consumer<StackEvent> progress, JsonNode priorProperties,
-                            PropertyChanges changes, String delegatedRoleBoundaryArn,
-                            CloudFormationTemplateEngine priorEngine) {
-        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null);
-    }
-
-    /** Update policies without an explicit change list or previous deployment engine. */
-    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
-                            String accountId, String stackName, String priorPhysicalId,
-                            Consumer<StackEvent> progress, JsonNode priorProperties,
-                            JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
-        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, null,
-                null, null, updatePolicy, priorUpdatePolicy);
     }
 
     /** The context without the previous deployment's engine; see the record's description. */
@@ -72,7 +47,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                             Consumer<StackEvent> progress, JsonNode priorProperties,
                             PropertyChanges changes, String delegatedRoleBoundaryArn) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, null, null, null);
+                delegatedRoleBoundaryArn, null);
     }
 
     /**
@@ -84,11 +59,6 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                             Consumer<StackEvent> progress, JsonNode priorProperties,
                             PropertyChanges changes) {
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes, null);
-    }
-
-    /** Authenticated caller or validated execution role, available only during this operation. */
-    public Optional<ExecutionIdentity> executionIdentity() {
-        return CloudFormationExecutionScope.current();
     }
 
     public ProvisionContext(CloudFormationTemplateEngine engine, String region,
@@ -110,7 +80,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
@@ -169,26 +139,21 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * The top-level properties the previous template declared and {@code props}, the properties
-     * this update applies, no longer has: the ones an update that removes a property has to clear.
-     * A property the stack never declared is not in the set, so a value set outside the stack
-     * survives, and a property whose {@code Fn::If} chose {@code AWS::NoValue} on either template
-     * counts as not declared there, as in {@link #previouslyDeclared}. Empty for a create, and for
-     * a resource whose previous template did not declare it.
-     *
-     * <p>The rule only says which names went; what clearing one means is the service's own. A
-     * provisioner clears each by the call its service offers and leaves out the ones AWS keeps
-     * (a create-only property is a replacement question, not a clear).
-     */
-    public Set<String> droppedProperties(JsonNode props) {
-        return PropertyChanges.between(null, isUpdate(), priorProperties, props).dropped();
-    }
-
-    /**
      * What this update did to each top-level property of the resource: the engine's own statement
      * when it made one, which decides changed against unchanged by the forms CloudFormation
      * compares, otherwise one derived from this context's previous properties and {@code props}.
      * {@code resourceType} only tells which properties are create-only on the derived form.
+     *
+     * <p>{@code changes(...).dropped()} is the set an update that removes a property has to clear:
+     * the properties the previous template declared and {@code props} no longer has. A property the
+     * stack never declared is not in it, so a value set outside the stack survives, and a property
+     * whose {@code Fn::If} chose {@code AWS::NoValue} on either template counts as not declared
+     * there, as in {@link #previouslyDeclared}. It is empty for a create, and for a resource whose
+     * previous template did not declare it.
+     *
+     * <p>The rule only says which names went; what clearing one means is the service's own. A
+     * provisioner clears each by the call its service offers and leaves out the ones AWS keeps
+     * (a create-only property is a replacement question, not a clear).
      */
     public PropertyChanges changes(String resourceType, JsonNode props) {
         if (changes != null) {
@@ -206,10 +171,22 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
                         int maxLength, boolean lowercase, UnaryOperator<String> normalizeName) {
+        return changes(resourceType, props, explicitName, logicalId, maxLength, lowercase, normalizeName, false);
+    }
+
+    NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
+                        int maxLength, boolean lowercase, UnaryOperator<String> normalizeName, boolean priorIsStub) {
+        return changes(resourceType, props, explicitName, () -> generatePhysicalName(logicalId, maxLength, lowercase),
+                normalizeName, priorIsStub);
+    }
+
+    /** Uses the supplied generator for a resource type whose generated name has its own AWS format. */
+    NamedChange changes(String resourceType, JsonNode props, String explicitName, Supplier<String> generatedName,
+                        UnaryOperator<String> normalizeName, boolean priorIsStub) {
         boolean decided = isUpdate() && changes(resourceType, props).requiresReplacement();
-        String name = normalizeName.apply(decided && (explicitName == null || explicitName.isBlank())
-                ? generatePhysicalName(logicalId, maxLength, lowercase)
-                : stablePhysicalName(explicitName, logicalId, maxLength, lowercase));
+        String name = normalizeName.apply((decided || priorIsStub) && (explicitName == null || explicitName.isBlank())
+                ? generatedName.get()
+                : stablePhysicalName(explicitName, generatedName));
         if (decided && reusesPriorEntity(name)) {
             throw CfnExceptions.customNamedReplacement(name);
         }
@@ -246,7 +223,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
             return tags;
         }
         if (resolved.isObject()) {
-            resolved.fields().forEachRemaining(entry -> {
+            resolved.properties().iterator().forEachRemaining(entry -> {
                 String value = engine.resolve(entry.getValue());
                 tags.put(entry.getKey(), value == null ? "" : value);
             });
@@ -283,7 +260,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public String resolveOptionalWritten(JsonNode props, String name) {
         String value = resolveOptional(props, name);
-        return value == null || (value.isBlank() && !props.get(name).isTextual()) ? null : value;
+        return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
     }
 
     /**
@@ -331,7 +308,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public Boolean resolveOptionalBoolean(JsonNode props, String name) {
         String value = resolveOptional(props, name);
-        if (value == null || (value.isEmpty() && !props.get(name).isTextual())) {
+        if (value == null || (value.isEmpty() && !props.get(name).isString())) {
             return null;
         }
         String trimmed = value.trim();
@@ -394,13 +371,17 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public String stablePhysicalName(String explicitName, String logicalId, int maxLength,
                                      boolean lowercase) {
+        return stablePhysicalName(explicitName, () -> generatePhysicalName(logicalId, maxLength, lowercase));
+    }
+
+    private String stablePhysicalName(String explicitName, Supplier<String> generatedName) {
         if (explicitName != null && !explicitName.isBlank()) {
             return explicitName;
         }
         if (priorPhysicalId != null && !priorPhysicalId.isBlank()) {
             return priorPhysicalId;
         }
-        return generatePhysicalName(logicalId, maxLength, lowercase);
+        return generatedName.get();
     }
 
     /**
