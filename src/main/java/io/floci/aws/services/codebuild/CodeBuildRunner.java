@@ -257,7 +257,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(logStream)).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":log-stream:" + logStream).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());

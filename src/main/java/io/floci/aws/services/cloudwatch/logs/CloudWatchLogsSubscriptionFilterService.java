@@ -6,7 +6,6 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.Map;
@@ -209,12 +208,10 @@ public class CloudWatchLogsSubscriptionFilterService {
             throw invalid("The subscription destination must use the log group's region and partition.");
         }
         if ("lambda".equals(arn.service()) && logs.regionResolver().getAccountId().equals(arn.accountId())
-                && arn.resource().matches(LambdaResourceType.FUNCTION.prefix()
-                        + "[A-Za-z0-9_-]{1,64}(?::(?:\\$LATEST|[A-Za-z0-9_-]+))?")) {
+                && arn.resource().matches("function:[A-Za-z0-9_-]{1,64}(?::(?:\\$LATEST|[A-Za-z0-9_-]+))?")) {
             return;
         }
-        if ("logs".equals(arn.service())
-                && arn.resource().matches(CloudWatchLogsResourceType.DESTINATION.prefix() + "[^:*]{1,512}")) {
+        if ("logs".equals(arn.service()) && arn.resource().matches("destination:[^:*]{1,512}")) {
             return;
         }
         throw invalid("Native CloudFormation subscription filters support same-account Lambda functions and logical "

@@ -12,7 +12,6 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
@@ -31,7 +30,6 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
-import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -104,16 +102,14 @@ import java.util.zip.GZIPInputStream;
 public class Ec2ContainerManager {
 
     private static final Logger LOG = Logger.getLogger(Ec2ContainerManager.class);
+    // Guest-created /tmp mounts hide files copied through Docker's archive API.
+    private static final String USER_DATA_SCRIPT_PATH = UserDataPipeline.USER_DATA_SCRIPT_PATH;
     private static final List<String> ALLOWED_SSHD_PATHS = List.of("/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd");
     // Inside containers, systemd's generators read PID 1's arguments instead of /proc/cmdline,
     // so these arguments apply runtime unit masks when container=docker is set.
     // https://github.com/systemd/systemd/blob/v252/src/basic/proc-cmdline.c#L17-L36
-    // On an instance, systemd makes every mount shared at boot; in a container it doesn't, and the /run tmpfs stays
-    // private, so a pod asking for mount propagation from under it (istio-cni's /var/run/netns, a CSI node plugin)
-    // fails on a node whose own kubelet runs there. `mount --make-rshared /` runs first, as it does on an EKS cluster's
-    // node, and init then takes over PID 1 with its arguments. POSIX sh, as in every image systemd runs in.
-    static final List<String> SYSTEMD_INIT_COMMAND = List.of(
-            "sh", "-c", SharedMounts.thenExec("/sbin/init", "mount propagation from the guest may not work"), "init",
+    private static final List<String> SYSTEMD_INIT_COMMAND = List.of(
+            "/sbin/init",
             "systemd.mask=getty@.service",
             "systemd.mask=autovt@.service",
             "systemd.mask=console-getty.service",
@@ -355,7 +351,7 @@ public class Ec2ContainerManager {
         InstanceNetworkInterface eni = instance.getNetworkInterfaces().getFirst();
         String logical = instance.getLogicalPrivateIpAddress() != null
                 ? instance.getLogicalPrivateIpAddress() : eni.getPrivateIpAddress();
-        firewallManager.register(new SecurityGroupNftCompiler.Endpoint(instanceAccount(instance), region,
+        firewallManager.register(new SecurityGroupNftCompiler.Endpoint(regionResolver.getAccountId(), region,
                 instance.getVpcId(), eni.getNetworkInterfaceId(), logical, eni.getIpv6Addresses(), address,
                 namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
                         .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups,
@@ -1086,7 +1082,6 @@ public class Ec2ContainerManager {
                                                      Map<String, List<String>> prefixLists,
                                                      Supplier<List<PreparedMount>> prepareMounts) {
         String instanceId = instance.getInstanceId();
-        String accountId = instanceAccount(instance);
         String containerName = ContainerStorageHelper.resourceName(config, "ec2", null, instanceId);
         GuestOptions options = guestOptions(config.services().ec2());
         validateMountOptions(image, options);
@@ -1119,11 +1114,12 @@ public class Ec2ContainerManager {
                     eniId = eni.getNetworkInterfaceId();
                     instance.setLogicalPrivateIpAddress(eni.getPrivateIpAddress());
                     namespace = firewallManager.createNamespace("ec2", instanceId,
-                            accountId, region, Optional.empty(), Map.of(22, sshHostPort),
+                            regionResolver.getAccountId(), region, Optional.empty(), Map.of(22, sshHostPort),
                             Map.of(), metadataNamespaces.sshHostBindAddress(), null, ipv6);
                     helperId = namespace.helperId();
                 } else {
-                    helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6);
+                    helperId = metadataNamespaces.create(instanceId, regionResolver.getAccountId(), region, sshHostPort,
+                            ipv6);
                 }
                 networkHelpers.put(instanceId, helperId);
                 Optional<String> vpcNetwork = vpcNetworkManager.attach(instance.getOwnerId(), region, instance.getVpcId(),
@@ -1145,7 +1141,7 @@ public class Ec2ContainerManager {
                     exposeReachablePrivateAddress(instance, containerIp,
                             config.services().ec2().awsFaithfulPrivateIp());
                 } else {
-                    firewallManager.register(new SecurityGroupNftCompiler.Endpoint(accountId,
+                    firewallManager.register(new SecurityGroupNftCompiler.Endpoint(regionResolver.getAccountId(),
                             region, instance.getVpcId(), eniId, instance.getLogicalPrivateIpAddress(),
                             instance.getNetworkInterfaces().getFirst().getIpv6Addresses(),
                             namespace.transportAddress(), namespace.transportIpv6Address(),
@@ -1162,8 +1158,7 @@ public class Ec2ContainerManager {
                 metadataServer.registerContainer(containerIp, instanceId, instance);
                 refreshImdsSourceRegistration(instance, helperId, containerIp);
                 refreshMetadataAddresses(instance, helperId);
-                configureLinkLocalMetadataEndpoint(helperId, instance,
-                        metadataHost(vpcNetwork.orElse(null), flociHost), imdsPort, true);
+                configureLinkLocalMetadataEndpoint(helperId, instance, flociHost, imdsPort, true);
                 preparePublicAddressRouting(helperId, instance);
                 String publishedPublicAddress = null;
                 if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, false)) {
@@ -1173,17 +1168,10 @@ public class Ec2ContainerManager {
                     throw new IllegalStateException("EC2 launch was canceled before guest startup");
                 }
                 if (image.systemdV1()) {
-                    systemdV1.prepare(instance, accountId, region);
+                    systemdV1.prepare(instance, regionResolver.getAccountId(), region);
                 }
-                // Created from the image the AMI's tag names locally at this launch, pulled only when missing, as ECS
-                // and EMR launch theirs: a worker image rebuilt under the same tag is what the next instance runs,
-                // and a pull that moves the tag meanwhile can't change what this one does.
-                ResolvedAmiImage launchImage = new ResolvedAmiImage(lifecycleManager.resolveImageForLaunch(
-                        containerBuilder.resolveImage(image.dockerImage()), ImagePullBehavior.PREFER_CACHED,
-                        image.dockerPlatform()).imageId(), image.guestRuntime(), image.cloudInit(),
-                        image.dockerPlatform(), image.volumeMounts());
-                ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
-                        instanceId, accountId, helperId, namespace != null, instance.getIamInstanceProfileArn() != null,
+                ContainerSpec spec = buildContainerSpec(containerName, image, region, serviceEndpoint,
+                        instanceId, helperId, namespace != null, instance.getIamInstanceProfileArn() != null,
                         instance.getInstanceType(), options, mounts);
                 containerId = image.dockerPlatform() == null
                         ? lifecycleManager.create(spec)
@@ -1208,8 +1196,7 @@ public class Ec2ContainerManager {
                     nativeReleaseStarted = true;
                     releaseNativeGuest(instance, containerId);
                 }
-                return new StartedContainer(containerId, sshHostPort, publishedPublicAddress,
-                        vpcAddress, namespace, eniId, vpcNetwork.orElse(null));
+                return new StartedContainer(containerId, sshHostPort, publishedPublicAddress);
             } catch (Exception e) {
                 if (nativeReleaseStarted) {
                     synchronized (instance) {
@@ -1269,7 +1256,7 @@ public class Ec2ContainerManager {
     }
 
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
-                                             String serviceEndpoint, String instanceId, String accountId,
+                                             String serviceEndpoint, String instanceId,
                                              String helperId, boolean enforceSecurityGroups,
                                              boolean hasInstanceProfile, String instanceType, GuestOptions options,
                                              List<PreparedMount> mounts) {
@@ -1291,7 +1278,7 @@ public class Ec2ContainerManager {
                 .withHostDockerInternalOnLinux()
                 .withLogRotation()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "ec2", instanceId, accountId, region))
+                        "ec2", instanceId, regionResolver.getAccountId(), region))
                 // Which Floci owns this container, so the startup reconciler cannot reap a
                 // sibling emulator's live instances off a shared daemon. See LABEL_OWNER.
                 .withLabels(Map.of(LABEL_OWNER, ownerIdentity()))
@@ -1338,7 +1325,8 @@ public class Ec2ContainerManager {
                     .withApparmorProfile(config.services().ec2().nativeInitApparmorProfile().orElse("unconfined"))
                     .withEnv("container", "docker")
                     .withEntrypoint(List.of("/bin/sh", "-c", Ec2SystemdV1Runtime.GATE))
-                    .withCmd(List.of("ec2-init", Ec2SystemdV1Runtime.hardwareUuid(accountId, region, instanceId)))
+                    .withCmd(List.of("ec2-init", Ec2SystemdV1Runtime.hardwareUuid(
+                            regionResolver.getAccountId(), region, instanceId)))
                     .withTmpfs("/run", "rw,nosuid,nodev,exec")
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run/lock"))
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/sys/fs/cgroup"))
@@ -1648,12 +1636,6 @@ public class Ec2ContainerManager {
         return value;
     }
 
-    private boolean requiresNamespaceCleanupConfirmation(Instance instance) {
-        return networkHelpers.containsKey(instance.getInstanceId())
-                || (instance.getSubnetId() != null && !instance.getSubnetId().isBlank()
-                && instance.getPrivateIpAddress() != null && !instance.getPrivateIpAddress().isBlank());
-    }
-
     private void failLaunch(Instance instance) {
         failLaunch(instance, instance.getPrivateIpAddress());
     }
@@ -1662,9 +1644,10 @@ public class Ec2ContainerManager {
      * Ends a launch that never reached RUNNING.
      *
      * <p>The private address was leased before the container existed, and {@link #terminate}, the
-     * only other place it is given back, does not own failed launches. Keep a protected instance
-     * shutting down with its container identity until cleanup succeeds, so a restart can finish
-     * teardown. Docker reserves the address until the endpoint is detached.
+     * only other place it is given back, is not on this path: an instance that fails here is
+     * already terminated, so nothing terminates it again and the lease would be held for the life
+     * of the process. Detaching first is what makes the release safe; Docker keeps the address
+     * reserved while the endpoint stands, and would refuse the next launch handed the same one.
      */
     private void failLaunch(Instance instance, String leasedPrivateIp) {
         FailedLaunchCleanup cleanup;
@@ -1673,17 +1656,11 @@ public class Ec2ContainerManager {
             instance.setPublicDnsName(null);
             cleanup = failedLaunchCleanups.get(instance.getInstanceId());
             if (cleanup == null) {
-                boolean alreadyCleaned = "terminated".equals(stateName(instance))
+                boolean alreadyCleaned = isLaunchCancelledState(instance)
                         && instance.getDockerContainerId() == null
                         && instance.getSshHostPort() <= 0
-                        && (instance.getContainerBridgeIp() == null || instance.getContainerBridgeIp().isBlank())
-                        && !networkHelpers.containsKey(instance.getInstanceId());
-                boolean confirmNamespace = !alreadyCleaned && requiresNamespaceCleanupConfirmation(instance);
-                if (confirmNamespace) {
-                    instance.setState(InstanceState.shuttingDown());
-                } else {
-                    instance.markTerminated(clock.millis());
-                }
+                        && (instance.getContainerBridgeIp() == null || instance.getContainerBridgeIp().isBlank());
+                instance.markTerminated(clock.millis());
                 if (!alreadyCleaned) {
                     String eniId = instance.getNetworkInterfaces() == null || instance.getNetworkInterfaces().isEmpty()
                             ? null : instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId();
@@ -1695,11 +1672,12 @@ public class Ec2ContainerManager {
                             firewallManager != null && firewallManager.enabled() && eniId != null
                                     ? firewallManager.captureUnregister(eniId) : null,
                             instance.getRegion(), instance.getVpcId(),
-                            instance.getSubnetId(), leasedPrivateIp, confirmNamespace);
+                            instance.getSubnetId(), leasedPrivateIp);
                     failedLaunchCleanups.put(instance.getInstanceId(), cleanup);
-                    if (!confirmNamespace) {
-                        clearFailedLaunchContainer(instance);
-                    }
+                    instance.setDockerContainerId(null);
+                    instance.setSshHostPort(0);
+                    instance.setContainerBridgeIp(null);
+                    instance.setServiceNetworkIp(null);
                     serviceNetworkRetries.remove(instance.getInstanceId());
                     serviceNetworkLookups.remove(instance.getInstanceId());
                 }
@@ -1723,31 +1701,16 @@ public class Ec2ContainerManager {
             if (failedLaunchCleanups.get(instanceId) != cleanup) {
                 return;
             }
-            Instance instance = cleanup.instance();
-            finishFailedLaunch(instance, cleanup);
-            if (cleanup.confirmNamespace()) {
-                synchronized (instance) {
-                    clearFailedLaunchContainer(instance);
-                    instance.markTerminated(clock.millis());
-                }
-                persist(instance);
-            }
+            finishFailedLaunch(cleanup.instance(), cleanup);
             failedLaunchCleanups.remove(instanceId, cleanup);
         }
-    }
-
-    private static void clearFailedLaunchContainer(Instance instance) {
-        instance.setDockerContainerId(null);
-        instance.setSshHostPort(0);
-        instance.setContainerBridgeIp(null);
-        instance.setServiceNetworkIp(null);
     }
 
     private record FailedLaunchCleanup(Instance instance, String accountId, AtomicBoolean retrying,
                                        String containerId, int sshHostPort, String containerIp,
                                        Runnable initCleanup, String helperId, Runnable firewallCleanup,
                                        String region, String vpcId, String subnetId,
-                                       String leasedPrivateIp, boolean confirmNamespace) {
+                                       String leasedPrivateIp) {
     }
 
     private void finishFailedLaunch(Instance instance, FailedLaunchCleanup cleanup) {
@@ -1828,24 +1791,19 @@ public class Ec2ContainerManager {
      * Cancels a pending asynchronous launch. Returns {@code false} only when the instance reached
      * running state while the caller was waiting, in which case it must not be torn down as a timeout.
      *
-     * <p>The cancellation state is established atomically before cleanup. The launch worker checks
-     * that state between phases, and {@link #recordCreatedContainer(Instance, String, int)} rejects and
+     * <p>The terminal state is established atomically before cleanup. The launch worker checks that
+     * state between phases, and {@link #recordCreatedContainer(Instance, String, int)} rejects and
      * removes a container whose blocking Docker create call returns after cancellation. A timed-out
      * CloudFormation waiter therefore cannot leave a late worker able to transition the instance to
      * running.</p>
      */
     boolean cancelLaunch(Instance instance) {
         synchronized (instance) {
-            String state = stateName(instance);
+            String state = instance.getState() != null ? instance.getState().getName() : null;
             if ("running".equals(state)) {
                 return false;
             }
-            if (!"terminated".equals(state)
-                    && ("shutting-down".equals(state) || requiresNamespaceCleanupConfirmation(instance))) {
-                instance.setState(InstanceState.shuttingDown());
-            } else {
-                instance.markTerminated(clock.millis());
-            }
+            instance.markTerminated(clock.millis());
         }
         failLaunch(instance);
         return true;
@@ -1895,9 +1853,7 @@ public class Ec2ContainerManager {
         return "shutting-down".equals(state) || "terminated".equals(state);
     }
 
-    private record StartedContainer(String containerId, int sshHostPort, String publishedPublicAddress,
-                                    String vpcAddress, SecurityGroupFirewallManager.Namespace namespace,
-                                    String eniId, String vpcNetwork) {
+    private record StartedContainer(String containerId, int sshHostPort, String publishedPublicAddress) {
     }
 
     private void removeNetworkHelper(Instance instance, String helperId) {
@@ -1905,67 +1861,6 @@ public class Ec2ContainerManager {
             lifecycleManager.removeIfExistsStrict(helperId);
             networkHelpers.remove(instance.getInstanceId(), helperId);
         }
-    }
-
-    private void removeOrphanedNetworkHelpers(String instanceId, String accountId, String region) {
-        if (accountId == null || accountId.isBlank() || region == null || region.isBlank()) {
-            return;
-        }
-        String owner = ownerIdentity();
-        List<Container> candidates = dockerClient.listContainersCmd().withShowAll(true)
-                .withLabelFilter(Map.of(LABEL_SERVICE, SERVICE_VALUE, LABEL_RESOURCE_ID, instanceId)).exec();
-        for (Container candidate : candidates) {
-            Map<String, String> labels = candidate.getLabels() == null ? Map.of() : candidate.getLabels();
-            boolean helper = "true".equals(labels.get(Ec2MetadataNamespace.HELPER_LABEL))
-                    || ALIASES.matches(labels, ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
-            if (helper && ALIASES.consistent(candidate.getId(), labels)
-                    && ALIASES.matches(labels, LABEL_OWNER, owner)
-                    && SERVICE_VALUE.equals(labels.get(LABEL_SERVICE))
-                    && instanceId.equals(labels.get(LABEL_RESOURCE_ID))
-                    && region.equals(labels.get(LABEL_REGION))
-                    && accountId.equals(labels.get(ContainerStorageHelper.ACCOUNT_LABEL))) {
-                lifecycleManager.removeIfExistsStrict(candidate.getId());
-            }
-        }
-    }
-
-    /**
-     * Where the instance's link-local IMDS proxy sends requests: Floci's address on the instance's VPC network when
-     * Floci is on it, so IMDS sees the instance's own address there and answers for it, even with a docker host
-     * override (a name or address other hosts reach Floci by, through which the request would come from the Docker
-     * host, or which the guest resolves to something else). Otherwise {@code flociHost}.
-     */
-    private String metadataHost(String vpcNetwork, String flociHost) {
-        return dockerHostResolver.attachedAddressOn(vpcNetwork).orElse(flociHost);
-    }
-
-    /**
-     * As above, for an instance started again: its VPC's network when its container is on it, as it is when the
-     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches.
-     */
-    private String metadataHost(Instance instance, String containerId) {
-        String vpcNetwork = instance.getVpcId() == null ? null : vpcNetworkManager.networkNameFor(
-                        instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
-                .filter(network -> isOnNetwork(containerId, network)).orElse(null);
-        return metadataHost(vpcNetwork, dockerHostResolver.resolve());
-    }
-
-    /** Whether the container is attached to {@code network}; false when it can't be inspected. */
-    private boolean isOnNetwork(String containerId, String network) {
-        try {
-            return attachments(containerId).containsKey(network);
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not read the networks of EC2 container {0}; its IMDS proxy dials the docker host: {1}",
-                    containerId, e.getMessage());
-            return false;
-        }
-    }
-
-    /** The container's network attachments by network name, as Docker reports them; empty when it gives none. */
-    private Map<String, ContainerNetwork> attachments(String containerId) {
-        InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
-        return inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null
-                ? Map.of() : inspect.getNetworkSettings().getNetworks();
     }
 
     /**
@@ -2256,10 +2151,9 @@ public class Ec2ContainerManager {
         if (instance.getOwnerId() != null) {
             return instance.getOwnerId();
         }
-        List<InstanceNetworkInterface> interfaces = Objects.requireNonNullElse(instance.getNetworkInterfaces(), List.of());
-        return interfaces.stream().filter(other -> other.getDeviceIndex() == 0)
+        return instance.getNetworkInterfaces().stream().filter(other -> other.getDeviceIndex() == 0)
                 .map(InstanceNetworkInterface::getOwnerId).filter(Objects::nonNull).findFirst()
-                .orElseGet(regionResolver::getAccountId);
+                .orElse(regionResolver.getAccountId());
     }
 
     private String interfaceAccount(Instance instance, InstanceNetworkInterface eni) {
@@ -2532,8 +2426,8 @@ public class Ec2ContainerManager {
                     if (!Objects.equals(namespace.privateAddress(), namespace.transportAddress())) {
                         registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
                     }
-                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
-                            metadataHost(instance, namespace.helperId()), config.services().ec2().imdsPort(), true);
+                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instance, dockerHostResolver.resolve(),
+                            config.services().ec2().imdsPort(), true);
                     preparePublicAddressRouting(namespace.helperId(), instance);
                     if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, true)) {
                         exposeReachablePublicAddress(instance);
@@ -2677,7 +2571,7 @@ public class Ec2ContainerManager {
         try {
             Thread.ofVirtual().name("ec2-imds-setup-" + instanceId).start(() -> {
                 try {
-                    configureLinkLocalMetadataEndpoint(containerId, instance, metadataHost(instance, containerId),
+                    configureLinkLocalMetadataEndpoint(containerId, instance, dockerHostResolver.resolve(),
                             config.services().ec2().imdsPort(), false, stillRunning);
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not configure link-local IMDS endpoint for EC2 instance {0}: {1}",
@@ -2694,27 +2588,21 @@ public class Ec2ContainerManager {
         }
     }
 
-    ContainerLiveness probeContainer(String containerId) {
+    boolean isContainerRunning(String containerId) {
         if (containerId == null || containerId.isBlank() || guestReboots.recoveryFailed(containerId)) {
-            return ContainerLiveness.NOT_RUNNING;
+            return false;
         }
         if (apiReboots.containsKey(containerId)) {
-            return ContainerLiveness.RUNNING;
+            return true;
         }
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
-        return liveness == ContainerLiveness.RUNNING || guestReboots.isRebooting(containerId)
-                ? ContainerLiveness.RUNNING : liveness;
-    }
-
-    boolean isContainerRunning(String containerId) {
-        return isRunningOrThrow(probeContainer(containerId), containerId);
-    }
-
-    static boolean isRunningOrThrow(ContainerLiveness liveness, String identifier) {
-        if (liveness == ContainerLiveness.UNKNOWN) {
-            throw new IllegalStateException("Cannot determine EC2 container liveness: " + identifier);
+        if (liveness == ContainerLiveness.RUNNING || guestReboots.isRebooting(containerId)) {
+            return true;
         }
-        return liveness == ContainerLiveness.RUNNING;
+        if (liveness == ContainerLiveness.UNKNOWN) {
+            throw new IllegalStateException("Cannot determine EC2 container liveness: " + containerId);
+        }
+        return false;
     }
 
     /**
@@ -2783,8 +2671,12 @@ public class Ec2ContainerManager {
 
     private void refreshMetadataAddresses(Instance instance, String containerId) {
         try {
+            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+            if (inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null) {
+                return;
+            }
             Set<String> addresses = new HashSet<>();
-            for (ContainerNetwork network : attachments(containerId).values()) {
+            for (ContainerNetwork network : inspect.getNetworkSettings().getNetworks().values()) {
                 if (network != null && network.getIpAddress() != null && !network.getIpAddress().isBlank()) {
                     addresses.add(network.getIpAddress());
                 }
@@ -3004,20 +2896,12 @@ public class Ec2ContainerManager {
                 return serviceNetworkIp;
             }
         }
-        String containerIp = instance.getContainerPublicIp();
-        if (containerIp == null && !nativePublicRoutingEnabled()) {
-            containerIp = instance.getContainerBridgeIp();
-        }
+        String containerIp = instance.getContainerPublicIp() != null
+                ? instance.getContainerPublicIp() : instance.getContainerBridgeIp();
         if (containerIp == null || containerIp.isBlank()) {
             return null;
         }
         return containerNetworkReachability.isContainerIpRoutable(containerIp) ? containerIp : "127.0.0.1";
-    }
-
-    private boolean nativePublicRoutingEnabled() {
-        return vpcNetworkManager != null && vpcNetworkManager.enabled()
-                && config.network().securityGroupEnforcement().enabled()
-                && config.network().vpcRouting().enabled();
     }
 
     private void preparePublicAddressRouting(String namespaceId, Instance instance) {
@@ -3329,7 +3213,7 @@ public class Ec2ContainerManager {
         if (pending != null) {
             return pending;
         }
-        if ("terminated".equals(stateName(instance)) || failedLaunchCleanups.containsKey(instance.getInstanceId())) {
+        if (instance.getState() != null && "terminated".equals(instance.getState().getName())) {
             return null;
         }
         String accountId;
@@ -3383,7 +3267,6 @@ public class Ec2ContainerManager {
                         } catch (NotFoundException ignored) {
                             // A missing helper does not establish that the workload is also gone.
                             task.helperResolved = true;
-                            task.recoverOrphanedHelpers = task.helperId == null;
                         }
                     }
                     helperCleanupPending = task.helperId != null && !task.helperGone;
@@ -3422,10 +3305,6 @@ public class Ec2ContainerManager {
                     task.helperGone = true;
                     helperCleanupPending = false;
                     containerGone = true;
-                }
-                if (task.recoverOrphanedHelpers) {
-                    removeOrphanedNetworkHelpers(instance.getInstanceId(), accountId, region);
-                    task.recoverOrphanedHelpers = false;
                 }
                 containerGone = true;
                 helperCleanupPending = false;
@@ -3474,7 +3353,6 @@ public class Ec2ContainerManager {
         private String helperId;
         private boolean helperResolved;
         private boolean helperGone;
-        private boolean recoverOrphanedHelpers;
         private boolean initGone;
         private boolean workloadGone;
         private volatile boolean retryArmed;
@@ -3778,7 +3656,7 @@ public class Ec2ContainerManager {
             }
             dockerClient.renameContainerCmd(oldId).withName(parkedName).exec();
             parked = true;
-            ContainerSpec spec = buildContainerSpec(name, image, region, guestServiceEndpoint(options), instanceId, accountId,
+            ContainerSpec spec = buildContainerSpec(name, image, region, guestServiceEndpoint(options), instanceId,
                     helperId, enforced, instance.getIamInstanceProfileArn() != null, instance.getInstanceType(),
                     options, mounts);
             newId = image.dockerPlatform() == null
@@ -4104,8 +3982,7 @@ public class Ec2ContainerManager {
 
         UserDataPipeline.executeUserData(
                 dockerClient, lifecycleManager.getStreamingDockerClient(), containerId, "EC2 instance " + instanceId,
-                userData, userDataExecutionTimeout, lineConsumer, activeUserDataCallbacks,
-                UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH);
+                userData, userDataExecutionTimeout, lineConsumer, activeUserDataCallbacks);
     }
 
     private void closeActiveUserDataCallbacks() {
@@ -4129,7 +4006,7 @@ public class Ec2ContainerManager {
     }
 
     static String[] userDataExecutionCommand() {
-        return UserDataPipeline.executionCommand(UserDataPipeline.CLOUD_INIT_OUTPUT_LOG_PATH);
+        return new String[]{USER_DATA_SCRIPT_PATH};
     }
 
     /**

@@ -146,8 +146,8 @@ final class SamDeploymentPreferences {
             putCondition(LIMITED_POLICY, limited);
             ObjectNode managedPolicy = mapper.createObjectNode();
             managedPolicy.putArray("Fn::If").add(LIMITED_POLICY)
-                    .add(sub(SamTransformProcessor.awsServiceRolePolicyArn("AWSCodeDeployRoleForLambdaLimited")))
-                    .add(sub(SamTransformProcessor.awsServiceRolePolicyArn("AWSCodeDeployRoleForLambda")));
+                    .add(sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSCodeDeployRoleForLambdaLimited"))
+                    .add(sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSCodeDeployRoleForLambda"));
             properties.putArray("ManagedPolicyArns").add(managedPolicy);
             decorateShared(role, condition);
             putResource(ROLE, role);

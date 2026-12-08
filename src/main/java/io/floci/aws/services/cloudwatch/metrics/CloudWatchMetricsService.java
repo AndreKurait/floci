@@ -863,11 +863,17 @@ public class CloudWatchMetricsService implements Resettable {
      */
     public List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> metricAlarmsInEveryAccount() {
         List<AccountAwareStorageBackend.AccountEntry<MetricAlarm>> alarms = new ArrayList<>();
-        for (AccountAwareStorageBackend.AccountEntry<Alarm> entry : AccountAwareStorageBackend.entriesInEveryAccount(
-                alarmStore, regionResolver.getDefaultAccountId(), k -> true)) {
-            if (entry.value() instanceof MetricAlarm alarm) {
-                alarms.add(new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), alarm));
+        if (alarmStore instanceof AccountAwareStorageBackend<Alarm> aware) {
+            for (AccountAwareStorageBackend.AccountEntry<Alarm> entry : aware.scanAllAccountEntries(k -> true)) {
+                if (entry.value() instanceof MetricAlarm alarm) {
+                    alarms.add(new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), alarm));
+                }
             }
+            return alarms;
+        }
+        for (MetricAlarm alarm : allAlarms()) {
+            alarms.add(new AccountAwareStorageBackend.AccountEntry<>(regionResolver.getDefaultAccountId(),
+                    alarm.getRegion() + "::" + alarm.getAlarmName(), alarm));
         }
         return alarms;
     }
@@ -1299,7 +1305,7 @@ public class CloudWatchMetricsService implements Resettable {
         synchronized (this) {
             String key = region + "::" + alarmName;
             Alarm alarm = alarmStore.get(key)
-                    .orElseThrow(() -> new AwsException("ResourceNotFound", null, 404));
+                    .orElseThrow(() -> new AwsException("ResourceNotFound", "Alarm not found: " + alarmName, 404));
 
             String oldState = alarm.getStateValue();
             changeState(alarm, region, stateValue, stateReason, stateReasonData);
@@ -1429,15 +1435,17 @@ public class CloudWatchMetricsService implements Resettable {
      * and {@code GetDashboard} declare; the SDK maps the two codes to two exception classes,
      * so the tag path uses the longer one rather than the code used elsewhere in this service.
      *
-     * <p>The refusal carries no message. It applies both to a missing alarm and to a resource
-     * kind that the calling tag handler does not route to another implementation.
+     * <p>The message names the ARN rather than asserting it was an alarm, because both tag
+     * handlers route ARNs here after their dashboard, metric stream and insight rule routes.
+     * Reporting that no resource matches the ARN also describes an unknown resource kind.
      */
     private Alarm requireAlarm(String resourceArn, String region) {
         return alarmStore.scan(k -> k.startsWith(region + "::"))
                 .stream()
                 .filter(a -> a.getAlarmArn() != null && a.getAlarmArn().equals(resourceArn))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", null, 404));
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "No CloudWatch resource matches the ARN " + resourceArn + ".", 404));
     }
 
     public synchronized Map<String, String> listTagsForResource(String resourceArn, String region) {

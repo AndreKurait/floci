@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
@@ -84,7 +83,6 @@ public class VpcNetworkManager {
     private static final int NETWORK_REMOVAL_ATTEMPTS = 5;
     /** How long a refused network removal waits before it is tried again. */
     private static final Duration NETWORK_REMOVAL_RETRY_DELAY = Duration.ofSeconds(2);
-    static final int FLOCI_GATEWAY_PRIORITY = -1;
 
     /**
      * Instance addresses start here inside each subnet slice. AWS reserves the first four
@@ -809,20 +807,17 @@ public class VpcNetworkManager {
     /**
      * Connects a container to the VPC's network at {@link #unleasedAddress}, or where Docker puts it when the range has
      * none left or Docker refuses that one, which another attachment can take between the two.
-     *
-     * <p>Floci's own container connects below the default gateway priority of 0, so this network never takes its
-     * default route. At equal priority Docker may move the default gateway to whichever network it prefers, and a
-     * published port stops answering once replies leave by the VPC bridge, so the response to the request in
-     * flight is lost.
      */
     private void connectUnplaced(VpcBinding vpc, String containerId, Set<String> attached) {
+        ContainerNetwork endpoint = new ContainerNetwork();
+        DockerObjectAccessor.overrideRawValue(endpoint, "GwPriority", -1);
         Optional<String> address = unleasedAddress(vpc, attached);
         if (address.isPresent()) {
             try {
                 dockerClient.connectToNetworkCmd()
                         .withContainerId(containerId)
                         .withNetworkId(vpc.networkName)
-                        .withContainerNetwork(containerNetwork()
+                        .withContainerNetwork(endpoint
                                 .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address.get())))
                         .exec();
                 return;
@@ -831,15 +826,13 @@ public class VpcNetworkManager {
                         containerId, address.get(), vpc.networkName, refused.getMessage());
             }
         }
+        endpoint = new ContainerNetwork();
+        DockerObjectAccessor.overrideRawValue(endpoint, "GwPriority", -1);
         dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
                 .withNetworkId(vpc.networkName)
-                .withContainerNetwork(containerNetwork())
+                .withContainerNetwork(endpoint)
                 .exec();
-    }
-
-    private static ContainerNetwork containerNetwork() {
-        return new GatewayPriorityNetwork(FLOCI_GATEWAY_PRIORITY);
     }
 
     /** The addresses of the /28 prefix starting at {@code network}. */
@@ -1941,7 +1934,7 @@ public class VpcNetworkManager {
 
     public static String nativeNetworkName(EmulatorConfig config, String account, String region, String vpcId) {
         return ContainerStorageHelper.dockerName(config,
-                "vpc-" + config.port() + "-" + requireCompleteAccountId(account) + "-" + region + "-" + vpcId);
+                "vpc-" + config.port() + "-" + account + "-" + region + "-" + vpcId);
     }
 
     private boolean isDefaultAccount(String accountId) {
@@ -2014,10 +2007,7 @@ public class VpcNetworkManager {
     }
 
     private String accountId() {
-        return requireCompleteAccountId(regionResolver == null ? config.defaultAccountId() : regionResolver.getAccountId());
-    }
-
-    private static String requireCompleteAccountId(String account) {
+        String account = regionResolver == null ? config.defaultAccountId() : regionResolver.getAccountId();
         if (account == null || !account.matches("\\d{12}")) {
             throw new IllegalStateException("Native VPC address spaces require a complete account ID");
         }
@@ -2026,23 +2016,6 @@ public class VpcNetworkManager {
 
     private static String identityKey(String account, String region, String id) {
         return (account == null ? "" : account + "::") + region + "::" + id;
-    }
-
-    /**
-     * docker-java's {@link ContainerNetwork} has no {@code GwPriority} (Engine API 1.48). Engines
-     * older than that ignore the field, which leaves them where they were before it was sent.
-     */
-    static final class GatewayPriorityNetwork extends ContainerNetwork {
-        @JsonProperty("GwPriority")
-        private final int gwPriority;
-
-        GatewayPriorityNetwork(int gwPriority) {
-            this.gwPriority = gwPriority;
-        }
-
-        int getGwPriority() {
-            return gwPriority;
-        }
     }
 
     private static final class VpcBinding {

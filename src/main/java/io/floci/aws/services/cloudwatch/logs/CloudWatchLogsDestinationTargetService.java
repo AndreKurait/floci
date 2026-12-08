@@ -72,7 +72,7 @@ public class CloudWatchLogsDestinationTargetService {
         AwsArnUtils.Arn logical = parse(destination.getArn());
         AwsArnUtils.Arn target = parse(destination.getTargetArn());
         AwsArnUtils.Arn role = parse(destination.getRoleArn());
-        if (!"kinesis".equals(target.service()) || !target.resource().matches(KinesisResourceType.STREAM.prefix() + "[a-zA-Z0-9_.-]{1,128}")
+        if (!"kinesis".equals(target.service()) || !target.resource().matches("stream/[a-zA-Z0-9_.-]{1,128}")
                 || target.region().isBlank()
                 || !target.accountId().equals(logical.accountId())
                 || !target.partition().equals(logical.partition())

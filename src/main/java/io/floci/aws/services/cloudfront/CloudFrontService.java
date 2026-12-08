@@ -1042,7 +1042,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                         String viewerFallbackDistributionId) {
         String id = "cg_" + randomIdSuffix(24);
         group.setId(id);
-        group.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.CONNECTION_GROUP.prefix() + id));
+        group.setArn(regionResolver.buildGlobalArn("cloudfront", "connection-group/" + id));
         group.setName(name);
         group.setAnycastIpListId(anycastIpListId);
         group.setEnabled(enabled != null && enabled);
@@ -1285,7 +1285,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         DistributionTenant tenant = new DistributionTenant();
         String id = "dt_" + randomIdSuffix(24);
         tenant.setId(id);
-        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.DISTRIBUTION_TENANT.prefix() + id));
+        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", "distribution-tenant/" + id));
         tenant.setName(name);
         tenant.setDistributionId(distributionId);
         tenant.setConnectionGroupId(groupId);
@@ -3178,79 +3178,36 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     // ── Realtime Log Configs ──────────────────────────────────────────────────
 
     public synchronized RealtimeLogConfig createRealtimeLogConfig(RealtimeLogConfig cfg) {
-        if (realtimeLogConfigStore.get(cfg.getName()).isPresent()) {
-            throw new AwsException("RealtimeLogConfigAlreadyExists",
-                    "A real-time log configuration with this name already exists.", 409);
-        }
-        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.resource(cfg.getName()));
+        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.prefix() + cfg.getName());
         cfg.setArn(arn);
         realtimeLogConfigStore.put(cfg.getName(), cfg);
         return cfg;
     }
 
     public RealtimeLogConfig getRealtimeLogConfig(String nameOrArn) {
-        if (nameOrArn == null) {
-            throw new AwsException("InvalidArgument", "The parameter Name/ARN must be provided.", 400);
-        }
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
-            // The ARN must equal the stored one, so another account's ARN ending in the same name misses.
             String name = nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1);
-            return realtimeLogConfigStore.get(name).filter(c -> nameOrArn.equals(c.getArn())).orElseThrow(() ->
+            return realtimeLogConfigStore.get(name).orElseThrow(() ->
                     new AwsException("NoSuchRealtimeLogConfig",
-                            "The specified real-time log configuration does not exist.", 404));
+                            "The specified realtime log configuration does not exist.", 404));
         }
         return realtimeLogConfigStore.get(nameOrArn).orElseThrow(() ->
                 new AwsException("NoSuchRealtimeLogConfig",
-                        "The specified real-time log configuration does not exist.", 404));
+                        "The specified realtime log configuration does not exist.", 404));
     }
 
     public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {
-        return updateRealtimeLogConfig(updated, updated.getName(), null, false);
-    }
-
-    /**
-     * Resolves the config an update or delete names. A pair naming different configs is refused with
-     * {@code mismatchMessage} and changes nothing; Name and ARN naming the same config is accepted.
-     */
-    private RealtimeLogConfig resolveRealtimeLogConfig(String name, String arn, String missingMessage,
-                                                       String mismatchMessage) {
-        boolean hasName = name != null && !name.isEmpty();
-        boolean hasArn = arn != null && !arn.isEmpty();
-        if (!hasName && !hasArn) {
-            throw new AwsException("InvalidArgument", missingMessage, 400);
-        }
-        RealtimeLogConfig existing = getRealtimeLogConfig(hasName ? name : arn);
-        if (hasName && hasArn && !arn.equals(existing.getArn())) {
-            throw new AwsException("InvalidArgument", mismatchMessage, 400);
-        }
-        return existing;
-    }
-
-    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated, String name, String arn,
-                                                                  boolean keepSamplingRate) {
-        String message = "Invalid parameter received. Name/ARN";
-        RealtimeLogConfig existing = resolveRealtimeLogConfig(name, arn, message, message);
-        updated.setName(existing.getName());
-        if (keepSamplingRate) {
-            updated.setSamplingRate(existing.getSamplingRate());
-        }
-        // EndPoints, Fields and SamplingRate are optional on update; an omitted list keeps the saved value.
-        if (updated.getEndPoints() == null || updated.getEndPoints().isEmpty()) {
-            updated.setEndPoints(existing.getEndPoints());
-        }
-        if (updated.getFields() == null || updated.getFields().isEmpty()) {
-            updated.setFields(existing.getFields());
-        }
-        updated.setArn(arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.resource(updated.getName())));
+        getRealtimeLogConfig(updated.getName());
+        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.prefix() + updated.getName());
+        updated.setArn(arn);
         realtimeLogConfigStore.put(updated.getName(), updated);
         return updated;
     }
 
-    public synchronized void deleteRealtimeLogConfig(String name, String arn) {
-        RealtimeLogConfig existing = resolveRealtimeLogConfig(name, arn,
-                "The parameter Name/ARN must be provided.",
-                "The parameter Name/ARN must refer to the same realtime log config.");
-        realtimeLogConfigStore.delete(existing.getName());
+    public synchronized void deleteRealtimeLogConfig(String nameOrArn) {
+        RealtimeLogConfig existing = getRealtimeLogConfig(nameOrArn);
+        String name = existing.getName();
+        realtimeLogConfigStore.delete(name);
     }
 
     public List<RealtimeLogConfig> listRealtimeLogConfigs(String marker, int maxItems) {
@@ -3264,7 +3221,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
         String id = generateDistributionId();
         sd.setId(id);
-        sd.setArn(arn(CloudFrontResourceType.STREAMING_DISTRIBUTION.prefix() + id));
+        sd.setArn(arn("streaming-distribution/" + id));
         sd.setDomainName(domainNameFor(id));
         sd.setStatus("Deployed");
         sd.setLastModifiedTime(Instant.now());

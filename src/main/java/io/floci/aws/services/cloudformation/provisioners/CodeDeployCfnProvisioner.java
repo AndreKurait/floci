@@ -19,7 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.UnaryOperator;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /** CodeDeploy applications, groups and configurations. Ref returns names; these types have no GetAtt attributes. */
@@ -29,8 +29,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final String APPLICATION = "AWS::CodeDeploy::Application";
     private static final String GROUP = "AWS::CodeDeploy::DeploymentGroup";
     private static final String CONFIG = "AWS::CodeDeploy::DeploymentConfig";
-    private static final int CONFIG_NAME_MAX_LENGTH = 100;
-    private static final String UNCHANGED_CONFIG_ATTR = "__FlociCodeDeployUnchangedConfiguration";
     private static final String APPLICATION_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployApplication";
     private static final String PLATFORM_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployPlatform";
     private static final String CONFIGURATION_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployConfiguration";
@@ -80,7 +78,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         JsonNode props = properties == null ? MAPPER.createObjectNode()
                 : ctx.engine().resolveNodeOmittingNoValue(properties);
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
         resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
@@ -89,69 +86,63 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         switch (resource.getResourceType()) {
             case APPLICATION -> application(resource, props, ctx);
             case GROUP -> group(resource, props, ctx);
-            case CONFIG -> configuration(resource, properties, ctx);
+            case CONFIG -> configuration(resource, props, ctx);
             default -> throw new IllegalArgumentException("Unsupported CodeDeploy type " + resource.getResourceType());
         }
         ReplacementCleanup.record(resource, ctx, previous);
     }
 
     private void configuration(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        JsonNode resolved = props == null ? MAPPER.createObjectNode() : ctx.engine().resolveNodeOmittingNoValue(props);
-        String explicitName = ctx.resolveOptionalWritten(resolved, "DeploymentConfigName");
-        if (explicitName != null && (explicitName.isBlank() || explicitName.length() > CONFIG_NAME_MAX_LENGTH)) {
-            throw invalid("DeploymentConfigName must be nonblank and at most 100 characters");
+        String platform = ctx.resolveOrDefault(props, "ComputePlatform", "Server");
+        Map<String, Object> fields = new TreeMap<>();
+        fields.put("computePlatform", platform);
+        for (String property : List.of("MinimumHealthyHosts", "TrafficRoutingConfig", "ZonalConfig")) {
+            if (props.hasNonNull(property)) {
+                fields.put(Character.toLowerCase(property.charAt(0)) + property.substring(1),
+                        configurationValue(props.get(property), property));
+            }
         }
-        String platform = ctx.resolveOrDefault(resolved, "ComputePlatform", "Server");
-        Map<String, Object> hosts = configurationObject(resolved, "MinimumHealthyHosts", "#");
-        Map<String, Object> traffic = configurationObject(resolved, "TrafficRoutingConfig", "#");
-        Map<String, Object> zones = configurationObject(resolved, "ZonalConfig", "#");
-        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes());
-        String name = ctx.changes(CONFIG, props, explicitName, resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH,
-                false, UnaryOperator.identity(), stub).name();
-        if (ctx.reusesPriorEntity(name) && !stub) {
+        String desired = MAPPER.valueToTree(fields).toString();
+        boolean changed = existing(resource, ctx)
+                && !desired.equals(resource.getAttributes().get(CONFIGURATION_ATTR));
+        String name = name(resource, props, "DeploymentConfigName", changed, ctx);
+        if (existing(resource, ctx) && ctx.reusesPriorEntity(name)) {
             service.getDeploymentConfig(ctx.region(), name);
-            resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
-            return;
+        } else {
+            service.createDeploymentConfig(ctx.region(), name,
+                    MAPPER.convertValue(fields.get("minimumHealthyHosts"), FIELDS), platform,
+                    MAPPER.convertValue(fields.get("trafficRoutingConfig"), FIELDS),
+                    MAPPER.convertValue(fields.get("zonalConfig"), FIELDS));
         }
-        service.createDeploymentConfig(ctx.region(), name, hosts, platform, traffic, zones);
         resource.setPhysicalId(name);
-        if (stub) {
-            resource.getAttributes().remove("Arn");
-        }
+        resource.getAttributes().put(CONFIGURATION_ATTR, desired);
     }
 
-    /** CodeDeploy uses lower-camel member names and 64-bit integers for zone monitoring durations. */
-    private static Map<String, Object> configurationObject(JsonNode parent, String property, String parentPath) {
-        JsonNode value = parent.get(property);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isObject()) {
-            throw invalid(property + " must be an object");
-        }
-        String path = parentPath + "/" + property;
-        for (String required : CONFIG_REQUIRED.getOrDefault(property, Set.of())) {
-            if (!value.hasNonNull(required)) {
-                throw CfnPropertyTypes.modelValidation(path + ": required key [" + required + "] not found)");
-            }
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonNode> member : value.properties()) {
-            String key = member.getKey();
-            if (!CONFIG_MEMBERS.get(property).contains(key)) {
-                throw invalid(property + " does not support " + key);
-            }
-            if (!member.getValue().isNull()) {
-                String apiName = Character.toLowerCase(key.charAt(0)) + key.substring(1);
-                Object apiValue = CONFIG_MEMBERS.containsKey(key)
-                        ? configurationObject(value, key, path) : configurationValue(member.getValue(), key);
-                result.put(apiName, apiValue);
-            }
-        }
-        return result;
-    }
-
+    /** Configuration schemas use lower-camel API keys, including the Type/Value pair used by host counts. */
     private static Object configurationValue(JsonNode value, String property) {
+        Set<String> members = CONFIG_MEMBERS.get(property);
+        if (members != null) {
+            if (!value.isObject()) {
+                throw invalid(property + " must be an object");
+            }
+            for (String required : CONFIG_REQUIRED.getOrDefault(property, Set.of())) {
+                if (!value.hasNonNull(required)) {
+                    throw invalid(property + "." + required + " is required");
+                }
+            }
+            Map<String, Object> result = new TreeMap<>();
+            value.fields().forEachRemaining(entry -> {
+                String key = entry.getKey();
+                if (!members.contains(key)) {
+                    throw invalid(property + " does not support " + key);
+                }
+                if (!entry.getValue().isNull()) {
+                    result.put(Character.toLowerCase(key.charAt(0)) + key.substring(1),
+                            configurationValue(entry.getValue(), key));
+                }
+            });
+            return result;
+        }
         if (value.isContainerNode() || value.isNull()) {
             throw invalid(property + " must be a scalar");
         }
@@ -380,7 +371,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
                     group.path("serviceRoleArn").asText(), fields);
         }
         replaceTags(snapshot.path("arn").asText(), MAPPER.convertValue(snapshot.path("tags"), TAGS));
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
         resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -457,7 +447,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, (type, id, region) -> delete(resource, type, id, region));
     }
@@ -482,9 +471,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (!ReplacementCleanup.rollback(resource, (type, id, region) -> delete(resource, type, id, region))) {
-            if (CONFIG.equals(resource.getResourceType())) {
-                return resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR) != null;
-            }
             restore(resource);
         }
         return true;
@@ -492,7 +478,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
         resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);

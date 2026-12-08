@@ -161,13 +161,7 @@ public final class SecurityGroupNftCompiler {
                 for (String address : additionalTransportAddresses) {
                     if (address.equals(logicalAddress) || logicalIpv6Addresses.contains(address)) {
                         identities.add(new AddressIdentity(address, address));
-                    } else if (address.contains(":")) {
-                        for (String logicalIpv6Address : logicalIpv6Addresses) {
-                            if (literal(logicalIpv6Address) && logicalIpv6Address.contains(":")) {
-                                identities.add(new AddressIdentity(logicalIpv6Address, address));
-                            }
-                        }
-                    } else if (literal(logicalAddress) && !logicalAddress.contains(":")) {
+                    } else if (!address.contains(":") && literal(logicalAddress) && !logicalAddress.contains(":")) {
                         identities.add(new AddressIdentity(logicalAddress, address));
                     }
                 }

@@ -4,8 +4,6 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this service. */
 public enum CodeBuildResourceType implements ArnResourcePrefix {
-    BUILD("build/"),
-    TOKEN("token/"),
     PROJECT("project/"),
     REPORT_GROUP("report-group/");
 

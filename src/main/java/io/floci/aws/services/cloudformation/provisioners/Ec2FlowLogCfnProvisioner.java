@@ -192,15 +192,14 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 orDefault(ctx.resolveOptional(props, "ResourceType"), DEFAULT_RESOURCE_TYPE));
         rejectIfChanged("TrafficType", existing.getTrafficType(),
                 orDefault(ctx.resolveOptional(props, "TrafficType"), DEFAULT_TRAFFIC_TYPE));
-        String destination = ctx.resolveOptional(props, "LogDestination");
-        String groupName = ctx.resolveOptional(props, "LogGroupName");
         rejectIfChanged("LogDestinationType", existing.getLogDestinationType(),
                 FlowLogService.effectiveLogDestinationType(ctx.resolveOptional(props, "LogDestinationType"),
-                        destination, groupName));
-        rejectIfChanged("LogDestination", existing.getLogDestination(), destination);
-        rejectIfChanged("LogGroupName",
-                FlowLogService.effectiveLogGroupName(existing.getLogDestination(), existing.getLogGroupName()),
-                FlowLogService.effectiveLogGroupName(destination, groupName));
+                        ctx.resolveOptional(props, "LogDestination"), ctx.resolveOptional(props, "LogGroupName")));
+        rejectIfChanged("LogDestination", existing.getLogDestination(),
+                ctx.resolveOptional(props, "LogDestination"));
+        rejectIfChanged("LogGroupName", existing.getLogGroupName(),
+                FlowLogService.effectiveLogGroupName(ctx.resolveOptional(props, "LogDestination"),
+                        ctx.resolveOptional(props, "LogGroupName")));
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));

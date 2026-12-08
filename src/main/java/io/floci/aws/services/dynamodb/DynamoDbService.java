@@ -26,7 +26,6 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.Capacity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
@@ -763,7 +762,7 @@ public class DynamoDbService {
         if (gsis != null && !gsis.isEmpty()) {
             for (GlobalSecondaryIndex gsi : gsis) {
                 validateGsiKeySchemaArity(gsi);
-                gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
+                gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
             }
             table.setGlobalSecondaryIndexes(new ArrayList<>(gsis));
         }
@@ -782,7 +781,7 @@ public class DynamoDbService {
                             + lsi.getIndexName() + " must have a sort key consisting of exactly "
                             + "one scalar attribute", 400);
                 }
-                lsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + lsi.getIndexName());
+                lsi.setIndexArn(table.getTableArn() + "/index/" + lsi.getIndexName());
             }
             table.setLocalSecondaryIndexes(new ArrayList<>(lsis));
         }
@@ -794,7 +793,7 @@ public class DynamoDbService {
             List<VectorIndex> created = new ArrayList<>();
             for (VectorIndexCreate create : vectorIndexCreates) {
                 VectorIndex vectorIndex = create.index();
-                vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
+                vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
                 created.add(vectorIndex);
             }
             table.setVectorIndexes(created);
@@ -1641,10 +1640,6 @@ public class DynamoDbService {
 
         String itemKey = buildItemKey(table, key, true);
 
-        if (updateExpression != null && !updateExpression.isEmpty()) {
-            DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, expressionAttrNames);
-        }
-
         // AWS refuses an over-limit statement before it evaluates the condition.
         if (sizeRule == UpdateSizeRule.UPDATE_ITEM && updateExpression != null) {
             DynamoDbItemSize.updateStatementSize(updateExpression, path -> parsePath(path, expressionAttrNames),
@@ -1699,14 +1694,10 @@ public class DynamoDbService {
                                     for (String setType : new String[]{"SS", "NS", "BS"}) {
                                         if (curAttr.has(setType) && value.has(setType)) {
                                             Set<String> removeSet = new HashSet<>();
-                                            for (JsonNode v : value.get(setType)) {
-                                                removeSet.add(setMemberKey(setType, v));
-                                            }
+                                            for (JsonNode v : value.get(setType)) removeSet.add(v.asText());
                                             ArrayNode newArr = objectMapper.createArrayNode();
                                             for (JsonNode v : curAttr.get(setType)) {
-                                                if (!removeSet.contains(setMemberKey(setType, v))) {
-                                                    newArr.add(v);
-                                                }
+                                                if (!removeSet.contains(v.asText())) newArr.add(v);
                                             }
                                             if (newArr.isEmpty()) {
                                                 item.remove(attrName);
@@ -1739,12 +1730,8 @@ public class DynamoDbService {
                                                 item.set(attrName, value);
                                             } else {
                                                 Set<String> existingSet = new LinkedHashSet<>();
-                                                for (JsonNode v : curAttr.get(setType)) {
-                                                    existingSet.add(setMemberKey(setType, v));
-                                                }
-                                                for (JsonNode v : value.get(setType)) {
-                                                    existingSet.add(setMemberKey(setType, v));
-                                                }
+                                                for (JsonNode v : curAttr.get(setType)) existingSet.add(v.asText());
+                                                for (JsonNode v : value.get(setType)) existingSet.add(v.asText());
                                                 ArrayNode newArr = objectMapper.createArrayNode();
                                                 for (String s : existingSet) newArr.add(s);
                                                 ((ObjectNode) curAttr).set(setType, newArr);
@@ -2247,7 +2234,7 @@ public class DynamoDbService {
                     if (key == null) {
                         throw new AwsException("ValidationException", "Key is required for DeleteRequest", 400);
                     }
-                    itemKey = buildItemKey(table, key, KeySurface.BATCH_DELETE);
+                    itemKey = buildItemKey(table, key, KeySurface.BATCH_WRITE);
                 } else {
                     continue;
                 }
@@ -2876,9 +2863,6 @@ public class DynamoDbService {
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
-                if (!updateExpression.isEmpty()) {
-                    DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, exprAttrNames);
-                }
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues);
             }
             validateKeyNotModified(table, key, item);
@@ -2986,8 +2970,8 @@ public class DynamoDbService {
         }
         boolean index = dimension.startsWith("dynamodb:index:");
         String[] parts = resourceId == null ? new String[0] : resourceId.split("/", -1);
-        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
-                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
+        if (parts.length != (index ? 4 : 2) || !"table".equals(parts[0]) || parts[1].isBlank()
+                || index && (!"index".equals(parts[2]) || parts[3].isBlank())) {
             throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
         }
         Objects.requireNonNull(decision);
@@ -3052,8 +3036,8 @@ public class DynamoDbService {
         }
         boolean index = dimension.startsWith("dynamodb:index:");
         String[] parts = resourceId.split("/", -1);
-        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
-                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
+        if (parts.length != (index ? 4 : 2) || !"table".equals(parts[0]) || parts[1].isBlank()
+                || index && (!"index".equals(parts[2]) || parts[3].isBlank())) {
             throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
         }
         if (min <= 0) {
@@ -3310,7 +3294,7 @@ public class DynamoDbService {
 
         for (GlobalSecondaryIndex gsi : gsiCreates) {
             gsi.retainWarmThroughput(table.getBillingMode());
-            gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
+            gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
             table.getGlobalSecondaryIndexes().add(gsi);
         }
 
@@ -3320,7 +3304,7 @@ public class DynamoDbService {
 
         for (VectorIndexCreate create : vectorIndexCreates) {
             VectorIndex vectorIndex = create.index();
-            vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
+            vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
             vectorIndex.setIndexStatus("CREATING");
             vectorIndex.setCreationStartedAt(clock.instant());
             table.getVectorIndexes().add(vectorIndex);
@@ -4143,16 +4127,14 @@ public class DynamoDbService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && DynamoDbResourceType.INDEX.segment().equals(parts[2]);
-        if (!DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts.length != 2 && !index) {
+        boolean index = parts.length == 4 && "index".equals(parts[2]);
+        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
             return Map.of();
         }
         TableDefinition table = AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
                 regionKey(parsed.region(), parts[1])).orElse(null);
         if (table == null || table.getTableArn() == null
-                || !arn.equals(index
-                        ? table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + parts[3]
-                        : table.getTableArn())
+                || !arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
                 || index && !table.holdsIndex(parts[3])) {
             return Map.of();
         }
@@ -4280,6 +4262,7 @@ public class DynamoDbService {
             throw new AwsException("ValidationException",
                     "Invalid UpdateExpression: The expression can not be empty;", 400);
         }
+        DynamoDbUpdateExpressionSyntax.check(expression);
         // AWS tokenizes UpdateExpression whitespace-insensitively, so collapse runs of
         // whitespace (newlines, tabs, multiple spaces) so clause-keyword dispatch and the
         // comma-separated action parsing below work regardless of formatting. Normalize
@@ -4466,7 +4449,7 @@ public class DynamoDbService {
         if (startsWithFunctionCall(expr.toLowerCase(), "if_not_exists")) {
             String[] args = extractFunctionArgs(expr);
             if (args.length == 2) {
-                String checkAttr = stripOuterParens(args[0]);
+                String checkAttr = resolveAttributeName(stripOuterParens(args[0]), exprAttrNames);
                 if (hasValueAtPath(item, checkAttr, exprAttrNames)) {
                     return getValueAtPath(item, checkAttr, exprAttrNames);
                 }
@@ -4476,7 +4459,7 @@ public class DynamoDbService {
         } else if (expr.startsWith(":") && exprAttrValues != null) {
             return exprAttrValues.get(expr);
         }
-        JsonNode value = getValueAtPath(item, expr, exprAttrNames);
+        JsonNode value = getValueAtPath(item, resolveAttributeName(expr, exprAttrNames), exprAttrNames);
         if (value == null) {
             throw UpdateOperandException.absentAttribute();
         }
@@ -4642,8 +4625,8 @@ public class DynamoDbService {
                 return addValue;
             }
             Set<String> combined = new LinkedHashSet<>();
-            existingValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
-            addValue.get("NS").forEach(n -> combined.add(setMemberKey("NS", n)));
+            existingValue.get("NS").forEach(n -> combined.add(n.asText()));
+            addValue.get("NS").forEach(n -> combined.add(n.asText()));
             ArrayNode arrayNode = result.putArray("NS");
             combined.forEach(arrayNode::add);
             return result;
@@ -4746,13 +4729,10 @@ public class DynamoDbService {
 
         if (deleteValue.has("NS") && existingValue.has("NS")) {
             Set<String> toRemove = new LinkedHashSet<>();
-            deleteValue.get("NS").forEach(n -> toRemove.add(setMemberKey("NS", n)));
+            deleteValue.get("NS").forEach(n -> toRemove.add(n.asText()));
             List<String> remaining = new ArrayList<>();
             existingValue.get("NS").forEach(n -> {
-                String member = setMemberKey("NS", n);
-                if (!toRemove.contains(member)) {
-                    remaining.add(member);
-                }
+                if (!toRemove.contains(n.asText())) remaining.add(n.asText());
             });
             if (remaining.isEmpty()) return null;
             ArrayNode arrayNode = result.putArray("NS");
@@ -4775,11 +4755,6 @@ public class DynamoDbService {
 
         // DELETE on non-set types or mismatched set types is a no-op per DynamoDB spec
         return existingValue;
-    }
-
-    /** Set members compare as text, except number-set members, which compare by numeric value. */
-    private static String setMemberKey(String setType, JsonNode member) {
-        return "NS".equals(setType) ? DynamoDbNumberUtils.validateAndNormalize(member.asText()) : member.asText();
     }
 
     String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
@@ -5358,8 +5333,7 @@ public class DynamoDbService {
     // AWS words a key rejection by the surface the key arrived on. A PutItem item body
     // names the mismatched types, a Key argument and a BatchWriteItem entry report a
     // schema mismatch instead. An empty key value is worded the same on every surface.
-    // A Key argument and a BatchWriteItem DeleteRequest key may hold only the key attributes.
-    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE, BATCH_DELETE }
+    enum KeySurface { ITEM_BODY, KEY_ARGUMENT, BATCH_WRITE }
 
     String buildItemKey(TableDefinition table, JsonNode item) {
         return buildItemKey(table, item, KeySurface.ITEM_BODY);
@@ -5370,24 +5344,6 @@ public class DynamoDbService {
     }
 
     String buildItemKey(TableDefinition table, JsonNode item, KeySurface surface) {
-        String itemKey = buildItemKeyValues(table, item, surface);
-        if (surface == KeySurface.KEY_ARGUMENT || surface == KeySurface.BATCH_DELETE) {
-            requireKeyElementsOnly(table, item);
-        }
-        return itemKey;
-    }
-
-    void requireKeyElementsOnly(TableDefinition table, JsonNode key) {
-        String pkName = table.getPartitionKeyName();
-        String skName = table.getSortKeyName();
-        for (String name : (Iterable<String>) key::fieldNames) {
-            if (!name.equals(pkName) && !name.equals(skName)) {
-                throw new KeySchemaMismatchException("The provided key element does not match the schema");
-            }
-        }
-    }
-
-    private String buildItemKeyValues(TableDefinition table, JsonNode item, KeySurface surface) {
         String pkName = table.getPartitionKeyName();
         JsonNode pkAttr = item.get(pkName);
         if (pkAttr == null) {
@@ -5721,10 +5677,34 @@ public class DynamoDbService {
             case "NULL" -> attrValue == null;
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> actual != null && compareValue != null && actual.startsWith(compareValue);
-            case "CONTAINS" -> attrValue != null && compareAttr != null
-                    && ExpressionEvaluator.contains(attrValue, compareAttr);
-            case "NOT_CONTAINS" -> attrValue == null || compareAttr == null
-                    || !ExpressionEvaluator.contains(attrValue, compareAttr);
+            case "CONTAINS" -> {
+                if (attrValue == null || compareAttr == null) yield false;
+                if (attrValue.has("S") && compareAttr.has("S")) {
+                    yield attrValue.get("S").asText().contains(compareAttr.get("S").asText());
+                }
+                if (attrValue.has("SS") && compareAttr.has("S")) {
+                    String target = compareAttr.get("S").asText();
+                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield true; }
+                    yield false;
+                }
+                if (attrValue.has("NS") && compareAttr.has("N")) {
+                    String target = compareAttr.get("N").asText();
+                    for (JsonNode elem : attrValue.get("NS")) { if (target.equals(elem.asText())) yield true; }
+                    yield false;
+                }
+                yield false;
+            }
+            case "NOT_CONTAINS" -> {
+                if (attrValue == null || compareAttr == null) yield true;
+                if (attrValue.has("S") && compareAttr.has("S"))
+                    yield !attrValue.get("S").asText().contains(compareAttr.get("S").asText());
+                if (attrValue.has("SS") && compareAttr.has("S")) {
+                    String target = compareAttr.get("S").asText();
+                    for (JsonNode elem : attrValue.get("SS")) { if (target.equals(elem.asText())) yield false; }
+                    yield true;
+                }
+                yield true;
+            }
             case "IN" -> {
                 if (actual == null || avl == null) yield false;
                 for (JsonNode v : avl) { if (actual.equals(extractScalarValue(v))) yield true; }
@@ -6218,7 +6198,7 @@ public class DynamoDbService {
         Instant time = exportTime != null ? exportTime : startTime;
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
-        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix() + table.getTableName() + DynamoDbResourceType.EXPORT.nestedPrefix() + exportId).toString();
+        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix() + table.getTableName() + "/export/" + exportId).toString();
 
         ExportDescription desc = new ExportDescription();
         desc.setExportArn(exportArn);
@@ -6804,7 +6784,7 @@ public class DynamoDbService {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         String importArn = AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                DynamoDbResourceType.TABLE.prefix() + tableName + DynamoDbResourceType.IMPORT.nestedPrefix() + newJobId()).toString();
+                DynamoDbResourceType.TABLE.prefix() + tableName + "/import/" + newJobId()).toString();
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -6820,7 +6800,7 @@ public class DynamoDbService {
         desc.setInputCompressionType(request.path("InputCompressionType").asText("NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(AwsArnUtils.Arn.of("logs", region, accountId,
-                CloudWatchLogsResourceType.LOG_GROUP.prefix() + "/aws-dynamodb/imports:*").toString());
+                "log-group:/aws-dynamodb/imports:*").toString());
         desc.setStartTime(clock.instant().getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);

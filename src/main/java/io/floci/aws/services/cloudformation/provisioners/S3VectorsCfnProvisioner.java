@@ -8,8 +8,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.kms.KmsResourceType;
-import io.floci.aws.services.s3vectors.S3VectorsResourceType;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -31,8 +30,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
-                    + KmsResourceType.KEY.prefix() + ".+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:key/.+");
 
     private final S3VectorsService service;
 
@@ -77,7 +75,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceBucketTags(name, tags, ctx.region());
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3TablesResourceType.BUCKET.prefix() + name);
             bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region());
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
@@ -104,7 +102,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceIndexTags(bucketName, name, tags, ctx.region());
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName + S3VectorsResourceType.INDEX.prefix() + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3TablesResourceType.BUCKET.prefix() + bucketName + "/index/" + name);
             JsonNode metadataKeys = props.path("MetadataConfiguration").path("NonFilterableMetadataKeys");
             List<String> keys = new ArrayList<>();
             if (!metadataKeys.isMissingNode()) {

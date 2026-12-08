@@ -6,7 +6,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -49,8 +48,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
             return;
         }
         if (!"lambda".equals(arn.service()) || !account.equals(arn.accountId())
-                || !arn.resource().matches(LambdaResourceType.FUNCTION.prefix()
-                        + "[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_$-]+)?")) {
+                || !arn.resource().matches("function:[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_$-]+)?")) {
             throw invalid("This admission path supports same-account Lambda functions and logical Logs destinations.");
         }
         if (!lambda.functionExists(region, destinationArn)) {
