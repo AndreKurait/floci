@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -97,6 +99,41 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         assertFalse(helperExists.get());
         assertFalse(addressOwned.get());
         assertTrue(journal.helpers().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedRegistrationRetainsItsNamespaceForRetirement(boolean batch) {
+        IllegalStateException registrationError = new IllegalStateException("Route reconciliation failed");
+        doThrow(registrationError).when(routing).register(any(), anyString(), any());
+        assertSame(registrationError, assertThrows(IllegalStateException.class,
+                () -> register("helper-old", "172.18.0.2")));
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
+
+        IllegalStateException removalError = new IllegalStateException("Namespace removal failed");
+        doThrow(removalError).doNothing().when(lifecycle).removeIfExistsStrict("helper-old");
+        assertSame(removalError, assertThrows(IllegalStateException.class, retirement(batch)::run));
+        verify(routing, never()).unregister("eni-a");
+
+        retirement(batch).run();
+        verify(lifecycle, times(2)).removeIfExistsStrict("helper-old");
+        verify(routing).unregister("eni-a");
+        assertTrue(journal.helpers().isEmpty());
+    }
+
+    @Test
+    void capturedRollbackLeavesReadmittedHelperInPlace() {
+        doThrow(new IllegalStateException("Route reconciliation failed")).doNothing()
+                .when(routing).register(any(), anyString(), any());
+        assertThrows(IllegalStateException.class, () -> register("helper-old", "172.18.0.2"));
+        Runnable rollback = manager.captureUnregister("eni-a");
+
+        registerExistingHelper("helper-old", "172.18.0.2");
+        rollback.run();
+
+        assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
+        verify(lifecycle, never()).removeIfExistsStrict("helper-old");
+        verify(routing, never()).unregister("eni-a");
     }
 
     @ParameterizedTest
@@ -245,6 +282,10 @@ class SecurityGroupFirewallRetirementOwnershipTest {
 
     private void register(String helper, String address) {
         journal.initialize(helper);
+        registerExistingHelper(helper, address);
+    }
+
+    private void registerExistingHelper(String helper, String address) {
         manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a",
                 "eni-a", "10.0.1.10", address, Set.of(), List.of()), helper, Map.of());
     }
