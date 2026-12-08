@@ -56,8 +56,12 @@ class Route53DnsResolutionTest {
     void cleanupZones() {
         for (String zoneId : createdZoneIds) {
             try {
-                List<Map<String, Object>> deletes = route53Service.listResourceRecordSets(zoneId, null, null, 100).stream()
-                        .filter(rrs -> !"NS".equals(rrs.getType()) && !"SOA".equals(rrs.getType()))
+                List<ResourceRecordSet> sets = route53Service.listResourceRecordSets(zoneId, null, null, 100);
+                String apex = sets.stream().filter(rrs -> "SOA".equals(rrs.getType()))
+                        .map(ResourceRecordSet::getName).findFirst().orElse("");
+                List<Map<String, Object>> deletes = sets.stream()
+                        .filter(rrs -> !"SOA".equals(rrs.getType())
+                                && !("NS".equals(rrs.getType()) && apex.equalsIgnoreCase(rrs.getName())))
                         .map(rrs -> Map.<String, Object>of("action", "DELETE", "rrs", rrs))
                         .toList();
                 if (!deletes.isEmpty()) {
@@ -117,106 +121,6 @@ class Route53DnsResolutionTest {
         Optional<DnsAnswer> result = resolveFromVpc("alias." + zone);
         assertTrue(result.isPresent());
         assertEquals(120, result.get().ttlSeconds());
-    }
-
-    @Test
-    void publicAliasUsesTheResourceAddressesAndTtlWithThePublicZoneAuthority() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "owned.elb.example.");
-        Mockito.when(embeddedDnsServer.resolvePublicAliasTarget(zone + ".", "owned.elb.example.", id, 1, null, null))
-                .thenReturn(Optional.of(DnsAnswer.records(List.of("198.51.100.4", "198.51.100.5"), 60)));
-
-        DnsAnswer answer = dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow();
-        assertEquals(List.of("198.51.100.4", "198.51.100.5"), answer.addresses());
-        assertEquals(60, answer.ttlSeconds());
-        assertEquals(zone + ".", answer.authority().name());
-        assertEquals(0, answer.responseCode());
-        DnsAnswer ipv6 = dnsRecordSource.resolveAuthoritative(zone, 28).orElseThrow();
-        assertTrue(ipv6.isEmpty());
-        assertTrue(ipv6.nameExists());
-        Mockito.verifyNoInteractions(dnsLookupHelper);
-    }
-
-    @Test
-    void publicAliasCannotResolveUnownedTargetsThroughUpstreamDns() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "unowned.localhost.floci.io.");
-        Mockito.when(embeddedDnsServer.resolvePublicAliasTarget(zone + ".", "unowned.localhost.floci.io.", id, 1, null, null))
-                .thenReturn(Optional.empty());
-
-        assertEquals(5, dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow().responseCode());
-        Mockito.verifyNoInteractions(dnsLookupHelper);
-    }
-
-    @Test
-    void validatedPublicAliasPreservesItsUpstreamTransportThroughZoneValidation() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "owned.elb.example.");
-        Mockito.when(embeddedDnsServer.resolvePublicAliasTarget(zone + ".", "owned.elb.example.", id, 1, null, null))
-                .thenReturn(Optional.of(DnsAnswer.records(List.of("172.18.0.2"), 45).viaUpstream()));
-
-        DnsAnswer answer = dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow();
-        assertTrue(answer.upstream());
-        assertEquals(List.of("172.18.0.2"), answer.addresses());
-        assertEquals(45, answer.ttlSeconds());
-        assertEquals(zone + ".", answer.authority().name());
-        assertFalse(dnsRecordSource.resolveAuthoritative(zone, 28).orElseThrow().upstream());
-        Mockito.verifyNoInteractions(dnsLookupHelper);
-    }
-
-    @Test
-    void publicAliasWithoutActiveAddressesPreservesTheNameAndNegativeAuthority() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "owned.elb.example.");
-        Mockito.when(embeddedDnsServer.resolvePublicAliasTarget(zone + ".", "owned.elb.example.", id, 1, null, null))
-                .thenReturn(Optional.of(DnsAnswer.noData()));
-
-        DnsAnswer answer = dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow();
-        assertTrue(answer.isEmpty());
-        assertTrue(answer.nameExists());
-        assertEquals(zone + ".", answer.authority().name());
-        assertEquals(0, answer.responseCode());
-    }
-
-    @Test
-    void publicWeightedAliasHealthEvaluationRemainsRefused() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "owned.elb.example.");
-        ResourceRecordSet alias = route53Service.listResourceRecordSets(id, null, null, 100).stream()
-                .filter(record -> record.getAliasTarget() != null).findFirst().orElseThrow();
-        alias.getAliasTarget().setEvaluateTargetHealth(true);
-        alias.setSetIdentifier("weighted");
-        alias.setWeight(1L);
-        route53Service.changeResourceRecordSets(id, List.of(Map.of("action", "UPSERT", "rrs", alias)), null);
-
-        assertEquals(5, dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow().responseCode());
-        Mockito.verify(embeddedDnsServer).getServerIp();
-        Mockito.verifyNoMoreInteractions(embeddedDnsServer);
-        Mockito.verifyNoInteractions(dnsLookupHelper);
-    }
-
-    @Test
-    void simplePublicAliasHealthEvaluationRetainsTheOwnedTargetAnswer() {
-        String zone = uniqueZone();
-        String id = createPublicZone(zone);
-        addAlias(id, zone, "A", "owned.elb.example.");
-        ResourceRecordSet alias = route53Service.listResourceRecordSets(id, null, null, 100).stream()
-                .filter(record -> record.getAliasTarget() != null).findFirst().orElseThrow();
-        alias.getAliasTarget().setEvaluateTargetHealth(true);
-        route53Service.changeResourceRecordSets(id, List.of(Map.of("action", "UPSERT", "rrs", alias)), null);
-        Mockito.when(embeddedDnsServer.resolvePublicAliasTarget(zone + ".", "owned.elb.example.", id, 1, null, null))
-                .thenReturn(Optional.of(DnsAnswer.records(List.of("198.51.100.4"), 60)));
-
-        DnsAnswer answer = dnsRecordSource.resolveAuthoritative(zone, 1).orElseThrow();
-        assertEquals(0, answer.responseCode());
-        assertEquals(List.of("198.51.100.4"), answer.addresses());
-        assertEquals(60, answer.ttlSeconds());
-        Mockito.verifyNoInteractions(dnsLookupHelper);
     }
 
     @Test
@@ -555,12 +459,12 @@ class Route53DnsResolutionTest {
         String id = createPrivateZone(zone);
         String name = "_api._tcp." + zone;
         addRecord(id, name, "SRV", " \t65535\t 65535  65535\tTarget." + zone + ". \t", 0L);
-        DnsAnswer answer = resolveFromVpc(name.toUpperCase() + ".", 33).orElseThrow();
+        DnsAnswer answer = dnsRecordSource.resolve(name.toUpperCase() + ".", 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow();
         assertEquals(0, answer.ttlSeconds());
         assertEquals(List.of(new DnsRecord.Srv(65535, 65535, 65535, "Target." + zone + ".")), answer.records());
         addRecord(id, "_unavailable._tcp." + zone, "SRV", "0 0 0 .");
         assertEquals(List.of(new DnsRecord.Srv(0, 0, 0, ".")),
-                resolveFromVpc("_unavailable._tcp." + zone, 33).orElseThrow().records());
+                dnsRecordSource.resolve("_unavailable._tcp." + zone, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow().records());
     }
 
     @ParameterizedTest
@@ -576,7 +480,7 @@ class Route53DnsResolutionTest {
         set.setRecords(List.of(new ResourceRecord("0 0 8080 target." + zone)));
         route53Service.changeResourceRecordSets(id, List.of(Map.of("action", "CREATE", "rrs", set)), null);
 
-        DnsAnswer answer = resolveFromVpc(name, 33).orElseThrow();
+        DnsAnswer answer = dnsRecordSource.resolve(name, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow();
         assertEquals(0, answer.responseCode());
         assertEquals(expectedTtl, answer.ttlSeconds());
         assertEquals(List.of(new DnsRecord.Srv(0, 0, 8080, "target." + zone)), answer.records());
@@ -596,7 +500,7 @@ class Route53DnsResolutionTest {
         values.add("0 100 8080 valid." + zone);
         values.add(value);
         addRecords(id, name, "SRV", values);
-        DnsAnswer answer = resolveFromVpc(name, 33).orElseThrow();
+        DnsAnswer answer = dnsRecordSource.resolve(name, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow();
         assertEquals(5, answer.responseCode());
         assertTrue(answer.isEmpty());
         Mockito.verifyNoInteractions(dnsLookupHelper);
@@ -607,10 +511,10 @@ class Route53DnsResolutionTest {
         String zone = uniqueZone();
         String id = createPrivateZone(zone);
         addRecord(id, "address." + zone, "A", "192.0.2.1");
-        assertEquals(DnsAnswer.noData(), resolveFromVpc("address." + zone, 33).orElseThrow());
-        assertEquals(DnsAnswer.noData(), resolveFromVpc(zone, 33).orElseThrow());
-        assertEquals(DnsAnswer.nxDomain(), resolveFromVpc("absent." + zone, 33).orElseThrow());
-        assertEquals(List.of("192.0.2.1"), resolveFromVpc("address." + zone, 1).orElseThrow().addresses());
+        assertEquals(DnsAnswer.noData(), dnsRecordSource.resolve("address." + zone, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow());
+        assertEquals(DnsAnswer.noData(), dnsRecordSource.resolve(zone, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow());
+        assertEquals(DnsAnswer.nxDomain(), dnsRecordSource.resolve("absent." + zone, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow());
+        assertEquals(List.of("192.0.2.1"), dnsRecordSource.resolve("address." + zone, 1, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow().addresses());
 
         String publicZone = uniqueZone();
         String publicId = route53Service.createHostedZone(publicZone, UUID.randomUUID().toString(),
@@ -618,10 +522,10 @@ class Route53DnsResolutionTest {
         createdZoneIds.add(publicId);
         String publicName = "_api._tcp." + publicZone;
         addRecord(publicId, publicName, "SRV", "0 100 8080 target." + publicZone);
-        assertTrue(resolveFromVpc(publicName, 33).isEmpty());
+        assertTrue(dnsRecordSource.resolve(publicName, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).isEmpty());
         assertTrue(dnsRecordSource.resolveAuthoritative(publicName, 33).isEmpty());
-        assertTrue(resolveFromVpc(null, 33).isEmpty());
-        assertTrue(resolveFromVpc(" ", 33).isEmpty());
+        assertTrue(dnsRecordSource.resolve(null, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).isEmpty());
+        assertTrue(dnsRecordSource.resolve(" ", 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).isEmpty());
         Mockito.verifyNoInteractions(dnsLookupHelper);
     }
 
@@ -637,18 +541,44 @@ class Route53DnsResolutionTest {
         set.setWeight(100L);
         set.setRecords(List.of(new ResourceRecord("0 100 8080 target." + zone)));
         route53Service.changeResourceRecordSets(id, List.of(Map.of("action", "CREATE", "rrs", set)), null);
-        assertEquals(5, resolveFromVpc(set.getName(), 33).orElseThrow().responseCode());
+        assertEquals(5, dnsRecordSource.resolve(set.getName(), 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow().responseCode());
     }
 
     @Test
-    void unknownCallerDoesNotReadPrivateRecords() {
+    void publicRecordSetsComeOnlyFromTheZoneTheDnsServerAnswersFrom() {
         String zone = uniqueZone();
-        addRecord(createPrivateZone(zone), "api." + zone, "A", "10.0.1.100");
+        String zoneId = createPublicZone(zone);
+        addRecord(zoneId, "shop." + zone, "TXT", "\"proof\"");
+        addRecord(zoneId, "edge.sub." + zone, "TXT", "\"proof\"");
+        addRecord(zoneId, "sub." + zone, "NS", "ns1.example.net");
 
-        assertTrue(dnsRecordSource.resolveIpv4("api." + zone).isEmpty());
-        assertTrue(dnsRecordSource.resolve("api." + zone, 1, null).isEmpty());
-        assertTrue(dnsRecordSource.resolvePrivate("api." + zone, 1, null).isEmpty());
-        assertTrue(dnsRecordSource.resolvePrivate("api." + zone, 28, null).isEmpty());
+        assertEquals(1, route53Service.publicRecordSets("shop." + zone, "TXT").size());
+        assertTrue(route53Service.isPublicZoneApex(zone));
+        assertTrue(route53Service.publicRecordSets("edge.sub." + zone, "TXT").isEmpty(),
+                "a name below a delegation is the delegated zone's to answer");
+        assertEquals(5, dnsRecordSource.resolveAuthoritative("edge.sub." + zone, 16, (ClientVpc) null)
+                .orElseThrow().responseCode());
+
+        createPublicZone(zone);
+        assertTrue(route53Service.publicRecordSets("shop." + zone, "TXT").isEmpty(),
+                "two zones of the same name leave no single authority");
+        assertFalse(route53Service.isPublicZoneApex(zone));
+        assertEquals(5, dnsRecordSource.resolveAuthoritative("shop." + zone, 16, (ClientVpc) null)
+                .orElseThrow().responseCode());
+    }
+
+    @Test
+    void unknownCallerRetainsPrivateRecords() {
+        String zone = uniqueZone();
+        String id = createPrivateZone(zone);
+        addRecord(id, "api." + zone, "A", "10.0.1.100");
+        addRecord(id, "leaf.branch." + zone, "A", "10.0.1.101");
+
+        assertEquals(List.of("10.0.1.100"), dnsRecordSource.resolveIpv4("api." + zone).map(DnsAnswer::addresses).orElse(List.of()));
+        assertEquals(List.of("10.0.1.100"), dnsRecordSource.resolve("api." + zone, 1, null).orElseThrow().addresses());
+        assertEquals(DnsAnswer.noData(), dnsRecordSource.resolve("api." + zone, 28, null).orElseThrow());
+        assertEquals(DnsAnswer.noData(), dnsRecordSource.resolve("branch." + zone, 1, null).orElseThrow());
+        assertEquals(DnsAnswer.nxDomain(), dnsRecordSource.resolve("absent." + zone, 1, null).orElseThrow());
     }
 
     @ParameterizedTest
@@ -670,21 +600,11 @@ class Route53DnsResolutionTest {
     }
 
     private Optional<DnsAnswer> resolveFromVpc(String name) {
-        return resolveFromVpc(name, 1);
-    }
-
-    private Optional<DnsAnswer> resolveFromVpc(String name, int type) {
-        return dnsRecordSource.resolve(name, type, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345"));
+        return dnsRecordSource.resolve(name, 1, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345"));
     }
 
     private String createPrivateZone(String name) {
         return createPrivateZone(name, "vpc-12345");
-    }
-
-    private String createPublicZone(String name) {
-        String id = route53Service.createHostedZone(name, UUID.randomUUID().toString(), null, null).zone().getId();
-        createdZoneIds.add(id);
-        return id;
     }
 
     private String createPrivateZone(String name, String vpcId) {
@@ -694,6 +614,13 @@ class Route53DnsResolutionTest {
                 UUID.randomUUID().toString(),
                 "test private zone",
                 new VpcAssociation(vpcId, "us-east-1")).zone().getId();
+        createdZoneIds.add(id);
+        return id;
+    }
+
+    private String createPublicZone(String name) {
+        String id = route53Service.createHostedZone(name + ".", UUID.randomUUID().toString(), "public zone", null)
+                .zone().getId();
         createdZoneIds.add(id);
         return id;
     }

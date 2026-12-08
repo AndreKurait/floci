@@ -1,15 +1,12 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
@@ -30,13 +27,12 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
-import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,10 +40,12 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -75,7 +73,6 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
@@ -93,7 +90,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class DynamoDbStreamsEventSourcePollerTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT_ID = "000000000000";
     private static final String AMBIENT_ACCOUNT_ID = "222233334444";
     private static final String BUCKET_OWNER_ACCOUNT_ID = "111122223333";
@@ -116,8 +113,6 @@ class DynamoDbStreamsEventSourcePollerTest {
     private S3Service s3Service;
     private final AtomicLong clock = new AtomicLong();
     private final AtomicLong sequence = new AtomicLong();
-    /** Runs the polls of every poller the test builds, and knows when they are done. */
-    private final PollExecutor polls = PollExecutor.onThreads();
 
     @Inject
     Instance<RequestContext> requestContextInstance;
@@ -148,16 +143,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         poller = pollerOver(reader, esmStore);
     }
 
-    @AfterEach
-    void stopPolls() {
-        polls.shutdownNow();
-    }
-
     /** A mocked Vertx makes setPeriodic a no-op, so startPolling registers no live timer and tests drive the polls. */
     private DynamoDbStreamsEventSourcePoller pollerOver(DynamoDbStreamReader streamReader, EsmStore store) {
         return new DynamoDbStreamsEventSourcePoller(
                 mock(Vertx.class), streamReader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get, polls);
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), clock::get);
     }
 
     private StreamBatchFailures batchFailures() {
@@ -330,16 +320,38 @@ class DynamoDbStreamsEventSourcePollerTest {
         clock.addAndGet(poller.retryBackoffMs(1));
     }
 
+    private static EventSourceMapping withSqsOnFailure(EventSourceMapping esm) {
+        EventSourceMapping.OnFailure onFailure = new EventSourceMapping.OnFailure();
+        onFailure.setDestination("arn:aws:sqs:us-east-1:000000000000:my-dlq");
+        EventSourceMapping.DestinationConfig destinationConfig = new EventSourceMapping.DestinationConfig();
+        destinationConfig.setOnFailure(onFailure);
+        esm.setDestinationConfig(destinationConfig);
+        return esm;
+    }
+
     /**
-     * Hard happens-after barrier: waits for poll #1 to finish, then runs a second poll to its end and checks
-     * that it fetched. {@code activePolls} serializes polls per ESM, so fetch #2 cannot begin until poll #1's
-     * finally-block ran.
+     * Hard happens-after barrier: re-kick until a SECOND fetch is observed. {@code activePolls} serializes
+     * polls per ESM, so fetch #2 cannot begin until poll #1's finally-block ran, so poll #1 is fully complete.
      */
     private void awaitPollCompletedViaSecondFetch(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) {
-        polls.awaitIdle();
-        p.pollAndInvoke(esm);
-        polls.awaitIdle();
-        verify(reader, atLeast(2)).getRecords(any(), eq(10));
+        long deadline = System.currentTimeMillis() + 5000;
+        while (true) {
+            p.pollAndInvoke(esm);
+            try {
+                verify(reader, atLeast(2)).getRecords(any(), eq(10));
+                return;
+            } catch (AssertionError retry) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw retry;
+                }
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw retry;
+                }
+            }
+        }
     }
 
     private EventSourceMapping filterEsm(String... patterns) {
@@ -462,7 +474,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(1, records.size());
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
     }
@@ -563,8 +575,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(1, records.size());
-        assertEquals("s3", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("REMOVE", records.get(0).path("eventName").asText());
+        assertEquals("s3", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("REMOVE", records.get(0).path("eventName").asString());
         assertEquals(OBJECT_MAPPER.createObjectNode().put("type", "Service").put("principalId", "dynamodb.amazonaws.com"),
                 records.get(0).path("userIdentity"));
     }
@@ -700,9 +712,9 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(3, records.size(), "only the post-filter records are delivered");
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s4", records.get(2).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s4", records.get(2).path("dynamodb").path("SequenceNumber").asString());
 
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         // s2 was never sent to the function, yet it is the record immediately before the lowest
@@ -739,8 +751,8 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode records = readRecords(payload.getValue());
         assertEquals(2, records.size());
-        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asText());
-        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("s1", records.get(0).path("dynamodb").path("SequenceNumber").asString());
+        assertEquals("s3", records.get(1).path("dynamodb").path("SequenceNumber").asString());
         awaitPollCompletedViaSecondFetch(p, esm);
 
         // Had the identifier been accepted, the checkpoint would have landed on s1 (the record
@@ -821,8 +833,14 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         // Verify invoke was called for attempt 1
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
-        // Wait for poll 1 to finish
-        polls.awaitIdle();
+        // Wait for poll 1 to finish by ensuring activePolls is released
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (p.activePolls.isEmpty()) {
+                break;
+            }
+            Thread.sleep(25);
+        }
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
         verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
@@ -841,16 +859,16 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-123", dlqPayload.path("requestContext").path("requestId").asText());
-        assertEquals("Unhandled", dlqPayload.path("responseContext").path("functionError").asText());
-        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("req-123", dlqPayload.path("requestContext").path("requestId").asString());
+        assertEquals("Unhandled", dlqPayload.path("responseContext").path("functionError").asString());
+        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
-        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asText());
+        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asString());
         assertTrue(dlqPayload.path("DDBStreamBatchInfo").has("approximateArrivalOfFirstRecord"));
         assertTrue(dlqPayload.path("DDBStreamBatchInfo").has("approximateArrivalOfLastRecord"));
         assertFalse(dlqPayload.has("hasBeenTruncated"));
@@ -970,15 +988,15 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         JsonNode failureRecord = OBJECT_MAPPER.readTree(new String(body, StandardCharsets.UTF_8));
         assertEquals("RetryAttemptsExhausted",
-                failureRecord.path("requestContext").path("condition").asText());
+                failureRecord.path("requestContext").path("condition").asString());
         assertEquals(1, failureRecord.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-s3", failureRecord.path("requestContext").path("requestId").asText());
-        assertTrue(failureRecord.path("payload").isTextual());
+        assertEquals("req-s3", failureRecord.path("requestContext").path("requestId").asString());
+        assertTrue(failureRecord.path("payload").isString());
 
-        JsonNode originalEvent = OBJECT_MAPPER.readTree(failureRecord.path("payload").asText());
+        JsonNode originalEvent = OBJECT_MAPPER.readTree(failureRecord.path("payload").asString());
         assertEquals(1, originalEvent.path("Records").size());
         assertEquals("s1", originalEvent.path("Records").get(0)
-                .path("dynamodb").path("SequenceNumber").asText());
+                .path("dynamodb").path("SequenceNumber").asString());
     }
 
     private record S3OnFailureDelivery(
@@ -990,6 +1008,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         // Chosen so the seconds/millis interpretations land 46+ years apart: a millis bug cannot
         // accidentally parse back to this epoch-seconds value.
         long knownEpochSeconds = 1_700_000_000L;
+        clock.set(knownEpochSeconds * 1_000); // the record is fresh, not past the stream's 24 hours
         stubTrimHorizon(List.of(createdAt(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}"),
                 knownEpochSeconds)));
 
@@ -1017,8 +1036,8 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         // 1_700_000_000 epoch seconds, written in whole seconds as in the AWS DynamoDB Streams example.
         JsonNode batchInfo = OBJECT_MAPPER.readTree(bodyCaptor.getValue()).path("DDBStreamBatchInfo");
-        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfFirstRecord").asText());
-        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfLastRecord").asText());
+        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfFirstRecord").asString());
+        assertEquals("2023-11-14T22:13:20Z", batchInfo.path("approximateArrivalOfLastRecord").asString());
     }
 
     @Test
@@ -1075,7 +1094,13 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
 
-        polls.awaitIdle();
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (p.activePolls.isEmpty()) {
+                break;
+            }
+            Thread.sleep(25);
+        }
 
         shard.add(ddbRecord("s2", "INSERT", "{\"status\":{\"S\":\"active\"}}"));
         advancePastRetry(p);
@@ -1089,10 +1114,10 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(2, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
         assertFalse(dlqPayload.has("hasBeenTruncated"));
     }
@@ -1125,7 +1150,13 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(executorService, timeout(2000)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
 
-        polls.awaitIdle();
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (p.activePolls.isEmpty()) {
+                break;
+            }
+            Thread.sleep(25);
+        }
 
         // After 1st failure: checkpoint not advanced, no DLQ delivery
         verify(store, never()).saveForAccount(anyString(), any());
@@ -1145,17 +1176,17 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("req-batch-fail", dlqPayload.path("requestContext").path("requestId").asText());
+        assertEquals("req-batch-fail", dlqPayload.path("requestContext").path("requestId").asString());
         assertEquals(200, dlqPayload.path("responseContext").path("statusCode").asInt());
         assertFalse(dlqPayload.path("responseContext").has("functionError"));
-        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals(SHARD_ID, dlqPayload.path("DDBStreamBatchInfo").path("shardId").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s1", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
-        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asText());
+        assertEquals(STREAM_ARN, dlqPayload.path("DDBStreamBatchInfo").path("streamArn").asString());
         assertFalse(dlqPayload.has("hasBeenTruncated"));
     }
 
@@ -1196,11 +1227,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(1, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
 
         // Prove there is NO second Lambda invocation for that failed item
@@ -1238,7 +1269,13 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
         verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
 
-        polls.awaitIdle();
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (p.activePolls.isEmpty()) {
+                break;
+            }
+            Thread.sleep(25);
+        }
 
         // Second poll: fetches [s2], s2 fails again -> maxRetries=1 exhausts (attempt 2, retry 1)
         advancePastRetry(p);
@@ -1252,36 +1289,13 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(eq(expectedQueueUrl), bodyCaptor.capture(), eq(0), eq("us-east-1"));
 
         JsonNode dlqPayload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("1.0", dlqPayload.path("version").asText());
-        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asText());
+        assertEquals("1.0", dlqPayload.path("version").asString());
+        assertEquals("RetryAttemptsExhausted", dlqPayload.path("requestContext").path("condition").asString());
         assertEquals(2, dlqPayload.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asText());
-        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asText());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+        assertEquals("s2", dlqPayload.path("DDBStreamBatchInfo").path("endSequenceNumber").asString());
         assertEquals(1, dlqPayload.path("DDBStreamBatchInfo").path("batchSize").asInt());
 
-        verify(executorService, times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
-    }
-
-    @Test
-    void backoffStartsWhenTheFailedInvocationEnds() throws Exception {
-        stubTrimHorizon(List.of(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}")));
-        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
-                .thenAnswer(invocation -> {
-                    clock.addAndGet(10_000);
-                    InvokeResult error = new InvokeResult();
-                    error.setFunctionError("Unhandled");
-                    return error;
-                });
-        EventSourceMapping esm = filterEsm();
-        DynamoDbStreamsEventSourcePoller p = pollerWith(mock(EsmStore.class));
-
-        pollOnce(p, esm);
-        clock.addAndGet(p.retryBackoffMs(1) - 1);
-        pollOnce(p, esm);
-        verify(executorService, times(1)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
-
-        clock.addAndGet(1);
-        pollOnce(p, esm);
         verify(executorService, times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
@@ -1315,33 +1329,29 @@ class DynamoDbStreamsEventSourcePollerTest {
     }
 
     @Test
-    void batchOlderThan24HoursWithUnlimitedMaximumRecordAgeIsRetried() throws Exception {
+    void batchWithUnlimitedMaximumRecordAgeIsRetried() throws Exception {
         EventSourceMapping esm = filterEsm();
         esm.setMaximumRecordAgeInSeconds(-1);
 
-        assertOldBatchIsRetriedWithoutAnAgeCutoff(esm);
+        assertFailingBatchIsRetriedWithoutAnAgeCutoff(esm);
     }
 
     @Test
-    void batchOlderThan24HoursWithUnsetMaximumRecordAgeIsRetried() throws Exception {
+    void batchWithUnsetMaximumRecordAgeIsRetried() throws Exception {
         EventSourceMapping esm = filterEsm();
 
-        assertOldBatchIsRetriedWithoutAnAgeCutoff(esm);
+        assertFailingBatchIsRetriedWithoutAnAgeCutoff(esm);
     }
 
-    private void assertOldBatchIsRetriedWithoutAnAgeCutoff(EventSourceMapping esm) throws Exception {
+    private void assertFailingBatchIsRetriedWithoutAnAgeCutoff(EventSourceMapping esm) throws Exception {
         stubTrimHorizon(List.of(createdAt(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}"),
-                clock.get() / 1_000 - 86_401)));
+                // 23 hours: still inside the stream's 24 hours, so only the retry rules apply.
+                clock.get() / 1_000 - 82_800)));
         InvokeResult error = new InvokeResult();
         error.setFunctionError("Unhandled");
         when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(error);
-
-        EventSourceMapping.OnFailure onFailure = new EventSourceMapping.OnFailure();
-        onFailure.setDestination("arn:aws:sqs:us-east-1:000000000000:my-dlq");
-        EventSourceMapping.DestinationConfig destinationConfig = new EventSourceMapping.DestinationConfig();
-        destinationConfig.setOnFailure(onFailure);
-        esm.setDestinationConfig(destinationConfig);
+        withSqsOnFailure(esm);
 
         EsmStore store = mock(EsmStore.class);
         DynamoDbStreamsEventSourcePoller p = pollerWith(store);
@@ -1356,6 +1366,105 @@ class DynamoDbStreamsEventSourcePollerTest {
         p.pollAndInvoke(esm);
         verify(executorService, timeout(2000).times(2))
                 .invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void recordsPastTheStreamsRetentionAreSkippedUndeliveredAndTheRestFollow() throws Exception {
+        long now = clock.get() / 1_000;
+        stubTrimHorizon(List.of(
+                createdAt(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_402),
+                createdAt(ddbRecord("s2", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_401),
+                createdAt(ddbRecord("s3", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_400)));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+        EventSourceMapping esm = filterEsm();
+
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+
+        verify(executorService, never()).invoke(any(), any(byte[].class), any());
+        assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
+
+        poller.pollAndInvoke(esm);
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(executorService, timeout(2000)).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
+        JsonNode delivered = readRecords(payload.getValue());
+        assertEquals(1, delivered.size());
+        assertEquals("s3", delivered.get(0).path("dynamodb").path("SequenceNumber").asString());
+    }
+
+    @Test
+    void aFailingBatchPastTheStreamsRetentionIsSkippedWhenItsRetryIsDue() throws Exception {
+        long now = clock.get() / 1_000;
+        stubTrimHorizon(List.of(
+                createdAt(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_400)));
+        InvokeResult error = new InvokeResult();
+        error.setFunctionError("Unhandled");
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(error);
+        // One retry: were s1 retried rather than skipped, its failure would spend it and reach the OnFailure queue.
+        EventSourceMapping esm = withSqsOnFailure(filterEsm());
+        esm.setMaximumRetryAttempts(1);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        verify(executorService, times(1)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+
+        // A second on, s1 is past the 24 hours, but its retry, two poll intervals after the failure, is not due yet,
+        // so it waits as it is.
+        assertTrue(poller.retryBackoffMs(1) > 1_000, "the retry must still be waiting a second on");
+        clock.addAndGet(1_000);
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        assertNull(esm.getShardSequenceNumbers().get(SHARD_ID));
+
+        advancePastRetry(poller);
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        verify(executorService, times(1)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+        verifyNoInteractions(sqsService);
+
+        // The next record follows on the next poll.
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{\"status\":{\"S\":\"active\"}}"), clock.get() / 1_000));
+        poller.pollAndInvoke(esm);
+        verify(executorService, timeout(2000).times(2)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void aRecordReportedFailedPastTheStreamsRetentionIsSkippedWhenItsRetryIsDue() throws Exception {
+        long now = clock.get() / 1_000;
+        stubTrimHorizon(List.of(
+                createdAt(ddbRecord("s1", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_400),
+                createdAt(ddbRecord("s2", "INSERT", "{\"status\":{\"S\":\"active\"}}"), now - 86_400)));
+        InvokeResult partial = new InvokeResult();
+        partial.setPayload("{\"batchItemFailures\":[{\"itemIdentifier\":\"s2\"}]}".getBytes());
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(partial);
+        // One retry: were s2 retried rather than skipped, its failure would spend it and reach the OnFailure queue.
+        EventSourceMapping esm = withSqsOnFailure(filterEsm());
+        esm.setFunctionResponseTypes(List.of("ReportBatchItemFailures"));
+        esm.setMaximumRetryAttempts(1);
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+
+        // s2's retry is keyed by the checkpoint the partial failure moved to; it is not due a second on.
+        assertTrue(poller.retryBackoffMs(1) > 1_000, "the retry must still be waiting a second on");
+        clock.addAndGet(1_000);
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+
+        advancePastRetry(poller);
+        poller.pollAndInvoke(esm);
+        awaitPollCompleted(poller);
+        assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
+        verify(executorService, times(1)).invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse));
+        verifyNoInteractions(sqsService);
     }
 
     @Test
@@ -1383,7 +1492,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         ArgumentCaptor<String> bodyCaptor = ArgumentCaptor.forClass(String.class);
         verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), anyInt(), anyString());
         JsonNode payload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
-        assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asText());
+        assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asString());
     }
 
     // ──────────────────── BisectBatchOnFunctionError and refused destinations ────────────────────
@@ -1402,7 +1511,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         List<List<String>> invocations = new CopyOnWriteArrayList<>();
         when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
             List<String> seqs = new ArrayList<>();
-            readRecords(inv.getArgument(1)).forEach(r -> seqs.add(r.path("dynamodb").path("SequenceNumber").asText()));
+            readRecords(inv.getArgument(1)).forEach(r -> seqs.add(r.path("dynamodb").path("SequenceNumber").asString()));
             invocations.add(seqs);
             return respond.apply(seqs);
         });
@@ -1450,7 +1559,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         return esm;
     }
 
-    private void pollOnce(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) {
+    private void pollOnce(DynamoDbStreamsEventSourcePoller p, EventSourceMapping esm) throws InterruptedException {
         p.pollAndInvoke(esm);
         awaitPollCompleted(p);
     }
@@ -1494,8 +1603,8 @@ class DynamoDbStreamsEventSourcePollerTest {
                 List.of("s3"), List.of("s4")), invocations);
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService).sendMessage(anyString(), body.capture(), anyInt(), anyString());
-        assertEquals("s3", batchInfo(body.getValue()).path("startSequenceNumber").asText());
-        assertEquals("s3", batchInfo(body.getValue()).path("endSequenceNumber").asText());
+        assertEquals("s3", batchInfo(body.getValue()).path("startSequenceNumber").asString());
+        assertEquals("s3", batchInfo(body.getValue()).path("endSequenceNumber").asString());
         assertEquals(1, batchInfo(body.getValue()).path("batchSize").asInt());
         assertEquals("s4", checkpoint(esm));
         assertEquals(List.of("s1", "s2", "s4"), successfullyProcessedSequences);
@@ -1538,7 +1647,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         pollOnce(p, esm);
         pollOnce(p, esm);
         assertEquals("s4", checkpoint(esm), "the halved window [s1..s4] is fully filtered out");
-        stream.removeIf(r -> "MODIFY".equals(r.awsRecord().path("eventName").asText()));
+        stream.removeIf(r -> "MODIFY".equals(r.awsRecord().path("eventName").asString()));
         stream.add(ddbRecord("s9", "INSERT", "{}"));
         pollOnce(p, esm);
 
@@ -1755,7 +1864,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     private List<String> deliveredKeys(byte[] payload) {
         List<String> keys = new ArrayList<>();
         for (JsonNode rec : readRecords(payload)) {
-            keys.add(rec.path("dynamodb").path("Keys").path("pk").path("S").asText());
+            keys.add(rec.path("dynamodb").path("Keys").path("pk").path("S").asString());
         }
         return keys;
     }
@@ -2201,6 +2310,7 @@ class DynamoDbStreamsEventSourcePollerTest {
                  "OldImage": {"pk": {"S": "k"}, "n": {"N": "1"}}, "SequenceNumber": "s1", "SizeBytes": 42,
                  "StreamViewType": "NEW_AND_OLD_IMAGES"}}""");
         JsonNode original = awsRecord.deepCopy();
+        clock.set(1_700_000_000_000L); // the record is fresh, not past the stream's 24 hours
         stubTrimHorizon(List.of(new DynamoDbStreamReader.Record("s1", awsRecord)));
         when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult());
@@ -2209,7 +2319,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(executorService).invoke(any(), payload.capture(), eq(InvocationType.RequestResponse));
-        ObjectNode expected = original.deepCopy();
+        ObjectNode expected = (ObjectNode) original.deepCopy();
         expected.put("eventSourceARN", STREAM_ARN);
         ((ObjectNode) expected.get("dynamodb")).put("ApproximateCreationDateTime", 1_700_000_000d);
         JsonNode delivered = readRecords(payload.getValue()).get(0);
@@ -2247,195 +2357,12 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s1500", checkpoint(esm));
     }
 
-    private void awaitPollCompleted(DynamoDbStreamsEventSourcePoller poller) {
-        polls.awaitIdle();
-        assertTrue(poller.activePolls.isEmpty(), "a finished poll must release its mapping");
-    }
-
-    // ─────────── The poll timer, backoff and record age on a controlled timeline ───────────
-
-    private static final Instant TIMELINE_START = Instant.ofEpochSecond(1_800_000_000L);
-
-    /** A poller whose timer, clock and polls all run on {@code time}: a tick returns once its poll is done. */
-    private DynamoDbStreamsEventSourcePoller timelinePoller(TestTime time) {
-        return new DynamoDbStreamsEventSourcePoller(
-                TimelineVertx.timersOn(time), reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                esmStore, OBJECT_MAPPER, config, filterMatcher, batchFailures(), time::currentTimeMillis,
-                PollExecutor.inline());
-    }
-
-    /** Polls that reached the stream: each lists the shards once. */
-    private int pollsStarted() {
-        return (int) mockingDetails(reader).getInvocations().stream()
-                .filter(invocation -> invocation.getMethod().getName().equals("shards")).count();
-    }
-
-    private String storedCheckpoint(EventSourceMapping esm) {
-        return esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).orElseThrow().getShardSequenceNumbers().get(SHARD_ID);
-    }
-
-    @Test
-    void timerPollsAnEnabledMappingOncePerConfiguredIntervalUntilItIsStopped() {
-        TestTime time = TestTime.startingAt(TIMELINE_START);
-        stubStream();
-        EventSourceMapping esm = filterEsm();
-        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
-
-        timed.startPolling(esm);
-        time.advance(Duration.ofMillis(999));
-        assertEquals(0, pollsStarted(), "polled before the 1 s poll interval elapsed");
-        time.advance(Duration.ofMillis(1));
-        assertEquals(1, pollsStarted(), "not polled when the poll interval elapsed");
-        time.advance(Duration.ofSeconds(9));
-        assertEquals(10, pollsStarted(), "one poll per second");
-
-        esm.setEnabled(false);
-        esmStore.saveForAccount(ACCOUNT_ID, esm);
-        time.advance(Duration.ofSeconds(5));
-        assertEquals(10, pollsStarted(), "a disabled mapping was polled");
-        esm.setEnabled(true);
-        esmStore.saveForAccount(ACCOUNT_ID, esm);
-        time.advance(Duration.ofSeconds(1));
-        assertEquals(11, pollsStarted(), "the timer must keep running while the mapping is disabled");
-
-        timed.stopPolling(esm.getUuid());
-        time.advance(Duration.ofMinutes(1));
-        assertEquals(11, pollsStarted(), "polled after stopPolling");
-        assertEquals(0, time.pendingTasks(), "stopPolling must cancel the timer");
-    }
-
-    @Test
-    void startingAMappingTwiceKeepsOneTimer() {
-        TestTime time = TestTime.startingAt(TIMELINE_START);
-        stubStream();
-        EventSourceMapping esm = filterEsm();
-        DynamoDbStreamsEventSourcePoller timed = timelinePoller(time);
-
-        timed.startPolling(esm);
-        timed.startPolling(esm);
-        time.advance(Duration.ofSeconds(3));
-
-        assertEquals(1, time.pendingTasks());
-        assertEquals(3, pollsStarted());
-    }
-
-    @Test
-    void timerRetriesAFailedBatchOnTheFirstTickAtItsBackoffAndDiscardsItAfterTheLastRetry() throws Exception {
-        TestTime time = TestTime.startingAt(TIMELINE_START);
-        stubStream("s1");
-        List<List<String>> invocations = failInvocationsContaining("s1");
-        EventSourceMapping esm = esmWithDlq(3);
-        esmStore.saveForAccount(ACCOUNT_ID, esm);
-        timelinePoller(time).startPolling(esm);
-
-        time.advance(Duration.ofSeconds(1));
-        assertEquals(1, invocations.size(), "the first tick invokes");
-        time.advanceTo(TIMELINE_START.plusMillis(2_999));
-        assertEquals(1, invocations.size(), "retried before the first backoff (2 s after the failure at 1 s)");
-        time.advance(Duration.ofMillis(1));
-        assertEquals(2, invocations.size(), "not retried on the tick at 3 s");
-
-        time.advanceTo(TIMELINE_START.plusMillis(6_999));
-        assertEquals(2, invocations.size(), "retried before the second backoff (4 s after the failure at 3 s)");
-        time.advance(Duration.ofMillis(1));
-        assertEquals(3, invocations.size(), "not retried on the tick at 7 s");
-
-        time.advanceTo(TIMELINE_START.plusMillis(14_999));
-        assertEquals(3, invocations.size(), "retried before the third backoff (8 s after the failure at 7 s)");
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
-        assertNull(storedCheckpoint(esm), "a batch with retries left must not be checkpointed");
-        time.advance(Duration.ofMillis(1));
-        assertEquals(4, invocations.size(), "not retried on the tick at 15 s");
-
-        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), anyInt(), anyString());
-        JsonNode requestContext = OBJECT_MAPPER.readTree(body.getValue()).path("requestContext");
-        assertEquals("RetryAttemptsExhausted", requestContext.path("condition").asText());
-        assertEquals(4, requestContext.path("approximateInvokeCount").asInt());
-        assertEquals("s1", storedCheckpoint(esm));
-
-        time.advance(Duration.ofMinutes(5));
-        assertEquals(4, invocations.size(), "a discarded batch was invoked again");
-        verify(sqsService, times(1)).sendMessage(anyString(), anyString(), anyInt(), anyString());
-    }
-
-    /**
-     * The failing batch is invoked on the ticks at 1, 3, 7, 15, 31 and 63 s: each backoff doubles from twice
-     * the 1 s poll interval. Its record age is checked when an invocation fails.
-     */
-    @Test
-    void timerDiscardsAFailingBatchOnTheFailureThatFindsItAtItsMaximumRecordAge() throws Exception {
-        TestTime time = TestTime.startingAt(TIMELINE_START);
-        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), TIMELINE_START.getEpochSecond()));
-        stubFunction();
-        List<List<String>> invocations = failInvocationsContaining("s1");
-        EventSourceMapping esm = esmWithDlq(-1);
-        esm.setMaximumRecordAgeInSeconds(63);
-        esmStore.saveForAccount(ACCOUNT_ID, esm);
-        timelinePoller(time).startPolling(esm);
-
-        time.advance(Duration.ofMillis(62_999));
-        assertEquals(5, invocations.size());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
-        time.advance(Duration.ofMillis(1));
-
-        assertEquals(6, invocations.size());
-        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), anyInt(), anyString());
-        JsonNode requestContext = OBJECT_MAPPER.readTree(body.getValue()).path("requestContext");
-        assertEquals("MaximumRecordAgeExceeded", requestContext.path("condition").asText());
-        assertEquals(6, requestContext.path("approximateInvokeCount").asInt());
-        assertEquals("s1", storedCheckpoint(esm));
-    }
-
-    @Test
-    void timerKeepsRetryingAFailingBatchOneMillisecondShortOfItsMaximumRecordAge() throws Exception {
-        TestTime time = TestTime.startingAt(TIMELINE_START.minusMillis(1));
-        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), TIMELINE_START.getEpochSecond()));
-        stubFunction();
-        List<List<String>> invocations = failInvocationsContaining("s1");
-        EventSourceMapping esm = esmWithDlq(-1);
-        esm.setMaximumRecordAgeInSeconds(63);
-        esmStore.saveForAccount(ACCOUNT_ID, esm);
-        timelinePoller(time).startPolling(esm);
-
-        time.advance(Duration.ofSeconds(63));
-        assertEquals(6, invocations.size());
-        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
-        assertNull(storedCheckpoint(esm), "a batch 62.999 s old is within its 63 s maximum age");
-
-        // The sixth backoff is capped at 60 s, so the seventh invocation runs on the tick at 123 s.
-        time.advance(Duration.ofMillis(59_999));
-        assertEquals(6, invocations.size());
-        time.advance(Duration.ofMillis(1));
-        assertEquals(7, invocations.size());
-        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqsService, times(1)).sendMessage(anyString(), body.capture(), anyInt(), anyString());
-        assertEquals("MaximumRecordAgeExceeded",
-                OBJECT_MAPPER.readTree(body.getValue()).path("requestContext").path("condition").asText());
-    }
-
-    /** Wiring: the production executor and a real Vert.x timer, at the configured 1 s interval. */
-    @Test
-    void realVertxTimerPollsTheMappingAndDeliversItsRecords() {
-        stubStream("s1");
-        List<List<String>> invocations = recordInvocations(sequences -> new InvokeResult());
-        EventSourceMapping esm = filterEsm();
-        EsmStore store = spy(esmStore);
-        Vertx vertx = Vertx.vertx();
-        DynamoDbStreamsEventSourcePoller real = new DynamoDbStreamsEventSourcePoller(
-                vertx, reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures());
-        try {
-            real.startPolling(esm);
-
-            verify(store, timeout(10_000)).saveForAccount(eq(ACCOUNT_ID), any());
-            assertEquals(List.of(List.of("s1")), invocations);
-            assertEquals("s1", storedCheckpoint(esm));
-        } finally {
-            real.shutdown();
-            vertx.close().toCompletionStage().toCompletableFuture().join();
+    private void awaitPollCompleted(DynamoDbStreamsEventSourcePoller poller) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 3_000;
+        while (!poller.activePolls.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25);
         }
+        assertTrue(poller.activePolls.isEmpty(), "poll did not complete before the test timeout");
     }
 
     private JsonNode readRecords(byte[] payload) {

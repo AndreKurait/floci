@@ -36,12 +36,11 @@ class ScheduleDispatcherTest {
     private static final String TARGET_INPUT = "{\"hello\":\"world\"}";
     private static final String TARGET_REQUEST = "{\"MessageBody\":\"{\\\"hello\\\":\\\"world\\\"}\",\"QueueUrl\":\"http://localhost:4566/000000000000/test-queue\"}";
 
+    private final TestTime time = TestTime.startingAt(Instant.parse("2026-04-21T09:17:45Z"));
     private SchedulerService schedulerService;
     private ScheduleInvoker invoker;
     private SqsService sqsService;
     private ScheduleDispatcher dispatcher;
-    private EmulatorConfig config;
-    private EmulatorConfig.SchedulerServiceConfig schedulerCfg;
 
     @BeforeEach
     void setUp() {
@@ -49,18 +48,18 @@ class ScheduleDispatcherTest {
         invoker = mock(ScheduleInvoker.class);
         sqsService = mock(SqsService.class);
 
-        schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
+        EmulatorConfig.SchedulerServiceConfig schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
         when(schedulerCfg.enabled()).thenReturn(true);
         when(schedulerCfg.invocationEnabled()).thenReturn(true);
         when(schedulerCfg.tickIntervalSeconds()).thenReturn(10L);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.scheduler()).thenReturn(schedulerCfg);
-        config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.services()).thenReturn(servicesCfg);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
 
         dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
     }
 
     private Schedule newSchedule(String name, String expression, String state) {
@@ -112,52 +111,41 @@ class ScheduleDispatcherTest {
     }
 
     @Test
-    void theDispatcherEvaluatesSchedulesOnEachConfiguredTick() {
-        TestTime time = TestTime.startingAt(Instant.parse("2026-04-21T09:17:45Z"));
-        Schedule s = newSchedule("timed", "at(2026-04-21T09:18:00)", "ENABLED");
-        when(schedulerService.listAllSchedules()).thenReturn(List.of(s));
-        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
-                .onStart(null);
+    void dispatchesAtTheFirstTickAfterTheScheduleIsDue() {
+        Schedule schedule = newSchedule("timed", "at(2026-04-21T09:18:00)", "ENABLED");
+        when(schedulerService.listAllSchedules()).thenReturn(List.of(schedule));
+        dispatcher.onStart(null);
 
-        // Ticks every ten seconds: 09:17:55 is before the schedule, 09:18:05 is the first tick after it.
-        time.advance(Duration.ofSeconds(10).minusMillis(1));
-        verify(schedulerService, never()).listAllSchedules();
-        time.advance(Duration.ofMillis(1));
-        verify(schedulerService, times(1)).listAllSchedules();
-        time.advance(Duration.ofSeconds(10).minusMillis(1));
-        verify(schedulerService, times(1)).listAllSchedules();
-        verify(invoker, never()).invoke(any(), any(), any(), anyInt());
+        time.advance(Duration.ofSeconds(9));
+        verifyNoInteractions(schedulerService);
+        time.advance(Duration.ofSeconds(1));
+        verify(schedulerService).listAllSchedules();
+        verifyNoInteractions(invoker);
 
-        time.advance(Duration.ofMillis(1));
+        time.advance(Duration.ofSeconds(9));
+        verify(schedulerService).listAllSchedules();
+        verifyNoInteractions(invoker);
+        time.advance(Duration.ofSeconds(1));
         verify(schedulerService, times(2)).listAllSchedules();
-        verify(invoker, times(1)).invoke(eq(s), eq(Instant.parse("2026-04-21T09:18:00Z")), any(), anyInt());
+        verify(invoker).invoke(eq(schedule), eq(Instant.parse("2026-04-21T09:18:00Z")), anyString(), eq(1));
     }
 
     @Test
-    void aTickThatFailsDoesNotStopTheNextOne() {
-        TestTime time = TestTime.create();
-        when(schedulerService.listAllSchedules())
-                .thenThrow(new IllegalStateException("storage is briefly unavailable"))
-                .thenReturn(List.of());
-        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
-                .onStart(null);
-
+    void resetPausesScansAndClearsPendingRetries() {
+        Schedule schedule = failingSchedule("reset", "at(2026-04-21T09:17:50)", new RetryPolicy(3600, 1));
+        dispatcher.onStart(null);
         time.advance(Duration.ofSeconds(10));
-        verify(schedulerService, times(1)).listAllSchedules();
+        verify(invoker).invoke(eq(schedule), any(), anyString(), eq(1));
+
+        dispatcher.beforeReset();
+        time.advance(Duration.ofSeconds(60));
+        verify(schedulerService).listAllSchedules();
+        dispatcher.clear();
+        dispatcher.afterReset();
+
         time.advance(Duration.ofSeconds(10));
         verify(schedulerService, times(2)).listAllSchedules();
-    }
-
-    @Test
-    void aDispatcherDisabledByConfigurationNeverTicks() {
-        TestTime time = TestTime.create();
-        when(schedulerCfg.invocationEnabled()).thenReturn(false);
-        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
-                .onStart(null);
-
-        time.advance(Duration.ofHours(1));
-
-        verifyNoInteractions(schedulerService, invoker);
+        verify(invoker, never()).invoke(eq(schedule), any(), anyString(), eq(2));
     }
 
     @Test

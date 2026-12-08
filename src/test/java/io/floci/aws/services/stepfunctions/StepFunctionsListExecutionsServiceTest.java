@@ -1,11 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -15,14 +13,17 @@ import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
-import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,31 +45,26 @@ class StepFunctionsListExecutionsServiceTest {
     private static final Instant TOKEN_TIME = Instant.parse("2026-01-01T00:00:00Z");
 
     private AccountAwareStorageBackend<Execution> executionStore;
-    private TestTime time;
+    private MutableClock clock;
     private StepFunctionsService service;
 
     @BeforeEach
     void setUp() {
-        executionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
-        time = TestTime.startingAt(TOKEN_TIME);
-        service = newService(time.clock());
-
-        put("new", 3.0, "SUCCEEDED");
-        put("running", 2.0, "RUNNING");
-        put("old", 1.0, "SUCCEEDED");
-    }
-
-    /** A service over the same executions, reading the time from {@code clock}. */
-    private StepFunctionsService newService(Clock clock) {
         StorageFactory factory = mock(StorageFactory.class);
+        executionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        clock = new MutableClock(TOKEN_TIME);
         doReturn(AccountAwareStorageBackend.<StateMachine>inMemory(ACCOUNT))
                 .doReturn(executionStore)
                 .doReturn(AccountAwareStorageBackend.<Activity>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<MapRun>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
-        return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                new ObjectMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
+        service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
+
+        put("new", 3.0, "SUCCEEDED");
+        put("running", 2.0, "RUNNING");
+        put("old", 1.0, "SUCCEEDED");
     }
 
     @Test
@@ -101,13 +97,13 @@ class StepFunctionsListExecutionsServiceTest {
     void continuationTokenExpiresAfterTwentyFourHours() {
         String token = service.listExecutions(ARN, null, 1, null).nextToken();
 
-        time.advance(Duration.ofHours(24));
+        clock.advance(Duration.ofHours(24));
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> atBoundary = service.listExecutions(
                 ARN, null, 1, token);
         assertEquals(List.of("running"), atBoundary.items().stream()
                 .map(snapshot -> snapshot.execution().getName()).toList());
 
-        time.advance(Duration.ofMillis(1));
+        clock.advance(Duration.ofMillis(1));
         AwsException error = assertThrows(AwsException.class,
                 () -> service.listExecutions(ARN, null, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
@@ -142,9 +138,9 @@ class StepFunctionsListExecutionsServiceTest {
         String namespace = "states:executions:" + Base64Url.encode(
                 Digests.sha256(scope.getBytes(StandardCharsets.UTF_8)));
 
-        time.advance(Duration.ofHours(24).plusMillis(1));
+        clock.advance(Duration.ofHours(24).plusMillis(1));
         int issueTimeEnd = payload.indexOf(':', namespace.length() + 1);
-        String edited = Base64Url.encode(namespace + ":" + time.clock().millis() + payload.substring(issueTimeEnd));
+        String edited = Base64Url.encode(namespace + ":" + clock.millis() + payload.substring(issueTimeEnd));
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.listExecutions(ARN, null, 1, edited));
@@ -165,11 +161,9 @@ class StepFunctionsListExecutionsServiceTest {
     void continuationTokenIssuedInTheFutureIsRejected() {
         String token = service.listExecutions(ARN, null, 1, null).nextToken();
 
-        // The timeline only moves forward, so the token goes to a service whose clock reads one
-        // millisecond less than the one that issued it.
-        StepFunctionsService earlier = newService(Clock.offset(time.clock(), Duration.ofMillis(-1)));
+        clock.advance(Duration.ofMillis(-1));
         AwsException error = assertThrows(AwsException.class,
-                () -> earlier.listExecutions(ARN, null, 1, token));
+                () -> service.listExecutions(ARN, null, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
@@ -228,15 +222,15 @@ class StepFunctionsListExecutionsServiceTest {
         when(changing.getStartDate()).thenReturn(4.0);
         executionStore.put(ARN + ":changing", changing);
 
-        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, new ObjectMapper(), Clock.systemUTC());
-        ObjectNode request = new ObjectMapper().createObjectNode()
+        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(), Clock.systemUTC());
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                 .put("stateMachineArn", ARN)
                 .put("statusFilter", "RUNNING");
         JsonNode response = (JsonNode) handler.handle("ListExecutions", request, "us-east-1").getEntity();
 
         JsonNode changingResponse = response.path("executions").get(0);
-        assertEquals("changing", changingResponse.path("name").asText());
-        assertEquals("RUNNING", changingResponse.path("status").asText());
+        assertEquals("changing", changingResponse.path("name").asString());
+        assertEquals("RUNNING", changingResponse.path("status").asString());
     }
 
     @Test
@@ -285,5 +279,32 @@ class StepFunctionsListExecutionsServiceTest {
         execution.setStatus(status);
         execution.setStartDate(startDate);
         executionStore.put(execution.getExecutionArn(), execution);
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+
+        private MutableClock(Instant current) {
+            this.current = current;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
+
+        private void advance(Duration duration) {
+            current = current.plus(duration);
+        }
     }
 }

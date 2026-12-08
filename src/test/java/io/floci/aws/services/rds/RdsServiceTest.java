@@ -1,21 +1,16 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
@@ -75,6 +70,11 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -87,6 +87,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -202,7 +203,7 @@ class RdsServiceTest {
     @BeforeEach
     void setUp() {
         eventBridgeService = mock(EventBridgeService.class);
-        eventPublisher = new RdsEventPublisher(eventBridgeService, new ObjectMapper());
+        eventPublisher = new RdsEventPublisher(eventBridgeService, JacksonConfig.jsonMapper());
         containerManager = mock(RdsContainerManager.class);
         proxyManager = mock(RdsProxyManager.class);
         ec2Service = mock(Ec2Service.class);
@@ -228,7 +229,8 @@ class RdsServiceTest {
         when(rdsConfig.defaultPostgresImage()).thenReturn(Optional.empty());
         when(rdsConfig.defaultMysqlImage()).thenReturn(Optional.empty());
         when(rdsConfig.defaultMariadbImage()).thenReturn(Optional.empty());
-        when(rdsConfig.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04");
+        when(rdsConfig.defaultSqlServerImage())
+                .thenReturn("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04");
 
         rdsService = newService(containerManager, proxyManager,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -332,7 +334,8 @@ class RdsServiceTest {
                 verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(),
                         any(), any(), any(), any(), any(), any());
             } else {
-                StorageFactory storage = mock();
+                // Qualified here and below: this file also uses the AWS StorageFactory of the same simple name.
+                io.floci.core.storage.StorageFactory storage = mock();
                 ContainerTeardown otherContainers = mock();
                 EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService));
                 AwsException busy = assertTimeoutPreemptively(Duration.ofSeconds(25),
@@ -368,7 +371,7 @@ class RdsServiceTest {
             verifyNoInteractions(containerManager, proxyManager);
             throw refusal;
         }).when(refusing).checkReset();
-        StorageFactory storage = mock();
+        io.floci.core.storage.StorageFactory storage = mock();
         ContainerTeardown otherContainers = mock();
         EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService, refusing));
 
@@ -381,7 +384,7 @@ class RdsServiceTest {
         }
     }
 
-    private EmulatorInfoController resetController(StorageFactory storage, ContainerTeardown otherContainers,
+    private EmulatorInfoController resetController(io.floci.core.storage.StorageFactory storage, ContainerTeardown otherContainers,
                                                   List<Resettable> services) {
         Instance<Resettable> resettables = mock();
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
@@ -831,7 +834,7 @@ class RdsServiceTest {
             host = instance.getEndpoint().address();
             initialPort = instance.getProxyPort();
         }
-        String value = new ObjectMapper().writeValueAsString(Map.of("username", "admin", "password", "password",
+        String value = JacksonConfig.jsonMapper().writeValueAsString(Map.of("username", "admin", "password", "password",
                 "host", host, "port", initialPort, "custom", "retained"));
         Secret secret = secrets.createSecret("managed-endpoint", value, null, null, null, List.of(), "rds", "us-east-1");
         if (clusterCase) {
@@ -859,7 +862,7 @@ class RdsServiceTest {
             restored.restorePersistedRuntime();
         }
 
-        Map<String, Object> migrated = new ObjectMapper().readValue(
+        Map<String, Object> migrated = JacksonConfig.jsonMapper().readValue(
                 secrets.getSecretValue(secret.getArn(), null, null, "us-east-1").getSecretString(),
                 new TypeReference<Map<String, Object>>() {});
         int newPort = clusterCase ? restored.getDbCluster("managed").getProxyPort()
@@ -1102,7 +1105,8 @@ class RdsServiceTest {
         assertEquals(DatabaseEngine.SQLSERVER, instance.getEngine());
         assertEquals("sqlserver-se", instance.getEngineIdentifier());
         verify(containerManager).tryStart(any(), any(), any(), any(), eq(DatabaseEngine.SQLSERVER),
-                eq("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"), eq("sa"), eq("Password123!"), isNull(), any());
+                eq("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"), eq("sa"), eq("Password123!"),
+                isNull(), any());
     }
 
     @Test
@@ -3198,7 +3202,7 @@ class RdsServiceTest {
         Path log = tempDir.resolve("member-instances.wal");
         Path retainedLog = tempDir.resolve("retained-member-instances.wal");
         TypeReference<Map<String, DbInstance>> type = new TypeReference<>() {};
-        WalStorage<String, DbInstance> wal = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE);
+        WalStorage<String, DbInstance> wal = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         wal.load();
         try {
             AccountAwareStorageBackend<DbInstance> instances =
@@ -3242,7 +3246,7 @@ class RdsServiceTest {
 
             Files.delete(log);
             Files.move(retainedLog, log);
-            WalStorage<String, DbInstance> reloaded = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE);
+            WalStorage<String, DbInstance> reloaded = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE, WalDialect.AWS_CBOR);
             reloaded.load();
             try {
                 DbInstance recovered = reloaded.get("123456789012/us-east-1::failed-member").orElseThrow();
@@ -5011,7 +5015,7 @@ class RdsServiceTest {
         when(config.services().secretsmanager()).thenReturn(secretsConfig);
         when(secretsConfig.defaultRecoveryWindowDays()).thenReturn(30);
         SecretsManagerService secretsManager = new SecretsManagerService(
-                factory, config, regionResolver, null, new ObjectMapper(), null);
+                factory, config, regionResolver, null, JacksonConfig.jsonMapper(), null);
         RdsService service = newService(containerManager, proxyManager,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
@@ -5490,7 +5494,7 @@ class RdsServiceTest {
         EmulatorConfig.SecretsManagerServiceConfig secretsConfig = mock(EmulatorConfig.SecretsManagerServiceConfig.class);
         when(config.services().secretsmanager()).thenReturn(secretsConfig);
         when(secretsConfig.defaultRecoveryWindowDays()).thenReturn(30);
-        return new SecretsManagerService(factory, config, regionResolver, null, new ObjectMapper(), null);
+        return new SecretsManagerService(factory, config, regionResolver, null, JacksonConfig.jsonMapper(), null);
     }
 
     @ParameterizedTest

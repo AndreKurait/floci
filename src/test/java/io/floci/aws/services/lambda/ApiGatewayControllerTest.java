@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -12,6 +11,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 
@@ -36,8 +36,8 @@ class ApiGatewayControllerTest {
     void deleteRequestBodyIsPassedToTheFunction() {
         JsonNode eventNode = deleteEventFor("{\"ids\":[\"a\",\"b\"]}".getBytes(StandardCharsets.UTF_8));
 
-        assertEquals("DELETE", eventNode.get("httpMethod").asText());
-        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asText());
+        assertEquals("DELETE", eventNode.get("httpMethod").asString());
+        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asString());
     }
 
     @Test
@@ -48,40 +48,44 @@ class ApiGatewayControllerTest {
     }
 
     @Test
-    void aLowerCaseContentTypeHeaderFromTheFunctionSetsTheResponseContentType() {
-        LambdaService lambdaService = mock(LambdaService.class);
-        Response response = invokeDelete(lambdaService, new byte[0],
-                "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},\"body\":\"<p>hi</p>\"}");
-
-        assertEquals(200, response.getStatus());
-        assertEquals("text/html", response.getMediaType().toString());
+    void aContentTypeHeaderIsHonouredWhateverItsCase() {
+        assertEquals("text/html", responseFor("{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},"
+                + "\"body\":\"<p>hi</p>\"}").getMediaType().toString());
+        assertEquals("text/plain", responseFor("{\"statusCode\":200,\"headers\":{\"CONTENT-TYPE\":\"text/plain\"},"
+                + "\"body\":\"hi\"}").getMediaType().toString());
+        assertEquals("text/html", responseFor("{\"statusCode\":200,\"headers\":{\"Content-Type\":\"text/html\"},"
+                + "\"body\":\"<p>hi</p>\"}").getMediaType().toString());
     }
 
     @Test
-    void aResponseWithoutAContentTypeHeaderDefaultsToJson() {
-        LambdaService lambdaService = mock(LambdaService.class);
-        Response response = invokeDelete(lambdaService, new byte[0], "{\"statusCode\":200,\"body\":\"{}\"}");
+    void aResponseWithoutAContentTypeIsJson() {
+        assertEquals("application/json", responseFor("{\"statusCode\":200,\"headers\":{\"X-Other\":\"1\"},"
+                + "\"body\":\"{}\"}").getMediaType().toString());
+    }
 
-        assertEquals("application/json", response.getMediaType().toString());
+    private Response responseFor(String functionPayload) {
+        LambdaService lambdaService = mock(LambdaService.class);
+        InvokeResult invokeResult = new InvokeResult();
+        invokeResult.setStatusCode(200);
+        invokeResult.setPayload(functionPayload.getBytes(StandardCharsets.UTF_8));
+        when(lambdaService.invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(invokeResult);
+        HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
+        return new ApiGatewayController(
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class))
+                .handleGet(headers, uriInfo, FUNCTION, "items");
     }
 
     private JsonNode deleteEventFor(byte[] body) {
         LambdaService lambdaService = mock(LambdaService.class);
-        invokeDelete(lambdaService, body, "{\"statusCode\":204}");
-
-        ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
-        verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), event.capture(), eq(InvocationType.RequestResponse));
-        try {
-            return new ObjectMapper().readTree(event.getValue());
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    private Response invokeDelete(LambdaService lambdaService, byte[] body, String functionPayload) {
         InvokeResult invokeResult = new InvokeResult();
         invokeResult.setStatusCode(200);
-        invokeResult.setPayload(functionPayload.getBytes(StandardCharsets.UTF_8));
+        invokeResult.setPayload("{\"statusCode\":204}".getBytes(StandardCharsets.UTF_8));
         when(lambdaService.invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(invokeResult);
 
@@ -97,7 +101,15 @@ class ApiGatewayControllerTest {
         when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
 
         ApiGatewayController controller = new ApiGatewayController(
-                lambdaService, regionResolver, new ObjectMapper(), mock(CloudWatchLogsService.class));
-        return controller.handleDelete(headers, uriInfo, FUNCTION, "items", body);
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class));
+        controller.handleDelete(headers, uriInfo, FUNCTION, "items", body);
+
+        ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), event.capture(), eq(InvocationType.RequestResponse));
+        try {
+            return JacksonConfig.jsonMapper().readTree(event.getValue());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 }

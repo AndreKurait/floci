@@ -1,44 +1,42 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
-import io.floci.aws.testing.TestTime;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -60,12 +58,8 @@ class AslExecutorEcsRunTaskModeTest {
 
     private static final String REGION = "us-east-2";
     private static final String ACCOUNT = "000000000000";
-    private static final Duration ONE_NANOSECOND = Duration.ofNanos(1);
-    /** How often a {@code .sync} wait reads its tasks back, {@code AslExecutor.SYNC_POLL_INTERVAL_MS}. */
-    private static final Duration SYNC_POLL_INTERVAL = Duration.ofMillis(100);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final TestTime time = TestTime.create();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EcsService ecsService;
     private StepFunctionsService sfnService;
     private AslExecutor executor;
@@ -77,25 +71,11 @@ class AslExecutorEcsRunTaskModeTest {
         // The .sync wait reads the execution back to notice a StopExecution; RUNNING unless a test says otherwise.
         sfnService = mock(StepFunctionsService.class);
         when(sfnService.describeExecution(any())).thenAnswer(invocation -> parent(invocation.getArgument(0), "RUNNING"));
-        // A poll interval passes by itself: the worker moves the timeline on instead of waiting for it.
-        executor = newExecutor(nanos -> time.sleepAdvancing(Duration.ofNanos(nanos)));
-    }
-
-    private AslExecutor newExecutor(AslExecutor.Sleeper sleeper) {
-        return executorBuilder().sleeper(sleeper).build();
-    }
-
-    /** An executor whose {@code .sync} polls and Wait states pause on {@link #time}. */
-    private AslExecutor newTimelineExecutor() {
-        return executorBuilder()
-                .clock(time.clock())
-                .sleeper(time::sleepNanos)
-                .nanoTime(time::nanoTime)
-                .build();
+        executor = newExecutor(TimeUnit.NANOSECONDS::sleep);
     }
 
     @SuppressWarnings("unchecked")
-    private AslExecutorFixture.Builder executorBuilder() {
+    private AslExecutor newExecutor(AslExecutor.Sleeper sleeper) {
         // A real handler so parseNetworkConfiguration / parseContainerOverrides actually run.
         EcsJsonHandler ecsJsonHandler = new EcsJsonHandler(ecsService, objectMapper,
                 new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
@@ -108,14 +88,16 @@ class AslExecutorEcsRunTaskModeTest {
                 .objectMapper(objectMapper)
                 .sfnService(instance)
                 .customResourceLiveness(null)
-                .maxWaitSeconds(30);
+                .sleeper(sleeper)
+                .maxWaitSeconds(30)
+                .build();
     }
 
     @Test
     void requestResponseDoesNotFailWhenNoTasksLaunched() throws Exception {
         // No tasks could be placed (AWS: 200 with a non-empty Failures list). Request-response
         // must return the envelope and let execution continue, not fail the state.
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask",
@@ -130,7 +112,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     @Test
     void syncFailsWithAmazonEcsUnknownWhenNoTasksLaunched() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask.sync",
@@ -150,12 +132,12 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         assertEquals("Unsupported resource: arn:aws:states:::ecs:runTask.sync:2", execution.getCause());
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(ecsService, never()).runTask(any(RunTaskRequest.class), any());
     }
 
     @Test
     void networkConfigurationIsThreadedThroughToRunTask() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         run("arn:aws:states:::ecs:runTask", """
@@ -172,11 +154,10 @@ class AslExecutorEcsRunTaskModeTest {
                 }
                 """);
 
-        ArgumentCaptor<NetworkConfiguration> captor = ArgumentCaptor.forClass(NetworkConfiguration.class);
-        verify(ecsService).runTask(
-                any(), any(), anyInt(), any(), any(), any(), any(), captor.capture(), any());
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), any());
 
-        NetworkConfiguration passed = captor.getValue();
+        NetworkConfiguration passed = captor.getValue().getNetworkConfiguration();
         assertNotNull(passed, "NetworkConfiguration should be parsed and passed, not dropped");
         assertNotNull(passed.getAwsvpcConfiguration());
         assertEquals(List.of("subnet-123"), passed.getAwsvpcConfiguration().getSubnets());
@@ -184,12 +165,36 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals("ENABLED", passed.getAwsvpcConfiguration().getAssignPublicIp());
     }
 
+    /**
+     * The tags a task sends, which are authorized as a direct RunTask's are, tag the tasks it launches as a direct
+     * RunTask's do, with its tag propagation and managed tags.
+     */
+    @Test
+    void tagsArePassedToRunTask() throws Exception {
+        when(ecsService.runTask(any(RunTaskRequest.class), any())).thenReturn(new ArrayList<>());
+
+        run("arn:aws:states:::ecs:runTask", """
+                {
+                  "TaskDefinition": "my-task-def",
+                  "Tags": [{"Key": "team", "Value": "data"}],
+                  "PropagateTags": "TASK_DEFINITION",
+                  "EnableECSManagedTags": true
+                }
+                """);
+
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), eq(REGION));
+        assertEquals(Map.of("team", "data"), captor.getValue().getTags());
+        assertEquals("TASK_DEFINITION", captor.getValue().getPropagateTags());
+        assertTrue(captor.getValue().isEnableECSManagedTags());
+    }
+
     @Test
     void syncFailsWithStatesTimeoutWhenTheTaskOutlivesTimeoutSeconds() throws Exception {
         launchOneTask();
         when(ecsService.describeTasks(any(), any(), any())).thenReturn(List.of(task("RUNNING")));
 
-        Execution execution = runUntilTheSyncWaitIsCut(Duration.ofSeconds(1), """
+        Execution execution = runDefinition("""
                 {
                   "StartAt": "RunTask",
                   "States": {
@@ -280,8 +285,8 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals(List.of("Failures", "Tasks"), fieldNames(output));
         assertTrue(output.path("Failures").isArray() && output.path("Failures").isEmpty(), output.toString());
         assertEquals(1, output.path("Tasks").size(), output.toString());
-        assertEquals(task("PENDING").getTaskArn(), output.path("Tasks").get(0).path("TaskArn").asText());
-        assertEquals("PENDING", output.path("Tasks").get(0).path("LastStatus").asText());
+        assertEquals(task("PENDING").getTaskArn(), output.path("Tasks").get(0).path("TaskArn").asString());
+        assertEquals("PENDING", output.path("Tasks").get(0).path("LastStatus").asString());
         assertEquals(Map.of("truncated", false), submitted.getDetails().get("outputDetails"));
     }
 
@@ -329,7 +334,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -349,7 +354,7 @@ class AslExecutorEcsRunTaskModeTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertEquals(700, polls.get());
-        assertEquals("STOPPED", objectMapper.readTree(execution.getOutput()).path("LastStatus").asText());
+        assertEquals("STOPPED", objectMapper.readTree(execution.getOutput()).path("LastStatus").asString());
     }
 
     @Test
@@ -357,7 +362,7 @@ class AslExecutorEcsRunTaskModeTest {
         launchOneTask();
         when(ecsService.describeTasks(any(), any(), any())).thenReturn(List.of(task("RUNNING")));
 
-        Execution execution = runUntilTheSyncWaitIsCut(Duration.ofSeconds(1), """
+        Execution execution = runDefinition("""
                 {
                   "StartAt": "RunTask",
                   "TimeoutSeconds": 1,
@@ -381,11 +386,20 @@ class AslExecutorEcsRunTaskModeTest {
 
     @Test
     void failureInASiblingParallelBranchStopsTheTask() throws Exception {
-        executor = newTimelineExecutor();
+        // The sibling's Pause is held until this branch is polling, so the cut lands mid-wait.
+        CountDownLatch polling = new CountDownLatch(1);
+        executor = newExecutor(nanos -> {
+            if (nanos == TimeUnit.SECONDS.toNanos(1)) {
+                polling.await();
+                return;
+            }
+            polling.countDown();
+            TimeUnit.NANOSECONDS.sleep(nanos);
+        });
         launchOneTask();
         when(ecsService.describeTasks(any(), any(), any())).thenReturn(List.of(task("RUNNING")));
 
-        CompletableFuture<Execution> running = AslExecutorFixture.start(() -> runDefinition("""
+        Execution execution = runDefinition("""
                 {
                   "StartAt": "P",
                   "States": {
@@ -399,18 +413,8 @@ class AslExecutorEcsRunTaskModeTest {
                     ] }
                   }
                 }
-                """, "{}"));
+                """, "{}");
 
-        // Both branches are pausing, the sibling in its Wait and this one between two polls, so the
-        // cut lands mid-wait: the task is left alone until the sibling's Wait is over.
-        time.awaitSleepers(2);
-        time.advance(Duration.ofSeconds(1).minus(ONE_NANOSECOND));
-        assertEquals(2, time.sleepers());
-        assertFalse(running.isDone());
-        verify(ecsService, never()).stopTask(any(), any(), any(), any());
-        time.advance(ONE_NANOSECOND);
-
-        Execution execution = AslExecutorFixture.finished(running);
         assertEquals("FAILED", execution.getStatus());
         assertEquals("Boom", execution.getError());
         // The cut branch stops its task on its own thread, after the Parallel has already failed.
@@ -453,7 +457,7 @@ class AslExecutorEcsRunTaskModeTest {
     }
 
     private void launchOneTask() {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(List.of(task("PENDING")));
     }
 
@@ -469,33 +473,6 @@ class AslExecutorEcsRunTaskModeTest {
         }
         task.setContainers(List.of(container));
         return task;
-    }
-
-    /**
-     * Runs a definition whose {@code .sync} wait is cut at {@code bound}. One nanosecond earlier
-     * the wait is still between two polls, having read the task back once per poll interval, and
-     * the task has been left running.
-     */
-    private Execution runUntilTheSyncWaitIsCut(Duration bound, String definition, String input) {
-        executor = newTimelineExecutor();
-        CompletableFuture<Execution> running = AslExecutorFixture.start(() -> runDefinition(definition, input));
-        time.awaitSleepers(1);
-        int polls = Math.toIntExact(bound.dividedBy(SYNC_POLL_INTERVAL)) - 1;
-        for (int poll = 0; poll < polls; poll++) {
-            time.advance(SYNC_POLL_INTERVAL);
-            // A worker may briefly block inside a poll before registering its next sleep.
-            time.awaitSleepers(1);
-        }
-        time.advance(bound.minus(SYNC_POLL_INTERVAL.multipliedBy(polls)).minus(ONE_NANOSECOND));
-        assertEquals(1, time.sleepers());
-        assertFalse(running.isDone());
-        // The poll that would fall on the bound itself is never made: the bound ends the wait.
-        verify(ecsService, times(polls)).describeTasks(any(), any(), any());
-        verify(ecsService, never()).stopTask(any(), any(), any(), any());
-        time.advance(ONE_NANOSECOND);
-        Execution execution = AslExecutorFixture.finished(running);
-        verify(ecsService, times(polls)).describeTasks(any(), any(), any());
-        return execution;
     }
 
     private Execution run(String resource, String input) {

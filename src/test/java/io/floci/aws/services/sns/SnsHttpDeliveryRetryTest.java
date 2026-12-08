@@ -1,15 +1,15 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -95,7 +95,7 @@ class SnsHttpDeliveryRetryTest {
     private SnsService newService() {
         return new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
-                sqsService, null, null, BASE_URL, new ObjectMapper(), SnsMessageSigner.inMemory(BASE_URL),
+                sqsService, null, null, BASE_URL, JacksonConfig.jsonMapper(), SnsMessageSigner.inMemory(BASE_URL),
                 (delay, task) -> {
                     scheduledDelays.add(delay);
                     if (holdRetries) {

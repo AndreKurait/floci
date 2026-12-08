@@ -1,14 +1,14 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
-import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ManualClock;
 import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,13 +16,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -31,7 +31,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,10 +48,10 @@ class RdsDataTransactionConcurrencyTest {
     private static final String BLOCKED_QUERY = "select 1";
     private static final String BLOCKED_BATCH = "insert into items(id) values (1)";
 
-    private final ObjectMapper mapper = new ObjectMapper();
-    private final MutableClock clock = new MutableClock();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CountDownLatch started = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
+    private final ManualClock clock = new ManualClock(Instant.EPOCH);
     private String jdbcUrl;
     private RdsDataService service;
 
@@ -60,7 +59,7 @@ class RdsDataTransactionConcurrencyTest {
     void setUp() throws Exception {
         Driver.load();
         jdbcUrl = "jdbc:h2:mem:busy_" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1";
-        try (Connection connection = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection connection = JdbcConnections.open(jdbcUrl, "sa", "");
              Statement statement = connection.createStatement()) {
             statement.execute("create table items(id integer)");
         }
@@ -96,7 +95,7 @@ class RdsDataTransactionConcurrencyTest {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<ObjectNode> first = executor.submit(() -> service.executeStatement(request(tx, BLOCKED_QUERY), REGION));
             try {
-                awaitStarted(first);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
                 Future<AwsException> second = executor.submit(() -> assertThrows(AwsException.class,
                         () -> perform(operation, tx)));
                 AwsException error = second.get(5, TimeUnit.SECONDS);
@@ -109,7 +108,6 @@ class RdsDataTransactionConcurrencyTest {
                 service.rollbackTransaction(request(independent, null), REGION);
             } finally {
                 release.countDown();
-                first.get(5, TimeUnit.SECONDS);
             }
             assertEquals(1, first.get(5, TimeUnit.SECONDS).path("records").path(0).path(0).path("longValue").asInt());
         }
@@ -123,12 +121,11 @@ class RdsDataTransactionConcurrencyTest {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<ObjectNode> first = executor.submit(() -> service.batchExecuteStatement(batch(tx, BLOCKED_BATCH), REGION));
             try {
-                awaitStarted(first);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
                 Future<AwsException> second = executor.submit(() -> assertThrows(AwsException.class, () -> query(tx)));
                 assertEquals("Transaction is still running a query", second.get(5, TimeUnit.SECONDS).getMessage());
             } finally {
                 release.countDown();
-                first.get(5, TimeUnit.SECONDS);
             }
             assertEquals(1, first.get(5, TimeUnit.SECONDS).path("updateResults").size());
         }
@@ -154,15 +151,15 @@ class RdsDataTransactionConcurrencyTest {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<ObjectNode> first = executor.submit(() -> service.executeStatement(request(tx, BLOCKED_QUERY), REGION));
             try {
-                awaitStarted(first);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
                 clock.advance(Duration.ofSeconds(2));
                 Future<String> independent = executor.submit(this::begin);
                 String other = independent.get(5, TimeUnit.SECONDS);
                 service.rollbackTransaction(request(other, null), REGION);
             } finally {
                 release.countDown();
-                first.get(5, TimeUnit.SECONDS);
             }
+            first.get(5, TimeUnit.SECONDS);
         }
         assertEquals(2, query(tx));
         clock.advance(Duration.ofSeconds(2));
@@ -176,27 +173,19 @@ class RdsDataTransactionConcurrencyTest {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<ObjectNode> first = executor.submit(() -> service.executeStatement(request(tx, BLOCKED_QUERY), REGION));
             try {
-                awaitStarted(first);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
                 Future<AwsException> invalid = executor.submit(() -> assertThrows(AwsException.class,
                         () -> service.executeStatement(request(tx, "select 2"), "us-west-2")));
                 assertEquals("TransactionNotFoundException", invalid.get(5, TimeUnit.SECONDS).getErrorCode());
             } finally {
                 release.countDown();
-                first.get(5, TimeUnit.SECONDS);
             }
+            first.get(5, TimeUnit.SECONDS);
         }
-    }
-
-    private void awaitStarted(Future<?> query) throws Exception {
-        boolean entered = started.await(5, TimeUnit.SECONDS);
-        if (!entered && query.isDone()) {
-            query.get(5, TimeUnit.SECONDS);
-        }
-        assertTrue(entered, "Query did not reach JDBC execution before the entry deadline");
     }
 
     private Connection connection() throws SQLException {
-        Connection connection = spy(DriverManager.getConnection(jdbcUrl, "sa", ""));
+        Connection connection = spy(JdbcConnections.open(jdbcUrl, "sa", ""));
         doAnswer(invocation -> {
             PreparedStatement statement = spy((PreparedStatement) invocation.callRealMethod());
             String sql = invocation.getArgument(0);
@@ -219,7 +208,7 @@ class RdsDataTransactionConcurrencyTest {
     }
 
     private String begin() {
-        return service.beginTransaction(request(null, null), REGION).path("transactionId").asText();
+        return service.beginTransaction(request(null, null), REGION).path("transactionId").asString();
     }
 
     private int query(String tx) {

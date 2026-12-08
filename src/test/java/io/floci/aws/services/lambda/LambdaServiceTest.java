@@ -1,16 +1,12 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.ec2.model.SecurityGroup;
-import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -23,9 +19,8 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.LambdaCodeFixtures;
-import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
-import org.awaitility.Awaitility;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +35,6 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
@@ -93,25 +87,7 @@ class LambdaServiceTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        Ec2Service ec2 = mock(Ec2Service.class);
-        doAnswer(call -> {
-            Runnable save = call.getArgument(1);
-            save.run();
-            return null;
-        }).when(ec2).runWithSubnetReferencesHeld(eq(REGION), any());
-        for (String suffix : List.of("0", "1")) {
-            Subnet subnet = new Subnet();
-            subnet.setSubnetId("subnet-0123456789abcdef" + suffix);
-            subnet.setVpcId("vpc-0123456789abcdef" + suffix);
-            SecurityGroup group = new SecurityGroup();
-            group.setGroupId("sg-0123456789abcdef" + suffix);
-            group.setVpcId(subnet.getVpcId());
-            when(ec2.describeSubnets(REGION, List.of(subnet.getSubnetId()), Map.of()))
-                    .thenReturn(List.of(subnet));
-            when(ec2.describeSecurityGroups(REGION, List.of(group.getGroupId()), List.of(), Map.of()))
-                    .thenReturn(List.of(group));
-        }
-        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory, ec2);
+        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
     }
 
     private Map<String, Object> baseRequest(String name) {
@@ -273,8 +249,8 @@ class LambdaServiceTest {
                 Map.of(
                         "FileSystemConfigs", List.of(),
                         "VpcConfig", Map.of(
-                                "SubnetIds", List.of("subnet-0123456789abcdef1"),
-                                "SecurityGroupIds", List.of("sg-0123456789abcdef1"))));
+                                "SubnetIds", List.of("subnet-updated"),
+                                "SecurityGroupIds", List.of("sg-updated"))));
 
         assertEquals(vpcConfig(), version.getVpcConfig());
         assertEquals(1, version.getFileSystemConfigs().size());
@@ -1034,23 +1010,22 @@ class LambdaServiceTest {
         service.putFunctionConcurrency(REGION, "persisted-b", 200);
 
         // Build a second service over the same store with a fresh limiter.
-        InMemoryStorage<String, LambdaFunction> persisted = new InMemoryStorage<>();
-        // Seed the persisted rows before construction, as a restart loads existing state
-        // without issuing a guarded update or assigning a new function lifetime.
+        LambdaFunctionStore store = new LambdaFunctionStore(new InMemoryStorage<>());
+        // Copy the two persisted functions into the new store to emulate a
+        // restart with the same disk state.
         for (LambdaFunction fn : new ArrayList<>(
                 service.listFunctions(REGION))) {
-            persisted.put("lambda::" + REGION + "::" + fn.getFunctionName() + "::" + fn.getVersion(), fn);
+            store.save(REGION, fn);
         }
-        LambdaFunctionStore store = new LambdaFunctionStore(persisted);
         LambdaService rebooted = new LambdaService(store, new WarmPool(),
                 new CodeStore(Path.of("target/test-data/lambda-code")),
                 new ZipExtractor(), new RegionResolver(REGION, "000000000000"));
 
         // Starts empty…
-        assertEquals(0, rebooted.concurrencyLimiter().totalReserved("000000000000", REGION));
+        assertEquals(0, rebooted.concurrencyLimiter().totalReserved(REGION));
         // …until rehydrate walks the store and re-registers the reserved values.
         rebooted.rehydrateConcurrency();
-        assertEquals(500, rebooted.concurrencyLimiter().totalReserved("000000000000", REGION));
+        assertEquals(500, rebooted.concurrencyLimiter().totalReserved(REGION));
     }
 
     @Test
@@ -1094,7 +1069,7 @@ class LambdaServiceTest {
                             && "LimitExceededException".equals(((AwsException) rejected).getErrorCode()),
                     "other Put must be rejected, got " + rejected);
             assertEquals(500,
-                    service.concurrencyLimiter().totalReserved("000000000000", REGION),
+                    service.concurrencyLimiter().totalReserved(REGION),
                     "limiter total must reflect only the winning Put");
         } finally {
             pool.shutdownNow();
@@ -1113,7 +1088,7 @@ class LambdaServiceTest {
         svc.createFunction(REGION, baseRequest("rb-fn"));
         // Baseline: Put of 300 succeeds
         svc.putFunctionConcurrency(REGION, "rb-fn", 300);
-        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION));
+        assertEquals(300, svc.concurrencyLimiter().totalReserved(REGION));
 
         // Now make the next save() explode and try to Put 500
         failing.shouldFail = true;
@@ -1121,25 +1096,8 @@ class LambdaServiceTest {
                 () -> svc.putFunctionConcurrency(REGION, "rb-fn", 500));
 
         // Limiter must have rolled back to the previous 300
-        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION),
+        assertEquals(300, svc.concurrencyLimiter().totalReserved(REGION),
                 "limiter must unwind on save failure");
-        assertEquals(300, svc.getFunctionConcurrency(REGION, "rb-fn"));
-    }
-
-    @Test
-    void deleteFunctionConcurrencyPreservesTheReservationWhenSaveFails() {
-        FailingStore failing = new FailingStore();
-        LambdaService svc = new LambdaService(failing, new WarmPool(),
-                new CodeStore(Path.of("target/test-data/lambda-code")),
-                new ZipExtractor(), new RegionResolver(REGION, "000000000000"));
-        svc.createFunction(REGION, baseRequest("delete-reservation-failure"));
-        svc.putFunctionConcurrency(REGION, "delete-reservation-failure", 300);
-        failing.shouldFail = true;
-
-        assertThrows(RuntimeException.class, () -> svc.deleteFunctionConcurrency(REGION, "delete-reservation-failure"));
-
-        assertEquals(300, svc.getFunctionConcurrency(REGION, "delete-reservation-failure"));
-        assertEquals(300, svc.concurrencyLimiter().totalReserved("000000000000", REGION));
     }
 
     @Test
@@ -1160,7 +1118,7 @@ class LambdaServiceTest {
 
         // Reserved is cleared from the limiter, but the inflight counter
         // must still be live for the held permit to decrement into.
-        assertEquals(0, service.concurrencyLimiter().totalReserved("000000000000", REGION));
+        assertEquals(0, service.concurrencyLimiter().totalReserved(REGION));
         assertEquals(1, service.concurrencyLimiter().inflightCount(arn),
                 "inflight must survive delete until the permit closes");
 
@@ -1574,7 +1532,7 @@ class LambdaServiceTest {
                 // both read the same LambdaFunction field — so assert
                 // against the limiter's independently-maintained total.
                 assertEquals(stored.intValue(),
-                        service.concurrencyLimiter().totalReserved("000000000000", REGION),
+                        service.concurrencyLimiter().totalReserved(REGION),
                         "limiter totalReserved must match persisted reserved value");
             }
         } finally {
@@ -1683,14 +1641,10 @@ class LambdaServiceTest {
             holder.start();
             assertTrue(acquired.await(2, TimeUnit.SECONDS));
 
-            AtomicReference<Thread> publisher = new AtomicReference<>();
-            Future<LambdaFunction> publishFuture = pool.submit(() -> {
-                publisher.set(Thread.currentThread());
-                return service.publishVersion(REGION, "lock-race-fn", null);
-            });
-            // Fails if publishVersion finishes instead of waiting behind the lock's holder.
-            LockWaits.awaitBlockedBehind(publisher, new AtomicReference<>(holder), publishFuture);
-            assertFalse(publishFuture.isDone(),
+            Future<LambdaFunction> publishFuture = pool.submit(
+                    () -> service.publishVersion(REGION, "lock-race-fn", null));
+            assertThrows(TimeoutException.class,
+                    () -> publishFuture.get(200, TimeUnit.MILLISECONDS),
                     "publishVersion must block while another operation holds this function's lock");
 
             release.countDown();
@@ -2542,9 +2496,7 @@ class LambdaServiceTest {
 
     @Test
     void anS3PackageOverTheCompressedLimitGetsTheExtractionError() {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         LambdaService s3Backed = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor());
         long size = 250L * 1024 * 1024 + 1;
         when(s3.openObject("code-bucket", "function.zip", null)).thenReturn(new S3Service.ObjectRead(
@@ -2567,7 +2519,7 @@ class LambdaServiceTest {
         when(s3Config.storage().persistentPath()).thenReturn(directory.toString());
         when(s3Config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
         S3Service s3 = new S3Service(s3Storage, s3Config, null, null, null, null, null,
-                new RegionResolver(REGION, "000000000000"), new ObjectMapper(), null);
+                new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper(), null);
         s3.createBucket("customer-code", REGION);
         LambdaService backed = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor());
         String zip = createZipBase64("index.js");
@@ -2579,7 +2531,6 @@ class LambdaServiceTest {
         LambdaFunction first = backed.createFunction(REGION, firstRequest);
         LambdaFunction second = backed.createFunction(REGION, secondRequest);
         String bucket = LambdaService.tasksBucketName(REGION);
-        assertTrue(s3.isServiceOwnedBucket(bucket));
         assertEquals(List.of("customer-code"), s3.listBuckets().stream().map(b -> b.getName()).toList());
         assertArrayEquals(Base64.getDecoder().decode(zip),
                 s3.getObject(bucket, LambdaService.codeObjectKey(first)).getData());
@@ -2589,8 +2540,14 @@ class LambdaServiceTest {
                 s3.getObject(bucket, LambdaService.codeObjectKey(second)).getData());
         backed.deleteFunction(REGION, second.getFunctionName());
         assertTrue(s3.listObjects(bucket, "", null, 100).isEmpty());
-        assertTrue(s3.isServiceOwnedBucket(bucket));
         assertEquals(List.of("customer-code"), s3.listBuckets().stream().map(b -> b.getName()).toList());
+    }
+
+    /** An S3 mock where one account owns every bucket, so a function and the upload name the same bucket. */
+    private static S3Service singleAccountS3() {
+        S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        return s3;
     }
 
     private static LambdaService s3BackedService(S3Service s3, WarmPool warmPool, ZipExtractor extractor) {
@@ -2608,7 +2565,7 @@ class LambdaServiceTest {
                 warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), extractor, config,
                 new RegionResolver(REGION, "000000000000"), null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
-                storageFactory, null, null, null, null, new ObjectMapper());
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper());
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */
@@ -2620,9 +2577,7 @@ class LambdaServiceTest {
 
     @Test
     void reactiveSyncHoldsThePublicationLockThroughExtraction() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         ZipExtractor extractor = spy(new ZipExtractor());
         LambdaService syncingService = s3BackedService(s3, warmPool, extractor);
@@ -2669,9 +2624,7 @@ class LambdaServiceTest {
 
     @Test
     void reactiveSyncDisabled_leavesTheFunctionOnItsDeployedCode() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         LambdaService syncingService = s3BackedService(s3, warmPool, new ZipExtractor(),
                 reactiveS3SyncConfig(false, false));
@@ -2690,9 +2643,7 @@ class LambdaServiceTest {
 
     @Test
     void asyncReactiveSync_returnsBeforeTheRedeployAndReportsInProgressUntilItFinishes() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         ZipExtractor extractor = spy(new ZipExtractor());
         LambdaService syncingService = s3BackedService(s3, warmPool, extractor, reactiveS3SyncConfig(true, true));
@@ -2724,9 +2675,7 @@ class LambdaServiceTest {
 
     @Test
     void asyncReactiveSync_coalescesUploadsThatArriveWhileOneIsRunning() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         ZipExtractor extractor = spy(new ZipExtractor());
         LambdaService syncingService = s3BackedService(s3, warmPool, extractor, reactiveS3SyncConfig(true, true));
@@ -2764,9 +2713,7 @@ class LambdaServiceTest {
 
     @Test
     void asyncReactiveSync_deploysAnUploadToANewSourceWhileTheOldOneIsStillQueued() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         LambdaService syncingService = s3BackedService(s3, warmPool, new ZipExtractor(),
                 reactiveS3SyncConfig(true, true));
@@ -2796,9 +2743,7 @@ class LambdaServiceTest {
 
     @Test
     void failedReactiveSync_reportsFailedUntilTheNextCodeUpdate() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         WarmPool warmPool = mock(WarmPool.class);
         LambdaService syncingService = s3BackedService(s3, warmPool, new ZipExtractor(),
                 reactiveS3SyncConfig(true, false));
@@ -2817,9 +2762,7 @@ class LambdaServiceTest {
 
     @Test
     void failedReactiveSync_isClearedByAConfigurationUpdate() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        // One account owns every bucket here, so a function and the upload name the same bucket.
-        when(s3.getBucketOwnerAccountId(anyString())).thenReturn("000000000000");
+        S3Service s3 = singleAccountS3();
         LambdaService syncingService = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor(),
                 reactiveS3SyncConfig(true, false));
         LambdaFunction latest = functionWhoseLastSyncFailed(syncingService, s3);
@@ -2865,10 +2808,13 @@ class LambdaServiceTest {
         return cfg;
     }
 
-    private static void awaitLastUpdateStatus(LambdaService service, LambdaFunction fn, String expected) {
-        Awaitility.await().atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .untilAsserted(() -> assertEquals(expected, service.lastUpdateStatus(fn)));
+    private static void awaitLastUpdateStatus(LambdaService service, LambdaFunction fn, String expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!expected.equals(service.lastUpdateStatus(fn)) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(expected, service.lastUpdateStatus(fn));
     }
 
     @Test
@@ -3021,14 +2967,9 @@ class LambdaServiceTest {
             holder.start();
             assertTrue(acquired.await(2, TimeUnit.SECONDS));
 
-            AtomicReference<Thread> updating = new AtomicReference<>();
-            Future<LambdaFunction> updateFuture = pool.submit(() -> {
-                updating.set(Thread.currentThread());
-                return updater.apply(service, functionName);
-            });
-            // Fails if the updater finishes instead of waiting behind the lock's holder.
-            LockWaits.awaitBlockedBehind(updating, new AtomicReference<>(holder), updateFuture);
-            assertFalse(updateFuture.isDone(),
+            Future<LambdaFunction> updateFuture = pool.submit(() -> updater.apply(service, functionName));
+            assertThrows(TimeoutException.class,
+                    () -> updateFuture.get(200, TimeUnit.MILLISECONDS),
                     "the updater must block while another operation holds this function's lock");
 
             release.countDown();

@@ -3,7 +3,6 @@ package io.floci.aws.services.ses;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -13,9 +12,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 
+import static io.floci.aws.services.ses.SesJobWaits.awaitExportJob;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,7 +48,7 @@ class SesExportJobS3AuthEnforcementIntegrationTest {
             .statusCode(200)
             .extract().path("JobId");
 
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         String url = given()
             .header("Authorization", AUTH)
@@ -73,18 +72,5 @@ class SesExportJobS3AuthEnforcementIntegrationTest {
         .then()
             .statusCode(200)
             .body(startsWith("\"messageid\",\"sendtimestamp\""));
-    }
-
-    private static String awaitTerminal(String jobId) {
-        return await("export job " + jobId + " reaches a terminal state")
-                .atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> given()
-                        .header("Authorization", AUTH)
-                    .when()
-                        .get("/v2/email/export-jobs/" + jobId)
-                    .then()
-                        .statusCode(200)
-                        .extract().path("JobStatus"),
-                    status -> !"PROCESSING".equals(status) && !"CREATED".equals(status));
     }
 }

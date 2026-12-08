@@ -1,14 +1,10 @@
 package io.floci.aws.services.s3tables;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.TableBucket;
-import org.junit.jupiter.api.BeforeEach;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -21,20 +17,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
 class S3TablesMetricsServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
-    private S3TablesService service;
-
-    @BeforeEach
-    void setUp() {
-        StorageFactory factory = mock(StorageFactory.class);
-        when(factory.<TableBucket>create(anyString(), anyString(), any(TypeReference.class)))
-                .thenReturn(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT));
-        service = new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
-    }
+    private final S3TablesService service = new S3TablesService(new InMemoryStorageFactory(ACCOUNT),
+            new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
 
     @Test
     void togglesOneConfigurationWithAStableWholeBucketId() {
@@ -67,9 +56,11 @@ class S3TablesMetricsServiceTest {
         service.createTable(arn, "analytics", "events", "ICEBERG", null, null, null, Map.of(), REGION);
         service.putTableBucketPolicy(arn, "{\"Statement\":[]}", REGION);
         service.putTableBucketMaintenance(arn, "icebergUnreferencedFileRemoval", Map.of("status", "enabled"), REGION);
+        String bucketId = service.getTableBucket(arn, REGION).getTableBucketId();
         service.putTableBucketMetricsConfiguration(arn, REGION);
         service.deleteTableBucketMetricsConfiguration(arn, REGION);
         TableBucket after = service.getTableBucket(arn, REGION);
+        assertEquals(bucketId, after.getTableBucketId());
         assertEquals(encryption, after.getEncryptionConfiguration());
         assertEquals(storageClass, after.getStorageClassConfiguration());
         assertEquals(Map.of("owner", "audit"), after.getTags());

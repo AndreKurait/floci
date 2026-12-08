@@ -3,23 +3,41 @@ package io.floci.aws.services.swf;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.ServicesConfig;
 import io.floci.aws.config.EmulatorConfig.SwfServiceConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.swf.SwfService.Decision;
+import io.floci.aws.services.swf.SwfService.StartWorkflowExecutionRequest;
+import io.floci.aws.services.swf.model.SwfDecisionTask;
+import io.floci.aws.services.swf.model.SwfHistoryEvent;
+import io.floci.aws.services.swf.model.SwfWorkflowType;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.TestTime;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * The sweep interval reaches {@code scheduleWithFixedDelay}, which rejects a non-positive
@@ -30,103 +48,126 @@ import static org.mockito.Mockito.verify;
 class SwfTimeoutSweeperTest {
 
     @Test
-    void nonPositiveConfiguredInterval_doesNotPreventStartup() {
+    void nonPositiveConfiguredIntervalUsesTheDefaultSweepPeriod() {
         for (long interval : new long[] {0L, -1L, Long.MIN_VALUE}) {
-            SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(null, configWithInterval(interval));
-            assertDoesNotThrow(() -> sweeper.onStart(new StartupEvent()),
-                    "interval " + interval + " must not abort startup");
-            sweeper.onStop(new ShutdownEvent());
+            assertSweepPeriod(interval, Duration.ofSeconds(1));
         }
     }
 
     @Test
-    void positiveConfiguredInterval_startsNormally() {
-        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(null, configWithInterval(30L));
-        assertDoesNotThrow(() -> sweeper.onStart(new StartupEvent()));
-        sweeper.onStop(new ShutdownEvent());
+    void positiveConfiguredIntervalSetsTheFirstAndSubsequentSweeps() {
+        assertSweepPeriod(30L, Duration.ofSeconds(30));
     }
 
     @Test
-    void configuredSecondsIntervalIsTheSweepPeriod() {
+    void timerExpiringBetweenSweepsFiresOnTheNextSweep() {
+        TestTime time = TestTime.create();
+        String region = "us-east-1";
+        String account = "000000000000";
+        String domain = "timer-domain";
+        String workflowId = "timer-workflow";
+        SwfService service = new SwfService(new InMemoryStorageFactory(account),
+                new RegionResolver(region, account), time.clock(), mock(LambdaInvoker.class));
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(2L), time.scheduler());
+        sweeper.onStart(new StartupEvent());
+        String runId = startWorkflow(service, region, domain, workflowId);
+        SwfDecisionTask task = service.pollForDecisionTask(region, domain, "decisions", "decider").orElseThrow();
+        Decision timer = new Decision("StartTimer", Map.of("timerId", "reminder", "startToFireTimeout", "3"));
+        service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(timer), null);
+
+        // The timer is due at three seconds, between the sweeps at two and four seconds.
+        time.advance(Duration.ofSeconds(4).minusMillis(1));
+        SwfHistoryEvent started = service.getWorkflowExecutionHistory(region, domain, workflowId, runId, false)
+                .getLast();
+        assertEquals("TimerStarted", started.getEventType());
+        assertEquals(1, service.openTimerCount(service.describeWorkflowExecution(region, domain, workflowId, runId)));
+
+        time.advance(Duration.ofMillis(1));
+        List<SwfHistoryEvent> fired = service.getWorkflowExecutionHistory(region, domain, workflowId, runId, false)
+                .stream().filter(event -> event.getEventType().equals("TimerFired")).toList();
+        assertEquals(1, fired.size());
+        SwfHistoryEvent firedEvent = fired.getFirst();
+        assertEquals("reminder", firedEvent.getAttributes().get("timerId"));
+        assertEquals(started.getEventId(), firedEvent.getAttributes().get("startedEventId"));
+        assertEquals(0, service.openTimerCount(service.describeWorkflowExecution(region, domain, workflowId, runId)));
+    }
+
+    private static String startWorkflow(SwfService service, String region, String domain, String workflowId) {
+        service.registerDomain(domain, "timer test", "7", Map.of(), region);
+        SwfWorkflowType type = new SwfWorkflowType();
+        type.setName("TimerWorkflow");
+        type.setVersion("1");
+        service.registerWorkflowType(region, domain, type);
+        return service.startWorkflowExecution(new StartWorkflowExecutionRequest(region, domain, workflowId,
+                type.getName(), type.getVersion(), "decisions", null, null, "300", "10", "TERMINATE", null, null));
+    }
+
+    private static void assertSweepPeriod(long configuredSeconds, Duration expectedPeriod) {
         TestTime time = TestTime.create();
         SwfService service = mock(SwfService.class);
-        new SwfTimeoutSweeper(service, configWithInterval(30L), time.scheduler()).onStart(new StartupEvent());
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(configuredSeconds),
+                time.scheduler());
+        sweeper.onStart(new StartupEvent());
 
-        time.advance(Duration.ofSeconds(30).minusMillis(1));
+        time.advance(expectedPeriod.minusMillis(1));
         verify(service, never()).sweep();
         time.advance(Duration.ofMillis(1));
-        verify(service, times(1)).sweep();
-        time.advance(Duration.ofSeconds(30));
+        verify(service).sweep();
+        time.advance(expectedPeriod.minusMillis(1));
+        verify(service).sweep();
+        time.advance(Duration.ofMillis(1));
         verify(service, times(2)).sweep();
     }
 
-    @Test
-    void millisecondIntervalOverridesTheSecondsInterval() {
-        TestTime time = TestTime.create();
-        SwfService service = mock(SwfService.class);
-        new SwfTimeoutSweeper(service, configWithInterval(30L, 100L), time.scheduler()).onStart(new StartupEvent());
-
-        time.advance(Duration.ofMillis(99));
-        verify(service, never()).sweep();
-        time.advance(Duration.ofMillis(1));
-        verify(service, times(1)).sweep();
-        time.advance(Duration.ofSeconds(30));
-        verify(service, times(301)).sweep();
-    }
-
-    @Test
-    void nonPositiveConfiguredInterval_fallsBackToTheDefaultPeriod() {
-        for (long interval : new long[] {0L, -1L, Long.MIN_VALUE}) {
-            TestTime time = TestTime.create();
-            SwfService service = mock(SwfService.class);
-            new SwfTimeoutSweeper(service, configWithInterval(interval), time.scheduler())
-                    .onStart(new StartupEvent());
-
-            time.advance(Duration.ofSeconds(SwfTimeoutSweeper.DEFAULT_TICK_INTERVAL_SECONDS).minusMillis(1));
-            verify(service, never()).sweep();
-            time.advance(Duration.ofMillis(1));
-            verify(service, times(1)).sweep();
-        }
-    }
-
-    @Test
-    void aFailedSweepDoesNotStopTheOnesAfterIt() {
-        TestTime time = TestTime.create();
-        SwfService service = mock(SwfService.class);
-        doThrow(new IllegalStateException("storage is briefly unavailable")).doNothing().when(service).sweep();
-        new SwfTimeoutSweeper(service, configWithInterval(1L), time.scheduler()).onStart(new StartupEvent());
-
-        time.advance(Duration.ofSeconds(1));
-        verify(service, times(1)).sweep();
-        time.advance(Duration.ofSeconds(1));
-        verify(service, times(2)).sweep();
-    }
-
-    @Test
-    void aDisabledSweeperNeverSweeps() {
-        TestTime time = TestTime.create();
-        SwfService service = mock(SwfService.class);
+    @ParameterizedTest
+    @CsvSource({"false, true", "true, false"})
+    void disablingTheServiceOrTheTimeoutSweepLeavesTheExecutorIdle(boolean serviceEnabled, boolean sweepEnabled) {
         EmulatorConfig config = configWithInterval(1L);
         SwfServiceConfig swf = config.services().swf();
-        doReturn(false).when(swf).timeoutSweepEnabled();
-        new SwfTimeoutSweeper(service, config, time.scheduler()).onStart(new StartupEvent());
+        doReturn(serviceEnabled).when(swf).enabled();
+        doReturn(sweepEnabled).when(swf).timeoutSweepEnabled();
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(mock(SwfService.class), config, executor);
 
-        time.advance(Duration.ofHours(1));
+        sweeper.onStart(new StartupEvent());
 
-        verify(service, never()).sweep();
+        verifyNoInteractions(executor);
     }
 
-    /** The sweeper's own thread in real time; the cases above cover when it sweeps. */
     @Test
-    void millisecondIntervalReachesTheSweepBeforeTheLegacyInterval() {
+    void productionWorkerSweepsAndTerminatesOnShutdown() throws Exception {
         SwfService service = mock(SwfService.class);
-        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(30L, 100L));
+        CompletableFuture<Thread> firstSweep = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            firstSweep.complete(Thread.currentThread());
+            return null;
+        }).when(service).sweep();
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L));
+        Thread worker;
         try {
             sweeper.onStart(new StartupEvent());
-            verify(service, timeout(2000)).sweep();
+            worker = firstSweep.get(10, TimeUnit.SECONDS);
+            assertTrue(worker.isDaemon(), "the timeout sweeper must not hold the JVM open");
         } finally {
             sweeper.onStop(new ShutdownEvent());
         }
+        assertTrue(worker.join(Duration.ofSeconds(10)), "the timeout sweep worker must terminate on shutdown");
+    }
+
+    @Test
+    void scheduledTickContinuesAfterServiceFailure() {
+        SwfService service = mock(SwfService.class);
+        doThrow(new IllegalStateException("storage temporarily unavailable")).doNothing().when(service).sweep();
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L), executor);
+        sweeper.onStart(new StartupEvent());
+
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).scheduleWithFixedDelay(task.capture(), eq(1L), eq(1L), eq(TimeUnit.SECONDS));
+        Runnable scheduledTick = task.getValue();
+        assertDoesNotThrow(scheduledTick::run);
+        scheduledTick.run();
+        verify(service, times(2)).sweep();
     }
 
     @Test
@@ -139,10 +180,6 @@ class SwfTimeoutSweeperTest {
     }
 
     private static EmulatorConfig configWithInterval(long intervalSeconds) {
-        return configWithInterval(intervalSeconds, 0L);
-    }
-
-    private static EmulatorConfig configWithInterval(long intervalSeconds, long intervalMillis) {
         EmulatorConfig config = configView(EmulatorConfig.class);
         ServicesConfig services = configView(ServicesConfig.class);
         SwfServiceConfig swf = configView(SwfServiceConfig.class);
@@ -151,7 +188,6 @@ class SwfTimeoutSweeperTest {
         doReturn(true).when(swf).enabled();
         doReturn(true).when(swf).timeoutSweepEnabled();
         doReturn(intervalSeconds).when(swf).timeoutSweepIntervalSeconds();
-        doReturn(intervalMillis).when(swf).timeoutSweepIntervalMillis();
         return config;
     }
 
@@ -159,19 +195,5 @@ class SwfTimeoutSweeperTest {
         return mock(configType, invocation -> {
             throw new AssertionError("Unexpected configuration access: " + invocation.getMethod());
         });
-    }
-
-
-    @Test
-    void aSweepThatEndsInAnErrorDoesNotStopTheOnesAfterIt() {
-        TestTime time = TestTime.create();
-        SwfService service = mock(SwfService.class);
-        doThrow(new StackOverflowError("history too deep")).doNothing().when(service).sweep();
-        new SwfTimeoutSweeper(service, configWithInterval(1L), time.scheduler()).onStart(new StartupEvent());
-
-        time.advance(Duration.ofSeconds(1));
-        verify(service, times(1)).sweep();
-        time.advance(Duration.ofSeconds(1));
-        verify(service, times(2)).sweep();
     }
 }

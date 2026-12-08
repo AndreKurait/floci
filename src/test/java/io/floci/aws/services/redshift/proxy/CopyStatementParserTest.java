@@ -816,6 +816,68 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void parseUnload_acceptsTheSparkRedshiftConnectorStatement() {
+        CopyStatementParser.S3Unload unload = unload(
+                "UNLOAD ('SELECT * FROM (SELECT * FROM \"public\".\"orders_in\" AS \"RCQ_ALIAS\")') "
+                        + "TO 's3://bucket/tmp/run/0b1c/' WITH CREDENTIALS "
+                        + "'aws_access_key_id=ASIAEXAMPLE;aws_secret_access_key=s3cr3t+/x;token=tok/+en' "
+                        + "FORMAT AS PARQUET  MANIFEST");
+
+        assertEquals("SELECT * FROM (SELECT * FROM \"public\".\"orders_in\" AS \"RCQ_ALIAS\") AS \"floci_derived_1\"",
+                unload.selectQuery());
+        assertEquals("bucket", unload.bucket());
+        assertEquals("tmp/run/0b1c/", unload.prefix());
+        assertTrue(unload.parquet());
+        assertTrue(unload.manifest());
+        assertEquals("ASIAEXAMPLE", unload.accessKeys().accessKeyId());
+        assertEquals("tok/+en", unload.accessKeys().sessionToken());
+    }
+
+    @Test
+    void parseCopy_acceptsTheSparkRedshiftConnectorStatement() {
+        CopyStatementParser.S3CopyFrom copy = copyFrom(
+                "COPY \"public\".\"orders_out\" (\"id\",\"amount\",\"doubled\") "
+                        + "FROM 's3://bucket/tmp/run/1a2b/manifest.json' "
+                        + "CREDENTIALS 'aws_access_key_id=ASIAEXAMPLE;aws_secret_access_key=s3cr3t;token=tok' "
+                        + "FORMAT AS CSV NULL AS '@NULL@' manifest ");
+
+        assertTrue(copy.csv());
+        assertTrue(copy.manifest());
+        assertEquals("@NULL@", copy.nullAs());
+        assertEquals(3, copy.columns().size());
+        assertEquals("ASIAEXAMPLE", copy.accessKeys().accessKeyId());
+    }
+
+    @Test
+    void withCredentialsIsTheOptionalLeadingFormOfCredentials() {
+        CopyStatementParser.S3CopyFrom copy = copyFrom("COPY t FROM 's3://b/k' WITH CREDENTIALS "
+                + "'aws_access_key_id=AKIAEXAMPLE;aws_secret_access_key=secret' CSV");
+        assertEquals("AKIAEXAMPLE", copy.accessKeys().accessKeyId());
+        assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' WITH CSV"));
+        assertNull(CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' WITH"));
+    }
+
+    @Test
+    void parseUnload_capturesAccessKeyCredentials() {
+        CopyStatementParser.S3Unload inline = unload(
+                "UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS "
+                        + "'aws_access_key_id=AKIAEXAMPLE;aws_secret_access_key=secret;token=tok' FORMAT PARQUET");
+        assertNotNull(inline.accessKeys());
+        assertEquals("AKIAEXAMPLE", inline.accessKeys().accessKeyId());
+        assertEquals("secret", inline.accessKeys().secretAccessKey());
+        assertEquals("tok", inline.accessKeys().sessionToken());
+        assertTrue(inline.parquet());
+
+        CopyStatementParser.S3Unload separate = unload(
+                "UNLOAD ('select 1') TO 's3://b/p/' ACCESS_KEY_ID 'AKIA2' SECRET_ACCESS_KEY 'sec2' "
+                        + "SESSION_TOKEN 'tok2'");
+        assertNotNull(separate.accessKeys());
+        assertEquals("AKIA2", separate.accessKeys().accessKeyId());
+        assertEquals("sec2", separate.accessKeys().secretAccessKey());
+        assertEquals("tok2", separate.accessKeys().sessionToken());
+    }
+
+    @Test
     void parsesCompupdateAndStatupdateOptions() {
         for (String comp : List.of("COMPUPDATE", "COMPUPDATE PRESET", "COMPUPDATE ON", "COMPUPDATE OFF", "COMPUPDATE TRUE", "COMPUPDATE FALSE")) {
             CopyStatementParser.S3CopyFrom c = copyFrom("COPY t FROM 's3://b/k' " + comp);

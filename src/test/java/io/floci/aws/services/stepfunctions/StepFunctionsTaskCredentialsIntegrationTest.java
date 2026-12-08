@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsService;
@@ -24,17 +22,18 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,7 +51,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
     private static final String SOURCE = "000000000331";
     private static final String TARGET = "000000000332";
     private static final String FOREIGN = "222222222222";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PASS = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}
             """;
@@ -214,7 +213,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
-        String manifest = MAPPER.readTree(done.jsonPath().getString("output")).path("ResultWriterDetails").path("Key").asText();
+        String manifest = MAPPER.readTree(done.jsonPath().getString("output")).path("ResultWriterDetails").path("Key").asString();
         given().port(baseUri.getPort()).header("Authorization", s3).get("/" + bucket + "/" + manifest).then().statusCode(200);
     }
 
@@ -263,7 +262,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
         assertEquals("hello", queue.receive().getFirst().getBody());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     /** Nothing evaluates a role that trusts nothing, nor a publisher no policy allows. */
@@ -283,7 +282,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         Response done = terminal(SOURCE, execution);
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     /** Nothing evaluates a role that trusts nothing, nor a writer no policy allows. */
@@ -374,7 +373,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertEquals(status, done.jsonPath().getString("status"), done.asString());
         String error = String.valueOf(done.jsonPath().getString("error"));
         assertFalse(error.endsWith("AccessDeniedException") || "States.Permissions".equals(error), done.asString());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     private void dynamoDb(String action, Map<String, ?> input) {
@@ -471,23 +470,21 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         String parent = machine(SOURCE, definition(child, "states:startExecution.sync:2", role()).toString(),
                 "STANDARD");
         String execution = start(parent, "{}");
-        String childExecution = await("a TaskSubmitted event in " + execution)
-                .atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(10))
-                .until(() -> {
-                    Response history = request(SOURCE, "GetExecutionHistory", Map.of("executionArn", execution));
-                    history.then().statusCode(200);
-                    String submitted = null;
-                    for (JsonNode event : MAPPER.readTree(history.asString()).path("events")) {
-                        if ("TaskSubmitted".equals(event.path("type").asText())) {
-                            JsonNode output = MAPPER.readTree(
-                                    event.path("taskSubmittedEventDetails").path("output").asText());
-                            submitted = output.path("ExecutionArn").asText();
-                        }
-                    }
-                    return submitted;
-                }, found -> found != null);
+        String childExecution = null;
+        for (int i = 0; i < 100; i++) {
+            Response history = request(SOURCE, "GetExecutionHistory", Map.of("executionArn", execution));
+            history.then().statusCode(200);
+            for (JsonNode event : MAPPER.readTree(history.asString()).path("events")) {
+                if ("TaskSubmitted".equals(event.path("type").asString())) {
+                    childExecution = MAPPER.readTree(event.path("taskSubmittedEventDetails").path("output").asString())
+                            .path("ExecutionArn").asString();
+                }
+            }
+            if (childExecution != null) {
+                break;
+            }
+            Thread.sleep(50);
+        }
         assertTrue(childExecution != null && childExecution.contains(TARGET));
         request(SOURCE, "StopExecution", Map.of("executionArn", execution)).then().statusCode(200);
         assertEquals("ABORTED", terminal(TARGET, childExecution).jsonPath().getString("status"));

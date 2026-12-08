@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,11 +12,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-
-import java.time.Duration;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,7 +35,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
     private static final String SQS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String ISO_INSTANT = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String quickChildArn;
     private static String slowChildArn;
@@ -90,15 +88,15 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 """.replace("CHILD_ARN", quickChildArn));
 
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn, "{}"));
-        assertTrue(result.path("ExecutionArn").asText()
+        assertTrue(result.path("ExecutionArn").asString()
                         .contains(":execution:aws-sdk-task-child-quick:"),
-                "unexpected ExecutionArn: " + result.path("ExecutionArn").asText());
-        assertTrue(result.path("StartDate").asText().matches(ISO_INSTANT),
+                "unexpected ExecutionArn: " + result.path("ExecutionArn").asString());
+        assertTrue(result.path("StartDate").asString().matches(ISO_INSTANT),
                 "StartDate is not the SDK's ISO-8601 rendering: " + result.path("StartDate"));
         assertEquals(2, result.size(), "StartExecution returns ExecutionArn and StartDate only");
 
         // The child really ran, with the Input the task passed it.
-        Response child = describeExecution(result.path("ExecutionArn").asText());
+        Response child = describeExecution(result.path("ExecutionArn").asString());
         assertEquals("{\"amount\":1200}", child.jsonPath().getString("input"));
     }
 
@@ -121,7 +119,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 """.replace("CHILD_ARN", slowChildArn));
 
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn, "{}"));
-        Response child = describeExecution(result.path("ExecutionArn").asText());
+        Response child = describeExecution(result.path("ExecutionArn").asString());
         assertEquals("RUNNING", child.jsonPath().getString("status"),
                 "the parent finished before the 5s child, so the child is still running");
     }
@@ -169,12 +167,16 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 }
                 """.replace("CHILD_ARN", quickChildArn));
 
-        JsonNode first = mapper.readTree(succeedingOutputOf(smArn, "{}"));
-        // The task does not wait for the child it starts, and a name is taken for good only once the
-        // execution holding it has closed: a start with the same name and input while it still runs
-        // is answered with that execution instead of a conflict.
-        assertEquals("SUCCEEDED", waitForTerminalState(first.path("ExecutionArn").asText())
-                .jsonPath().getString("status"));
+        Response first = waitForTerminalState(startExecution(smArn, "{}"));
+        assertEquals("SUCCEEDED", first.jsonPath().getString("status"));
+
+        // The name is taken while the child's execution runs, and a start with that name and
+        // the same input then returns that execution again, so the second start would
+        // succeed. The name is a conflict once the child's execution is closed, so the test
+        // waits for that.
+        String childArn = mapper.readTree(first.jsonPath().getString("output"))
+                .path("ExecutionArn").asString();
+        waitForTerminalState(childArn);
 
         Response describe = waitForTerminalState(startExecution(smArn, "{}"));
         assertEquals("FAILED", describe.jsonPath().getString("status"));
@@ -353,8 +355,8 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 createStateMachine("aws-sdk-create-schedule", scheduleTask("createSchedule",
                         "payout-nightly", "rate(1 day)")), "{}"));
 
-        assertTrue(result.path("ScheduleArn").asText().endsWith(":schedule/default/payout-nightly"),
-                "unexpected ScheduleArn: " + result.path("ScheduleArn").asText());
+        assertTrue(result.path("ScheduleArn").asString().endsWith(":schedule/default/payout-nightly"),
+                "unexpected ScheduleArn: " + result.path("ScheduleArn").asString());
         assertEquals(1, result.size(), "CreateSchedule returns ScheduleArn only");
 
         given().when().get("/schedules/payout-nightly")
@@ -369,7 +371,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 createStateMachine("aws-sdk-update-schedule", scheduleTask("updateSchedule",
                         "payout-nightly", "rate(2 days)")), "{}"));
 
-        assertTrue(result.path("ScheduleArn").asText().endsWith(":schedule/default/payout-nightly"));
+        assertTrue(result.path("ScheduleArn").asString().endsWith(":schedule/default/payout-nightly"));
 
         given().when().get("/schedules/payout-nightly")
                 .then().statusCode(200)
@@ -434,7 +436,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 .replace("ROLE", ROLE_ARN));
 
         JsonNode result = mapper.readTree(succeedingOutputOf(smArn, "{}"));
-        assertEquals("Scheduler.ValidationException", result.path("caughtError").asText(),
+        assertEquals("Scheduler.ValidationException", result.path("caughtError").asString(),
                 "a target the parser rejects must reach Catch as an SDK exception, not States.Runtime");
     }
 
@@ -488,7 +490,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                     .replace("ROLE", ROLE_ARN));
 
             JsonNode result = mapper.readTree(succeedingOutputOf(smArn, "{}"));
-            assertEquals("Scheduler.SerializationException", result.path("caughtError").asText(),
+            assertEquals("Scheduler.SerializationException", result.path("caughtError").asString(),
                     shape[0] + " must reach Catch as an SDK exception, not States.Runtime");
         }
     }
@@ -541,7 +543,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 createStateMachine("aws-sdk-delete-missing-schedule", catchingDeleteScheduleTask(
                         "no-such-schedule", "Scheduler.ResourceNotFoundException")), "{}"));
 
-        assertEquals("Scheduler.ResourceNotFoundException", result.path("caughtError").asText());
+        assertEquals("Scheduler.ResourceNotFoundException", result.path("caughtError").asString());
     }
 
     @Test
@@ -551,7 +553,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 createStateMachine("aws-sdk-delete-schedule-without-name", catchingDeleteScheduleTask(
                         null, "Scheduler.ValidationException")), "{}"));
 
-        assertEquals("Scheduler.ValidationException", result.path("caughtError").asText());
+        assertEquals("Scheduler.ValidationException", result.path("caughtError").asString());
     }
 
     @Test
@@ -651,7 +653,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 """.replace("TARGET_ARN", quickChildArn).replace("ROLE", ROLE_ARN));
 
         JsonNode result = mapper.readTree(succeedingOutputOf(stateMachineArn, "{}"));
-        assertEquals("Scheduler.SerializationException", result.path("caughtError").asText());
+        assertEquals("Scheduler.SerializationException", result.path("caughtError").asString());
     }
 
     @Test
@@ -699,7 +701,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
         JsonNode expectedInput = mapper.readTree("""
                 {"scheduleId":"schedule-123","nested":{"items":[1,true,"a\\\"b"]}}
                 """);
-        assertEquals(expectedInput, mapper.readTree(schedule.path("Target").path("Input").asText()));
+        assertEquals(expectedInput, mapper.readTree(schedule.path("Target").path("Input").asString()));
     }
 
     @Test
@@ -756,7 +758,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
         JsonNode expectedInput = mapper.readTree("""
                 {"enabled":true,"retries":3,"tags":["a","b"]}
                 """);
-        assertEquals(expectedInput, mapper.readTree(schedule.path("Target").path("Input").asText()));
+        assertEquals(expectedInput, mapper.readTree(schedule.path("Target").path("Input").asString()));
     }
 
     @Test
@@ -852,7 +854,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
                 """.replace("TARGET_ARN", targetStateMachineArn).replace("ROLE", ROLE_ARN));
 
         JsonNode result = mapper.readTree(succeedingOutputOf(stateMachineArn, "{}"));
-        assertEquals("Scheduler.ValidationException", result.path("caughtError").asText());
+        assertEquals("Scheduler.ValidationException", result.path("caughtError").asString());
     }
 
     /**
@@ -912,7 +914,7 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
             String stateMachineArn = createStateMachine("aws-sdk-validation-" + i,
                     catchingScheduleValidationTask(testCase[0], testCase[1], testCase[2], testCase[3]));
             JsonNode result = mapper.readTree(succeedingOutputOf(stateMachineArn, "{}"));
-            assertEquals("Scheduler.ValidationException", result.path("caughtError").asText(),
+            assertEquals("Scheduler.ValidationException", result.path("caughtError").asString(),
                     testCase[0] + ": " + testCase[2]);
         }
     }
@@ -1046,26 +1048,26 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
     }
 
     private String receiveTaskToken() throws Exception {
-        // Room for 50 empty receives: each one long-polls for 1 s, plus a 100 ms pause.
-        JsonNode message = await("the waiting execution to publish its task token")
-                .atMost(Duration.ofSeconds(55))
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(10))
-                .until(() -> {
-                    Response resp = given()
-                            .header("X-Amz-Target", "AmazonSQS.ReceiveMessage")
-                            .contentType(SQS_CONTENT_TYPE)
-                            .body("{\"QueueUrl\":\"%s\",\"MaxNumberOfMessages\":1,\"WaitTimeSeconds\":1}"
-                                    .formatted(callbackQueueUrl))
-                            .when().post("/");
-                    resp.then().statusCode(200);
-                    return mapper.readTree(resp.body().asString()).path("Messages");
-                }, messages -> messages.size() == 1)
-                .get(0);
-        deleteMessage(message.path("ReceiptHandle").asText());
-        String token = mapper.readTree(message.path("Body").asText()).path("token").asText();
-        assertFalse(token.isBlank(), "the waiting task published a blank token");
-        return token;
+        for (int i = 0; i < 50; i++) {
+            Response resp = given()
+                    .header("X-Amz-Target", "AmazonSQS.ReceiveMessage")
+                    .contentType(SQS_CONTENT_TYPE)
+                    .body("{\"QueueUrl\":\"%s\",\"MaxNumberOfMessages\":1,\"WaitTimeSeconds\":1}"
+                            .formatted(callbackQueueUrl))
+                    .when().post("/");
+            resp.then().statusCode(200);
+            JsonNode messages = mapper.readTree(resp.body().asString()).path("Messages");
+            if (messages.size() == 1) {
+                JsonNode message = messages.get(0);
+                deleteMessage(message.path("ReceiptHandle").asString());
+                String token = mapper.readTree(message.path("Body").asString()).path("token").asString();
+                assertFalse(token.isBlank(), "the waiting task published a blank token");
+                return token;
+            }
+            Thread.sleep(100);
+        }
+        fail("The waiting execution never published its task token");
+        return null;
     }
 
     private static void deleteMessage(String receiptHandle) {
@@ -1147,9 +1149,9 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
     private static String scheduledTaskToken(String execArn) throws Exception {
         JsonNode events = mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events");
         for (JsonNode event : events) {
-            if ("TaskScheduled".equals(event.path("type").asText())) {
-                String parameters = event.path("taskScheduledEventDetails").path("parameters").asText();
-                return mapper.readTree(parameters).path("token").asText();
+            if ("TaskScheduled".equals(event.path("type").asString())) {
+                String parameters = event.path("taskScheduledEventDetails").path("parameters").asString();
+                return mapper.readTree(parameters).path("token").asString();
             }
         }
         fail("no TaskScheduled event found in history: " + events);
@@ -1157,12 +1159,20 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
     }
 
     private static Response waitForTerminalState(String execArn) {
-        return await("execution " + execArn + " to leave RUNNING")
-                .atMost(Duration.ofSeconds(15))
-                .pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(10))
-                .until(() -> describeExecution(execArn),
-                        response -> !"RUNNING".equals(response.jsonPath().getString("status")));
+        for (int i = 0; i < 150; i++) {
+            Response resp = describeExecution(execArn);
+            if (!"RUNNING".equals(resp.jsonPath().getString("status"))) {
+                return resp;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                fail("Interrupted while waiting for execution " + execArn);
+            }
+        }
+        fail("Execution did not complete within timeout: " + execArn);
+        return null;
     }
 
     private static String quote(String raw) {
