@@ -1,10 +1,14 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.docker.DockerHostOverride;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithConverter;
 import io.smallrye.config.WithDefault;
-import io.smallrye.config.WithName;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,6 +60,17 @@ public interface EmulatorConfig {
                 .map(String::strip)
                 .filter(address -> !address.isEmpty())
                 .orElseGet(() -> URI.create(effectiveBaseUrl()).getAuthority());
+    }
+
+    /**
+     * The address containers Floci starts use to reach it, when one is configured: {@code
+     * floci.docker.host-override}, or else the deprecated {@code
+     * floci.services.lambda.docker-host-override}, whose first use logs a warning. Empty when
+     * neither is set; a blank value is returned as configured, and callers treat it as unset.
+     */
+    default Optional<String> effectiveDockerHostOverride() {
+        return DockerHostOverride.resolve(docker().hostOverride().orElse(null),
+                services().lambda().dockerHostOverride().orElse(null));
     }
 
     @WithDefault("us-east-1") // partition-literal: the configurable default region
@@ -145,35 +160,6 @@ public interface EmulatorConfig {
 
     interface NetworkConfig {
         SecurityGroupEnforcementConfig securityGroupEnforcement();
-        VpcRoutingConfig vpcRouting();
-    }
-
-    interface VpcRoutingConfig {
-        String PUBLIC_AWS_API_ADDRESS = "192.0.2.1";
-        String PUBLIC_ALB_HTTPS_ADDRESS = "192.0.2.2";
-
-        @WithDefault("false")
-        boolean enabled();
-
-        /** Routes spoofed AWS API names from known VPC clients through their public NAT gateways. */
-        @WithDefault("false")
-        boolean publicAwsApi();
-
-        /** Explicit IPv4 front door for the public TCP bridge and matching recursive VPC DNS answers. */
-        Optional<String> publicAwsApiUpstreamHost();
-
-        @WithDefault("80")
-        int publicAwsApiUpstreamHttpPort();
-
-        @WithDefault("443")
-        int publicAwsApiUpstreamHttpsPort();
-
-        /** Sends public HTTPS through Floci's SNI listener, retaining the selected HTTP upstream. */
-        @WithDefault("false")
-        boolean publicAwsApiNativeHttps();
-
-        /** Exact additional peer names served by the selected public endpoint front door. */
-        Optional<List<String>> publicAwsApiHosts();
     }
 
     interface SecurityGroupEnforcementConfig {
@@ -224,15 +210,6 @@ public interface EmulatorConfig {
 
     interface DnsConfig {
         /**
-         * A local IPv4 address to bind and advertise for UDP/TCP DNS on port 53.
-         * Enables the resolver for a host process as well as a container. When unset,
-         * DNS starts automatically only inside a container, on its selected network.
-         * Workload containers must be able to reach this address.
-         * Env: {@code FLOCI_DNS_LISTEN_ADDRESS}.
-         */
-        Optional<String> listenAddress();
-
-        /**
          * Additional hostname suffixes the embedded DNS server will resolve to Floci's
          * container IP, alongside the primary {@code floci.hostname}.
          *
@@ -250,13 +227,6 @@ public interface EmulatorConfig {
          * </pre>
          */
         Optional<List<String>> extraSuffixes();
-
-        /**
-         * Suffixes served only from live resource records or a matching VPC forwarding rule.
-         * Unknown names return NXDOMAIN instead of wildcard spoofing or upstream recursion.
-         * Env: {@code FLOCI_DNS_AUTHORITATIVE_SUFFIXES}, comma-separated.
-         */
-        Optional<List<String>> authoritativeSuffixes();
 
         /**
          * When {@code true} (default), the configured {@link #containerFallbackServers()} are
@@ -362,7 +332,7 @@ public interface EmulatorConfig {
     }
 
     interface StorageConfig {
-        @WithDefault("hybrid")
+        @WithDefault("memory")
         String mode();
 
         @WithDefault("./data")
@@ -451,8 +421,6 @@ public interface EmulatorConfig {
         SecretsManagerStorageConfig secretsmanager();
         PaymentCryptographyStorageConfig paymentcryptography();
         AcmStorageConfig acm();
-        @WithName("acm-pca")
-        AcmPcaStorageConfig acmPca();
         OpenSearchStorageConfig opensearch();
         AppConfigStorageConfig appconfig();
         AppConfigDataStorageConfig appconfigdata();
@@ -554,7 +522,6 @@ public interface EmulatorConfig {
     }
 
     interface LambdaStorageConfig {
-        // Function runtime-management settings share the Lambda storage mode and flush interval.
         Optional<String> mode();
 
         @WithDefault("5000")
@@ -585,13 +552,6 @@ public interface EmulatorConfig {
     }
 
     interface PaymentCryptographyStorageConfig {
-        Optional<String> mode();
-
-        @WithDefault("5000")
-        long flushIntervalMs();
-    }
-
-    interface AcmPcaStorageConfig {
         Optional<String> mode();
 
         @WithDefault("5000")
@@ -898,8 +858,6 @@ public interface EmulatorConfig {
         SwfServiceConfig swf();
         CloudFormationServiceConfig cloudformation();
         AcmServiceConfig acm();
-        @WithName("acm-pca")
-        AcmPcaServiceConfig acmPca();
         AthenaServiceConfig athena();
         GlueServiceConfig glue();
         SesServiceConfig ses();
@@ -971,6 +929,8 @@ public interface EmulatorConfig {
         SsoAdminServiceConfig ssoadmin();
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
+        KinesisVideoServiceConfig kinesisvideo();
+        ObservabilityAdminServiceConfig observabilityadmin();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1110,13 +1070,6 @@ public interface EmulatorConfig {
     interface SsoAdminServiceConfig {
         @WithDefault("true")
         boolean enabled();
-
-        /**
-         * AWS-managed application provider ids ({@code applicationProvider/<id>}) that CreateApplication
-         * admits besides {@code custom}, for a deployment that emulates a service creating its own
-         * IAM Identity Center application. Empty by default.
-         */
-        Optional<List<String>> additionalApplicationProviders();
     }
 
     interface SsoOidcServiceConfig {
@@ -1127,6 +1080,16 @@ public interface EmulatorConfig {
     }
 
     interface Macie2ServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface KinesisVideoServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ObservabilityAdminServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -1336,9 +1299,7 @@ public interface EmulatorConfig {
         /**
          * {@code immediate} follows the job run states without running anything; {@code docker} runs
          * each Spark job run's {@code spark-submit}, and each Hive job run's {@code hive}, in a container of the
-         * application's custom image, or else of the release's EMR Serverless image; {@code refuse} admits each
-         * job run and ends it FAILED at once, saying that job execution is not available, for deployments that
-         * must not report a run that did not execute.
+         * application's custom image, or else of the release's EMR Serverless image.
          */
         @WithDefault("immediate")
         String runnerMode();
@@ -1417,6 +1378,9 @@ public interface EmulatorConfig {
 
         @WithDefault("5")
         int standardOnDemandVcpus();
+
+        @WithDefault("60")
+        int rulesPerSecurityGroup();
     }
 
     interface VerifiedPermissionsServiceConfig {
@@ -1554,15 +1518,6 @@ public interface EmulatorConfig {
     interface AutoScalingServiceConfig {
         @WithDefault("true")
         boolean enabled();
-
-        /** Maximum number of direct reservation IDs accepted in an ASG capacity target. */
-        @WithDefault("1")
-        int maxCapacityReservationIds();
-
-        Optional<List<String>> multipleCapacityReservationScopes();
-
-        @WithDefault("true")
-        boolean cloudwatchMetricsEnabled();
     }
 
     interface ApplicationAutoScalingServiceConfig {
@@ -1675,14 +1630,8 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("false")
-        boolean directCommandExecutionEnabled();
-
         @WithDefault("5")
         int maxParameterHistory();
-
-        @WithDefault("1000")
-        long resourceDataSyncIntervalMs();
     }
 
     interface SqsServiceConfig {
@@ -1798,6 +1747,22 @@ public interface EmulatorConfig {
          */
         @WithDefault("60")
         long lifecycleSweepIntervalSeconds();
+
+        /**
+         * Delivers server access logs for the buckets whose {@code PutBucketLogging} configuration enables them, as
+         * objects in the target bucket. When off, the configuration is stored and returned but nothing is delivered.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean serverAccessLogsEnabled();
+
+        /**
+         * How often pending server access log records are delivered. S3 delivers them within a few hours, on a
+         * best-effort basis; the default here keeps dev and CI feedback fast, as CloudTrail's flush interval does.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int serverAccessLogsFlushIntervalSeconds();
     }
 
     interface DynamoDbServiceConfig {
@@ -1937,25 +1902,8 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean enforcementEnabled();
 
-        /** Enables bounded metadata lookup and proof verification for current AssumeRole sessions. */
-        @WithDefault("false")
-        boolean issuedSessionVerificationEnabled();
-
-        /** Enables issuer-owned current Lambda execution identity observations and proof verification. */
-        @WithDefault("false")
-        boolean lambdaIdentityVerificationEnabled();
-
-        /**
-         * Opt-in endpoint that returns SigV4 derived signing keys (never secrets) for sessions this
-         * Floci issued, to one configured caller. See {@code DerivedSigningKeyController}.
-         */
-        DerivedSigningKeysConfig derivedSigningKeys();
-
         @WithDefault("false")
         boolean seedDeployerPrincipal();
-
-        /** Owner-only local JSON file declaring explicit per-account bootstrap administrators. */
-        Optional<String> bootstrapPrincipalsFile();
 
         /**
          * Access key ID of the seeded deployer's key. The default {@code floci} is shorter than
@@ -1974,6 +1922,15 @@ public interface EmulatorConfig {
         Optional<String> accountAlias();
 
         /**
+         * UUID to fix the default account's outbound web identity federation issuer on, so a relying
+         * party can be configured with that issuer, and with the key set route the same UUID keys,
+         * before it is asked to check a token. Unset, which is what AWS does for a new account, mints
+         * a fresh UUID the first time the feature is enabled. IAM mints a lowercase UUID and a relying
+         * party compares {@code iss} exactly, so only that form is accepted.
+         */
+        Optional<String> outboundFederationIssuerId();
+
+        /**
          * A file holding the permissions boundaries AWS registers for a delegation partner out of
          * band, as a JSON object of partner account id to an object of boundary ARN to policy
          * document. AWS registers those by email with no API at all, and reports them on a
@@ -1983,31 +1940,6 @@ public interface EmulatorConfig {
          * credentials carries only the boundary its own call asks for.
          */
         Optional<String> partnerPermissionBoundariesPath();
-
-        /** Optional local account-root ARN to service-principal membership JSON file, read at startup. */
-        Optional<String> servicePrincipalMembershipsPath();
-    }
-
-    /** {@code floci.services.iam.derived-signing-keys.*}; nothing but {@code enabled} is read while it is false. */
-    interface DerivedSigningKeysConfig {
-        @WithDefault("false")
-        boolean enabled();
-
-        /** The one access key ID allowed to call the endpoint; never an IAM-store key. */
-        Optional<String> callerAccessKeyId();
-
-        /** File holding that caller's secret access key (owner-only permissions). */
-        Optional<String> callerSecretAccessKeyFile();
-
-        /** Exact regions a key may be derived for. */
-        Optional<List<String>> allowedRegions();
-
-        /** Exact SigV4 signing names a key may be derived for; names Floci serves are refused. */
-        Optional<List<String>> allowedServices();
-
-        /** {@code signing} (kSigning) and/or {@code service} (kService). */
-        @WithDefault("signing")
-        List<String> allowedLevels();
     }
 
     interface MskServiceConfig {
@@ -2017,7 +1949,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:latest")
+        @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
 
         @WithDefault("9300")
@@ -2042,6 +1974,15 @@ public interface EmulatorConfig {
          * Env: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME
          */
         Optional<String> bootstrapHostname();
+
+        /**
+         * Whether TagResource, UntagResource and ListTagsForResource act on a configuration as well as a cluster, as
+         * Floci did before following AWS, kept for state and scripts that rely on it. AWS tags no MSK configuration: it
+         * refuses a configuration's ARN on those operations ("Invalid input resource arn"), which Floci does when this
+         * is off, the default. Env: FLOCI_SERVICES_MSK_CONFIGURATION_TAGS
+         */
+        @WithDefault("false")
+        boolean configurationTags();
     }
 
     interface AmazonMqServiceConfig {
@@ -2144,6 +2085,17 @@ public interface EmulatorConfig {
          * network. Empty = the main hostname.
          */
         Optional<String> clusterAnnounceHostname();
+
+        /**
+         * Emit the OpenTelemetry metrics of node-based Valkey replication groups to CloudWatch, as ElastiCache does:
+         * the vended metrics every 60 seconds while a group is available, and those a resource metrics
+         * configuration selects every 15 seconds. Off by default, unlike AWS, where the vended metrics need no
+         * action: every node adds a request of about 8 KB to CloudWatch's OTLP store each minute, and one of about
+         * 18 KB each 15 seconds when a configuration selects every metric, which the store keeps for 14 days, and
+         * reading them polls each node's server with {@code INFO}.
+         */
+        @WithDefault("false")
+        boolean otelMetricsEnabled();
     }
 
     interface MemoryDbServiceConfig {
@@ -2294,7 +2246,7 @@ public interface EmulatorConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-latest")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
@@ -2460,10 +2412,6 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        /** Metadata-only clusters and snapshots, explicitly without a graph backend. */
-        @WithDefault("false")
-        boolean mock();
-
         /** Base port of the proxy port range. First cluster gets this port. */
         @WithDefault("8182")
         int proxyBasePort();
@@ -2527,6 +2475,21 @@ public interface EmulatorConfig {
     interface EmrServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Publish the AWS/ElasticMapReduce CloudWatch metrics of every running or waiting cluster every five minutes.
+         * Env: FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
+         * Resize the core and task nodes of every running or waiting cluster with a ManagedScalingPolicy once a minute,
+         * within the policy's limits, as managed scaling does.
+         * Env: FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED
+         */
+        @WithDefault("true")
+        boolean managedScalingEnabled();
 
         @WithDefault("emr-7.5.0")
         String defaultReleaseLabel();
@@ -2606,6 +2569,20 @@ public interface EmulatorConfig {
         /** Trino on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
         EmrTrinoConfig trino();
 
+        /** PrestoDB on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
+        EmrPrestoConfig presto();
+
+        /**
+         * HBase, with ZooKeeper, on a {@code docker} cluster's nodes, which no AWS image carries; off unless enabled.
+         */
+        EmrHbaseConfig hbase();
+
+        /** Apache Phoenix on a {@code docker} cluster's HBase, which no AWS image carries; off unless enabled. */
+        EmrPhoenixConfig phoenix();
+
+        /** Apache Livy's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
+        EmrLivyConfig livy();
+
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2671,12 +2648,208 @@ public interface EmulatorConfig {
         String image();
 
         /**
-         * The memory, in MiB, of the container Trino runs in, 80% of which its image gives Trino's heap.
+         * The memory, in MiB, of the container Trino's coordinator runs in, 80% of which its image gives Trino's heap.
          *
          * Env var: FLOCI_SERVICES_EMR_TRINO_MEMORY_MB
          */
         @WithDefault("2048")
         int memoryMb();
+
+        /**
+         * The most Trino workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
+         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
+         * running the queries itself.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS
+         */
+        @WithDefault("4")
+        int maxWorkers();
+
+        /**
+         * The memory, in MiB, of the container each Trino worker runs in, 80% of which its image gives Trino's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int workerMemoryMb();
+    }
+
+    interface EmrHbaseConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name HBase runs Apache HBase, downloaded once
+         * per cluster image, its master and ZooKeeper on the primary node and a region server on each core node. Off by
+         * default, as the download is about 365 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HBASE_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache HBase's binary distribution for Hadoop 3 from, the first that answers: Apache's
+         * archive, which keeps every release, 2.6.4 being the newest release's HBase.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HBASE_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails the step, and no
+         * image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HBASE_SHA512
+         */
+        @WithDefault("eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3"
+                + "206903f1ebb8f0547ed7d712333570c0")
+        String sha512();
+
+        /**
+         * Where Floci downloads Apache ZooKeeper's binary distribution from, the first that answers: Apache's archive,
+         * 3.9.3 being the newest release's ZooKeeper.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz")
+        List<String> zookeeperUrls();
+
+        /**
+         * The SHA-512 of the distribution {@link #zookeeperUrls()} name.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_SHA512
+         */
+        @WithDefault("d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92"
+                + "f924dcff64b294ef13d535589bdaf143")
+        String zookeeperSha512();
+    }
+
+    interface EmrPhoenixConfig {
+        /**
+         * When true, with {@code floci.services.emr.hbase.enabled} on too, a {@code docker} cluster whose {@code
+         * Applications} name Phoenix runs Apache Phoenix on its HBase, downloaded once per cluster image, and Phoenix's
+         * Query Server on the primary node. Off by default, as the downloads are about 420 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Phoenix's binary distribution for HBase 2.6 from, the first that answers:
+         * Apache's archive, which keeps every release, 5.3.0 being the newest release's Phoenix.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails the step, and no
+         * image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_SHA512
+         */
+        @WithDefault("c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c"
+                + "7b785a0a62d353f0837c75ac177286ed")
+        String sha512();
+
+        /**
+         * Where Floci downloads the binary distribution of Apache Phoenix's Query Server from, the first that answers:
+         * Apache's archive, 6.0.0 being the newest release's Query Server.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/"
+                + "phoenix-queryserver-6.0.0-bin.tar.gz")
+        List<String> queryServerUrls();
+
+        /**
+         * The SHA-512 of the distribution {@link #queryServerUrls()} name.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512
+         */
+        @WithDefault("6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba"
+                + "8af115f4b875d4140aa792142b840d59")
+        String queryServerSha512();
+    }
+
+    interface EmrLivyConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Livy runs Apache Livy's server, its
+         * sessions and batches YARN applications on the cluster, downloaded once per cluster image. Off by default, as
+         * the download is about 60 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Livy's binary distribution for Scala 2.12 from, the first that answers: Apache's
+         * archive, which keeps every release, 0.8.0-incubating being the newest release's Livy.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/"
+                + "apache-livy-0.8.0-incubating_2.12-bin.zip")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails what needs the
+         * cluster's image, its steps and Livy's server, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_SHA512
+         */
+        @WithDefault("467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f89"
+                + "37b0fea6e8179242a5f1a6ce29ba7b1d4f")
+        String sha512();
+    }
+
+    interface EmrPrestoConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Presto runs PrestoDB's coordinator on its
+         * primary node, from {@link #image()}, and its steps run {@code presto-cli}. Off by default, as the image is the
+         * Presto project's, not AWS's, about 4.2 GB to pull, and its container takes {@link #memoryMb()}.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image PrestoDB runs from, {@code %s} the Presto version of the cluster's release as the Release Guide
+         * gives it, without AWS's build suffix. One with no {@code %s} serves every release.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_IMAGE
+         */
+        @WithDefault("prestodb/presto:%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container PrestoDB's coordinator runs in, 80% of which Floci gives PrestoDB's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int memoryMb();
+
+        /**
+         * The most PrestoDB workers a cluster runs: one on each of its core and task nodes, as EMR's do, of those Floci
+         * runs ({@code yarn-max-worker-nodes}), up to this many, core nodes first; 0 runs none, the coordinator then
+         * running the queries itself.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS
+         */
+        @WithDefault("4")
+        int maxWorkers();
+
+        /**
+         * The memory, in MiB, of the container each PrestoDB worker runs in, 80% of which Floci gives PrestoDB's heap.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int workerMemoryMb();
     }
 
     interface WafV2ServiceConfig {
@@ -2744,9 +2917,6 @@ public interface EmulatorConfig {
          */
         @WithDefault("100000")
         int maxStoredDatapoints();
-
-        @WithDefault("false")
-        boolean packWeightedValues();
     }
 
     interface PaymentCryptographyServiceConfig {
@@ -2825,22 +2995,6 @@ public interface EmulatorConfig {
     interface KmsServiceConfig {
         @WithDefault("true")
         boolean enabled();
-
-        /**
-         * {@code <account-id>=<service principal>} entries: ListGrants and ListRetirableGrants list a grant's
-         * grantee or retiring principal in that account as that AWS service principal, as KMS lists an AWS
-         * service's grantees (GrantListEntry). Grants, filters and authorization keep the stored principal.
-         * Empty by default.
-         */
-        Optional<List<String>> listedGranteeServicePrincipals();
-
-        /**
-         * Refuse direct CreateGrant on AWS-managed keys, matching AWS. Set false only for an explicit emulator
-         * compatibility exception. IAM authorization and other managed-key restrictions still apply.
-         * Env: {@code FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS}.
-         */
-        @WithDefault("true")
-        boolean blockAwsManagedKeyGrants();
     }
 
     interface CognitoServiceConfig {
@@ -2888,14 +3042,6 @@ public interface EmulatorConfig {
          */
         @WithDefault("30")
         int maxWaitSeconds();
-
-        /**
-         * Positive millisecond ceiling for Wait states and Retry backoffs. Overrides
-         * {@code max-wait-seconds}; non-positive values keep the seconds setting.
-         * Execution, task and heartbeat deadlines are not shortened.
-         */
-        @WithDefault("0")
-        long maxWaitMillis();
     }
 
     interface SwfServiceConfig {
@@ -2916,13 +3062,6 @@ public interface EmulatorConfig {
          */
         @WithDefault("1")
         long timeoutSweepIntervalSeconds();
-
-        /**
-         * Positive millisecond sweep interval, overriding {@code timeout-sweep-interval-seconds}.
-         * Changes when expired timeouts are observed, not the recorded timeout deadlines.
-         */
-        @WithDefault("0")
-        long timeoutSweepIntervalMillis();
     }
 
     interface CloudFormationServiceConfig {
@@ -2958,11 +3097,19 @@ public interface EmulatorConfig {
          */
         @WithDefault("true")
         boolean allowStubUnsupportedResourceTypes();
-    }
 
-    interface AcmPcaServiceConfig {
+        /**
+         * Whether a stack may create or update a resource whose template sets a property Floci
+         * accepts and does not apply, one listed in {@code cloudformation/writable-property-gaps.tsv}.
+         *
+         * <p>Defaults to {@code true}: AWS applies every such property, so failing them would reject
+         * templates that are valid to AWS. The resource is provisioned without them, reported at warn,
+         * and its stack event carries a status reason naming them. Set to {@code false} to fail such a
+         * resource instead, before anything is created, which rolls the stack back, for a pipeline that
+         * must not pass over a setting that had no effect.
+         */
         @WithDefault("true")
-        boolean enabled();
+        boolean allowIgnoredProperties();
     }
 
     interface AcmServiceConfig {
@@ -2972,17 +3119,6 @@ public interface EmulatorConfig {
         /** Seconds to wait before transitioning from PENDING_VALIDATION to ISSUED (0 = immediate) */
         @WithDefault("0")
         int validationWaitSeconds();
-
-        /**
-         * Whether ACM's expiry sweep runs: managed renewal of private certificates 60 days before they
-         * expire, and the daily "Approaching Expiration" and the "Expired" EventBridge events.
-         */
-        @WithDefault("false")
-        boolean expirySweepEnabled();
-
-        /** Seconds between expiry sweeps; a notice is still sent at most once a day per certificate. */
-        @WithDefault("3600")
-        long expirySweepSeconds();
     }
 
     interface CloudHsmV2ServiceConfig {
@@ -3012,7 +3148,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:latest")
+        @WithDefault("floci/floci-duck:0.4.3")
         String defaultImage();
     }
 
@@ -3116,6 +3252,42 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /** Opt-in fine-grained access control for the domains that enable it. */
+        FineGrainedAccessControlConfig fineGrainedAccessControl();
+
+        interface FineGrainedAccessControlConfig {
+            /**
+             * When true, an OpenSearch domain created with {@code AdvancedSecurityOptions} enabled, with an internal
+             * master user or an IAM master ARN, runs the OpenSearch Security plugin, which enforces its users, roles
+             * and role mappings and serves their {@code _plugins/_security} APIs. Off by default: a domain container
+             * runs with the plugin disabled, whatever its {@code AdvancedSecurityOptions} say. A domain created while
+             * it was on keeps the plugin when it is turned off later, as AWS doesn't let fine-grained access control
+             * be disabled.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+             */
+            @WithDefault("false")
+            boolean enabled();
+
+            /**
+             * First port of the range the SigV4 fronts of fine-grained domains listen on, in Floci itself: a domain
+             * created with fine-grained access control answers its {@code Endpoint} on one of them, where a request
+             * signed for {@code es} reaches the Security plugin as the IAM identity that signed it.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT
+             */
+            @WithDefault("9500")
+            int proxyBasePort();
+
+            /**
+             * Last port of the range the SigV4 fronts of fine-grained domains listen on.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT
+             */
+            @WithDefault("9599")
+            int proxyMaxPort();
+        }
     }
 
     interface EcsServiceConfig {
@@ -3151,39 +3323,6 @@ public interface EmulatorConfig {
         boolean sharedTaskNetwork();
 
         Optional<String> dockerNetwork();
-
-        /**
-         * Additional Docker create flags applied to every ECS task container, with the grammar of
-         * {@code floci.services.lambda.docker-flags} ({@code --dns}, {@code --add-host},
-         * {@code -v}, {@code --env}, {@code --label}, ...). A {@code --dns} server replaces Floci's
-         * embedded DNS. When set, task containers are not given Floci's SDK endpoint variables
-         * ({@code AWS_ENDPOINT_URL}, {@code FLOCI_ENDPOINT}, {@code FLOCI_HOSTNAME}): they reach
-         * AWS by its real names through the configured DNS, as on ECS.
-         *
-         * Env var: FLOCI_SERVICES_ECS_DOCKER_FLAGS
-         */
-        Optional<String> dockerFlags();
-
-        /**
-         * Additional existing Docker networks an ECS task container joins before it starts. The
-         * primary network remains selected by docker-network or docker-flags. Not applied to
-         * awsvpc tasks, whose containers share their task's network namespace.
-         *
-         * Env var: FLOCI_SERVICES_ECS_ADDITIONAL_DOCKER_NETWORKS (comma-separated)
-         */
-        Optional<List<String>> additionalDockerNetworks();
-
-        /**
-         * Extra /etc/hosts entries added to every ECS task container, as "hostname:ip" pairs; the
-         * ip may be the literal "host-gateway", as in {@code docker run --add-host}. Unset by
-         * default: like the ECS agent, Floci gives a task container only the {@code extraHosts}
-         * its container definition declares. {@code host.docker.internal:host-gateway} restores
-         * the entry Floci used to add to every task container on Linux. For an awsvpc task with
-         * security-group enforcement the entries go on the task's network namespace.
-         *
-         * Env var: FLOCI_SERVICES_ECS_EXTRA_HOSTS (comma-separated)
-         */
-        Optional<List<String>> extraHosts();
 
         @WithDefault("512")
         int defaultMemoryMb();
@@ -3229,26 +3368,12 @@ public interface EmulatorConfig {
          * How a task's container images are pulled when the task starts, with the values and
          * semantics of the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}. The default pulls on every
          * launch, so a tag moved in its registry (a rebuilt {@code :latest}) is what the next task
-         * runs.
+         * runs. Accepts {@code default}, {@code always}, {@code once} and {@code prefer-cached}.
          */
         @WithDefault("default")
-        ImagePullBehavior imagePullBehavior();
+        ImagePullPolicy imagePullBehavior();
 
         EcsTaskRoleCredentialsConfig taskRoleCredentials();
-
-        enum ImagePullBehavior {
-            /** Pull on every launch; when the pull fails, run the cached image if there is one. */
-            DEFAULT,
-            /** Pull on every launch; when the pull fails, the task fails. */
-            ALWAYS,
-            /**
-             * Pull when Floci has not pulled the image since it started or the cached image is
-             * gone; otherwise run the cached image.
-             */
-            ONCE,
-            /** Pull only when there is no cached image. */
-            PREFER_CACHED
-        }
     }
 
     interface EcsTaskRoleCredentialsConfig {
@@ -3400,6 +3525,17 @@ public interface EmulatorConfig {
          * {@code <path>/price-lists/<service>.json} are read in preference to the classpath copy.
          */
         Optional<String> snapshotPath();
+
+        /**
+         * Reads {@code GetProducts} from AWS's public price list files instead of the snapshot. Each file a request
+         * needs is downloaded once into {@code <persistent-path>/pricing}, and again when AWS publishes a new version.
+         */
+        @WithDefault("false")
+        boolean awsPriceList();
+
+        /** The offer index of AWS's price list files, which names every file {@link #awsPriceList()} reads. */
+        @WithDefault("https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json") // partition-literal: configurable; the address AWS documents for its price list files
+        String awsPriceListUrl();
     }
 
     interface TranscribeServiceConfig {
@@ -3445,10 +3581,6 @@ public interface EmulatorConfig {
     }
 
     interface CloudFrontServiceConfig {
-        /** Image used for a fresh, isolated Node process on each TestFunction call. */
-        @WithDefault("node:22-alpine")
-        String functionRuntimeImage();
-
         @WithDefault("true")
         boolean enabled();
 
@@ -3636,7 +3768,7 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.7.0")
+        @WithDefault("floci/floci-ui:0.9.0")
         String image();
 
         @WithDefault("floci-ui")
@@ -3754,7 +3886,6 @@ public interface EmulatorConfig {
         boolean insecureSkipTlsVerify();
     }
 
-    /** Repository previews use the existing ECR repository store; hybrid durability remains asynchronous. */
     interface EcrServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -3783,10 +3914,6 @@ public interface EmulatorConfig {
         /** URI style for repositoryUri responses: "hostname" (default, *.dkr.ecr.<region>.localhost) or "path". */
         @WithDefault("hostname")
         String uriStyle();
-
-        /** Advertise AWS registry hostnames over HTTPS/443; the caller supplies private DNS and trusted TLS routing. */
-        @WithDefault("false")
-        boolean nativeUri();
 
         /** Advertise TLS registry hostnames when Floci's global TLS listener is enabled. */
         @WithDefault("false")
@@ -3863,6 +3990,11 @@ public interface EmulatorConfig {
         @WithDefault("1")
         long durableSweepIntervalSeconds();
 
+        /**
+         * Deprecated: use {@code floci.docker.host-override}, which wins when both are set. Still
+         * honoured when that key is unset, with a warning. Read it only through
+         * {@link EmulatorConfig#effectiveDockerHostOverride()}.
+         */
         Optional<String> dockerHostOverride();
 
         /**
@@ -3973,27 +4105,8 @@ public interface EmulatorConfig {
         /** Docker network to attach Lambda containers to. Empty = default bridge. */
         Optional<String> dockerNetwork();
 
-        /**
-         * Additional existing Docker networks joined before a Lambda container starts.
-         * The primary network remains selected by docker-network or docker-flags.
-         *
-         * Env var: FLOCI_SERVICES_LAMBDA_ADDITIONAL_DOCKER_NETWORKS (comma-separated)
-         */
-        Optional<List<String>> additionalDockerNetworks();
-
         /** Additional Docker create flags applied to every Lambda execution container. */
         Optional<String> dockerFlags();
-
-        /**
-         * Optional command executed inside each new Lambda container before it can receive invocations.
-         * Exit zero admits the container; nonzero retries within container-readiness-timeout-seconds.
-         * Arguments use Docker flag quoting rules; no shell is implicitly invoked.
-         */
-        Optional<String> containerReadinessCommand();
-
-        /** Overall budget for the optional container readiness command, in seconds. */
-        @WithDefault("60")
-        int containerReadinessTimeoutSeconds();
 
         /**
          * Base name prefix for the containers and code volumes Lambda spawns, replacing the
@@ -4218,82 +4331,14 @@ public interface EmulatorConfig {
     }
 
     interface Ec2ServiceConfig {
-        /**
-         * Immutable deployment-owned peer dependencies for protected EC2 guests.
-         * A JSON array of exact hostname, private IPv4 address and TCP port objects.
-         * Env: {@code FLOCI_EC2_NATIVE_PEER_DEPENDENCIES}.
-         */
-        @WithDefault("[]")
-        String nativePeerDependencies();
-
-        /** Trusted network helper used to prepare IMDS before guest startup. */
-        @WithDefault("floci/network-helper:local")
-        String metadataHelperImage();
-
-        /**
-         * Docker AppArmor profile for systemd-v1 guests and their init helpers.
-         * Unset uses unconfined because docker-default denies the required mounts.
-         * A custom profile must already be loaded on the workload Docker host.
-         */
-        Optional<String> nativeInitApparmorProfile();
-
-        /** Optional EC2 catalog file; includeDefaultImages in that file retains the bundled catalog. */
+        /** Optional full EC2 catalog file for locally built guest images. */
         Optional<String> imageCatalogPath();
+
+        /** Optional EC2 catalog file merged over the catalog in effect, adding or replacing its entries. */
+        Optional<String> imageCatalogOverlayPath();
 
         /** Optional JSON file of additional regional AWS-managed prefix lists. */
         Optional<String> managedPrefixListCatalogPath();
-
-        /**
-         * Explicit guest environment entries, each {@code KEY=VALUE}. Duplicate keys and
-         * Floci-owned identity, credential, region, endpoint and IMDS settings are rejected.
-         * Env: {@code FLOCI_SERVICES_EC2_EXTRA_ENV}, comma-separated; escape a comma as {@code \,}.
-         */
-        Optional<List<String>> extraEnv();
-
-        /**
-         * Guest process limits, each {@code name=soft[:hard]}; omitted hard equals soft and
-         * {@code -1} means unlimited. Unset keeps Docker's defaults.
-         * Env: {@code FLOCI_SERVICES_EC2_ULIMITS}, comma-separated.
-         */
-        Optional<List<String>> ulimits();
-
-        /**
-         * Docker privileged mode for guest containers. Security-group enforcement always
-         * disables it. Network and volume helpers retain their own privilege settings.
-         * Env: {@code FLOCI_SERVICES_EC2_PRIVILEGED}.
-         */
-        @WithDefault("true")
-        boolean privileged();
-
-        /**
-         * Linux capabilities to drop from guest containers, in addition to mandatory
-         * security-group restrictions. Set privileged=false for capability restrictions.
-         * Env: {@code FLOCI_SERVICES_EC2_CAP_DROP}, comma-separated.
-         */
-        Optional<List<String>> capDrop();
-
-        /**
-         * Linux capabilities to add to guest containers, for images whose own startup grants
-         * file capabilities (for example {@code setcap cap_syslog+ep}) outside Docker's default
-         * set. Security-group enforcement still removes NET_ADMIN and NET_RAW from these. A
-         * capability may not be both added and dropped. Set privileged=false for this to matter.
-         * Env: {@code FLOCI_SERVICES_EC2_CAP_ADD}, comma-separated.
-         */
-        Optional<List<String>> capAdd();
-
-        /**
-         * Read-only bind mounts supplied by the deployment before the guest starts.
-         * Sources are absolute Linux paths on the Docker daemon host, not the Floci process host.
-         * Indexed environment entries use {@code FLOCI_SERVICES_EC2_READ_ONLY_BINDS_0__SOURCE}
-         * and {@code FLOCI_SERVICES_EC2_READ_ONLY_BINDS_0__TARGET}.
-         */
-        @WithDefault("")
-        List<GuestReadOnlyBind> readOnlyBinds();
-
-        interface GuestReadOnlyBind {
-            String source();
-            String target();
-        }
 
         @WithDefault("true")
         boolean enabled();
@@ -4301,6 +4346,10 @@ public interface EmulatorConfig {
         /** Enables RunInstances and StartInstances checks against current running vCPU usage. */
         @WithDefault("false")
         boolean enforceVcpuQuotas();
+
+        /** Enforce the VPC rules-per-security-group quota on EC2 ingress and egress authorization. */
+        @WithDefault("true")
+        boolean enforceSecurityGroupRuleQuota();
 
         /**
          * When true, DescribeInstances and IMDS report each instance's CFN- and
@@ -4314,30 +4363,13 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean awsFaithfulPrivateIp();
 
-        /** Add Docker devices for supported secondary interface attachments. Default preserves record-only attachment. */
-        @WithDefault("false")
-        boolean hotAttachNetworkInterfaces();
-
         /**
-         * Give EC2 guests Floci's HTTPS endpoint (FLOCI_SERVICES_EC2_GUEST_TLS_ENDPOINT). When true and TLS is
-         * enabled, a guest's {@code AWS_ENDPOINT_URL} names Floci over https, as a Lambda's does, and the
-         * self-signed server certificate also covers this host's interface addresses, the address a guest with
-         * its own resolver is given. Requests a guest sends then arrive with {@code aws:SecureTransport} true, as
-         * an instance's requests to AWS do, so a bucket policy that denies insecure transport admits them. The
-         * guest must trust Floci's CA: the bundle Floci copies in at {@code /etc/floci-ca-bundle.pem} does, a
-         * bundle the guest's own environment names may not. When false (the default) guests keep the HTTP endpoint.
+         * When true, each running instance gets the routes of its subnet's route table whose target is an instance
+         * or a network interface, programmed in its network namespace, at launch, when it starts again, and when
+         * the table or the subnet's association changes.
          */
-        @WithDefault("false")
-        boolean guestTlsEndpoint();
-
-        /**
-         * Carry IPv6 inside guest network namespaces (FLOCI_SERVICES_EC2_GUEST_IPV6). When true, an instance whose
-         * primary interface holds an IPv6 address gets a namespace with IPv6 enabled, that address on its VPC
-         * interface, the VPC's IPv6 block routed on that interface and a default route to the VPC router. When
-         * false (the default), addresses are still assigned and reported, and no namespace changes.
-         */
-        @WithDefault("false")
-        boolean guestIpv6();
+        @WithDefault("true")
+        boolean vpcRouteProgramming();
 
         /**
          * Whether an EC2 instance's Docker container IP is routable from the machines that
@@ -4391,10 +4423,6 @@ public interface EmulatorConfig {
         @WithDefault("2299")
         int sshPortRangeEnd();
 
-        /** Host interface for SSH published by either EC2 network helper. */
-        @WithDefault("127.0.0.1")
-        String sshHostBindAddress();
-
         /**
          * When true, TCP ports opened by an instance's security-group ingress rules are
          * published on the host via a socat sidecar container, both at launch and on later
@@ -4421,7 +4449,7 @@ public interface EmulatorConfig {
         int maxPublishedPortsPerInstance();
 
         /** Image used for the socat sidecar that forwards published security-group ports. */
-        @WithDefault("alpine/socat")
+        @WithDefault("alpine/socat:1.8.1.3")
         String socatImage();
 
         /**
@@ -4432,7 +4460,7 @@ public interface EmulatorConfig {
         boolean volumeBlockDevices();
 
         /** Image used for the helper container that manages volume loop devices and storage. */
-        @WithDefault("debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3")
+        @WithDefault("alpine:3.21")
         String volumeHelperImage();
 
         /** When true, instances go straight to RUNNING without launching Docker containers. */
@@ -4448,8 +4476,6 @@ public interface EmulatorConfig {
          * {@link #mockPublicAddress()}, which an Elastic IP on its primary private address then
          * shows too. Elastic IPs are allocated from 203.0.113.0/24 whatever this says, and
          * instances with containers always report the container's reachable address.
-         * {@code pool} allocates model identities from {@link #mockPublicAddressPool()};
-         * the caller must provide their local routing.
          *
          * Env var: FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES
          */
@@ -4465,24 +4491,13 @@ public interface EmulatorConfig {
          */
         Optional<String> mockPublicAddress();
 
-        /**
-         * Network-aligned IPv4 CIDR of at most 256 model identities, required when
-         * {@link #mockPublicAddresses()} is {@code pool}. This does not allocate Internet
-         * addresses or install routing: the caller owns delivery to each modeled instance.
-         *
-         * Env var: FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL
-         */
-        Optional<String> mockPublicAddressPool();
-
         enum MockPublicAddresses {
             /** No automatic public address. */
             NONE,
             /** An address from 203.0.113.0/24, distinct from other live instances while one is free. */
             DOCUMENTATION,
             /** The configured {@code mock-public-address}. */
-            FIXED,
-            /** Distinct identities from the configured pool, with caller-owned local delivery. */
-            POOL
+            FIXED
         }
 
         /**
@@ -4504,34 +4519,6 @@ public interface EmulatorConfig {
     interface VpcNetworksConfig {
         @WithDefault("true")
         boolean enabled();
-
-        /**
-         * Preserve native IPv4 ranges in independent protected VPC namespaces, including
-         * overlapping ranges. Requires Docker Engine 28+, native private IPs and security-group
-         * enforcement, with non-internal Docker transport bridges.
-         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES}.
-         */
-        @WithDefault("false")
-        boolean isolateAddressSpaces();
-
-        /**
-         * Lets {@code AttachNetworkInterface} add a device to a running guest with shared VPC address spaces.
-         * Off by default to preserve record-only attachments. Isolated address spaces use
-         * {@link #hotAttachAcrossAddressSpaces()} instead.
-         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED}.
-         */
-        @WithDefault("false")
-        boolean hotAttachEnabled();
-
-        /**
-         * With {@link #isolateAddressSpaces}, lets {@code AttachNetworkInterface} plug an interface of another
-         * VPC into a running instance's protected namespace (hot attach). The device gets the interface's own
-         * native address, source-based return routing and the interface's own security groups, enforced on
-         * that device only. Off by default: the attachment is then record-only, as without this setting.
-         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES}.
-         */
-        @WithDefault("false")
-        boolean hotAttachAcrossAddressSpaces();
 
         /**
          * Private range that substituted CIDRs are allocated from, used when a declared VPC CIDR
@@ -4557,23 +4544,11 @@ public interface EmulatorConfig {
         /** Docker network driver for VPC networks. */
         @WithDefault("bridge")
         String driver();
-
-        /**
-         * Create internal Docker VPC networks without external connectivity through that network.
-         * Other guest attachments retain their own connectivity.
-         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL}.
-         */
-        @WithDefault("false")
-        boolean internal();
     }
 
     interface AppConfigServiceConfig {
         @WithDefault("true")
         boolean enabled();
-
-        /** Local rollout and bake duration multiplier, greater than zero and at most one. */
-        @WithDefault("1.0")
-        double deploymentTimeScale();
     }
 
     interface AppConfigDataServiceConfig {
@@ -4595,7 +4570,7 @@ public interface EmulatorConfig {
      * reused across pipes that share the same source.
      */
     interface KafkaRestBridgeConfig {
-        @WithDefault("ghcr.io/aiven-open/karapace:latest")
+        @WithDefault("ghcr.io/aiven-open/karapace:6.2.4")
         String defaultImage();
 
         @WithDefault("9500")
@@ -4641,16 +4616,13 @@ public interface EmulatorConfig {
         /** When true, no health check is ever probed and a registered instance is InService at once. */
         @WithDefault("false")
         boolean mock();
-
-        /** Serve supported Classic frontends inside their own protected VPC namespaces. */
-        @WithDefault("false")
-        boolean vpcFrontends();
-
-        @WithDefault("haproxy:3.2-alpine@sha256:5893840576071e6217cd52ebdcc14f454c6f7a631056fa6f4e0f40d3cac4215b")
-        String proxyImage();
     }
 
     interface ElbV2ServiceConfig {
+        /** Optional local probe interval ceiling; zero preserves each target group's interval. */
+        @WithDefault("0")
+        long maxHealthCheckIntervalMillis();
+
         @WithDefault("true")
         boolean enabled();
 
@@ -4665,17 +4637,6 @@ public interface EmulatorConfig {
         @WithDefault("60")
         int backendKeepAliveTimeoutSeconds();
 
-        /** Optional local probe interval ceiling; zero preserves each target group's interval. */
-        @WithDefault("0")
-        long maxHealthCheckIntervalMillis();
-
-        /**
-         * Accounts (12-digit ids) whose Application Load Balancers may be in a single Availability
-         * Zone, for local setups that model single-zone deployments. AWS refuses an ALB in fewer than
-         * two zones. Unset (the default) keeps the two-zone rule for every account.
-         */
-        Optional<List<String>> singleZoneAlbAccounts();
-
         /** AWS defaults unless explicitly overridden for local deployments. */
         @WithDefault("aws")
         AlbZoneRule albZoneRule();
@@ -4684,28 +4645,35 @@ public interface EmulatorConfig {
         Map<String, AlbZoneRule> albZoneRuleByRegion();
 
         /**
-         * The form of the DNS name a new load balancer gets:
-         * <ul>
-         *   <li>{@code floci}: {@code <name>-<id>.elb.<hostname>}, under the emulator's own DNS suffix.</li>
-         *   <li>{@code aws}: the AWS form, {@code [internal-]<name>-<digits>.<region>.elb.<dnsSuffix>} for an
-         *       Application Load Balancer and {@code <name>-<id>.elb.<region>.<dnsSuffix>} for a Network or
-         *       Gateway Load Balancer, with the DNS suffix of the region's partition. Floci's DNS answers
-         *       each such name with the address it answers the {@code floci} form with.</li>
-         * </ul>
+         * When true, an Application or Network Load Balancer gets its own address in each of its subnets, where
+         * it serves every listener, and Floci's DNS server answers its DNS name with those addresses, so two load
+         * balancers can listen on one port. Off, every load balancer shares Floci's address and its listener ports.
          */
-        @WithDefault("floci")
-        DnsNameStrategy dnsNameStrategy();
+        @WithDefault("false")
+        boolean addressesInVpc();
 
-        enum DnsNameStrategy {
-            FLOCI,
-            AWS
-        }
+        /**
+         * Delivers access logs for the Application Load Balancers whose {@code access_logs.s3.*} attributes enable
+         * them, as gzip-compressed objects in the named bucket. When off, the attributes are stored and returned but
+         * nothing is delivered.
+         * Env: FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean accessLogsEnabled();
+
+        /**
+         * How often pending access log entries are delivered. Elastic Load Balancing publishes a log file for each
+         * load balancer node every 5 minutes; the default here keeps dev and CI feedback fast, as S3 server access
+         * logs' flush interval does.
+         * Env: FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int accessLogsFlushIntervalSeconds();
     }
 
     enum AlbZoneRule {
         AWS,
-        ALLOW_SINGLE_ZONE,
-        REQUIRE_TWO_ZONES
+        ALLOW_SINGLE_ZONE
     }
 
     interface EksServiceConfig {
@@ -4735,7 +4703,7 @@ public interface EmulatorConfig {
         @WithDefault("k3s")
         String provider();
 
-        @WithDefault("rancher/k3s:latest")
+        @WithDefault("rancher/k3s:v1.36.0-k3s1")
         String defaultImage();
 
         /**
@@ -4759,6 +4727,17 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /**
+         * Whether a cluster with no node, neither a managed node group nor EKS Auto Mode compute, runs user pods on its
+         * k3s node, its control plane. Env: {@code FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES}
+         *
+         * <p>EKS runs no pod on its control plane, so such a cluster leaves its pods {@code Pending}. Floci runs them
+         * on the node by default; false taints the node {@code node-role.kubernetes.io/control-plane:NoSchedule}, as
+         * EKS behaves. A cluster with a managed node group, or with Auto Mode compute, is not affected.
+         */
+        @WithDefault("true")
+        boolean controlPlaneRunsPodsWithoutNodes();
 
         /**
          * Controls the endpoint that {@code describe-cluster} returns in real mode:
@@ -4994,9 +4973,6 @@ public interface EmulatorConfig {
         /** Path to PEM private key file. Env: FLOCI_TLS_KEY_PATH */
         Optional<String> keyPath();
 
-        /** PEM certificates appended to workload trust bundles. Env: FLOCI_TLS_EXTRA_CA_CERTS */
-        Optional<String> extraCaCerts();
-
         /**
          * PEM file of extra CA certificates that Floci's own outbound HTTPS clients trust, on top of
          * the JVM's default roots (and Floci's CA when TLS is on). Applies whether or not TLS is enabled.
@@ -5029,18 +5005,6 @@ public interface EmulatorConfig {
          */
         @WithDefault("443")
         int awsHttpsPort();
-        /** Optional local TLS destination for names without an owned listener on the AWS HTTPS port. */
-        @WithDefault("0")
-        int awsHttpsFallbackPort();
-
-        /** Explicit local IPv4 destination; defaults to loopback. */
-        Optional<String> awsHttpsFallbackHost();
-
-        @WithDefault("false")
-        boolean awsHttpsFallbackProxyProtocol();
-
-        /** Exact names selecting the configured TLS destination before owned listener lookup. */
-        Optional<List<String>> awsHttpsFallbackHosts();
     }
 
     /**
@@ -5074,6 +5038,18 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean allowSshHost();
+
+        /**
+         * The address containers Floci starts use to reach it, instead of the detected one (this
+         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). The
+         * self-signed TLS certificate does not name it. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
+         *
+         * <p>Read through {@link EmulatorConfig#effectiveDockerHostOverride()}. The former key
+         * {@code floci.services.lambda.docker-host-override} (env
+         * {@code FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE}) still works when this one is unset, but
+         * is deprecated.
+         */
+        Optional<String> hostOverride();
 
         /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call
@@ -5116,6 +5092,17 @@ public interface EmulatorConfig {
          */
         @WithDefault("30")
         int connectionRequestTimeoutSeconds();
+
+        /**
+         * How long opening a new connection to the Docker daemon may take before the call fails, for
+         * every Docker connection pool (the control-plane, streaming and archive stat pools), as a
+         * duration such as {@code 30s} or {@code 500ms}. It bounds only the connect, not the call: a
+         * stream that is open stays open. Quarkus's converter reads the {@code 30s} form; it is named
+         * here so a plain SmallRye config built from this mapping (in tests) reads it the same way.
+         */
+        @WithDefault("30s")
+        @WithConverter(DurationConverter.class)
+        Duration connectTimeout();
 
         /**
          * How long a Docker call waits for the daemon's response before it fails, in seconds, for

@@ -2,24 +2,10 @@
 
 Floci supports optional TLS, enabling `https://` for all REST/JSON/Query endpoints and `wss://` for WebSocket connections. Both HTTP and HTTPS are served simultaneously (LocalStack parity).
 
-## Local AWS HTTPS fallback
-
-The AWS HTTPS listener can forward an unclaimed TLS connection to a configured
-local destination. This fallback is disabled by default and keeps the original
-TLS connection intact; the destination supplies its certificate and validates
-its callers.
-
-| Environment variable | Default | Purpose |
-|---|---|---|
-| `FLOCI_TLS_AWS_HTTPS_FALLBACK_PORT` | `0` | Destination TCP port; zero disables fallback. |
-| `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOST` | `127.0.0.1` | Explicit local IPv4 destination. |
-| `FLOCI_TLS_AWS_HTTPS_FALLBACK_PROXY_PROTOCOL` | `false` | Send a PROXY protocol header when the destination supports it. |
-| `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOSTS` | Empty | Exact TLS names selecting this destination before owned listener lookup. |
-
 ## Quick Start
 
 ```bash
-docker run -e FLOCI_TLS_ENABLED=true -p 127.0.0.1:4566:4566 floci/floci:latest
+docker run -e FLOCI_TLS_ENABLED=true -p 4566:4566 floci/floci:latest
 ```
 
 Then point your SDK at `https://localhost:4566` and trust Floci's local CA in the processes that talk to it. Every certificate Floci issues (its HTTPS endpoint, every ACM certificate and every IoT device certificate) chains to that one CA. With TLS on, `GET /_floci/tls-cert` serves the same PEM as `application/x-pem-file`, at the path every Floci emulator uses (see [Control-Plane Endpoints](endpoints.md)):
@@ -55,16 +41,6 @@ security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db 
 
 Disabling verification (`--no-verify-ssl`, `verify=False`, `NODE_TLS_REJECT_UNAUTHORIZED=0`) still works but is no longer needed.
 
-For managed Java Lambda runtimes, an explicit Docker bind over
-`/var/lang/lib/security/cacerts` or `/etc/pki/ca-trust/extracted/java/cacerts`,
-including a parent directory, keeps that mounted runtime truststore in control.
-For the default public Java runtime images, Floci does not inject its JVM
-truststore option in that case. Container paths are matched case-sensitively
-on every host OS. Custom Java runtime images retain automatic injection because
-their truststore layout is not established by those standard paths. Supply the roots
-the workload needs in the mounted store; certificate verification stays enabled.
-Container-image Lambda functions retain their existing truststore injection.
-
 ## Configuration
 
 | Environment Variable | Default | Description |
@@ -73,7 +49,6 @@ Container-image Lambda functions retain their existing truststore injection.
 | `FLOCI_TLS_CERT_PATH` | *(unset)* | Path to PEM certificate file |
 | `FLOCI_TLS_KEY_PATH` | *(unset)* | Path to PEM private key file |
 | `FLOCI_TLS_EXTRA_CA_PATH` | *(unset)* | PEM file of extra CA certificates Floci's own outbound HTTPS clients trust, with TLS on or off. See [Trusting Your Own CAs for Outbound Calls](#trusting-your-own-cas-for-outbound-calls) |
-| `FLOCI_TLS_EXTRA_CA_CERTS` | *(unset)* | Path to additional PEM certificates included in workload CA bundles and Java trust stores |
 | `FLOCI_TLS_SELF_SIGNED` | `true` | Auto-generate a server certificate signed by Floci's local CA when no cert/key paths provided |
 
 The HTTPS listener accepts TLS 1.3 and TLS 1.2 by default, matching
@@ -85,29 +60,6 @@ TLS 1.0 and TLS 1.1 are not enabled by default. To require TLS 1.3 only, set
 protocols are retained when the server certificate is reloaded.
 
 With TLS enabled, the proxy that accepts HTTP and HTTPS on Floci's ports listens on `QUARKUS_HTTP_HOST` (`127.0.0.1` by default). As without TLS, any address outside loopback also needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`; see [Network Exposure](./environment-variables.md#network-exposure).
-
-The proxy preserves the original client address and port for both protocols using
-a PROXY protocol preface on its connection to Quarkus. The internal HTTP and HTTPS
-listeners remain on loopback and require that preface. Their loopback address,
-internal ports, and PROXY protocol setting take precedence over system-property
-overrides; the public proxy still uses the configured host. Clients should use the
-public Floci port. Client-supplied `Forwarded` and `X-Forwarded-For` headers remain
-subject to the configured forwarding policy; the TCP proxy does not use them to
-choose the client's address.
-
-ALB HTTPS listeners can share the proxy's AWS HTTPS port, configured by
-`FLOCI_TLS_AWS_HTTPS_PORT` (default `443`). The proxy reads the TLS ClientHello
-and forwards a uniquely declared ALB hostname to a loopback listener that serves
-the ALB's configured certificate. Other names, and connections without SNI,
-continue to the AWS API backend. The public Floci API port remains reserved.
-Unencrypted HTTP or TCP load-balancer listeners cannot share a proxy port.
-
-Shared-port routing uses the load balancer's DNS name, listener host rules and
-certificate hostnames. It does not infer an ALB destination merely because only
-one listener exists. A ClientHello must arrive within five seconds; its handshake
-payload is limited to 64 KiB and its buffered wire prefix to 128 KiB. Fragmented
-TLS records are supported. Removing or replacing a listener removes its route
-without taking down the API proxy.
 
 ## Local CA and Server Certificate
 
@@ -156,21 +108,17 @@ Names are added by the custom domain operations: API Gateway `CreateDomainName`,
 
 ### Containers Floci Launches
 
-With TLS enabled, Docker Lambda AWS SDK endpoints and CloudFormation custom-resource callback URLs use HTTPS on Floci's public listener. These Lambda containers receive the CA trust described below. The endpoint uses the container-reachable hostname and port, which can differ from a host port mapping. The certificate must cover that hostname; when supplying custom DNS or certificates, include the address the container uses. TLS-disabled deployments use HTTP.
-
 Every container Floci launches, from Lambda functions and ECS or Batch tasks to the Docker backends behind RDS, ElastiCache, MWAA and Flink, and the Kubernetes Lambda pods, receives `/etc/floci-ca-bundle.pem`: the public root CAs the Floci JVM trusts, followed by the Floci CA (or your certificate file when you provide one). `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` point at it, so curl, Python, Node.js, Go, the AWS CLI and the AWS SDKs that read `AWS_CA_BUNDLE` reach both Floci and public HTTPS sites with no setup in the workload. A variable you set on the function or task definition wins over the injected one. The JVM ignores all of these variables, so a Java workload still needs its own trust store, as shown under SDK Configuration Examples. Floci writes one beside the bundle, `{persistent-path}/tls/floci-ca-bundle.p12` (PKCS12, no password), with the same certificates. Lambda functions on a Java runtime or from a container image (in Docker), ECS tasks, Batch jobs, Flink applications, and EMR steps, bootstrap actions and EMR Serverless job runs in the `docker` runner mode get it at `/etc/floci-ca-bundle.p12`, and every JVM in them uses it through `JAVA_TOOL_OPTIONS`, saying so on its standard error (`Picked up JAVA_TOOL_OPTIONS: ...`). Floci's option gives only the store's path (`-Djavax.net.ssl.trustStore`) and comes ahead of the options the function, task or image sets, so a trust store a workload names itself replaces it, with that store's own type and password. The bundle is written to `{persistent-path}/tls/floci-ca-bundle.pem` at startup; when it is missing, or when an image has no `/etc` to copy it into, the container starts without the variables and Floci logs a warning. Floci trusts the same bundle when it fetches a JWT issuer's keys for an HTTP API authorizer or an AppSync OIDC provider, so an issuer it serves itself, a Cognito user pool for one, verifies over HTTPS.
 
-To let workloads reach peers signed by another development or corporate CA, mount its
-public certificate bundle read-only and set `FLOCI_TLS_EXTRA_CA_CERTS` to that path in
-the Floci container. At startup, Floci appends those certificates to its workload PEM
-bundle and Java trust store, retaining its own CA and the JVM's public roots. Private
-keys are never copied. Missing, invalid or empty extra certificates, or failure to
-write either configured trust output, prevent startup. Restart Floci after changing
-the file. This does not change the server certificate or override trust settings
-explicitly supplied by a workload.
-`FLOCI_TLS_EXTRA_CA_PATH` continues to configure Floci's own outbound clients;
-those certificates enter workload trust only when also supplied through
-`FLOCI_TLS_EXTRA_CA_CERTS`.
+A Lambda function on a managed runtime (Python, Node.js, Java, Ruby, .NET), launched in Docker, is given Floci's endpoint over HTTPS: `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT` name `https://<host>:<port>`, so the SDK calls Floci as it calls AWS, and a URL it presigns is `https://`, which a page served over HTTPS can use. That holds only when the function trusts Floci's CA and the server certificate names the host the function reaches Floci by (`localhost.floci.io`, `FLOCI_HOSTNAME`, or the Docker host). The endpoint stays `http://` when:
+
+- the certificate does not name that host, such as an IP from `FLOCI_DOCKER_HOST_OVERRIDE`;
+- the bundle could not be copied into the container, or a Java runtime's trust store could not;
+- the function sets one of the variables above, or names its own trust store in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, or a configured Java runtime image names one there;
+- the function uses a custom runtime (`provided.al2`, `provided.al2023`) or a container image, whose binary may read none of these variables;
+- the function runs on the process launcher or on Kubernetes.
+
+A function that sets `AWS_ENDPOINT_URL` itself keeps its own value, even when it names Floci over `http://`. Every other container Floci launches keeps the endpoint over `http://`.
 
 ## User-Provided Certificates
 
@@ -182,7 +130,7 @@ docker run \
   -e FLOCI_TLS_CERT_PATH=/certs/server.crt \
   -e FLOCI_TLS_KEY_PATH=/certs/server.key \
   -v ./certs:/certs:ro \
-  -p 127.0.0.1:4566:4566 \
+  -p 4566:4566 \
   floci/floci:latest
 ```
 

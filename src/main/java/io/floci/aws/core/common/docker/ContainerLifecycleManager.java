@@ -14,7 +14,6 @@ import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
-import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
@@ -26,16 +25,11 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
-import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
-import io.floci.aws.core.common.ContainerTeardown;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -49,6 +43,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,14 +64,14 @@ import java.util.regex.Pattern;
  * Consolidates common container management patterns used across Floci services.
  */
 @ApplicationScoped
-public class ContainerLifecycleManager implements ContainerTeardown {
+public class ContainerLifecycleManager {
 
     private static final Logger LOG = Logger.getLogger(ContainerLifecycleManager.class);
 
     /**
      * Label carrying a fresh id per {@code create()} invocation, used to tell this call's own
      * replayed create apart from a genuinely concurrent caller's, see
-     * {@link #createWithConflictRecovery}.
+     * {@link #createWithRecovery}.
      */
     static final String CREATE_ATTEMPT_LABEL = "floci_create_attempt_id";
 
@@ -98,14 +93,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     private final DockerClient dockerClient;
     private final DockerClient streamingDockerClient;
-    private final ImageCacheService imageCacheService;
+    private final ImageProvider imageProvider;
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final long archiveRetryBackoffMillis;
-    private final RemovalWait removalWait;
     private final LongSupplier nanoTime;
     private final CreateWait createWait;
-    private final ContainerInternalDns internalDns;
     private final GelfLogListener gelfLogListener;
     private final SshDockerEndpoint sshEndpoint;
 
@@ -121,99 +114,61 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     @Inject
     public ContainerLifecycleManager(DockerClient dockerClient,
                                      @StreamingDocker DockerClient streamingDockerClient,
-                                     ImageCacheService imageCacheService,
+                                     ImageProvider imageProvider,
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config,
                                      GelfLogListener gelfLogListener,
                                      SshDockerEndpoint sshEndpoint) {
-        this(dockerClient, streamingDockerClient, imageCacheService, containerDetector, config,
-                RetryingTarCopier.DEFAULT_BACKOFF_MS, WaitContainerResultCallback::awaitCompletion,
-                System::nanoTime, TimeUnit.NANOSECONDS::sleep, gelfLogListener, sshEndpoint);
+        this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
+                RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep,
+                gelfLogListener, sshEndpoint);
     }
 
     public ContainerLifecycleManager(DockerClient dockerClient,
                                      DockerClient streamingDockerClient,
-                                     ImageCacheService imageCacheService,
+                                     ImageProvider imageProvider,
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config) {
-        this(dockerClient, streamingDockerClient, imageCacheService, containerDetector, config,
+        this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
                 GelfLogListener.disabled(), SshDockerEndpoint.none());
     }
 
-    public ContainerLifecycleManager(DockerClient dockerClient,
-                                     DockerClient streamingDockerClient,
-                                     ImageCacheService imageCacheService,
-                                     ContainerDetector containerDetector,
-                                     EmulatorConfig config,
-                                     GelfLogListener gelfLogListener) {
-        this(dockerClient, streamingDockerClient, imageCacheService, containerDetector, config,
-                gelfLogListener, SshDockerEndpoint.none());
-    }
-
-    public ContainerLifecycleManager(DockerClient dockerClient,
-                                     ImageCacheService imageCacheService,
-                                     ContainerDetector containerDetector,
-                                     EmulatorConfig config) {
-        this(dockerClient, dockerClient, imageCacheService, containerDetector, config, GelfLogListener.disabled());
-    }
-
     ContainerLifecycleManager(DockerClient dockerClient,
-                              ImageCacheService imageCacheService,
-                              ContainerDetector containerDetector,
-                              EmulatorConfig config,
-                              GelfLogListener gelfLogListener) {
-        this(dockerClient, dockerClient, imageCacheService, containerDetector, config, gelfLogListener);
-    }
-
-    ContainerLifecycleManager(DockerClient dockerClient,
-                              ImageCacheService imageCacheService,
+                              ImageProvider imageProvider,
                               ContainerDetector containerDetector,
                               EmulatorConfig config,
                               long archiveRetryBackoffMillis) {
-        this(dockerClient, imageCacheService, containerDetector, config, archiveRetryBackoffMillis,
-                WaitContainerResultCallback::awaitCompletion);
+        this(dockerClient, imageProvider, containerDetector, config, archiveRetryBackoffMillis,
+                System::nanoTime, TimeUnit.NANOSECONDS::sleep);
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
-                              ImageCacheService imageCacheService,
+                              ImageProvider imageProvider,
                               ContainerDetector containerDetector,
                               EmulatorConfig config,
                               long archiveRetryBackoffMillis,
                               LongSupplier nanoTime,
                               CreateWait createWait) {
-        this(dockerClient, imageCacheService, containerDetector, config, archiveRetryBackoffMillis,
-                WaitContainerResultCallback::awaitCompletion, nanoTime, createWait);
+        this(dockerClient, dockerClient, imageProvider, containerDetector, config, archiveRetryBackoffMillis,
+                nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none());
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
-                              ImageCacheService imageCacheService,
+                              ImageProvider imageProvider,
                               ContainerDetector containerDetector,
                               EmulatorConfig config,
-                              long archiveRetryBackoffMillis,
-                              RemovalWait removalWait) {
-        this(dockerClient, imageCacheService, containerDetector, config, archiveRetryBackoffMillis,
-                removalWait, System::nanoTime, TimeUnit.NANOSECONDS::sleep);
-    }
-
-    ContainerLifecycleManager(DockerClient dockerClient,
-                              ImageCacheService imageCacheService,
-                              ContainerDetector containerDetector,
-                              EmulatorConfig config,
-                              long archiveRetryBackoffMillis,
-                              RemovalWait removalWait,
-                              LongSupplier nanoTime,
-                              CreateWait createWait) {
-        this(dockerClient, dockerClient, imageCacheService, containerDetector, config, archiveRetryBackoffMillis,
-                removalWait, nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none());
+                              GelfLogListener gelfLogListener) {
+        this(dockerClient, dockerClient, imageProvider, containerDetector, config,
+                RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep, gelfLogListener,
+                SshDockerEndpoint.none());
     }
 
     private ContainerLifecycleManager(DockerClient dockerClient,
                                       DockerClient streamingDockerClient,
-                                      ImageCacheService imageCacheService,
+                                      ImageProvider imageProvider,
                                       ContainerDetector containerDetector,
                                       EmulatorConfig config,
                                       long archiveRetryBackoffMillis,
-                                      RemovalWait removalWait,
                                       LongSupplier nanoTime,
                                       CreateWait createWait,
                                       GelfLogListener gelfLogListener,
@@ -222,14 +177,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         this.sshEndpoint = sshEndpoint;
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
-        this.imageCacheService = imageCacheService;
+        this.imageProvider = imageProvider;
         this.containerDetector = containerDetector;
         this.config = config;
         this.archiveRetryBackoffMillis = archiveRetryBackoffMillis;
-        this.removalWait = removalWait;
         this.nanoTime = nanoTime;
         this.createWait = createWait;
-        this.internalDns = new ContainerInternalDns(dockerClient, config, archiveRetryBackoffMillis);
     }
 
     // A container created in the log-driver mode dials the listener as it starts, a stopped one adopted
@@ -250,26 +203,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     @FunctionalInterface
     interface CreateWait {
         void sleep(long nanos) throws InterruptedException;
-    }
-
-    /**
-     * The bounded wait for a removal the daemon already has in progress. Production blocks on the
-     * Docker wait callback for the real duration; a test ends the wait from a timeline it moves.
-     */
-    @FunctionalInterface
-    interface RemovalWait {
-        /** Whether the wait completed within the timeout. */
-        boolean await(WaitContainerResultCallback callback, long timeout, TimeUnit unit) throws InterruptedException;
-    }
-
-    @Override
-    public int teardownOrder() {
-        return 100;
-    }
-
-    @Override
-    public void stopManagedContainers() {
-        internalDns.removeUnusedVolumes();
     }
 
     /**
@@ -299,13 +232,13 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * removed again if the setup or the start fails.
      */
     public ContainerInfo createAndStart(ContainerSpec spec, Consumer<String> beforeStart) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image());
+        String resolvedImage = imageProvider.ensureImageExists(spec.image());
         return createAndStart(spec, resolvedImage, null, false, beforeStart);
     }
 
     /** Starts a disposable container, reclaiming its anonymous volumes if startup fails. */
     public ContainerInfo createAndStartEphemeral(ContainerSpec spec) {
-        return createAndStart(spec, null, true, containerId -> { });
+        return createAndStart(spec, true);
     }
 
     /**
@@ -315,35 +248,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @param platform Docker platform, such as {@code linux/amd64}, or null for the daemon's own
      */
     public ContainerInfo createAndStartEphemeral(ContainerSpec spec, String platform) {
-        return createAndStart(spec, platform, true, containerId -> { });
-    }
-
-    /**
-     * {@link #createAndStartEphemeral(ContainerSpec, String)} that runs {@code beforeStart} on the
-     * created container before it starts, e.g. to join it to additional networks. A failure there
-     * removes the container as a failed start does.
-     */
-    public ContainerInfo createAndStartEphemeral(ContainerSpec spec, String platform,
-                                                 Consumer<String> beforeStart) {
-        return createAndStart(spec, platform, true, beforeStart);
+        return createAndStart(spec, platform, true);
     }
 
     private ContainerInfo createAndStart(ContainerSpec spec, boolean removeAnonymousVolumes) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image());
+        String resolvedImage = imageProvider.ensureImageExists(spec.image());
         return createAndStart(spec, resolvedImage, null, removeAnonymousVolumes, null);
     }
 
     private ContainerInfo createAndStart(ContainerSpec spec, String platform, boolean removeAnonymousVolumes) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image(), platform);
+        String resolvedImage = imageProvider.ensureImageExists(spec.image(), platform);
         return createAndStart(spec, resolvedImage, platform, removeAnonymousVolumes, null);
-    }
-
-    private ContainerInfo createAndStart(ContainerSpec spec, String platform, boolean removeAnonymousVolumes,
-                                         Consumer<String> beforeStart) {
-        String resolvedImage = platform == null
-                ? imageCacheService.ensureImageExists(spec.image())
-                : imageCacheService.ensureImageExists(spec.image(), platform);
-        return createAndStart(spec, resolvedImage, platform, removeAnonymousVolumes, beforeStart);
     }
 
     private ContainerInfo createAndStart(ContainerSpec spec, String resolvedImage, String platform,
@@ -373,20 +288,15 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
-     * Resolves the image a container launch is about to run, pulling it as the ECS agent does
-     * under {@code behavior}. A spec built from the returned image id runs exactly that image,
+     * Resolves the image a container launch is about to run, pulling it as {@code policy} says.
+     * A spec built from the returned image id runs exactly that image,
      * whatever a later pull of the same reference moves its tag to.
      *
      * @param platform the Docker platform the container runs, such as {@code linux/amd64}, or null
      *        for the daemon's own
      */
-    public LaunchImage resolveImageForLaunch(String image, ImagePullBehavior behavior, String platform) {
-        return imageCacheService.resolveForLaunch(image, behavior, platform);
-    }
-
-    public LaunchImage resolveImageForLaunch(String image, ImagePullBehavior behavior, String platform,
-                                             AuthConfig credentials) {
-        return imageCacheService.resolveForLaunch(image, behavior, platform, credentials);
+    public LaunchImage resolveImageForLaunch(String image, ImagePullPolicy policy, String platform) {
+        return imageProvider.resolveForLaunch(image, policy, platform);
     }
 
     /**
@@ -398,13 +308,13 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @return the container ID
      */
     public String create(ContainerSpec spec) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image());
-        return create(spec, resolvedImage, null, false);
+        String resolvedImage = imageProvider.ensureImageExists(spec.image());
+        return create(spec, resolvedImage, null);
     }
 
     /** Creates a container Docker removes as soon as its process exits. */
     public String createAutoRemoving(ContainerSpec spec) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image());
+        String resolvedImage = imageProvider.ensureImageExists(spec.image());
         return create(spec, resolvedImage, null, true, true);
     }
 
@@ -416,12 +326,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @return the container ID
      */
     public String create(ContainerSpec spec, String platform) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image(), platform);
-        return create(spec, resolvedImage, platform);
-    }
-
-    public String create(ContainerSpec spec, String platform, AuthConfig credentials) {
-        String resolvedImage = imageCacheService.ensureImageExists(spec.image(), platform, credentials);
+        String resolvedImage = imageProvider.ensureImageExists(spec.image(), platform);
         return create(spec, resolvedImage, platform);
     }
 
@@ -466,26 +371,25 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (autoRemove) {
             hostConfig.withAutoRemove(true);
         }
-        try (ContainerInternalDns.Lease lease = internalDns.configure(spec, resolvedImage, hostConfig)) {
-            return createWithCaBundle(spec, resolvedImage, platform, removeAnonymousVolumes, hostConfig);
-        }
-    }
-
-    private String createWithCaBundle(ContainerSpec spec, String resolvedImage, String platform,
-                                     boolean removeAnonymousVolumes, HostConfig hostConfig) {
         Optional<Path> caBundle = ContainerCaBundle.hostPath(config);
         if (caBundle.isEmpty()) {
             return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
         }
         List<String> env = ContainerCaBundle.appendEnv(spec.env());
         Path javaTrustStore = null;
+        List<String> jvmImageEnv = List.of();
         if (spec.javaTrustStore()) {
             Optional<Path> trustStore = ContainerCaBundle.javaTrustStoreHostPath(config);
             Optional<List<String>> imageEnv = trustStore.isPresent() ? imageEnv(resolvedImage) : Optional.empty();
             if (imageEnv.isPresent()) {
                 javaTrustStore = trustStore.get();
-                env = ContainerCaBundle.appendJavaTrustEnv(env, imageEnv.get());
+                jvmImageEnv = imageEnv.get();
+                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv);
             }
+        }
+        if (spec.httpsFlociEndpoint() != null && (!spec.javaTrustStore() || javaTrustStore != null)
+                && !ContainerCaBundle.namesOwnTrustStore(spec.env(), jvmImageEnv)) {
+            env = withHttpsFlociEndpoint(env, spec.httpsFlociEndpoint());
         }
         String containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
         if (copyCaBundle(containerId, caBundle.get(), javaTrustStore)) {
@@ -493,13 +397,32 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
         // the JVM's, so they must never name a file that is not there. Start over without them: the
-        // container keeps its own trust.
+        // container keeps its own trust, and the spec's own environment names Floci over http.
         if (removeAnonymousVolumes) {
             removeIfExistsStrict(containerId, true);
         } else {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
         }
         return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
+    }
+
+    /**
+     * {@code env} with Floci's own {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT} naming {@code httpsEndpoint}
+     * where they name the same host and port over http. Floci's entry for each is the first: a launcher puts the
+     * workload's own entries after Floci's, and Docker gives the container the last. So a value the workload set
+     * itself is kept, even one naming Floci over http.
+     */
+    static List<String> withHttpsFlociEndpoint(List<String> env, String httpsEndpoint) {
+        String httpEndpoint = "http://" + httpsEndpoint.substring("https://".length());
+        Set<String> seen = new HashSet<>();
+        List<String> upgraded = new ArrayList<>(env.size());
+        for (String entry : env) {
+            int separator = entry.indexOf('=');
+            String key = separator < 0 ? entry : entry.substring(0, separator);
+            boolean floci = seen.add(key) && (key.equals("AWS_ENDPOINT_URL") || key.equals("FLOCI_ENDPOINT"));
+            upgraded.add(floci && entry.equals(key + "=" + httpEndpoint) ? key + "=" + httpsEndpoint : entry);
+        }
+        return upgraded;
     }
 
     private String createContainer(ContainerSpec spec, String resolvedImage, String platform,
@@ -529,11 +452,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (spec.entrypoint() != null && !spec.entrypoint().isEmpty()) {
             createCmd.withEntrypoint(spec.entrypoint());
         }
-        if (spec.linuxOptions().stopSignal() != null) {
-            createCmd.withStopSignal(spec.linuxOptions().stopSignal());
-        }
         if (spec.workingDir() != null && !spec.workingDir().isBlank()) {
             createCmd.withWorkingDir(spec.workingDir());
+        }
+        if (spec.healthCheck() != null) {
+            createCmd.withHealthcheck(spec.healthCheck());
         }
         // A container sharing a network namespace (host, none, container:<id>) has no endpoint
         // of its own for Docker to expose a port on, and the daemon refuses an exposed port
@@ -549,7 +472,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         // A fresh id per create() call, not per spec: two calls can carry identical image, name,
         // and labels (a second, genuinely concurrent caller racing on the same fixed name), and
         // matchesSpec must be able to tell that apart from a replay of THIS call's own create
-        // hitting a lost-response conflict, see createWithConflictRecovery.
+        // hitting a lost-response conflict, see createWithRecovery.
         String createAttemptId = UUID.randomUUID().toString();
         Map<String, String> labels = mergedLabels(spec.labels());
         labels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
@@ -561,7 +484,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         String containerId;
         try {
-            containerId = createWithConflictRecovery(createCmd, spec, createAttemptId);
+            containerId = createWithRecovery(createCmd, spec, createAttemptId);
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -591,35 +514,19 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
-     * Executes the create, recovering the container when a replay of it lost the race with its own
-     * earlier attempt.
+     * Docker may have accepted a named create even when the response is lost. The transport
+     * can surface the I/O failure directly or replay the request and receive a name conflict.
+     * In either case, look up the name and adopt only the container with this call's attempt label.
      *
-     * <p>{@link RetryingDockerHttpClient} replays {@code POST /containers/create}, it has a
-     * {@code bodyBytes} body, no hijacked input, and no {@code /exec} in its path, so it is
-     * replayable by that decorator's rules. That replay is what makes this recovery necessary: a
-     * create is not idempotent, so if the daemon accepts a named create but the response is lost to
-     * a transient socket drop, the replay hits a 409 name conflict instead of the transient error
-     * the retry exists to absorb. {@code DockerRetry} correctly classifies that 409 as
-     * non-transient and rethrows it immediately, so without this it surfaces as a spurious build
-     * failure, and leaks the container the first attempt actually created, untracked.
-     *
-     * <p>Docker can reserve the name before the original create becomes visible to list or inspect.
-     * Successful empty lookups may be retried for one additional configured Docker API timeout,
-     * using monotonic elapsed time. Each lookup retains the transport's own timeout and retries;
-     * this budget bounds polling, not an already running lookup.
-     *
-     * <p>Recovery only fires for a named spec, and only adopts a candidate whose labels and
-     * this exact call's {@link #CREATE_ATTEMPT_LABEL} all match. Image and spec labels alone cannot tell
-     * this call's own lost-response replay apart from a second, genuinely concurrent
-     * {@code create()} racing on the same fixed name/image/labels, which would otherwise be adopted
-     * as if it were this invocation's container.
+     * <p>The container may take time to appear in the list. Poll for up to one configured Docker
+     * API timeout using monotonic elapsed time. Each lookup retains its own transport timeout.
      */
-    private String createWithConflictRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
-                                              String createAttemptId) {
+    private String createWithRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
+                                      String createAttemptId) {
         try {
             return createCmd.exec().getId();
-        } catch (ConflictException e) {
-            if (spec.name() == null) {
+        } catch (RuntimeException e) {
+            if (spec.name() == null || !mayHaveCreatedContainer(e)) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -633,27 +540,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 try {
                     existing = findByNameStrict(spec.name());
                 } catch (RuntimeException lookupFailure) {
-                    // An unreadable inventory is not evidence that creation is still pending. The
-                    // stall that lost the create response can make the full list fail while the one
-                    // name still inspects, so adopt this call's own container if the name shows it.
+                    // An unreadable inventory is not evidence that creation is still pending.
                     e.addSuppressed(lookupFailure);
-                    Optional<String> own = ownContainerNamed(spec.name(), spec, createAttemptId);
-                    if (own.isPresent() && !Thread.currentThread().isInterrupted()) {
-                        LOG.infov("Create for {0} hit a name conflict and listing containers failed; "
-                                + "inspecting the name found this call''s container, adopting {1}",
-                                spec.name(), own.get());
-                        return own.get();
-                    }
                     throw e;
                 }
                 if (Thread.currentThread().isInterrupted()) {
                     break;
                 }
                 if (existing.isPresent()) {
-                    if (matchesSpec(existing.get().getLabels(), spec, createAttemptId)) {
-                        LOG.infov("Create for {0} hit a name conflict; an earlier attempt''s response "
-                                + "was lost but the container exists, adopting {1}",
-                                spec.name(), existing.get().getId());
+                    if (matchesSpec(existing.get(), spec, createAttemptId)) {
+                        LOG.infov("Recovered container {0} after losing the create response for {1}",
+                                existing.get().getId(), spec.name());
                         return existing.get().getId();
                     }
                     break;
@@ -663,7 +560,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     break;
                 }
                 if (attempt == 0) {
-                    LOG.infov("Reconciling reserved name {0} while its container creation finishes", spec.name());
+                    LOG.infov("Waiting for container {0} after losing its create response", spec.name());
                 }
                 attempt++;
                 long delay = TimeUnit.MILLISECONDS.toNanos(DockerRetry.backoffDelay(
@@ -680,10 +577,18 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
     }
 
+    private static boolean mayHaveCreatedContainer(RuntimeException failure) {
+        if (failure instanceof DockerException response && response.getHttpStatus() > 0) {
+            return response instanceof ConflictException;
+        }
+        return DockerRetry.isTransientIo(failure);
+    }
+
     /**
      * Applies endpoint IPAM while the container is still in CREATED state. docker-java does not
      * expose Docker's {@code NetworkingConfig} on create, but it does expose the equivalent
-     * network-connect endpoint, so the container is reconnected before it starts.
+     * network-connect endpoint, so the container is reconnected before it starts, with the alias
+     * of its {@code dnsName} it was created with, which the endpoint it left took with it.
      */
     private void attachNetworkBeforeStart(String containerId, ContainerSpec spec) {
         if (!connectsAfterStart(spec)) {
@@ -693,6 +598,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     .exec();
         }
         ContainerNetwork endpoint = new ContainerNetwork().withIpamConfig(new LinkLocalIpam(spec.linkLocalIps()));
+        if (spec.dnsName() != null) {
+            endpoint.withAliases(spec.dnsName());
+        }
         dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
                 .withNetworkId(spec.networkMode())
@@ -782,37 +690,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * one part of the label set a different concurrent call could never coincidentally reproduce,
      * and on its own sufficient proof of ownership.
      *
-     * <p>Deliberately does NOT compare the image. Docker reports a container's image as an image
-     * ID/digest rather than the tag once that tag has been re-pulled, retagged, or removed, so
+     * <p>Deliberately does NOT compare the image. The list API reports {@code getImage()} as an
+     * image ID/digest rather than the tag once that tag has been re-pulled, retagged, or removed, so
      * a tag comparison would reject this call's own container and leak it untracked, the failure
      * this recovery exists to prevent, arising precisely under the daemon churn that makes a lost
      * create response likely. The attempt-id match already excludes every foreign container.
      */
-    private boolean matchesSpec(Map<String, String> actualLabels, ContainerSpec spec, String createAttemptId) {
+    private boolean matchesSpec(Container existing, ContainerSpec spec, String createAttemptId) {
         Map<String, String> expectedLabels = mergedLabels(spec.labels());
         expectedLabels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
+        Map<String, String> actualLabels = existing.getLabels();
         return actualLabels != null && actualLabels.entrySet().containsAll(expectedLabels.entrySet());
-    }
-
-    /**
-     * The id of this call's own container under {@code name}, found by inspecting the name itself:
-     * one read that the transport replays like any other, so it can still answer when listing every
-     * container fails. Empty when the name is absent, foreign or cannot be inspected; an inspect
-     * failure is logged rather than suppressed, because the list failure already explains the conflict.
-     */
-    private Optional<String> ownContainerNamed(String name, ContainerSpec spec, String createAttemptId) {
-        try {
-            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(name).exec();
-            ContainerConfig containerConfig = inspect.getConfig();
-            Map<String, String> labels = containerConfig == null ? null : containerConfig.getLabels();
-            return matchesSpec(labels, spec, createAttemptId) ? Optional.ofNullable(inspect.getId()) : Optional.empty();
-        } catch (NotFoundException e) {
-            return Optional.empty();
-        } catch (RuntimeException e) {
-            LOG.warnv("Create for {0} hit a name conflict, and inspecting that name failed: {1}",
-                    name, e.getMessage());
-            return Optional.empty();
-        }
     }
 
     /**
@@ -825,7 +713,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     public ContainerInfo startCreated(String containerId, ContainerSpec spec) {
         startContainer(containerId);
         LOG.infov("Started container {0}", containerId);
-
 
         if (spec.networkMode() != null && !spec.networkMode().isBlank()
                 && connectsAfterStart(spec) && !spec.hasNetworkConfiguration()) {
@@ -927,11 +814,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      *        SIGTERM before Docker sends SIGKILL. Must be a non-negative integer.
      */
     public void stopAndRemove(String containerId, Closeable logStream, int stopTimeoutSeconds) {
-        stopAndRemoveAdmitted(containerId, logStream, stopTimeoutSeconds);
-    }
-
-    private void stopAndRemoveAdmitted(String containerId, Closeable logStream, int stopTimeoutSeconds) {
-        boolean stoppedOrMissing = stopAdmitted(containerId, stopTimeoutSeconds);
+        boolean stoppedOrMissing = stop(containerId, stopTimeoutSeconds);
         readLastLogLines(logStream);
 
         // Force removal is the recovery path when Docker could not stop the container cleanly. It also
@@ -981,10 +864,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @return whether the container is stopped or already missing
      */
     public boolean stop(String containerId, int stopTimeoutSeconds) {
-        return stopAdmitted(containerId, stopTimeoutSeconds);
-    }
-
-    private boolean stopAdmitted(String containerId, int stopTimeoutSeconds) {
         LOG.infov("Stopping container {0}", containerId);
         try {
             dockerClient.stopContainerCmd(containerId).withTimeout(stopTimeoutSeconds).exec();
@@ -1102,8 +981,6 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         } catch (NotFoundException e) {
             // Already gone, so cleanup succeeded.
         } catch (Exception e) {
-            // Daemon AutoRemove may finish despite an explicit remove error. Only an
-            // authoritative absence permits the caller to retire runtime credentials.
             boolean absent = presenceOf(containerId) == ContainerPresence.ABSENT;
             if (!absent && e instanceof ConflictException) {
                 absent = awaitConcurrentRemoval(containerId);
@@ -1130,14 +1007,14 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     private boolean awaitConcurrentRemoval(String containerId) {
         try (WaitContainerResultCallback callback = new WaitContainerResultCallback()) {
             dockerClient.waitContainerCmd(containerId).withCondition(WaitContainerCondition.REMOVED).exec(callback);
-            removalWait.await(callback, 5, TimeUnit.SECONDS);
+            callback.awaitCompletion(5, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             LOG.debugv("Interrupted waiting for container {0} removal", containerId);
             return false;
         } catch (Exception e) {
-            // AutoRemove can finish before the wait registers, or the wait transport can fail.
-            // In either case, inspect still has to confirm absence before ownership is released.
+            // Removal can finish before the wait registers, or the wait transport can fail.
+            // In either case, inspect must confirm absence before cleanup succeeds.
             LOG.debugv("Could not await container {0} removal: {1}", containerId, e.getMessage());
         }
         return presenceOf(containerId) == ContainerPresence.ABSENT;
@@ -1312,7 +1189,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         script.append("true");
 
         String image = (initImage != null && !initImage.isBlank()) ? initImage : "busybox:stable";
-        imageCacheService.ensureImageExists(image);
+        imageProvider.ensureImageExists(image);
 
         HostConfig hostConfig = HostConfig.newHostConfig().withMounts(List.of(
                 new Mount().withType(MountType.VOLUME).withSource(volumeName).withTarget(mount)));
@@ -1330,7 +1207,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Unlike shared-volume initialisation, failure propagates and every launch checks the root.
      */
     public void ensureBindDirectory(String hostPath, String image, String imageDataPath) {
-        imageCacheService.ensureImageExists(image);
+        imageProvider.ensureImageExists(image);
         String mount = "/floci-bind-directory";
         String script = "ownership=$(stat -c '%u:%g' \"$1\") && "
                 + "chown \"$ownership\" \"$2\" && chmod u+rwx \"$2\"";
@@ -1616,7 +1493,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      */
     public Optional<Map<String, String>> imageLabels(String image) {
         try {
-            String resolved = imageCacheService.ensureImageExists(image);
+            String resolved = imageProvider.ensureImageExists(image);
             Map<String, String> labels = dockerClient.inspectImageCmd(resolved).exec().getConfig().getLabels();
             return Optional.of(labels == null ? Map.of() : Map.copyOf(labels));
         } catch (Exception e) {
@@ -1684,10 +1561,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         try {
             InspectContainerResponse.ContainerState state =
                     dockerClient.inspectContainerCmd(containerId).exec().getState();
-            Boolean running = state != null ? state.getRunning() : null;
-            if (running == null) {
-                return ContainerPresence.UNKNOWN;
-            }
+            boolean running = state != null && Boolean.TRUE.equals(state.getRunning());
             return running ? ContainerPresence.RUNNING : ContainerPresence.STOPPED;
         } catch (NotFoundException e) {
             return ContainerPresence.ABSENT;
@@ -1855,8 +1729,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     /**
      * Like {@link #resolveEndpoint(String, int)}, but prefers the container's address on
      * {@code preferredNetwork}, as {@link #createAndStart} does with the spec's network. A
-     * container attached to several networks must be reached through its service network,
-     * rather than whichever address Docker happens to list first.
+     * container that publishes ports is created on the default bridge and connected to its
+     * service network after start, so without a preference the bridge address, which Floci
+     * usually cannot reach, can be returned instead.
      */
     public EndpointInfo resolveEndpoint(String containerId, int containerPort, String preferredNetwork) {
         InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
@@ -2013,37 +1888,13 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     private HostConfig buildHostConfig(ContainerSpec spec) {
-        // Lambda output and exit streams are registered before start; the daemon can therefore
-        // finish removing their captured runtime IDs even after Floci's shutdown budget expires.
-        // EC2, other services, and the unlabelled code-volume helpers keep their containers.
-        HostConfig hostConfig = HostConfig.newHostConfig().withAutoRemove(
-                "lambda".equals(ContainerStorageHelper.labelValue(spec.labels(), ContainerStorageHelper.SERVICE_LABEL)));
+        HostConfig hostConfig = HostConfig.newHostConfig();
 
         // Privileged mode (required for e.g. k3s containers)
         if (spec.privileged()) {
             hostConfig.withPrivileged(true);
         }
         LinuxOptions linux = spec.linuxOptions();
-        if (linux.pidsLimit() != null) {
-            hostConfig.withPidsLimit(linux.pidsLimit());
-        }
-        List<String> securityOptions = new ArrayList<>();
-        if (linux.apparmorProfile() != null) {
-            securityOptions.add("apparmor=" + linux.apparmorProfile());
-        }
-        if (linux.noNewPrivileges()) {
-            securityOptions.add("no-new-privileges:true");
-        }
-        if (!securityOptions.isEmpty()) {
-            hostConfig.withSecurityOpts(securityOptions);
-        }
-
-        if (linux.pidMode() != null && !linux.pidMode().isBlank()) {
-            hostConfig.withPidMode(linux.pidMode());
-        }
-        if (!linux.networkSysctls().isEmpty()) {
-            hostConfig.withSysctls(linux.networkSysctls());
-        }
         List<Capability> capDrop = new ArrayList<>();
         List<Capability> capAdd = capabilities(linux.capAdd());
         if ("true".equals(ContainerStorageHelper.labelValue(
@@ -2098,24 +1949,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (spec.hasMemoryLimit()) {
             hostConfig.withMemory(spec.memoryBytes());
         }
-        if (!spec.ulimits().isEmpty()) {
-            hostConfig.withUlimits(spec.ulimits().entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(), entry.getValue().hard()))
-                    .toArray(Ulimit[]::new));
-        }
         if (linux.memorySwapBytes() != null) {
             hostConfig.withMemorySwap(linux.memorySwapBytes());
         }
         if (linux.memorySwappiness() != null) {
             hostConfig.withMemorySwappiness(linux.memorySwappiness());
-        }
-
-        if (!spec.ulimits().isEmpty()) {
-            hostConfig.withUlimits(spec.ulimits().entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(), entry.getValue().hard()))
-                    .toArray(Ulimit[]::new));
         }
 
         // CPU quota and weight
@@ -2275,17 +2113,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Any other daemon publishes them on the named network, so the container is created there and
      * joins it alone. A daemon that cannot be asked is treated as Docker Desktop, and the answer is
      * kept either way, so a container's create and its start always take the same path.
-     * A protected native namespace must start on its declared network.
      */
     private boolean connectsAfterStart(ContainerSpec spec) {
-        if (!spec.publishesPorts()) {
-            return false;
-        }
-        EmulatorConfig.NetworkConfig network = config.network();
-        boolean nativeRouting = network != null && network.vpcRouting() != null && network.vpcRouting().enabled();
-        boolean protectedNamespace = "true".equals(ContainerStorageHelper.labelValue(spec.labels(),
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL)) || !spec.linuxOptions().networkSysctls().isEmpty();
-        return !(nativeRouting && protectedNamespace) && isDockerDesktop();
+        return spec.publishesPorts() && isDockerDesktop();
     }
 
     private boolean isDockerDesktop() {
@@ -2380,16 +2210,10 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (networks != null) {
             // Prefer the configured network so that when the container is on both
             // bridge (default) and the service network, we return the right IP.
-            if (preferredNetwork != null) {
-                for (Map.Entry<String, ContainerNetwork> entry : networks.entrySet()) {
-                    ContainerNetwork network = entry.getValue();
-                    if (network != null && (preferredNetwork.equals(entry.getKey())
-                            || preferredNetwork.equals(network.getNetworkID()))) {
-                        String ip = network.getIpAddress();
-                        if (ip != null && !ip.isBlank()) {
-                            return ip;
-                        }
-                    }
+            if (preferredNetwork != null && networks.containsKey(preferredNetwork)) {
+                String ip = networks.get(preferredNetwork).getIpAddress();
+                if (ip != null && !ip.isBlank()) {
+                    return ip;
                 }
             }
             // Fall back to any network

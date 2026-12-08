@@ -2,19 +2,17 @@
 
 Floci spawns real Docker containers for services that need them: Lambda, RDS, ElastiCache, OpenSearch, MSK, and ECS. All of these share the same Docker client configuration, controlled under `floci.docker`.
 
-## Built-in Helper Build Inputs
+## Built-in helper build inputs
 
 Built-in helper Dockerfiles may declare additional source files in a sibling
 `<Dockerfile>.files` manifest, with one filename per line. The local builder includes
 those files from the Dockerfile's classpath directory in its Docker build context.
 Blank lines are ignored; duplicate, missing, and non-basename filenames fail the build.
-The publishing workflow stages the same declared files in an empty directory, so an
-undeclared `COPY` input fails in both build paths. Files use mode `0644`; set executable
-permissions in the Dockerfile when needed.
+Set executable permissions in the Dockerfile when needed.
 
 The helper cache label covers the Dockerfile and every declared file, so changing
-source invalidates the cached image even when the Dockerfile is unchanged. Local
-and published builds use the same digest: for multiple files, hash the concatenated
+source invalidates the cached image even when the Dockerfile is unchanged. For multiple files,
+the local builder hashes the concatenated
 `filename`, NUL, content SHA-256, and newline records in filename order. Dockerfile-only
 helpers keep their existing Dockerfile SHA-256 label. Custom image references remain
 the caller's responsibility and do not trigger a local build.
@@ -77,20 +75,6 @@ Use this only when the socket's permissions require root. Without the option, Fl
 
 The entrypoint needs to start as root to read the socket's group and to honour this option. A container started as a non-root user, with `--user 1001` or a Kubernetes `runAsUser`, skips both, so give it the socket's group yourself: `--group-add "$(stat -c '%g' /var/run/docker.sock)"`.
 
-## DNS on Internal Bridges
-
-A managed container on an internal Docker bridge keeps Docker peer DNS first,
-followed by its explicitly configured DNS servers. The resolver file is mounted
-read-only before the native entrypoint starts, so non-root users, read-only root
-filesystems and container restarts do not need a startup wrapper.
-
-Containers with an explicit resolver mount, inherited volumes, a special network
-mode, or a security-group namespace helper keep their existing resolver.
-Unused resolver volumes are reclaimed during ordered teardown; Docker references
-and an in-flight container creation prevent early removal. Failed resolver
-preparation stops workload creation, and a cleanup failure preserves the original
-preparation error.
-
 ## Connection Pool
 
 Floci's short Docker calls (create, start, stop, remove and the like) go through one client with a bounded connection pool. When it is full, every other Docker call waits for a connection to free up, and Floci stops making progress. Streams that stay open while they run use the separate streaming pool below, so this pool only fills under a burst of short calls.
@@ -124,6 +108,16 @@ floci:
 ```
 
 Environment variable: `FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS`
+
+Opening a new connection to the daemon may take up to `connect-timeout`, 30 seconds by default, for every pool; a daemon that does not accept the connection in time fails the call. It bounds only the connect, so a stream that is already open is not affected. It is a duration, such as `30s`, `500ms` or `1m` (ISO-8601 like `PT30S` works too), and must be at least `1ms`, since httpclient5 reads 0 as no limit:
+
+```yaml
+floci:
+  docker:
+    connect-timeout: 30s
+```
+
+Environment variable: `FLOCI_DOCKER_CONNECT_TIMEOUT`
 
 A Docker call that gets no response within `api-timeout-seconds` fails, on Unix-socket and TCP hosts alike, so a hung daemon cannot block a request indefinitely. A request that is safe to repeat is retried after a transient connection error, but only within the same limit, counted from its first attempt: no retry starts once the limit would pass, so a silent daemon fails the call after about the limit. An attempt already running is not cut short, so a fast failure followed by a silent retry can take up to twice the limit. It defaults to 300 seconds (5 minutes) for both pools and must be at least 1, since httpclient5 reads 0 as no limit. Requests that follow a container for as long as it runs (container waits, exec and attach output, followed logs, streamed stats, daemon events, image pulls and builds) have no such limit, since they can stay silent while healthy:
 
@@ -405,7 +399,7 @@ Startup cleanup acts on an object only when every owner key it carries, new or l
 
 Containers spawned by Floci (Lambda, RDS, ElastiCache, OpenSearch, MSK, ECS) need to be on the same Docker network to communicate with each other and with Floci itself.
 
-When Floci itself runs inside Docker and no shared network is configured, it prefers the network selected when its container was created. Attaching managed VPC networks later does not move service endpoints or embedded DNS after a restart. Set the shared network explicitly when service containers should use a different attachment.
+When Floci itself runs inside Docker and no network is configured, it automatically detects the current container's Docker network and uses it for spawned containers. You only need to set this manually when you want to force a specific network.
 
 Set the shared network at the top level:
 
@@ -418,10 +412,6 @@ floci:
 Environment variable: `FLOCI_SERVICES_DOCKER_NETWORK`
 
 Individual services can override the network with their own `docker-network` setting (e.g. `floci.services.lambda.docker-network`).
-
-Spawned containers join the declared network at creation, including when they publish host
-ports. Floci does not add Docker's default bridge as a side effect of publishing ports.
-Services such as EC2 may explicitly attach additional networks, including their VPC network.
 
 A network mode of `host`, `none` or `container:<id>` places the spawned containers in that network namespace instead of on a Docker network. Docker publishes no host ports there, so a container on the host network serves its own port directly on the host (an OpenSearch domain listens on `9200` rather than on a port from its configured range), and Floci reaches it via `localhost`. A container placed in another container's namespace (`container:<id>`) is reached through that container's address instead: its IP on the Docker network, or `localhost` when it is itself on the host network.
 
@@ -472,13 +462,15 @@ What each setting does and why it is needed:
     explicitly to bypass auto-detection:
 
     ```bash
-    FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+    FLOCI_DOCKER_HOST_OVERRIDE=floci
     ```
 
-    This forces every spawned Lambda container to reach the Runtime API at the
-    given host (here the `FLOCI_HOSTNAME` value), skipping Floci's
-    auto-detection entirely. See the [Lambda docs](../services/lambda.md#configuration)
-    for details.
+    This forces every container Floci spawns to reach Floci, and Lambda
+    containers its Runtime API, at the given host (here the `FLOCI_HOSTNAME`
+    value), skipping Floci's auto-detection entirely. The former
+    `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` still works when
+    `FLOCI_DOCKER_HOST_OVERRIDE` is unset, but is deprecated. See the
+    [Lambda docs](../services/lambda.md#runtime-api-host-override) for details.
 
 ## Transient I/O retry
 
@@ -507,6 +499,7 @@ caller keeps its existing failure handling after retries are exhausted.
 | `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES` | `0` | Most container creates and starts sent to the daemon at once; `0` means twice the CPUs Floci sees, at least 4 |
 | `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>` | _(none)_ | Most containers one service runs at once, by its `io.floci.service` label; unset means unlimited |
 | `FLOCI_DOCKER_EVENTS_EXIT_DETECTION` | `false` | Watch Lambda containers' exits through one Docker events subscription instead of a wait stream per container |
+| `FLOCI_DOCKER_CONNECT_TIMEOUT` | `30s` | How long opening a connection to the daemon may take before the call fails, for every pool, as a duration (`30s`, `500ms`); at least `1ms` |
 | `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` | `3072` | Connection pool size for streams that last a container's lifetime or a long command's run. Each live Lambda container holds two (log stream and exit watcher) plus one per extension, and each CodeBuild phase, SSM command, ECS Exec session, EKS audit follower, user data script and EMR bootstrap action one |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__SERVER` | _(unset)_ | Registry hostname for credential entry 0 |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__USERNAME` | _(unset)_ | Username for credential entry 0 |

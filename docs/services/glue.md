@@ -194,6 +194,11 @@ Docker daemon (explicitly mount `/var/run/docker.sock` when running Floci in a c
 start, runs fall back to the simulation above; if Docker fails mid-run or Floci restarts while a run is executing or waiting,
 the run is `FAILED`.
 
+When a `glueetl` job reads from or writes to a Floci Redshift cluster or Serverless workgroup through a Glue `JDBC` connection,
+Floci validates any `Connections` declared on the job before starting its container and rewrites the connection's Redshift
+`JDBC_CONNECTION_URL` to the container-reachable Redshift proxy address on `GetConnection` calls made by that job's session.
+Temporary S3 staging (`UNLOAD ... FORMAT PARQUET` and `COPY ... FORMAT AS PARQUET MANIFEST`) uses the job role's credentials.
+
 #### Crawlers
 
 | Action | Description |
@@ -317,23 +322,22 @@ Blueprints are not emulated.
 
 | Action | Description |
 |--------|-------------|
-| CreateCustomEntityType | Stores a named regular expression, optional context words, and tags. |
-| GetCustomEntityType | Reads a stored pattern definition. |
-| BatchGetCustomEntityTypes | Reads named definitions and identifies names that were not found. |
-| ListCustomEntityTypes | Lists definitions with optional tag filters and pagination. |
-| DeleteCustomEntityType | Deletes a stored definition so its name can be reused. |
+| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
+| GetCustomEntityType | Returns the name, regular expression and any context words. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
+| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
+| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
 
-Definitions are isolated by account and Region and use the configured Glue storage mode.
-List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
-continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
-expression and context words without evaluating them; this configuration lifecycle does not perform
-sensitive-data detection or register CloudFormation custom-entity resources.
+Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
+survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
+override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
+a restart keeps the definitions and clears their tags.
 
-With IAM enforcement enabled, these operations use their corresponding Glue action on `Resource: "*"`.
-Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires `glue:TagResource` when
-tags are supplied. A custom-entity ARN does not grant these unscoped actions.
-`BatchGetCustomEntityTypes` currently checks the batch action alone. AWS's authorization reference also
-lists `glue:GetCustomEntityType` for that operation; requiring a separate Get grant is not implemented.
+Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
+corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
 
@@ -430,7 +434,9 @@ Not yet: Other accounts' catalogs are not served. DuckDB signs SigV4 catalog req
 aws glue create-catalog --cli-input-json '{"Name":"s3tablescatalog","CatalogInput":{"FederatedCatalog":{"Identifier":"arn:aws:s3tables:us-east-1:000000000000:bucket/*","ConnectionName":"aws:s3tables"},"AllowFullTableExternalDataAccess":"True"}}'
 ```
 
-Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables` and `GetTable` its tables, read from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables`, `GetTable` and `SearchTables` read its tables from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+
+Catalog-scoped database, table, partition, version, column-statistics and user-defined-function operations without a federated implementation reject a non-default `CatalogId` before accessing the account's default catalog. This includes the seven connection actions and `GetDataCatalogEncryptionSettings` and `PutDataCatalogEncryptionSettings`. `BatchDeleteConnection` reports each name in `Errors` without deleting it; `DeleteConnection` reports `EntityNotFoundException`. Catalog management and the federated read operations described above remain available. Omitting `CatalogId` or using the account ID continues to select the default catalog.
 
 ## Configuration
 

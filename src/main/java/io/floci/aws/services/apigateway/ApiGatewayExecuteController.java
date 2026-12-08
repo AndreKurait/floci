@@ -2,17 +2,11 @@ package io.floci.aws.services.apigateway;
 
 // REST and v2 both define Authorizer; the less-used REST type is qualified below.
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
-import com.jayway.jsonpath.spi.json.JacksonJsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.JacksonMappingProvider;
+import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
+import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion;
@@ -23,14 +17,12 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.CookieHeaders;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -41,7 +33,6 @@ import io.floci.aws.services.apigateway.model.IntegrationResponse;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
-import io.floci.aws.services.apigateway.model.TestInvokeMethodResult;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -61,8 +52,6 @@ import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -74,13 +63,18 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -125,6 +119,9 @@ import java.util.stream.Collectors;
 public class ApiGatewayExecuteController {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayExecuteController.class);
+    // Request validation's JSON Schema library takes Jackson 2 trees.
+    private static final com.fasterxml.jackson.databind.ObjectMapper SCHEMA_TREES =
+            new com.fasterxml.jackson.databind.ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final String DEFAULT_STAGE = "$default";
     private static final int EXECUTE_API_PREFIX_SEGMENTS = 2;
@@ -142,9 +139,6 @@ public class ApiGatewayExecuteController {
     private final CognitoUserPoolAuthorizer cognitoAuthorizer;
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final LambdaService lambdaService;
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
-    private final ServiceRoleCallAuthorizer serviceRoleCallAuthorizer;
-    private final CallerCallAuthorizer callerCallAuthorizer;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Configuration jsonPathConfiguration;
@@ -160,19 +154,16 @@ public class ApiGatewayExecuteController {
     private final RestLambdaAuthorizer restLambdaAuthorizer;
     private final AuthorizerPolicyEvaluator authorizerPolicyEvaluator;
     private final CloudMapInstanceResolver cloudMapInstanceResolver;
-    private final Clock clock;
     private final AwsServiceIntegrationMapper awsServiceIntegrationMapper;
     private final HttpProxyInvoker httpProxyInvoker;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
-                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
+    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService, CognitoUserPoolAuthorizer cognitoAuthorizer,
                                        ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService,
-                                       RegionResolver regionResolver,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
+                                       LambdaService lambdaService, RegionResolver regionResolver,
+                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                        AwsServiceRouter serviceRouter,
                                        WebSocketConnectionManager webSocketConnectionManager,
                                        ElbV2Service elbV2Service,
@@ -180,112 +171,21 @@ public class ApiGatewayExecuteController {
                                        ApiGatewayExecuteRouteContext routeContext,
                                        JwtSignatureVerifier jwtSignatureVerifier,
                                        RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
-                                       RestLambdaAuthorizer restLambdaAuthorizer,
+                                       ExecuteApiSigV4Authorizer sigV4Authorizer, RestLambdaAuthorizer restLambdaAuthorizer,
                                        AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker) {
-        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
-                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service,
-                sqsQueryHandler, routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer,
-                restLambdaAuthorizer, authorizerPolicyEvaluator, null, null, null, cloudMapInstanceResolver,
-                httpProxyInvoker, Clock.systemUTC());
-    }
-
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
-                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
-                                       ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService,
-                                       RegionResolver regionResolver,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       AwsServiceRouter serviceRouter,
-                                       WebSocketConnectionManager webSocketConnectionManager,
-                                       ElbV2Service elbV2Service,
-                                       SqsQueryHandler sqsQueryHandler,
-                                       ApiGatewayExecuteRouteContext routeContext,
-                                       JwtSignatureVerifier jwtSignatureVerifier,
-                                       RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
-                                       RestLambdaAuthorizer restLambdaAuthorizer,
-                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                       CloudMapInstanceResolver cloudMapInstanceResolver,
-                                       HttpProxyInvoker httpProxyInvoker,
-                                       ServiceCallAuthorizer serviceCallAuthorizer) {
-        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
-                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service,
-                sqsQueryHandler, routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer,
-                restLambdaAuthorizer, authorizerPolicyEvaluator, serviceCallAuthorizer, null, null,
-                cloudMapInstanceResolver, httpProxyInvoker, Clock.systemUTC());
-    }
-
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
-                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
-                                       ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService,
-                                       RegionResolver regionResolver,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       AwsServiceRouter serviceRouter,
-                                       WebSocketConnectionManager webSocketConnectionManager,
-                                       ElbV2Service elbV2Service,
-                                       SqsQueryHandler sqsQueryHandler,
-                                       ApiGatewayExecuteRouteContext routeContext,
-                                       JwtSignatureVerifier jwtSignatureVerifier,
-                                       RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
-                                       RestLambdaAuthorizer restLambdaAuthorizer,
-                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer,
-                                       CloudMapInstanceResolver cloudMapInstanceResolver,
-                                       Clock clock) {
-        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
-                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service,
-                sqsQueryHandler, routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer,
-                restLambdaAuthorizer, authorizerPolicyEvaluator, serviceCallAuthorizer,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, cloudMapInstanceResolver,
-                new HttpProxyInvoker(), clock);
-    }
-
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
-                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
-                                       ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService,
-                                       RegionResolver regionResolver,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       AwsServiceRouter serviceRouter,
-                                       WebSocketConnectionManager webSocketConnectionManager,
-                                       ElbV2Service elbV2Service,
-                                       SqsQueryHandler sqsQueryHandler,
-                                       ApiGatewayExecuteRouteContext routeContext,
-                                       JwtSignatureVerifier jwtSignatureVerifier,
-                                       RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
-                                       RestLambdaAuthorizer restLambdaAuthorizer,
-                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer,
-                                       CloudMapInstanceResolver cloudMapInstanceResolver) {
-        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
-                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service,
-                sqsQueryHandler, routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer,
-                restLambdaAuthorizer, authorizerPolicyEvaluator, serviceCallAuthorizer,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, cloudMapInstanceResolver,
-                new HttpProxyInvoker(), Clock.systemUTC());
+        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver, objectMapper,
+                vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
+                jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
+                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, null);
     }
 
     @Inject
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
-                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
+    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService, CognitoUserPoolAuthorizer cognitoAuthorizer,
                                        ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService,
-                                       RegionResolver regionResolver,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
+                                       LambdaService lambdaService, RegionResolver regionResolver,
+                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                        AwsServiceRouter serviceRouter,
                                        WebSocketConnectionManager webSocketConnectionManager,
                                        ElbV2Service elbV2Service,
@@ -293,27 +193,20 @@ public class ApiGatewayExecuteController {
                                        ApiGatewayExecuteRouteContext routeContext,
                                        JwtSignatureVerifier jwtSignatureVerifier,
                                        RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
-                                       RestLambdaAuthorizer restLambdaAuthorizer,
+                                       ExecuteApiSigV4Authorizer sigV4Authorizer, RestLambdaAuthorizer restLambdaAuthorizer,
                                        AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer,
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker,
-                                       Clock clock) {
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.lambdaService = lambdaService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
-        this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
-        this.callerCallAuthorizer = callerCallAuthorizer;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new JacksonJsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new JacksonMappingProvider(objectMapper))
+                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
+                .mappingProvider(new Jackson3MappingProvider(objectMapper))
                 .build();
         this.vtlEngine = vtlEngine;
         this.serviceRouter = serviceRouter;
@@ -328,8 +221,8 @@ public class ApiGatewayExecuteController {
         this.restLambdaAuthorizer = restLambdaAuthorizer;
         this.authorizerPolicyEvaluator = authorizerPolicyEvaluator;
         this.cloudMapInstanceResolver = cloudMapInstanceResolver;
-        this.clock = clock;
         this.httpProxyInvoker = httpProxyInvoker;
+        this.integrationAuthorizer = integrationAuthorizer;
     }
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
@@ -352,39 +245,16 @@ public class ApiGatewayExecuteController {
     private record GatewayResponseScope(String region, String apiId, String stageName, Stage stage,
                                         String httpMethod, String path, ApiGatewayResource resource,
                                         HttpHeaders headers, UriInfo uriInfo, byte[] body, ResolvedApiKey apiKey,
-                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity,
-                                        TestExecutionFacts testFacts) {
-        GatewayResponseScope(String region, String apiId, String stageName, Stage stage,
-                             String httpMethod, String path, ApiGatewayResource resource,
-                             HttpHeaders headers, UriInfo uriInfo, byte[] body, ResolvedApiKey apiKey,
-                             ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
-            this(region, apiId, stageName, stage, httpMethod, path, resource, headers, uriInfo, body,
-                    apiKey, iamIdentity, null);
-        }
-
+                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         GatewayResponseScope withResource(ApiGatewayResource matched) {
             return new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path, matched,
-                    headers, uriInfo, body, apiKey, iamIdentity, testFacts);
+                    headers, uriInfo, body, apiKey, iamIdentity);
         }
 
         GatewayResponseScope withIdentity(ResolvedApiKey key, ExecuteApiSigV4Authorizer.CallerIdentity identity) {
             return new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path, resource,
-                    headers, uriInfo, body, key, identity, testFacts);
+                    headers, uriInfo, body, key, identity);
         }
-    }
-
-    private record TestExecutionFacts(String requestId, String extendedRequestId, Instant time,
-                                      String sourceIp, String accountId,
-                                      MultivaluedMap<String, String> query) {
-    }
-
-    private String executionRequestId(GatewayResponseScope scope) {
-        return scope.testFacts() != null ? scope.testFacts().requestId() : routeContext.requestId(scope.headers());
-    }
-
-    private MultivaluedMap<String, String> executionQuery(GatewayResponseScope scope) {
-        return scope.testFacts() != null ? scope.testFacts().query()
-                : ResteasyRequests.queryParameters(scope.uriInfo());
     }
 
     // ──────────────────────────── @connections API ────────────────────────────
@@ -402,62 +272,16 @@ public class ApiGatewayExecuteController {
         return URLDecoder.decode(rawConnectionId, StandardCharsets.UTF_8);
     }
 
-    private Response handleConnectionRequest(String method, String apiId, String stageName,
-                                             String connectionId, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
-        Optional<ApiGatewayV2Service.ApiOwner> owner = apiGatewayV2Service.findApiOwner(apiId);
-        if (owner.isEmpty()) {
-            return forbiddenConnectionRequest();
-        }
-        ApiGatewayV2Service.ApiOwner apiOwner = owner.get();
-        applyApiOwnerContext(apiOwner);
-        if (callerCallAuthorizer.enforcementEnabled()) {
-            ExecuteApiSigV4Authorizer.Result signature = sigV4Authorizer.authorize(
-                    method, headers, uriInfo, body, routeContext.signedRequestPath());
-            if (!signature.authorized()) {
-                LOG.debugv("execute-api rejected a connection management request: {0} ({1})",
-                        signature.failure(), signature.detail());
-                return forbiddenConnectionRequest();
-            }
-            ExecuteApiSigV4Authorizer.CallerIdentity caller = signature.identity();
-            String resource = AwsArnUtils.Arn.of("execute-api", apiOwner.region(), apiOwner.accountId(),
-                    apiId + "/" + stageName + "/" + method + "/@connections").toString();
-            if (callerCallAuthorizer.authorizeRequest(caller == null ? null : caller.accessKey(),
-                    caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                    "execute-api:ManageConnections", resource, AwsRegions.partitionFor(apiOwner.region()),
-                    routeContext.sourceIp(), isSecureTransport(uriInfo)) != Decision.ALLOW) {
-                return forbiddenConnectionRequest();
-            }
-        }
-        if ("POST".equals(method) && body != null && body.length > MAX_CONNECTIONS_PAYLOAD_BYTES) {
-            return Response.status(413)
-                    .entity(new AwsErrorResponse("PayloadTooLargeException", "Payload too large"))
-                    .type(MediaType.APPLICATION_JSON).build();
-        }
-        ConnectionInfo info = webSocketConnectionManager.getConnectionInfo(connectionId);
-        if (info == null || !apiId.equals(info.getApiId()) || !stageName.equals(info.getStageName())
-                || !apiOwner.region().equals(info.getRegion())) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON).build();
-        }
-        return switch (method) {
-            case "GET" -> handleGetConnectionInfo(connectionId);
-            case "POST" -> handlePostToConnection(connectionId, body);
-            case "DELETE" -> handleDeleteConnection(connectionId);
-            default -> throw new IllegalArgumentException("Unsupported connection method: " + method);
-        };
-    }
-
-    private Response forbiddenConnectionRequest() {
-        return Response.status(403).header("x-amzn-ErrorType", "ForbiddenException")
-                .entity(new AwsErrorResponse("ForbiddenException", "Forbidden"))
-                .type(MediaType.APPLICATION_JSON).build();
-    }
-
     /** Maximum payload size for @connections POST (128 KB, matching AWS limit). */
     private static final int MAX_CONNECTIONS_PAYLOAD_BYTES = 128 * 1024;
 
     private Response handlePostToConnection(String connectionId, byte[] body) {
+        if (body != null && body.length > MAX_CONNECTIONS_PAYLOAD_BYTES) {
+            return Response.status(413)
+                    .entity(new AwsErrorResponse("PayloadTooLargeException", "Payload too large"))
+                    .type(MediaType.APPLICATION_JSON)
+                    .build();
+        }
         try {
             webSocketConnectionManager.sendMessage(connectionId, new String(body, StandardCharsets.UTF_8));
             return Response.ok().build();
@@ -508,7 +332,7 @@ public class ApiGatewayExecuteController {
                               @PathParam("proxy") String proxy) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
             String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleConnectionRequest("GET", apiId, stageName, connectionId, headers, uriInfo, null);
+            return handleGetConnectionInfo(connectionId);
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
     }
@@ -523,7 +347,7 @@ public class ApiGatewayExecuteController {
                                byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
             String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleConnectionRequest("POST", apiId, stageName, connectionId, headers, uriInfo, body);
+            return handlePostToConnection(connectionId, body);
         }
         return dispatch("POST", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -549,7 +373,7 @@ public class ApiGatewayExecuteController {
                                  byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
             String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleConnectionRequest("DELETE", apiId, stageName, connectionId, headers, uriInfo, null);
+            return handleDeleteConnection(connectionId);
         }
         return dispatch("DELETE", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -713,25 +537,6 @@ public class ApiGatewayExecuteController {
                 return restIamRejection(scope, iamResult);
             }
             iamIdentity = iamResult.identity();
-            String invokeArn = buildMethodArn(region, apiId, stageName, httpMethod,
-                    preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath()));
-            if (callerCallAuthorizer.authorizeRequest(iamIdentity == null ? null : iamIdentity.accessKey(),
-                    iamIdentity == null ? null : iamIdentity.accountId(),
-                    iamIdentity == null ? null : iamIdentity.userArn(), "execute-api:Invoke", invokeArn,
-                    AwsArnUtils.parse(invokeArn).partition(), routeContext.sourceIp(),
-                    isSecureTransport(uriInfo)) != Decision.ALLOW) {
-                return gatewayResponse(scope, GatewayResponseType.ACCESS_DENIED, 403,
-                        "User is not authorized to access this resource");
-            }
-        }
-
-        if ("CUSTOM".equals(method.getAuthorizationType())
-                && callerCallAuthorizer.evaluateAnonymousResourcePolicy("execute-api:Invoke",
-                        buildMethodArn(region, apiId, stageName, httpMethod,
-                                preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath())), routeContext.sourceIp(),
-                        isSecureTransport(uriInfo)) == ResourcePolicyDecision.EXPLICIT_DENY) {
-            return gatewayResponse(scope, GatewayResponseType.ACCESS_DENIED, 403,
-                    "User is not authorized to access this resource");
         }
 
         scope = scope.withIdentity(resolvedApiKey, iamIdentity);
@@ -740,18 +545,6 @@ public class ApiGatewayExecuteController {
         if (keyFromAuthorizer) {
             resolvedApiKey = resolveApiKey(region, apiId, stageName, authorizerResult.usageIdentifierKey());
             scope = scope.withIdentity(resolvedApiKey, iamIdentity);
-        }
-
-        String authorizationType = method.getAuthorizationType();
-        if (authorizationType == null || "NONE".equalsIgnoreCase(authorizationType)
-                || "COGNITO_USER_POOLS".equalsIgnoreCase(authorizationType)) {
-            String invokeArn = buildMethodArn(region, apiId, stageName, httpMethod,
-                    preserveTrailingSlash(path, uriInfo.getRequestUri().getRawPath()));
-            if (callerCallAuthorizer.authorizeAnonymousResource("execute-api:Invoke", invokeArn,
-                    routeContext.sourceIp(), isSecureTransport(uriInfo)) != Decision.ALLOW) {
-                return gatewayResponse(scope, GatewayResponseType.ACCESS_DENIED, 403,
-                        "User is not authorized to access this resource");
-            }
         }
 
         // API Gateway checks the API key requirement after authorization but before request
@@ -794,49 +587,22 @@ public class ApiGatewayExecuteController {
         Response vpcLinkError = validateVpcLink(scope, region, integration);
         if (vpcLinkError != null) return vpcLinkError;
 
-        String cacheKey = cacheKeyFor(region, apiId, stageName, stage, matched, httpMethod, path, integration,
-                headers, uriInfo);
+        String cacheKey = cacheKeyFor(stage, matched, httpMethod, path, integration, headers, uriInfo);
         if (cacheKey != null) {
             CachedResponse cached = responseCache.get(cacheKey);
-            if (cached != null && cached.expiresAt() > clock.millis()) {
+            if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {
                 LOG.debugv("execute-api: cache hit for {0} {1}/{2}{3}", httpMethod, apiId, stageName, path);
                 return fromCache(cached);
             }
             responseCache.remove(cacheKey);
         }
 
-        Response response = executeIntegration(scope, proxy, integration, authorizerResult);
-
-        // Only successful responses are cached — AWS does not serve an error from the cache.
-        if (cacheKey != null && response.getStatus() < 400) {
-            responseCache.put(cacheKey,
-                    snapshotForCache(response, cacheTtlSeconds(methodSettingFor(stage, matched.getPath(), httpMethod)),
-                            clock.millis()));
-        }
-        return response;
-    }
-
-    private Response executeIntegration(GatewayResponseScope scope, String proxy, Integration integration,
-                                        AuthorizerResult authorizerResult) {
-        String region = scope.region();
-        String apiId = scope.apiId();
-        String httpMethod = scope.httpMethod();
-        String path = scope.path();
-        String stageName = scope.stageName();
-        Stage stage = scope.stage();
-        ApiGatewayResource matched = scope.resource();
-        HttpHeaders headers = scope.headers();
-        UriInfo uriInfo = scope.uriInfo();
-        byte[] body = scope.body();
-        ResolvedApiKey resolvedApiKey = scope.apiKey();
-        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity = scope.iamIdentity();
-        String integrationType = integration.getType();
-        return switch (integrationType.toUpperCase(Locale.ROOT)) {
+        Response response = switch (integrationType.toUpperCase(Locale.ROOT)) {
             case "AWS_PROXY" -> invokeProxy(scope, region, apiId, httpMethod, path, proxy, stageName,
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
                     iamIdentity);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
-                    matched, integration, headers, uriInfo, body, authorizerResult);
+                    matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, proxy, stageName,
@@ -846,76 +612,13 @@ public class ApiGatewayExecuteController {
             default -> gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Unsupported integration type: " + integration.getType());
         };
-    }
 
-    TestInvokeMethodResult testInvokeMethod(String region, String apiId, String resourceId,
-                                           String httpMethod, JsonNode request) {
-        apiGatewayService.getRestApi(region, apiId);
-        ApiGatewayResource resource = apiGatewayService.getResource(region, apiId, resourceId);
-        MethodConfig method = apiGatewayService.getMethod(region, apiId, resourceId, httpMethod);
-        Integration integration = method.getMethodIntegration();
-        if (integration == null) {
-            throw new AwsException("BadRequestException", "No integration configured for method", 400);
+        // Only successful responses are cached — AWS does not serve an error from the cache.
+        if (cacheKey != null && response.getStatus() < 400) {
+            responseCache.put(cacheKey,
+                    snapshotForCache(response, cacheTtlSeconds(methodSettingFor(stage, matched.getPath(), httpMethod))));
         }
-        if (!"MOCK".equalsIgnoreCase(integration.getType())) {
-            throw new AwsException("BadRequestException",
-                    "Test invocation currently supports MOCK integrations only", 400);
-        }
-        if (method.getAuthorizationType() != null && !"NONE".equals(method.getAuthorizationType())
-                && !"AWS_IAM".equals(method.getAuthorizationType())) {
-            throw new AwsException("BadRequestException",
-                    "Test invocation currently supports NONE and AWS_IAM method authorization only", 400);
-        }
-        TestInvokeMethodInput input = TestInvokeMethodInput.read(request, resource.getPath());
-        Stage stage = new Stage();
-        stage.setStageName("test-invoke-stage");
-        stage.setVariables(input.stageVariables());
-        TestExecutionFacts facts = new TestExecutionFacts(UUID.randomUUID().toString(),
-                UUID.randomUUID().toString(), Instant.now(), routeContext.sourceIp(), regionResolver.getAccountId(),
-                input.query());
-        byte[] body = input.body() != null ? input.body().getBytes(StandardCharsets.UTF_8) : null;
-        GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stage.getStageName(), stage,
-                httpMethod.toUpperCase(Locale.ROOT), input.path(), resource, input.headers(), null, body,
-                null, null, facts);
-        long started = System.nanoTime();
-        Response response;
-        String phase;
-        Response validationResponse = validateRequest(scope, region, apiId, method, input.headers(), null, body);
-        if (validationResponse != null) {
-            response = validationResponse;
-            phase = "Request validation failed";
-        } else if (integration.getIntegrationResponses() == null || integration.getIntegrationResponses().isEmpty()) {
-            response = gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
-                    "No integration response configured");
-            phase = "MOCK configuration failed";
-        } else {
-            try {
-                response = executeIntegration(scope, null, integration, new AuthorizerResult(null, null, Map.of()));
-                phase = "MOCK mapping execution completed";
-            } catch (RuntimeException executionFailure) {
-                LOG.warnv("MOCK test invocation for API {0} resource {1} failed with {2}",
-                        apiId, resourceId, executionFailure.getClass().getSimpleName());
-                response = gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
-                        "Internal server error");
-                phase = "MOCK mapping execution failed";
-            }
-        }
-        int latency = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
-        String responseBody = response.getEntity() == null ? ""
-                : response.getEntity() instanceof byte[] bytes ? new String(bytes, StandardCharsets.UTF_8)
-                : String.valueOf(response.getEntity());
-        Map<String, String> headers = new LinkedHashMap<>();
-        Map<String, List<String>> multiValueHeaders = new LinkedHashMap<>();
-        response.getStringHeaders().forEach((name, values) -> {
-            headers.put(name, String.join(",", values));
-            multiValueHeaders.put(name, List.copyOf(values));
-        });
-        String log = "Execution started: " + facts.requestId() + "\n"
-                + "Method: " + scope.httpMethod() + "; resource: " + resourceId + "\n"
-                + phase + "\n"
-                + "Execution status: " + response.getStatus() + "; latency: " + latency + " ms\n";
-        return new TestInvokeMethodResult(response.getStatus(), responseBody, Map.copyOf(headers),
-                Map.copyOf(multiValueHeaders), log, latency);
+        return response;
     }
 
     private void applyApiOwnerContext(ApiGatewayV2Service.ApiOwner owner) {
@@ -938,7 +641,8 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, functionName, region, apiId, stageName, httpMethod, path)) {
+        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path,
+                iamIdentity)) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -946,13 +650,6 @@ public class ApiGatewayExecuteController {
         String eventJson = buildProxyEvent(region, apiId, httpMethod, path, resource.getPath(),
                 resource.getId(), stageName, stage, headers, uriInfo, body, requestId,
                 authorizerResult.principalId(), authorizerResult.context(), resolvedApiKey, iamIdentity);
-
-        functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-        Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
-                headers, uriInfo, body);
-        if (permissionError != null) {
-            return permissionError;
-        }
 
         try {
             InvokeResult result = lambdaService.invokeTarget(region, functionName, eventJson.getBytes(),
@@ -972,60 +669,6 @@ public class ApiGatewayExecuteController {
             }
             throw e;
         }
-    }
-
-    private String resolvedLambdaIntegrationTarget(GatewayResponseScope scope, String reference) {
-        return LambdaArnUtils.functionArn(reference, regionResolver.getPartition(),
-                scope.region(), regionResolver.getAccountId());
-    }
-
-    private Response lambdaIntegrationPermission(GatewayResponseScope scope, Integration integration,
-                                                  String functionArn, String httpMethod, String path,
-                                                  HttpHeaders headers, UriInfo uriInfo, byte[] body) {
-        String credentials = integration.getCredentials();
-        Decision decision;
-        if (credentials != null && !credentials.isBlank()) {
-            if ("*".equals(credentials)) {
-                // Retained local compatibility spelling, not the documented AWS caller sentinel.
-                return null;
-            }
-            if (callerCredentialsPassthrough(credentials)) {
-                ExecuteApiSigV4Authorizer.CallerIdentity caller = scope.iamIdentity();
-                if (caller == null) {
-                    ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
-                            httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
-                    if (verified.authorized()) {
-                        caller = verified.identity();
-                    }
-                }
-                decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
-                        caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                        "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
-            } else {
-                decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                        "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(), regionResolver.getPartition());
-            }
-        } else {
-            // Lambda's API Gateway guide uses the function's region in a cross-region source ARN.
-            String sourceArn = buildMethodArn(AwsArnUtils.parse(functionArn).region(), scope.apiId(),
-                    scope.stageName(), httpMethod, path);
-            decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
-                    sourceArn, regionResolver.getAccountId());
-        }
-        if (decision == Decision.DENY) {
-            return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
-                    "Internal server error");
-        }
-        return null;
-    }
-
-    private boolean callerCredentialsPassthrough(String credentials) {
-        if (!AwsArnUtils.isArnFor(credentials, "iam")) {
-            return false;
-        }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
-        return arn.partition().equals(regionResolver.getPartition()) && arn.region().isEmpty()
-                && "*".equals(arn.accountId()) && "user/*".equals(arn.resource());
     }
 
     // ──────────────────────────── HTTP_PROXY ────────────────────────────
@@ -1131,7 +774,7 @@ public class ApiGatewayExecuteController {
     /** AWS's default integration cache TTL when a method enables caching without naming one. */
     private static final int DEFAULT_CACHE_TTL_SECONDS = 300;
 
-    private record CachedResponse(int status, Object entity, Map<String, List<String>> headers, long expiresAt) {}
+    private record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) {}
 
     private final Map<String, CachedResponse> responseCache = new ConcurrentHashMap<>();
 
@@ -1147,19 +790,14 @@ public class ApiGatewayExecuteController {
      * can return the same cached data; mixing the method and request path back in would mean two
      * resources could never share an entry, which is the setting's whole purpose. The namespace
      * defaults to the resource id, so resources that did not opt into sharing stay separate.
-     *
-     * <p>A cache belongs to one stage of one API: the key starts with the region, API id and stage
-     * name, so a namespace is shared between the resources of a stage and never beyond it.
      */
-    private String cacheKeyFor(String region, String apiId, String stageName, Stage stage,
-                               ApiGatewayResource resource, String httpMethod,
+    private String cacheKeyFor(Stage stage, ApiGatewayResource resource, String httpMethod,
                                String path, Integration integration, HttpHeaders headers, UriInfo uriInfo) {
         if (stage == null || !stage.isCacheClusterEnabled()) return null;
         MethodSetting setting = methodSettingFor(stage, resource.getPath(), httpMethod);
         if (setting == null || !setting.isCachingEnabled()) return null;
 
         StringBuilder key = new StringBuilder();
-        key.append(region).append('|').append(apiId).append('|').append(stageName).append('|');
         key.append(integration.getCacheNamespace() != null
                 ? integration.getCacheNamespace() : resource.getId());
         for (String param : integration.getCacheKeyParameters()) {
@@ -1215,18 +853,18 @@ public class ApiGatewayExecuteController {
         return ttl > 0 ? ttl : DEFAULT_CACHE_TTL_SECONDS;
     }
 
-    private static CachedResponse snapshotForCache(Response response, int ttlSeconds, long nowMillis) {
-        Map<String, List<String>> headers = new LinkedHashMap<>();
+    private static CachedResponse snapshotForCache(Response response, int ttlSeconds) {
+        Map<String, String> headers = new LinkedHashMap<>();
         response.getStringHeaders().forEach((name, values) -> {
-            if (!values.isEmpty()) headers.put(name, List.copyOf(values));
+            if (!values.isEmpty()) headers.put(name, values.get(0));
         });
         return new CachedResponse(response.getStatus(), response.getEntity(), headers,
-                nowMillis + ttlSeconds * 1000L);
+                System.currentTimeMillis() + ttlSeconds * 1000L);
     }
 
     private static Response fromCache(CachedResponse cached) {
         Response.ResponseBuilder rb = Response.status(cached.status()).entity(cached.entity());
-        cached.headers().forEach((name, values) -> values.forEach(value -> rb.header(name, value)));
+        cached.headers().forEach(rb::header);
         return rb.build();
     }
 
@@ -1501,7 +1139,7 @@ public class ApiGatewayExecuteController {
         }
         try {
             return !objectMapper.readTree(payload).isObject();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return true;
         }
     }
@@ -1557,24 +1195,8 @@ public class ApiGatewayExecuteController {
                     auth.getIdentitySource(), ttl, identities != null ? identities : List.of());
             RestLambdaAuthorizer.Result verified = restLambdaAuthorizer.get(key);
             if (verified == null) {
-                String functionArn = LambdaArnUtils.functionArn(function, regionResolver.getPartition(),
-                        region, regionResolver.getAccountId());
-                String credentials = auth.getAuthorizerCredentials();
-                Decision decision;
-                if (credentials == null || credentials.isBlank()) {
-                    String sourceArn = AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
-                            apiId + ExecuteApiResourceType.AUTHORIZER.resource(auth.getId())).toString();
-                    decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
-                            sourceArn, regionResolver.getAccountId());
-                } else {
-                    decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                            "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(), regionResolver.getPartition());
-                }
-                if (decision == Decision.DENY) {
-                    return authorizerError(scope, GatewayResponseType.AUTHORIZER_CONFIGURATION_ERROR, 500);
-                }
                 try (RestLambdaAuthorizer.Invocation pending = restLambdaAuthorizer.beginInvocation(key)) {
-                    InvokeResult invocation = lambdaService.invokeTarget(region, functionArn,
+                    InvokeResult invocation = lambdaService.invokeTarget(region, function,
                             event.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
                     if (invocation.getFunctionError() != null) {
                         return lambdaAuthorizerFailure(scope, invocation);
@@ -1583,28 +1205,24 @@ public class ApiGatewayExecuteController {
                     pending.cache(verified);
                 }
             }
-            String methodArn = buildMethodArn(region, apiId, stageName, httpMethod,
-                    preserveTrailingSlash(requestPath, uriInfo.getRequestUri().getRawPath()));
+            String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, requestPath);
             Map<String, List<String>> conditions = AuthorizerPolicyEvaluator.requestConditions(
                     routeContext.sourceIp(), isSecureTransport(uriInfo));
-            ResourcePolicyDecision resourceDecision = callerCallAuthorizer.evaluateAnonymousResourcePolicy(
-                    "execute-api:Invoke", methodArn, routeContext.sourceIp(), isSecureTransport(uriInfo));
-            String authorizerMethodArn = buildMethodArn(region, apiId, stageName, httpMethod, requestPath);
-            if (!restLambdaAuthorizer.permits(verified, authorizerMethodArn, conditions, resourceDecision)) {
+            if (!restLambdaAuthorizer.permits(verified, methodArn, conditions)) {
                 return authorizerError(scope, GatewayResponseType.ACCESS_DENIED, 403);
             }
             return new AuthorizerResult(null, verified.principalId(), verified.context(),
                     verified.usageIdentifierKey());
         } catch (Exception exception) {
-            LOG.warnv(exception, "Authorizer failure: {0}", exception.getMessage());
+            LOG.warnv("Authorizer failure: {0}", exception.getMessage());
             return authorizerError(scope, GatewayResponseType.AUTHORIZER_FAILURE, 500);
         }
     }
 
     private AuthorizerResult lambdaAuthorizerFailure(GatewayResponseScope scope, InvokeResult invocation) throws IOException {
         JsonNode error = objectMapper.readTree(invocation.getPayload());
-        boolean unauthorized = error != null && ("Unauthorized".equals(error.asText())
-                || "Unauthorized".equals(error.path("errorMessage").asText()));
+        boolean unauthorized = error != null && ("Unauthorized".equals(JsonNodes.asText(error))
+                || "Unauthorized".equals(JsonNodes.asText(error.path("errorMessage"))));
         return authorizerError(scope, unauthorized ? GatewayResponseType.UNAUTHORIZED
                 : GatewayResponseType.AUTHORIZER_FAILURE, unauthorized ? 401 : 500);
     }
@@ -1674,7 +1292,7 @@ public class ApiGatewayExecuteController {
         if (validator.isValidateRequestParameters()) {
             Map<String, Boolean> requiredParams = method.getRequestParameters();
             if (requiredParams != null) {
-                MultivaluedMap<String, String> queryParams = executionQuery(scope);
+                MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
                 for (Map.Entry<String, Boolean> entry : requiredParams.entrySet()) {
                     if (!Boolean.TRUE.equals(entry.getValue())) continue;
                     String paramKey = entry.getKey();
@@ -1720,7 +1338,7 @@ public class ApiGatewayExecuteController {
                                         "Invalid request body");
                             }
                             JsonNode schemaNode = modelValidationSchema(models, schemaStr);
-                            JsonNode bodyNode = objectMapper.readTree(bodyStr);
+                            com.fasterxml.jackson.databind.JsonNode bodyNode = SCHEMA_TREES.readTree(bodyStr);
 
                             JsonSchemaFactory factory =
                                     JsonSchemaFactory.getInstance(
@@ -1739,7 +1357,7 @@ public class ApiGatewayExecuteController {
                                                                 modelValidationSchema(models, referencedSchema)
                                                                         .toString().getBytes(StandardCharsets.UTF_8));
                                                     })));
-                            JsonSchema schema = factory.getSchema(schemaNode);
+                            JsonSchema schema = factory.getSchema(SCHEMA_TREES.readTree(schemaNode.toString()));
                             Set<ValidationMessage> errors = schema.validate(bodyNode);
                             if (!errors.isEmpty()) {
                                 String errorMsg = errors.iterator().next().getMessage();
@@ -1758,7 +1376,7 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
-    private JsonNode modelValidationSchema(Map<String, String> models, String schema) throws JsonProcessingException {
+    private JsonNode modelValidationSchema(Map<String, String> models, String schema) {
         JsonNode root = objectMapper.readTree(schema);
         if (!(root instanceof ObjectNode document)) {
             return root;
@@ -1773,7 +1391,7 @@ public class ApiGatewayExecuteController {
             if (!definitions.has(model.getKey())) {
                 try {
                     definitions.set(model.getKey(), objectMapper.readTree(model.getValue()));
-                } catch (JsonProcessingException ignored) {
+                } catch (JacksonException ignored) {
                     // An unrelated malformed model must not invalidate this request. If referenced,
                     // its absent definition is rejected by the schema validator itself.
                 }
@@ -1900,26 +1518,35 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * Whether the function policy lets API Gateway invoke {@code functionName} for this request. The
+     * Whether API Gateway may invoke {@code functionName} for this request. The
      * source ARN names the API's account, the stage, the request verb and the concrete request path,
      * in the function's Region rather than the API's, as Lambda checks it for a cross-Region API; a
      * function reference without a Region is taken to be in the API's. An integration with
-     * {@code credentials} invokes as that role instead, so the function policy is not consulted for it.
+     * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
+     * from the stage; one without is decided by the function policy alone.
      */
-    private boolean apiGatewayMayInvoke(Integration integration, String functionName, String apiRegion,
-                                        String apiId, String stageName, String httpMethod, String requestPath) {
-        if (serviceCallAuthorizer == null
-                || (integration.getCredentials() != null && !integration.getCredentials().isBlank())) {
+    private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
+                                        String apiId, String stageName, String httpMethod, String requestPath,
+                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+        if (integrationAuthorizer == null) {
             return true;
         }
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String sourceArn = buildMethodArn(functionRegion != null ? functionRegion : apiRegion, apiId, stageName,
+        String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn, sourceArn,
-                source.accountId()) == Decision.ALLOW;
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                stage == null ? null : stage.getVariables());
+        // The caller-passthrough value means the caller's own identity, and a request carries an identity only
+        // once one was authenticated: an AWS_IAM method with a verified signature. On any other method nothing
+        // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
+        // is. The WebSocket plane, which has no caller at all, decides the same way.
+        return iamIdentity != null
+                ? integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
+                        sourceArn, source.accountId())
+                : integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
+                        functionArn, source.region(), sourceArn, source.accountId());
     }
 
     /**
@@ -2166,14 +1793,14 @@ public class ApiGatewayExecuteController {
                 // statusCode: 200, application/json, and the result itself as the body. A string
                 // result is the body text; any other result is returned exactly as the function
                 // produced it, response-shaped fields included.
-                byte[] inferredBody = node.isTextual()
-                        ? node.textValue().getBytes(StandardCharsets.UTF_8)
+                byte[] inferredBody = node.isString()
+                        ? node.stringValue(null).getBytes(StandardCharsets.UTF_8)
                         : result.getPayload();
                 return Response.status(200).entity(inferredBody).type(MediaType.APPLICATION_JSON).build();
             }
-            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(node.path("isBase64Encoded").asBoolean(false));
+            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(JsonNodes.asBoolean(node.path("isBase64Encoded"), false));
             if (httpApi && (httpApiStatusCode(node) == null || base64 == null
-                    || node.path("body").isContainerNode())) {
+                    || node.path("body").isContainer())) {
                 // Measured (eu-west-1, 2026-10-19): an HTTP API answers a response it cannot read
                 // with 500 and its generic message, in format 1.0 a result that is not an object with
                 // a statusCode, and in either format a statusCode that is not a whole number from 100
@@ -2182,31 +1809,31 @@ public class ApiGatewayExecuteController {
                 // that does not decode reaches the catch below.
                 return httpApiError(500, "Internal Server Error");
             }
-            int statusCode = httpApi ? httpApiStatusCode(node) : node.path("statusCode").asInt(200);
+            int statusCode = httpApi ? httpApiStatusCode(node) : JsonNodes.asInt(node.path("statusCode"), 200);
             if (result.getFunctionError() != null && !node.has("statusCode")) statusCode = 502;
 
             Response.ResponseBuilder builder = Response.status(statusCode);
 
             JsonNode respHeaders = node.get("headers");
             if (respHeaders != null && respHeaders.isObject()) {
-                respHeaders.fields().forEachRemaining(e -> builder.header(e.getKey(), e.getValue().asText()));
+                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
             }
             JsonNode multiHeaders = node.get("multiValueHeaders");
             if (multiHeaders != null && multiHeaders.isObject()) {
-                multiHeaders.fields().forEachRemaining(e -> {
-                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), v.asText()));
+                multiHeaders.properties().iterator().forEachRemaining(e -> {
+                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
                 });
             }
             if (payloadV2) {
                 JsonNode cookies = node.get("cookies");
                 if (cookies != null && cookies.isArray()) {
-                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, cookie.asText()));
+                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, JsonNodes.asText(cookie)));
                 }
             }
 
             JsonNode bodyNode = node.get("body");
             if (bodyNode != null && !bodyNode.isNull()) {
-                String bodyStr = bodyNode.asText();
+                String bodyStr = JsonNodes.asText(bodyNode);
                 byte[] bytes = base64 ? Base64.getDecoder().decode(bodyStr) : bodyStr.getBytes();
                 String ct = findHeaderIgnoreCase(multiHeaders, "Content-Type")
                         .or(() -> findHeaderIgnoreCase(respHeaders, "Content-Type"))
@@ -2244,7 +1871,7 @@ public class ApiGatewayExecuteController {
         if (flag.isMissingNode() || flag.isNull()) {
             return false;
         }
-        String text = flag.isContainerNode() ? "" : flag.asText();
+        String text = flag.isContainer() ? "" : JsonNodes.asText(flag);
         if (TRUE_TEXT.contains(text)) {
             return true;
         }
@@ -2257,7 +1884,7 @@ public class ApiGatewayExecuteController {
      */
     private static Integer httpApiStatusCode(JsonNode response) {
         JsonNode status = response.path("statusCode");
-        String text = status.isIntegralNumber() ? status.asText() : status.isTextual() ? status.textValue() : "";
+        String text = status.isIntegralNumber() ? JsonNodes.asText(status) : status.isString() ? status.stringValue(null) : "";
         if (!WHOLE_STATUS.matcher(text).matches()) {
             return null;
         }
@@ -2277,12 +1904,12 @@ public class ApiGatewayExecuteController {
         if (headersNode == null || !headersNode.isObject()) {
             return Optional.empty();
         }
-        Iterator<Map.Entry<String, JsonNode>> it = headersNode.fields();
+        Iterator<Map.Entry<String, JsonNode>> it = headersNode.properties().iterator();
         while (it.hasNext()) {
             Map.Entry<String, JsonNode> e = it.next();
             if (e.getKey().equalsIgnoreCase(name)) {
                 JsonNode value = e.getValue().isArray() ? e.getValue().get(0) : e.getValue();
-                return value == null || value.isNull() ? Optional.empty() : Optional.of(value.asText());
+                return value == null || value.isNull() ? Optional.empty() : Optional.of(JsonNodes.asText(value));
             }
         }
         return Optional.empty();
@@ -2330,7 +1957,8 @@ public class ApiGatewayExecuteController {
                                           String stageName, ApiGatewayResource resource,
                                           Integration integration, HttpHeaders headers,
                                           UriInfo uriInfo, byte[] body,
-                                          AuthorizerResult authorizerResult) {
+                                          AuthorizerResult authorizerResult,
+                                          ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(integration.getUri());
         if (target == null) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
@@ -2419,11 +2047,10 @@ public class ApiGatewayExecuteController {
                     throw new AwsException("InvalidParameterValueException",
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
-                functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-                Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
-                        headers, uriInfo, body);
-                if (permissionError != null) {
-                    return permissionError;
+                if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
+                        httpMethod, path, iamIdentity)) {
+                    return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
+                            "Internal server error");
                 }
                 byte[] payload = transformedBody != null ? transformedBody.getBytes(StandardCharsets.UTF_8) : new byte[0];
                 InvokeResult invokeResult = lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse);
@@ -2433,13 +2060,13 @@ public class ApiGatewayExecuteController {
                 if (invokeResult.getFunctionError() != null) {
                     errorType = invokeResult.getFunctionError();
                     errorMessage = lambdaResponseBody;
-                    functionErrorMessage = functionErrorMessage(lambdaResponseBody);
+                    functionErrorMessage = LambdaFunctionErrors.errorMessage(objectMapper.reader(), lambdaResponseBody);
                 }
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
             } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = parseFormUrlEncoded(transformedBody);
+                MultivaluedMap<String, String> formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
 
                 if ("sqs".equals(target.service()) && target.path() != null) {
                     formParams.computeIfAbsent("QueueUrl", (_) -> {
@@ -2491,11 +2118,8 @@ public class ApiGatewayExecuteController {
             if (serviceStatus >= 400) {
                 try {
                     JsonNode errorNode = objectMapper.readTree(responseBodyStr);
-                    errorType = errorNode.path("__type").asText(
-                            errorNode.path("errorType").asText(null));
-                    errorMessage = errorNode.path("message").asText(
-                            errorNode.path("Message").asText(
-                                    errorNode.path("errorMessage").asText("Service error")));
+                    errorType = JsonNodes.asText(errorNode.path("__type"), JsonNodes.asText(errorNode.path("errorType"), null));
+                    errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), JsonNodes.asText(errorNode.path("errorMessage"), "Service error")));
                 } catch (Exception ignored) {
                     errorType = "ServiceError";
                     errorMessage = responseBodyStr;
@@ -2510,8 +2134,8 @@ public class ApiGatewayExecuteController {
         String errorMatchString = errorType != null
                 ? errorType + (errorMessage != null ? ": " + errorMessage : "")
                 : errorMessage;
-        // A function error is selected by its errorMessage alone, as API Gateway does; a payload
-        // without one falls back to the error type and the whole payload.
+        // API Gateway tests a Lambda error against selectionPattern by the payload's errorMessage alone.
+        // A payload without a textual errorMessage keeps the error type and whole payload as the subject.
         String selectionMatchString = "lambda".equals(target.service())
                 ? (functionErrorMessage != null ? functionErrorMessage : errorMatchString)
                 : backendStatusMatchString;
@@ -2606,17 +2230,6 @@ public class ApiGatewayExecuteController {
                                             String defaultContentType) {
         return mapIntegrationResponse(integration, selectionMatchString, responseBodyStr, null,
                 fallbackStatus, integrationResponseHeaders, responseMappingCtx, defaultContentType);
-    }
-
-    /** The {@code errorMessage} of a Lambda error payload, or null when the payload does not carry one. */
-    private String functionErrorMessage(String payload) {
-        try {
-            JsonNode message = objectMapper.readTree(payload).path("errorMessage");
-            return message.isTextual() ? message.asText() : null;
-        } catch (IOException e) {
-            LOG.debugv("execute-api: function error payload is not JSON: {0}", e.getMessage());
-            return null;
-        }
     }
 
     private Response mapIntegrationResponse(Integration integration, String selectionMatchString,
@@ -2752,7 +2365,7 @@ public class ApiGatewayExecuteController {
             try {
                 JsonNode root = objectMapper.readTree(responseBody);
                 JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath);
-                return node.isMissingNode() ? null : node.asText();
+                return node.isMissingNode() ? null : JsonNodes.asText(node);
             } catch (Exception e) {
                 return null;
             }
@@ -2769,7 +2382,7 @@ public class ApiGatewayExecuteController {
 
     private Map<String, Object> restRequestContext(GatewayResponseScope scope, String requestId) {
         String region = scope.region() != null ? scope.region() : regionResolver.getDefaultRegion();
-        GatewayContextValues values = gatewayContextValues(scope);
+        GatewayContextValues values = gatewayContextValues(scope.apiId(), region, scope.headers());
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("accountId", values.accountId());
         context.put("apiId", scope.apiId());
@@ -2798,17 +2411,6 @@ public class ApiGatewayExecuteController {
     private record GatewayContextValues(String accountId, String domainName, String domainPrefix,
                                         String extendedRequestId, String requestTime, long requestTimeEpoch) {}
 
-    private GatewayContextValues gatewayContextValues(GatewayResponseScope scope) {
-        TestExecutionFacts facts = scope.testFacts();
-        if (facts == null) {
-            return gatewayContextValues(scope.apiId(), scope.region(), scope.headers());
-        }
-        String domain = restDomainName(scope.apiId(), scope.region(), scope.headers());
-        return new GatewayContextValues(facts.accountId(), domain, domain.split("\\.")[0],
-                facts.extendedRequestId(), GATEWAY_REQUEST_TIME.format(facts.time().atZone(ZoneOffset.UTC)),
-                facts.time().toEpochMilli());
-    }
-
     private GatewayContextValues gatewayContextValues(String apiId, String region, HttpHeaders headers) {
         Instant requestTime = routeContext.requestTime();
         String domain = restDomainName(apiId, region, headers);
@@ -2835,7 +2437,7 @@ public class ApiGatewayExecuteController {
     private Map<String, Object> restRequestIdentity(GatewayResponseScope scope) {
         ExecuteApiSigV4Authorizer.CallerIdentity caller = scope.iamIdentity();
         Map<String, Object> identity = new LinkedHashMap<>();
-        identity.put("sourceIp", scope.testFacts() != null ? scope.testFacts().sourceIp() : routeContext.sourceIp());
+        identity.put("sourceIp", routeContext.sourceIp());
         identity.put("userAgent", scope.headers() != null ? scope.headers().getHeaderString("User-Agent") : null);
         identity.put("apiKey", scope.apiKey() != null ? scope.apiKey().value() : null);
         identity.put("apiKeyId", scope.apiKey() != null ? scope.apiKey().id() : null);
@@ -2968,8 +2570,8 @@ public class ApiGatewayExecuteController {
             if (value.isMissingNode() || value.isNull()) {
                 return null;
             }
-            return value.isContainerNode() ? value.toString() : value.asText();
-        } catch (IOException | InvalidPathException exception) {
+            return value.isContainer() ? value.toString() : JsonNodes.asText(value);
+        } catch (JacksonException | InvalidPathException exception) {
             LOG.debugv("Request body parameter {0} could not be resolved: {1}", source, exception.getMessage());
             return null;
         }
@@ -2981,7 +2583,7 @@ public class ApiGatewayExecuteController {
                                 String stageName, ApiGatewayResource resource, Integration integration,
                                 HttpHeaders headers, UriInfo uriInfo, byte[] body,
                                 AuthorizerResult authorizerResult) {
-        String requestId = executionRequestId(scope);
+        String requestId = routeContext.requestId(headers);
         String bodyStr = body != null && body.length > 0 ? new String(body) : null;
 
         Map<String, String> headerMap = new HashMap<>();
@@ -2991,7 +2593,7 @@ public class ApiGatewayExecuteController {
             }
         }
         Map<String, String> queryMap = new HashMap<>();
-        for (Map.Entry<String, List<String>> e : executionQuery(scope).entrySet()) {
+        for (Map.Entry<String, List<String>> e : ResteasyRequests.queryParameters(uriInfo).entrySet()) {
             if (!e.getValue().isEmpty()) {
                 queryMap.put(e.getKey(), e.getValue().get(0));
             }
@@ -3001,9 +2603,7 @@ public class ApiGatewayExecuteController {
 
         VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
                 bodyStr, headerMap, queryMap, pathMap, stageName, httpMethod,
-                resource.getPath(), requestId,
-                scope.testFacts() != null ? scope.testFacts().accountId() : regionResolver.getAccountId(),
-                scope.stage().getVariables(),
+                resource.getPath(), requestId, regionResolver.getAccountId(), scope.stage().getVariables(),
                 vtlAuthorizerContext(authorizerResult.principalId(), authorizerResult.context()),
                 httpRequestMappingContext(scope, requestId, authorizerResult));
 
@@ -3387,17 +2987,6 @@ public class ApiGatewayExecuteController {
                 return httpApiIamRejection(iamResult);
             }
             iamIdentity = iamResult.identity();
-            String routeResource = "$default".equals(route.getRouteKey()) ? "$default" : httpMethod + path;
-            String invokeArn = AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
-                    apiId + "/" + stageName + "/" + routeResource).toString();
-            if (callerCallAuthorizer.authorizeRequest(iamIdentity == null ? null : iamIdentity.accessKey(),
-                    iamIdentity == null ? null : iamIdentity.accountId(),
-                    iamIdentity == null ? null : iamIdentity.userArn(), "execute-api:Invoke", invokeArn,
-                    regionResolver.getPartition(), routeContext.sourceIp(), isSecureTransport(uriInfo))
-                    != Decision.ALLOW) {
-                return Response.status(403).entity(jsonMessage("Forbidden"))
-                        .type(MediaType.APPLICATION_JSON).build();
-            }
         }
 
         Map<String, String> jwtClaims = null;
@@ -3466,41 +3055,8 @@ public class ApiGatewayExecuteController {
         LOG.debugv("execute-api v2: {0} {1}/{2}{3} → Lambda {4}", httpMethod, apiId, stageName, path, functionName);
 
         try {
-            String credentials = integration.getCredentialsArn();
-            if (("AWS_PROXY".equalsIgnoreCase(integrationType) || "AWS".equalsIgnoreCase(integrationType))
-                    && !"*".equals(credentials)) {
-                String accountId = regionResolver.getAccountId();
-                functionName = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
-                        region, accountId);
-                Decision decision;
-                if (credentials == null || credentials.isBlank()) {
-                    String functionRegion = AwsArnUtils.parse(functionName).region();
-                    String sourceArn = AwsArnUtils.Arn.of("execute-api", functionRegion, accountId,
-                            apiId + "/" + stageName + "/" + httpMethod + path).toString();
-                    decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionName,
-                            sourceArn, accountId);
-                } else if (callerCredentialsPassthrough(credentials)) {
-                    ExecuteApiSigV4Authorizer.CallerIdentity caller = iamIdentity;
-                    if (caller == null) {
-                        ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
-                                httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
-                        if (verified.authorized()) {
-                            caller = verified.identity();
-                        }
-                    }
-                    decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
-                            caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                            "lambda:InvokeFunction", functionName, regionResolver.getPartition());
-                } else {
-                    decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                            "lambda:InvokeFunction", functionName, accountId, regionResolver.getPartition());
-                }
-                if (decision == Decision.DENY) {
-                    return httpApiError(500, "Internal Server Error");
-                }
-            }
             InvokeResult result = lambdaService.invokeTarget(region, functionName,
-                    eventJson.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+                    eventJson.getBytes(), InvocationType.RequestResponse);
             return buildProxyResponse(result, true, !payloadV1);
         } catch (AwsException e) {
             // Measured: API Gateway answers an invocation Lambda refuses itself, with the CORS
@@ -4088,29 +3644,10 @@ public class ApiGatewayExecuteController {
         // Invoke the authorizer Lambda
         InvokeResult invokeResult;
         try {
-            String accountId = regionResolver.getAccountId();
-            String functionArn = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
-                    region, accountId);
-            String credentials = authorizer.getAuthorizerCredentialsArn();
-            Decision decision;
-            if (credentials == null || credentials.isBlank()) {
-                String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
-                        apiId + ExecuteApiResourceType.AUTHORIZER.resource(route.getAuthorizerId())).toString();
-                decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
-                        sourceArn, accountId);
-            } else {
-                decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                        "lambda:InvokeFunction", functionArn, accountId, regionResolver.getPartition());
-            }
-            if (decision == Decision.DENY) {
-                return new RequestAuthorizerResult(Response.status(500)
-                        .entity(jsonMessage("Internal Server Error"))
-                        .type(MediaType.APPLICATION_JSON).build(), null);
-            }
-            invokeResult = lambdaService.invokeTarget(region, functionArn,
+            invokeResult = lambdaService.invokeTarget(region, functionName,
                     eventJson.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         } catch (Exception e) {
-            LOG.warnv(e, "Lambda REQUEST authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
+            LOG.warnv("Lambda REQUEST authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
             return new RequestAuthorizerResult(Response.status(500)
                     .entity(jsonMessage("Internal Server Error"))
                     .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4148,7 +3685,7 @@ public class ApiGatewayExecuteController {
                             .entity(jsonMessage("Internal Server Error"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
                 }
-                if (!isAuthorized.asBoolean(false)) {
+                if (!JsonNodes.asBoolean(isAuthorized, false)) {
                     return new RequestAuthorizerResult(Response.status(403)
                             .entity(jsonMessage("Forbidden"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4175,7 +3712,7 @@ public class ApiGatewayExecuteController {
 
             return new RequestAuthorizerResult(null, requestAuthorizerContext(response));
         } catch (Exception e) {
-            LOG.warnv(e, "Failed to parse authorizer response for API {0}: {1}", apiId, e.getMessage());
+            LOG.warnv("Failed to parse authorizer response for API {0}: {1}", apiId, e.getMessage());
             return new RequestAuthorizerResult(Response.status(500)
                     .entity(jsonMessage("Internal Server Error"))
                     .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4245,7 +3782,7 @@ public class ApiGatewayExecuteController {
         ctx.put("stage", stageName);
         ctx.put("requestId", UUID.randomUUID().toString());
         ctx.put("protocol", "HTTP/1.1");
-        Instant now = clock.instant();
+        Instant now = Instant.now();
         ctx.put("requestTime", GATEWAY_REQUEST_TIME.format(now.atZone(ZoneOffset.UTC)));
         ctx.put("requestTimeEpoch", now.toEpochMilli());
         String arnRegion = region != null ? region : regionResolver.getDefaultRegion();
@@ -4295,9 +3832,8 @@ public class ApiGatewayExecuteController {
         ctx.put("requestId", UUID.randomUUID().toString());
         ctx.put("routeKey", routeKey != null ? routeKey : "$default");
         ctx.put("stage", stageName);
-        Instant now = clock.instant();
-        ctx.put("time", GATEWAY_REQUEST_TIME.format(now.atZone(ZoneOffset.UTC)));
-        ctx.put("timeEpoch", now.toEpochMilli());
+        ctx.put("time", GATEWAY_REQUEST_TIME.format(Instant.now().atZone(ZoneOffset.UTC)));
+        ctx.put("timeEpoch", System.currentTimeMillis());
 
         ObjectNode http = ctx.putObject("http");
         http.put("method", httpMethod);
@@ -4311,7 +3847,7 @@ public class ApiGatewayExecuteController {
     }
 
     private static String httpApiAuthorizerIdentityValue(ObjectNode event, String source) {
-        boolean formatTwo = "2.0".equals(event.path("version").asText());
+        boolean formatTwo = "2.0".equals(JsonNodes.asText(event.path("version")));
         JsonNode value;
         if (source.startsWith("$request.header.")) {
             return findHeaderIgnoreCase(event.path("headers"), source.substring("$request.header.".length())).orElse(null);
@@ -4323,8 +3859,8 @@ public class ApiGatewayExecuteController {
             String variable = source.substring("$context.".length());
             if ("path".equals(variable)) {
                 JsonNode context = event.path("requestContext");
-                String stage = context.path("stage").asText();
-                String path = formatTwo ? context.path("http").path("path").asText() : context.path("path").asText();
+                String stage = JsonNodes.asText(context.path("stage"));
+                String path = formatTwo ? JsonNodes.asText(context.path("http").path("path")) : JsonNodes.asText(context.path("path"));
                 return ("$default".equals(stage) ? "" : "/" + stage) + path;
             }
             String field = "extendedRequestId".equals(variable) ? "requestId" : variable;
@@ -4343,7 +3879,7 @@ public class ApiGatewayExecuteController {
         } else {
             return null;
         }
-        return value.isValueNode() && !value.isNull() ? value.asText() : null;
+        return value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
     private String extractToken(Authorizer authorizer, HttpHeaders headers, UriInfo uriInfo) {
@@ -4403,14 +3939,14 @@ public class ApiGatewayExecuteController {
 
     /** The token's {@code aud} claim as a list: a string becomes one entry, an array keeps its strings. */
     private static List<String> parseAudiences(JsonNode aud) {
-        if (aud.isTextual()) {
-            return List.of(aud.asText());
+        if (aud.isString()) {
+            return List.of(JsonNodes.asText(aud));
         }
         if (aud.isArray()) {
             List<String> audiences = new ArrayList<>();
             for (JsonNode item : aud) {
-                if (item.isTextual()) {
-                    audiences.add(item.asText());
+                if (item.isString()) {
+                    audiences.add(JsonNodes.asText(item));
                 }
             }
             return List.copyOf(audiences);
@@ -4425,20 +3961,20 @@ public class ApiGatewayExecuteController {
             byte[] payloadBytes = Base64.getUrlDecoder().decode(padBase64(parts[1]));
             String payload = new String(payloadBytes, StandardCharsets.UTF_8);
             JsonNode claims = objectMapper.readTree(payload);
-            String iss = claims.path("iss").asText(null);
+            String iss = JsonNodes.asText(claims.path("iss"), null);
             boolean audPresent = claims.hasNonNull("aud");
             List<String> audiences = parseAudiences(claims.path("aud"));
             // Cognito access tokens omit `aud` and use `client_id` instead. AWS HTTP API
             // JWT authorizers fall back to `client_id` only when `aud` is absent.
-            String clientId = claims.path("client_id").asText(null);
-            long exp = claims.path("exp").asLong(0);
+            String clientId = JsonNodes.asText(claims.path("client_id"), null);
+            long exp = JsonNodes.asLong(claims.path("exp"), 0);
 
             // AWS's real requestContext.authorizer.jwt.claims flattens every claim to a string
             // - mirrored here rather than dropping or restructuring anything, since callers may
             // read any claim name, not just the ones this method itself validates. The exact
             // per-type rendering is renderClaimValue's (measured, not JSON for arrays/nulls).
             Map<String, String> raw = new LinkedHashMap<>();
-            java.util.Iterator<Map.Entry<String, JsonNode>> fields = claims.fields();
+            java.util.Iterator<Map.Entry<String, JsonNode>> fields = claims.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String rendered = renderClaimValue(field.getValue());
@@ -4461,12 +3997,12 @@ public class ApiGatewayExecuteController {
      */
     private static String renderClaimValue(JsonNode value) {
         if (value == null || value.isNull()) return null;
-        if (value.isTextual()) return value.asText();
+        if (value.isString()) return JsonNodes.asText(value);
         if (value.isArray()) {
             StringBuilder sb = new StringBuilder("[");
             for (JsonNode item : value) {
                 if (sb.length() > 1) sb.append(' ');
-                sb.append(item.isTextual() ? item.asText() : item.toString());
+                sb.append(item.isString() ? JsonNodes.asText(item) : item.toString());
             }
             return sb.append(']').toString();
         }
@@ -4486,11 +4022,11 @@ public class ApiGatewayExecuteController {
             if (value == null) continue;
             if (value.isArray() && !value.isEmpty()) {
                 List<String> scopes = new java.util.ArrayList<>();
-                value.forEach(item -> scopes.add(item.isTextual() ? item.asText() : item.toString()));
+                value.forEach(item -> scopes.add(item.isString() ? JsonNodes.asText(item) : item.toString()));
                 return List.copyOf(scopes);
             }
-            if (value.isTextual() && !value.asText().isBlank()) {
-                return List.of(value.asText().trim().split("\\s+"));
+            if (value.isString() && !JsonNodes.asText(value).isBlank()) {
+                return List.of(JsonNodes.asText(value).trim().split("\\s+"));
             }
         }
         return null;
@@ -4665,9 +4201,8 @@ public class ApiGatewayExecuteController {
         ctx.put("requestId", requestId);
         ctx.put("routeKey", routeKey != null ? routeKey : "$default");
         ctx.put("stage", stageName);
-        Instant now = clock.instant();
-        ctx.put("time", GATEWAY_REQUEST_TIME.format(now.atZone(ZoneOffset.UTC)));
-        ctx.put("timeEpoch", now.toEpochMilli());
+        ctx.put("time", GATEWAY_REQUEST_TIME.format(Instant.now().atZone(ZoneOffset.UTC)));
+        ctx.put("timeEpoch", System.currentTimeMillis());
 
         ObjectNode http = ctx.putObject("http");
         http.put("method", httpMethod);
@@ -4883,7 +4418,7 @@ public class ApiGatewayExecuteController {
         }
 
         Map<String, String> headerMap = gatewayRequestHeaders(scope.headers());
-        Map<String, String> queryMap = gatewayRequestQuery(scope);
+        Map<String, String> queryMap = gatewayRequestQuery(scope.uriInfo());
         Map<String, String> pathMap = gatewayRequestPathParams(scope);
         Map<String, Object> context = gatewayResponseContext(scope, type, finalStatus, message, validationError);
 
@@ -4971,7 +4506,7 @@ public class ApiGatewayExecuteController {
             return queryMap.get(source.substring("method.request.querystring.".length()));
         }
         if (source.startsWith("method.request.multivaluequerystring.")) {
-            return joinedValues(scope.testFacts() != null || scope.uriInfo() != null ? executionQuery(scope) : null,
+            return joinedValues(scope.uriInfo() != null ? ResteasyRequests.queryParameters(scope.uriInfo()) : null,
                     source.substring("method.request.multivaluequerystring.".length()));
         }
         if (source.startsWith("method.request.path.")) {
@@ -5021,13 +4556,13 @@ public class ApiGatewayExecuteController {
      */
     private Map<String, Object> gatewayResponseContext(GatewayResponseScope scope, GatewayResponseType type,
                                                        int status, String message, String validationError) {
-        Map<String, Object> context = restRequestContext(scope, executionRequestId(scope));
+        Map<String, Object> context = restRequestContext(scope, routeContext.requestId(scope.headers()));
         context.put("status", status);
 
         String messageString;
         try {
             messageString = objectMapper.writeValueAsString(message);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             messageString = "null";
         }
         Map<String, Object> error = new LinkedHashMap<>();
@@ -5052,16 +4587,12 @@ public class ApiGatewayExecuteController {
         return headerMap;
     }
 
-    private Map<String, String> gatewayRequestQuery(GatewayResponseScope scope) {
+    private static Map<String, String> gatewayRequestQuery(UriInfo uriInfo) {
         Map<String, String> queryMap = new HashMap<>();
-        if (scope.testFacts() == null && scope.uriInfo() == null) {
+        if (uriInfo == null || ResteasyRequests.queryParameters(uriInfo) == null) {
             return queryMap;
         }
-        MultivaluedMap<String, String> query = executionQuery(scope);
-        if (query == null) {
-            return queryMap;
-        }
-        for (Map.Entry<String, List<String>> entry : query.entrySet()) {
+        for (Map.Entry<String, List<String>> entry : ResteasyRequests.queryParameters(uriInfo).entrySet()) {
             if (entry.getValue() != null && !entry.getValue().isEmpty()) {
                 queryMap.put(entry.getKey(), entry.getValue().get(0));
             }
@@ -5090,27 +4621,6 @@ public class ApiGatewayExecuteController {
         } else {
             node.put(field, value);
         }
-    }
-
-    /**
-     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
-     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
-     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
-     */
-    private MultivaluedMap<String, String> parseFormUrlEncoded(String body) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        if (body == null || body.isEmpty()) {
-            return params;
-        }
-        for (String pair : body.split("&")) {
-            if (pair.isEmpty()) continue;
-            int eq = pair.indexOf('=');
-            String key = eq >= 0 ? pair.substring(0, eq) : pair;
-            String value = eq >= 0 ? pair.substring(eq + 1) : "";
-            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
-                    URLDecoder.decode(value, StandardCharsets.UTF_8));
-        }
-        return params;
     }
 
     // ──────────────────────────── Path matching ────────────────────────────

@@ -1,13 +1,13 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Signature;
@@ -21,10 +21,11 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Verifies RSA-signed web-identity JWTs against a Floci-known issuer.
+ * Verifies RS256-signed web-identity JWTs against a Floci-known OIDC issuer.
  *
  * <p>Deliberately hand-rolled rather than pulling in a JOSE library: Floci already signs Cognito
- * JWTs with plain {@code java.security} primitives, with a fixed algorithm selected by each trusted issuer integration.
+ * JWTs with plain {@code java.security} primitives, and this only needs the one algorithm EKS IRSA
+ * uses.
  *
  * <p>Two-stage design lets the caller select a trusted key before verification. {@link #peekIssuer}
  * reads the {@code iss} claim <em>without</em> verifying anything. The caller must reject tokens
@@ -38,6 +39,8 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
+    /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
+    private static final String AUDIENCE_CLAIM = "aud";
     /**
      * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
      * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
@@ -84,7 +87,7 @@ public class WebIdentityTokenVerifier {
      * is not a parseable JWT at all — the caller must reject it.
      */
     public Optional<String> peekIssuer(String token) {
-        return parseClaims(token).map(claims -> claims.path("iss").asText(null))
+        return parseClaims(token).map(claims -> JsonNodes.asText(claims.path("iss"), null))
                 .filter(iss -> iss != null && !iss.isBlank());
     }
 
@@ -97,7 +100,7 @@ public class WebIdentityTokenVerifier {
         if (parts.length != 3) {
             return Optional.empty();
         }
-        return decodeJson(parts[0]).map(header -> header.path("kid").asText(null))
+        return decodeJson(parts[0]).map(header -> JsonNodes.asText(header.path("kid"), null))
                 .filter(kid -> kid != null && !kid.isBlank());
     }
 
@@ -110,22 +113,25 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS256", "SHA256withRSA");
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience));
     }
 
-    /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */
-    public WebIdentityToken verifyRs512(String token, RSAPublicKey publicKey, String expectedIssuer,
-                                        String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), "RS512", "SHA512withRSA");
-    }
-
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, String)}, with {@code aud} holding at least one
+     * of {@code acceptedAudiences}, the client IDs an IAM OIDC provider lists.
+     */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, acceptedAudiences, "RS256", "SHA256withRSA");
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, List.of(AUDIENCE_CLAIM));
     }
 
-    private WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
-                                    List<String> acceptedAudiences, String expectedAlgorithm, String signatureAlgorithm)
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, List)}, the token's audience read from the first of
+     * {@code audienceClaims} the token sets ({@link #audienceClaim}): AWS STS reads it from {@code azp} where a
+     * token sets both, as the generated {@code iam-authorized-actions.json} gives it.
+     */
+    public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                   List<String> acceptedAudiences, List<String> audienceClaims)
             throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
@@ -136,26 +142,26 @@ public class WebIdentityTokenVerifier {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
-        String alg = header.path("alg").asText("");
-        if (!expectedAlgorithm.equals(alg)) {
+        String alg = JsonNodes.asText(header.path("alg"), "");
+        if (!"RS256".equals(alg)) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
 
-        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
+        if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey)) {
             throw new InvalidTokenException("The web identity token signature is invalid");
         }
 
         JsonNode claims = decodeJson(parts[1])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token payload is not valid JSON"));
 
-        String issuer = claims.path("iss").asText(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null || !issuer.equals(expectedIssuer)) {
             throw new InvalidTokenException("The web identity token issuer does not match the "
                     + "OIDC provider: " + issuer);
         }
 
-        List<String> audiences = readAudiences(claims);
+        List<String> audiences = readAudiences(claims, audienceClaim(claims, audienceClaims));
         if (audiences.stream().noneMatch(acceptedAudiences::contains)) {
             throw new InvalidTokenException("The web identity token audience does not include "
                     + String.join(" or ", acceptedAudiences));
@@ -163,7 +169,7 @@ public class WebIdentityTokenVerifier {
 
         verifyValidityWindow(claims);
 
-        String subject = claims.path("sub").asText(null);
+        String subject = JsonNodes.asText(claims.path("sub"), null);
         if (subject == null || subject.isBlank()) {
             throw new InvalidTokenException("The web identity token has no subject claim");
         }
@@ -179,20 +185,19 @@ public class WebIdentityTokenVerifier {
         if (exp == null || !exp.isNumber()) {
             throw new InvalidTokenException("The web identity token has no expiration claim");
         }
-        if (now > exp.asLong() + CLOCK_SKEW_SECONDS) {
+        if (now > JsonNodes.asLong(exp, 0L) + CLOCK_SKEW_SECONDS) {
             throw new ExpiredTokenException("The web identity token has expired");
         }
 
         JsonNode nbf = claims.get("nbf");
-        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < nbf.asLong()) {
+        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < JsonNodes.asLong(nbf, 0L)) {
             throw new InvalidTokenException("The web identity token is not yet valid");
         }
     }
 
-    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey,
-                                   String signatureAlgorithm) {
+    private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey) {
         try {
-            Signature signature = Signature.getInstance(signatureAlgorithm);
+            Signature signature = Signature.getInstance("SHA256withRSA");
             signature.initVerify(publicKey);
             signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return signature.verify(Base64.getUrlDecoder().decode(encodedSignature));
@@ -267,45 +272,53 @@ public class WebIdentityTokenVerifier {
         if (claim.isMissingNode() || claim.isNull()) {
             return;
         }
-        if (claim.isTextual()) {
-            keys.add(claim.asText());
+        if (claim.isString()) {
+            keys.add(JsonNodes.asText(claim));
             return;
         }
         if (!claim.isArray()) {
             throw new InvalidTokenException(TRANSITIVE_KEYS_MALFORMED);
         }
         for (JsonNode key : claim) {
-            if (!key.isTextual()) {
+            if (!key.isString()) {
                 throw new InvalidTokenException(TRANSITIVE_KEYS_MALFORMED);
             }
-            keys.add(key.asText());
+            keys.add(JsonNodes.asText(key));
         }
     }
 
     /** The one value a tag claim carries, written as a string or as an array holding it alone. */
     private static String singleValue(String key, JsonNode value) throws InvalidTokenException {
-        if (value.isTextual()) {
-            return value.asText();
+        if (value.isString()) {
+            return JsonNodes.asText(value);
         }
-        if (value.isArray() && value.size() == 1 && value.get(0).isTextual()) {
-            return value.get(0).asText();
+        if (value.isArray() && value.size() == 1 && value.get(0).isString()) {
+            return JsonNodes.asText(value.get(0));
         }
         throw new InvalidTokenException("The web identity token's session tag " + key
                 + " does not carry a single value");
     }
 
-    private List<String> readAudiences(JsonNode claims) {
+    /**
+     * The first of {@code audienceClaims} that {@code claims} sets, which the token's audience is read from, or null
+     * when it sets none of them.
+     */
+    private static String audienceClaim(JsonNode claims, List<String> audienceClaims) {
+        return audienceClaims.stream().filter(claims::hasNonNull).findFirst().orElse(null);
+    }
+
+    private List<String> readAudiences(JsonNode claims, String claim) {
         List<String> audiences = new ArrayList<>();
-        JsonNode aud = claims.get("aud");
+        JsonNode aud = claim == null ? null : claims.get(claim);
         if (aud == null) {
             return audiences;
         }
-        if (aud.isTextual()) {
-            audiences.add(aud.asText());
+        if (aud.isString()) {
+            audiences.add(JsonNodes.asText(aud));
         } else if (aud.isArray()) {
             for (JsonNode entry : aud) {
-                if (entry.isTextual()) {
-                    audiences.add(entry.asText());
+                if (entry.isString()) {
+                    audiences.add(JsonNodes.asText(entry));
                 }
             }
         }
@@ -327,7 +340,7 @@ public class WebIdentityTokenVerifier {
             byte[] decoded = Base64.getUrlDecoder().decode(base64UrlSegment);
             JsonNode node = objectMapper.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             // Not base64url, or not JSON. Callers treat an empty result as "unparseable segment",
             // which is a normal outcome when the token came from something other than Floci.
             LOG.debugv("Could not decode web identity token segment: {0}", e.getMessage());

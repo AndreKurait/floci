@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
@@ -12,13 +13,11 @@ import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,7 +55,6 @@ public class ContainerBuilder {
     private final ContainerEngineDetector containerEngineDetector;
     private final GelfLogListener gelfLogListener;
 
-
     @Inject
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
@@ -82,14 +80,7 @@ public class ContainerBuilder {
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
                             EmbeddedDnsServer embeddedDnsServer,
                             CurrentContainerNetworkResolver currentContainerNetworkResolver) {
-        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, GelfLogListener.disabled());
-    }
-
-    public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
-                            EmbeddedDnsServer embeddedDnsServer,
-                            CurrentContainerNetworkResolver currentContainerNetworkResolver,
-                            GelfLogListener gelfLogListener) {
-        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null, gelfLogListener);
+        this(config, dockerHostResolver, embeddedDnsServer, currentContainerNetworkResolver, null);
     }
 
     public ContainerBuilder(EmulatorConfig config, DockerHostResolver dockerHostResolver,
@@ -244,7 +235,6 @@ public class ContainerBuilder {
         private Long memoryBytes;
         private Long nanoCpus;
         private Integer cpuShares;
-        private final Map<String, ContainerSpec.ResourceLimit> ulimits = new HashMap<>();
         private boolean readonlyRootfs;
         private boolean init;
         private final Map<Integer, Integer> portBindings = new HashMap<>();
@@ -261,16 +251,12 @@ public class ContainerBuilder {
         private LogConfig logConfig;
         private boolean privileged;
         private String cgroupnsMode;
-        private String pidMode;
-        private String apparmorProfile;
-        private String stopSignal;
         private String user;
         private final List<String> groupAdd = new ArrayList<>();
         private final List<String> dnsServers = new ArrayList<>();
         private final List<String> linkLocalIps = new ArrayList<>();
         private final List<DeviceRequest> deviceRequests = new ArrayList<>();
         private final List<String> capAdd = new ArrayList<>();
-        private final Map<String, String> networkSysctls = new LinkedHashMap<>();
         private final List<String> capDrop = new ArrayList<>();
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
@@ -280,8 +266,8 @@ public class ContainerBuilder {
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
-        private Long pidsLimit;
-        private boolean noNewPrivileges;
+        private HealthCheck healthCheck;
+        private String httpsFlociEndpoint;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -378,15 +364,6 @@ public class ContainerBuilder {
             return this;
         }
 
-        /** Sets one process resource limit without changing the daemon's defaults for other limits. */
-        public Builder withUlimit(String name, long soft, long hard) {
-            if (name == null || !name.matches("[a-z][a-z0-9]*")) {
-                throw new IllegalArgumentException("Invalid container resource limit name: " + name);
-            }
-            ulimits.put(name, new ContainerSpec.ResourceLimit(soft, hard));
-            return this;
-        }
-
         /**
          * Caps the container at a fraction of the host's CPUs, expressed the way ECS expresses it:
          * 1024 CPU units is one vCPU.
@@ -422,12 +399,6 @@ public class ContainerBuilder {
             return this;
         }
 
-        /** Selects the signal Docker sends before enforcing its stop deadline. */
-        public Builder withStopSignal(String stopSignal) {
-            this.stopSignal = stopSignal;
-            return this;
-        }
-
         /**
          * With TLS on, has the container's JVMs trust Floci's CA: the CA bundle's Java trust store goes in beside
          * the bundle, and {@code JAVA_TOOL_OPTIONS} points at it, ahead of the options the container would have
@@ -435,6 +406,20 @@ public class ContainerBuilder {
          */
         public Builder withJavaTrustStore() {
             this.javaTrustStore = true;
+            return this;
+        }
+
+        /**
+         * Names Floci over https, {@code httpsFlociEndpoint}, instead of over http in the container's
+         * {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT}, once the container trusts Floci's CA: the CA bundle
+         * went in, the Java trust store too when {@link #withJavaTrustStore} asked for it, and neither the
+         * environment nor, for the JVM's options, the image names a trust store of its own. Otherwise both stay
+         * http. Only Floci's own entry for each is switched, the first in the environment, so an entry the workload
+         * adds after it, which the container gets instead, is kept as it is. For a container whose every runtime
+         * reads the CA bundle's variables, or the Java trust store, so an https endpoint works wherever http did.
+         */
+        public Builder withHttpsFlociEndpoint(String httpsFlociEndpoint) {
+            this.httpsFlociEndpoint = httpsFlociEndpoint;
             return this;
         }
 
@@ -530,6 +515,15 @@ public class ContainerBuilder {
             if (network != null && !network.isBlank() && !joinedNetworks.contains(network)) {
                 joinedNetworks.add(network);
             }
+            return this;
+        }
+
+        /**
+         * Replaces the image's HEALTHCHECK. Docker takes a member left unset from the image's, and a test of
+         * {@code NONE} turns the image's check off.
+         */
+        public Builder withHealthCheck(HealthCheck healthCheck) {
+            this.healthCheck = healthCheck;
             return this;
         }
 
@@ -692,16 +686,6 @@ public class ContainerBuilder {
             return this;
         }
 
-        public Builder withPidMode(String pidMode) {
-            this.pidMode = pidMode;
-            return this;
-        }
-
-        public Builder withApparmorProfile(String profile) {
-            this.apparmorProfile = profile;
-            return this;
-        }
-
         /**
          * Sets the user the container process runs as, formatted {@code "uid[:gid]"}
          * (Docker's top-level container user). Null or blank leaves the image {@code USER}
@@ -818,11 +802,6 @@ public class ContainerBuilder {
             return this;
         }
 
-        public Builder withNetworkSysctl(String name, String value) {
-            this.networkSysctls.put(name, value);
-            return this;
-        }
-
         /**
          * Adds a capability to the daemon's default set ({@code --cap-add}), named without the
          * {@code CAP_} prefix, or {@code ALL}.
@@ -831,7 +810,6 @@ public class ContainerBuilder {
             this.capAdd.add(capability);
             return this;
         }
-
 
         /**
          * Drops a capability from the daemon's default set ({@code --cap-drop}), named without the
@@ -883,21 +861,6 @@ public class ContainerBuilder {
          */
         public Builder withMemorySwappiness(long memorySwappiness) {
             this.memorySwappiness = memorySwappiness;
-            return this;
-        }
-
-        /** Caps the container's processes and threads. */
-        public Builder withPidsLimit(long limit) {
-            if (limit < 1) {
-                throw new IllegalArgumentException("The PID limit must be positive");
-            }
-            this.pidsLimit = limit;
-            return this;
-        }
-
-        /** Prevents exec from granting privileges through setuid or file capabilities. */
-        public Builder withNoNewPrivileges() {
-            this.noNewPrivileges = true;
             return this;
         }
 
@@ -999,12 +962,12 @@ public class ContainerBuilder {
                     Map.copyOf(portBindingHostIps),
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
-                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness,
-                            networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges),
+                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
-                    Map.copyOf(ulimits)
+                    healthCheck,
+                    httpsFlociEndpoint
             );
         }
     }

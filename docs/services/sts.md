@@ -267,7 +267,11 @@ under a Floci route keyed by the issuer's UUID, its first host label:
 A relying party fetches them without AWS credentials, as it would from AWS, and the UUID tells Floci
 which account's keys to answer with. The token's `iss` keeps AWS's form, and the discovery document
 names it as `issuer`, which is what a verifier compares, while `jwks_uri` points at the key route
-above. Point the relying party's JWKS URL (or its discovery URL) at Floci:
+above. A stack that would rather write both URLs once, in its compose file, than read the issuer at
+startup can fix the default account's UUID with
+`FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` (see
+[IAM, Account Properties and Outbound Federation](iam.md#account-properties-and-outbound-federation)).
+Point the relying party's JWKS URL (or its discovery URL) at Floci:
 
 ```bash
 ISSUER=$(aws iam get-outbound-web-identity-federation-info --endpoint-url $AWS_ENDPOINT_URL \
@@ -308,12 +312,12 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
 - `GetSessionToken` credentials have the permissions of that IAM user, or of the account root when its key minted them,
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
   MFA device minted the session, and no STS operation but `AssumeRole` and `GetCallerIdentity`; see [MFA](#mfa).
-- `GetFederationToken` credentials have no permissions without an inline or managed session policy. With one, they have the
+- `GetFederationToken` credentials have no permissions without a session policy (`Policy`). With one, they have the
   intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
   the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
   past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
   call any IAM operation, nor any STS operation except `GetCallerIdentity`.
-  Managed session policies (`PolicyArns`) are resolved and evaluated alongside the inline policy, as described below.
+  Managed session policies (`PolicyArns`) are not supported yet.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
@@ -410,11 +414,12 @@ and an explicit `Deny` always wins. Both `Action` and `NotAction` elements are h
 Unless the trust policy grants the call on its own within the role's account (below), the caller's own identity
 policy must allow `sts:AssumeRole` too, evaluated against the role's ARN, so a policy can
 allow assuming one role and not another. Other STS actions are evaluated against `*`, whatever `RoleArn` they carry.
-That evaluation sees the request's `sts:RoleSessionName`, and `sts:ExternalId` when the caller passes `ExternalId`,
-as the trust policy does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
-lists both among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
-`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on either applies only when
-it matches.
+That evaluation sees the request's `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`, and
+`sts:TransitiveTagKeys` when it names transitive tag keys, each of `TransitiveTagKeys`' members, as the trust policy
+does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
+lists them among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
+`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
+when it matches.
 
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
@@ -443,24 +448,19 @@ names its session ARN or its role's ARN, path included.
 
 `Condition` blocks are evaluated with the same operators as identity and resource policies. The
 request context holds `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`,
-`aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
+`sts:TransitiveTagKeys` when it names transitive tag keys (none for a request naming none, which a `Null` condition
+tells apart), `aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
 `aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion` and
 `aws:PrincipalIsAWSService`. A trust policy that requires `sts:ExternalId`, the confused-deputy
 guard, refuses a call that omits it or passes another value, and a conditional `Deny` applies only
 when its condition matches.
 
-`aws:PrincipalTag/<key>` contains the stored tags of the calling IAM user or assumed role,
-with the session tags its credentials were minted with over them, as [Session Tags](#session-tags)
-below describes. The target role's tags do not supply the caller's principal tags, and a replaced
-role does not supply its tags to an older session. A chained request reads the current caller
-role's tags and its own session tags; tags on the user that originally assumed it are not inherited.
-Inherited transitive tags become the new session's own tags and are not that request's explicit
-`aws:RequestTag` values.
-
-With IAM enforcement enabled, direct session tags require `sts:TagSession` through the role's
-trust policy and caller policy pipeline, including session policies, permissions boundaries
-and SCPs. Trust and identity conditions see the same consumed `aws:RequestTag/*` and
-`aws:TagKeys` values as session issuance.
+`aws:PrincipalTag/<key>` contains the stored tags of the calling IAM user or assumed role, with
+the session tags its credentials were minted with over them, as [Session Tags](#session-tags)
+below describes. The target role's tags do not supply the caller's principal tags. A chained
+request reads the current caller role's tags and its own session tags; tags on the user that
+originally assumed it are not inherited, and neither are the transitive session tags AWS carries
+into a chained session.
 
 A trust policy with a statement whose `Effect` is not exactly `Allow` or `Deny`, or whose
 `Condition` is not an object of non-empty operator objects, lets no one assume the role, the same
@@ -497,22 +497,42 @@ Authorization Reference lists no authorized actions for, is the companion the ge
 companions name where the tags arrive, the assertion's
 `https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes and the token's
 `https://aws.amazon.com/tags` claim, which is what the assertion and the token are read under.
+`AssumeRole` reads its trust policy under the enforcement this section describes, so the permission
+is read there too; the assertion and the token are read against their trust policy on every call, as
+they always have been.
 
 The tags an assertion or a token passes are request tags of its trust policy as well, as
 `aws:RequestTag/<key>` and `aws:TagKeys`, the keys the Service Authorization Reference gives both
 actions, written as an `AssumeRole`'s are. The IAM user guide's SAML ABAC tutorial has a trust
 policy reading them on the assume and the tagging alike, "aws:RequestTag/access-team" required to be
 `eng` or `qas`, so a statement requiring a tag allows an assertion passing one of its values and not
-one passing another or none. The federated trust policies read the `String` operators; a set
-operator such as `ForAllValues` is not read by them, so a statement using one does not allow the
-assume. `AssumeRole` reads its trust policy under the enforcement this section
-describes, so the permission is read there too; the assertion and the token are read against their
-trust policy on every call, as they always have been.
+one passing another or none.
+
+A federated trust policy's `Condition` is read by the condition engine every other policy is, as an
+`AssumeRole`'s is, so it takes every operator AWS gives, the set operators (`ForAllValues`,
+`ForAnyValue`), `...IfExists` and `Null` among them, with their usual reading of a key the request
+does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
+`saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
+issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
+request tags and the source identity. The token's keys are those the IAM User Guide's Default mapping
+gives, which it says to "use ... if your IdP is not listed in the tab options": `<issuer>:sub`,
+`<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
+guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
+accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS
+will use the value in the azp claim as the aud claim", or else the one of its `aud` list the
+provider lists, wherever the list names it, as the Service Authorization Reference types the key
+`String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
+or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
+generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
+`tools/aws/fetch_sts_oidc_claim_keys.py`. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
+"multivalued context keys require a condition set operator", and a negated operator over an empty
+list of values holds, the NOR of no values.
 
 The caller's own policy is read for it as well, and that half was already here: the generated
 tagging table has `sts:AssumeRole` and `sts:GetFederationToken` requiring `sts:TagSession` of a
 request that carries `Tags`, which [enforcement](iam.md#iam-enforcement-mode) reads before the
-operation runs, answering `User is not authorized to perform: sts:TagSession`. So a tagged
+operation runs, answering `User: <caller> is not authorized to perform: sts:TagSession on resource:
+<resource>` with the policy type that refused it. So a tagged
 `AssumeRole` is held to both permissions, the caller's and the role's, and a tagged
 `GetFederationToken` to the caller's alone, having no trust policy to read. The two operations that
 take their tags from an assertion or a token carry no `Tags` member, so nothing asks their caller's
@@ -521,10 +541,14 @@ policy for the action and the trust policy is the whole of it.
 The tags an `AssumeRole` passes are in the trust policy's context too, as `aws:RequestTag/<key>` and
 `aws:TagKeys`, read from its `Tags` through the generated `iam-tag-on-create.json` as the caller's own
 policies read them, beside the session name and external ID that `request-condition-keys.json` gives
-the action. The list is read as STS reads it, `Tags.member.N` or the bare `Tags.N` at every number sent,
-including after a gap. Trust and session authorization use the same effective tags the session
-receives. A request passing no tags carries neither key, so a trust statement that requires one
-does not allow it.
+the action. The list is read as STS reads it, `Tags.member.N` or the bare `Tags.N` at every number
+sent, so a tag the session takes is a tag the trust policy sees. The session tags page has a trust
+policy reading both: with `aws:RequestTag` "you can allow the principal to pass the specified session
+tags, but only with the specified values", and with `aws:TagKeys` "pass only session tags with the
+specified tag keys". The assume and the `sts:TagSession`
+permission are each read once for every set of tags a reading of the list gives, past a gap in its
+numbering, as the caller's policies are, so a `Deny` on a tag holds however the list is numbered. A request passing no tags carries neither key, so a trust statement
+that requires one does not allow it.
 
 The session's tags sit over the tags of the identity it acts as. For a role session that is the
 role's own tags, for a federated user the tags of the user whose key minted it, "the session
@@ -637,16 +661,18 @@ attached tags". So does the trust policy read when a service assumes the role on
 Step Functions execution role, the role an EventBridge target or an AppSync data source runs as, a Lambda
 web adapter's execution role), beside the service's own principal and source keys.
 
-One rule of the chain is not implemented. Transitive tags "replace matching ResourceTag values after
-the evaluation of the role trust policy", so a chained session's tag shadows the assumed role's tag
-of that key; Floci evaluates the role's own tag. The guide's example also says a session tag naming
-the role tag of an earlier link fails, which does not follow from the published rule, that tag
-being nothing the earlier session passed down, so what is built here is the rule the API Reference
-states.
+Transitive tags "replace matching ResourceTag values after the evaluation of the role trust policy",
+which the guide's chain spells out: "the inherited Star = 1 session tag overrides the role Star = 3
+tag". The role's trust policy is read with the role's own tag, `aws:ResourceTag/Star` of `3`, and the
+session it mints carries the inherited `1` as `aws:PrincipalTag/Star`, a session tag of a key
+shadowing the role's tag of that key as any session tag does. The guide's example also says a
+session tag naming the role tag of an earlier link fails ("if you try to pass the Sun = 2 session
+tag, the operation fails"), which does not follow from the published rule, that tag being nothing
+the earlier session passed down, so it is not refused here.
 
 #### Source identity
 
-An `AssumeRole` may name the session's source identity, which is limited to 2 to 64 of
+An `AssumeRole` may name the session's source identity, which botocore holds to 2 to 256 of
 `[\w+=,.@-]`, so a value beginning with `aws:`, a prefix "reserved for Amazon Web Services internal
 use", is refused with the rest, for its colon:
 `1 validation error detected: Value '<value>' at 'sourceIdentity' failed to satisfy constraint: Member must satisfy regular expression pattern: [\w+=,.@-]*`,
@@ -703,11 +729,6 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
 
 ### Known limitations
 
-- Federation support is operation-specific. Direct `AssumeRole` session tags, transitive tags
-  and source identity are supported. Verified OIDC and SAML tokens carry their own session tags,
-  transitive keys and source identity. The request context includes direct request-tag and
-  source-identity conditions; verified federation claims are checked against the role's trust policy.
-  These checks do not establish complete live AWS parity.
 - **The transitive tag key is read for the trust policy alone.** `sts:TransitiveTagKeys` is
   populated for the trust policy and not for the caller's own identity-based policies, as
   [Transitive tags](#transitive-tags) says.
@@ -720,6 +741,11 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
+- **A token's claims are read by the Default mapping alone, and for the trust policy alone.** The
+  IAM User Guide gives some identity providers a mapping of their own, GitHub's
+  `token.actions.githubusercontent.com:repository` or Amazon Cognito's `aud` read without `azp`
+  among them, which Floci does not read yet. The keys the guide marks available in session are not
+  carried into the session's later requests.
 
 ## Web Identity Validation (IRSA)
 
@@ -729,9 +755,9 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 
 - the RS256 signature, against the issuer's public key
 - `iss` matches that issuer exactly
-- `aud` contains `sts.amazonaws.com`
+- `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
 - `exp` / `nbf`, with 60s of clock-skew tolerance
-- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing `<oidcProvider>:sub`, `<oidcProvider>:aud` and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
+- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
@@ -742,7 +768,7 @@ By default, tokens from an issuer Floci does not host, or tokens that are not pa
 When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a token from an issuer Floci does not host is verified when the role's account registered that issuer with `CreateOpenIDConnectProvider`, as IAM verifies it (a self-hosted provider, a SPIFFE/SPIRE OIDC discovery provider, a CI system):
 
 - Floci reads `<issuer>/.well-known/openid-configuration`, fetches the key set at its `jwks_uri`, and verifies the signature with the key named by the token's `kid`. The key set is cached for 10 minutes and fetched again when a token names a key it does not hold.
-- `aud` must hold one of the provider's client IDs, and `Audience` in the response is that client ID. The other checks are the ones listed above.
+- `azp`, or `aud` where the token sets no `azp`, must hold one of the provider's client IDs, as "AWS STS will use the value in the azp claim as the aud claim", and `Audience` in the response is that client ID. The other checks are the ones listed above.
 - When the key set cannot be fetched, or it holds no key with the token's `kid`, the call returns `InvalidIdentityToken` (400) with "Couldn't retrieve verification key from your identity provider, please reference AssumeRoleWithWebIdentity documentation for requirements". A token with no `kid` also returns `InvalidIdentityToken`.
 - Only an `https://` issuer matches a provider, as IAM accepts only `https://` provider URLs.
 - The issuer is fetched as API Gateway fetches a JWT authorizer's issuer: over HTTPS, trusting the JVM's roots and the CAs Floci trusts for its own outbound HTTPS, and refusing a private or local address unless `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. The provider's thumbprints are not compared.
@@ -783,106 +809,11 @@ credentials for STS operations, including `GetCallerIdentity`, `GetSessionToken`
 and `AssumeRole`. It checks the request signature, credential scope, expiry and session token before
 execution. Nonblank Authorization headers retain priority. See [signature checks](../configuration/multi-account.md#signature-validation).
 
-### GetSessionToken MFA context
-
-GetSessionToken records whether its credentials were issued with verified MFA. A request without
-MFA has `aws:MultiFactorAuthPresent=false`; a request with a valid code from the caller's assigned
-virtual MFA device has `true`. Invalid, unassigned or another user's devices are refused before
-session registration. Virtual codes use the shared TOTP implementation with one adjacent
-30-second window on either side. Existing credentials without recorded MFA provenance and
-GetFederationToken credentials leave the condition key absent.
-
-Hardware and account-root MFA devices are not supported. The API restrictions and
-AssumeRole request authentication are described below.
-
-Verified GetSessionToken MFA sessions retain their authentication instant. Shared caller policy
-context computes `aws:MultiFactorAuthAge` in whole elapsed seconds when resolving the session.
-Non-MFA, federated and legacy records without verified authentication time leave age absent.
-A server clock moving before the authentication instant yields zero elapsed seconds. This does
-not establish hardware MFA or live AWS clock-drift parity.
-
-GetSessionToken credentials retain explicit issuance provenance. With IAM enforcement enabled,
-IAM API calls require verified MFA and STS calls are limited to AssumeRole and GetCallerIdentity.
-These restrictions apply before identity-policy grants; other services still evaluate the issuer's
-policies. Previously stored credentials without issuance provenance retain their existing behavior.
-This does not add hardware/root MFA devices or workload credential delivery.
-
-### AssumeRole MFA authentication
-
-AssumeRole validates supplied `SerialNumber` and `TokenCode` against the caller's assigned
-virtual MFA device before identity and trust policy evaluation. Valid MFA supplies
-`aws:MultiFactorAuthPresent=true` and `aws:MultiFactorAuthAge=0` for that request. A missing,
-invalid, unassigned, revoked or another user's device cannot authenticate the request. Omitting
-both parameters preserves the calling credential's existing condition context.
-
-The resulting assumed-role credentials do not inherit these MFA condition keys. AWS distinguishes
-AssumeRole request authentication from GetSessionToken credentials, which retain MFA information
-for later API calls. Hardware/root devices, MFA supplied by temporary callers and exact precedence
-between multiple invalid request fields are not qualified here.
-
-### Direct AssumeRole session tags
-
-AssumeRole validates the supplied session tags before registration. With IAM enforcement enabled,
-`sts:TagSession` must be permitted by the target trust policy and the shared caller-policy evaluation,
-including identity, session-policy, permissions-boundary and SCP restrictions. Request-tag and tag-key
-conditions use only tag members the STS handler consumes. A same-account trust grant naming the caller
-is distinct from a grant delegating to the caller's account.
-
-Issued credentials retain immutable session-owned tags. These override matching attached role tags
-case-insensitively for `aws:PrincipalTag` conditions without changing the role or another session.
-Stored session tags survive credential serialization; expiry and revocation keep their existing behavior.
-IAM-disabled requests still validate tag shapes and retain the tags, without checking policy permissions.
-
-This covers direct AssumeRole tag input and local credential authorization. SAML/web-identity/federation
-tagging, packed session-token size limits and full request condition context remain separate limitations. Local JVM and signed SDK tests do not establish managed
-AWS, native-image or workload credential-delivery parity.
-
 AssumeRoleWithWebIdentity rejects a requested duration above the target role's
 `MaxSessionDuration` before issuing credentials. The default remains 3,600 seconds;
 existing token and trust-policy errors take precedence over this role-specific check.
 
 Role chaining limits `AssumeRole` to one hour, including when the target role permits a longer
 session. A live role credential must carry its matching session token. `GetSessionToken` user
-credentials and EC2 instance-profile credentials (as IMDS serves them) are not role chaining. The cap is checked after trust and role-maximum validation,
+credentials are not role chaining. The cap is checked after trust and role-maximum validation,
 before registering the new session.
-
-### Direct AssumeRole tag chaining
-
-`AssumeRole` retains explicitly selected `TransitiveTagKeys` as session-owned metadata.
-Subsequent role assumptions inherit those tags, including across multiple hops, and reject
-explicit tags that collide with inherited keys. Unmarked session tags and attached role tags
-are not inherited. Requested transitive keys are available to identity and trust policy
-conditions; inherited tags do not become new request tags. Each receiving role must permit
-`sts:TagSession` when IAM enforcement is enabled.
-
-This applies to direct `AssumeRole` sessions. Verified SAML and web-identity tokens can also supply session tags, transitive keys and source identity; packed-token
-size accounting remains limited. Local
-signature-enforcing SDK tests do not establish managed AWS error-message or runtime parity.
-
-### Direct AssumeRole source identity
-
-`AssumeRole` retains a supplied `SourceIdentity` in the issued session and returns it in the response. Role chaining inherits the value and rejects attempts to change it. With IAM enforcement enabled, setting or inheriting it requires the target trust policy's `sts:SetSourceIdentity` permission and applicable caller permission ceilings. Role chaining requires the caller role's identity permission as well.
-
-Trust and identity policies can use `sts:SourceIdentity` during assumption; downstream policies receive `aws:SourceIdentity` from the issued credentials. Requests without source identity leave that condition key absent. CloudTrail source-identity reporting remains separate work.
-
-### Verified OIDC source identity
-
-`AssumeRoleWithWebIdentity` reads the `https://aws.amazon.com/source_identity` string claim only after token signature, issuer, audience and lifetime verification. A supplied value must satisfy the source identity constraints. The federated trust policy must allow both `sts:AssumeRoleWithWebIdentity` and `sts:SetSourceIdentity`; both evaluations can use `sts:SourceIdentity`. An explicit deny prevents credential issuance.
-
-The response and issued session retain the value, and signed downstream requests receive `aws:SourceIdentity`. Missing claims leave that context absent. This does not extend the set of supported OIDC issuers or claim full federation condition, session-tag, native-image or managed AWS parity.
-
-### Verified SAML source identity
-
-`AssumeRoleWithSAML` reads the `https://aws.amazon.com/SAML/Attributes/SourceIdentity` attribute only from the verified assertion. A present attribute must contain one valid source identity value. The role trust policy must allow both `sts:AssumeRoleWithSAML` and `sts:SetSourceIdentity`; each evaluation receives the verified `sts:SourceIdentity` value. Explicit denial prevents session creation.
-
-The response and issued session retain the source identity through the existing shared session metadata. Missing attributes preserve the existing trust contract. This does not establish full SAML condition support, session-tag issuance, CloudTrail reporting, native-image behavior or managed AWS parity.
-
-### SAML inline session policies
-
-`AssumeRoleWithSAML` retains the supplied inline `Policy` with the issued credentials. With IAM enforcement enabled, signed downstream requests must satisfy both the role policies and this session policy. A session policy can restrict the role's permissions, including through conditions, but cannot expand them. Omitting `Policy` preserves the role's existing permissions. Managed session policies (`PolicyArns`) are evaluated separately alongside the inline policy.
-
-### Managed session policies
-
-`AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity`, and `GetFederationToken` resolve `PolicyArns` before registering credentials. Customer-managed policies must belong to the session's account and partition; AWS-managed policies use the existing catalog. Requests permit at most ten ARNs and 2,048 combined characters of inline policy and ARN text.
-
-The issued session retains the inline document and managed policy ARNs separately. Each authorization resolves the current default document for those ARNs, preserving each document's policy-language version. The shared IAM evaluator unions their statements and intersects that permission set with the issuing identity, while preserving explicit denies, permissions boundaries, and SCPs. Default-version changes affect existing sessions; a deleted policy contributes no permissions without removing the session restriction. A bounded AWS AssumeRole probe confirmed version updates and deletion affecting already-issued credentials. Propagation timing, delete-and-recreate identity behavior, other STS lifecycle paths on AWS, exact AWS error precedence, and packed-token size reporting remain outside that proof.

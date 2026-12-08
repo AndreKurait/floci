@@ -82,11 +82,11 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
-            <artifactId>acm</artifactId>
+            <artifactId>networkfirewall</artifactId>
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
-            <artifactId>acmpca</artifactId>
+            <artifactId>acm</artifactId>
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -267,6 +267,10 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>neptune</artifactId>
         </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>docdb</artifactId>
+        </dependency>
         <!-- DMS management client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -411,10 +415,15 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesis</artifactId>
         </dependency>
-        <!-- Sync HTTP client: explicit local RDS response deadline -->
+        <!-- Kinesis Video Streams client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
-            <artifactId>apache-client</artifactId>
+            <artifactId>kinesisvideo</artifactId>
+        </dependency>
+        <!-- CloudWatch Observability Admin client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>observabilityadmin</artifactId>
         </dependency>
         <!-- Netty async HTTP client — required for KinesisAsyncClient (SubscribeToShard) -->
         <dependency>

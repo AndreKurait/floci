@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.iam.DerivedSigningKeyController;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
@@ -93,7 +92,7 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         // OPTIONS to an integration, while HTTP APIs answer from CorsConfiguration in
         // ApiGatewayExecuteController; neither should be short-circuited here (#1928).
         if (isDeployedApiPath(requestContext.getUriInfo().getPath())
-                || DerivedSigningKeyController.isKeyPath(requestContext.getUriInfo().getPath())) {
+                || isLambdaFunctionUrlPath(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -133,10 +132,9 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         }
 
         // See filter(request): deployed API Gateway responses carry either integration-owned
-        // REST CORS headers or API-owned HTTP API CORS headers. Derived signing key responses
-        // carry key material, so no browser origin is ever granted them.
+        // REST CORS headers or API-owned HTTP API CORS headers.
         if (isDeployedApiPath(requestContext.getUriInfo().getPath())
-                || DerivedSigningKeyController.isKeyPath(requestContext.getUriInfo().getPath())) {
+                || isLambdaFunctionUrlPath(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -179,6 +177,14 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         return p.startsWith("/execute-api/")
                 || p.startsWith("/_aws/execute-api/")
                 || p.contains("/_user_request_");
+    }
+
+    private static boolean isLambdaFunctionUrlPath(String path) {
+        if (path == null) {
+            return false;
+        }
+        String p = path.startsWith("/") ? path : "/" + path;
+        return p.startsWith("/lambda-url/");
     }
 
     private record CorsSettings(boolean disabled,
