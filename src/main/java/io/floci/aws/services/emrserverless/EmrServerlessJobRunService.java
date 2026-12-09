@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -192,7 +193,8 @@ public class EmrServerlessJobRunService implements Resettable {
     private static final int MAX_LIST_RESULTS = 50;
     // IAMRoleArn's pattern, as the model and AWS's validation message spell it.
     private static final String ROLE_ARN_PATTERN =
-            "arn:(aws[a-zA-Z0-9-]*):iam::([0-9]{12}):(role((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)";
+            "arn:(aws[a-zA-Z0-9-]*):iam::([0-9]{12}):(" + IamResourceType.ROLE.stem()
+                    + "((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)";
     private static final Pattern ROLE_ARN = Pattern.compile(ROLE_ARN_PATTERN);
 
     private final AccountAwareStorageBackend<JobRunRecord> store;

@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
 public record StatesIntegration(String partition, String service, String api, boolean sdk, String suffix) {
 
     private static final Pattern RESOURCE = Pattern.compile(
-            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):states:::(aws-sdk:)?([a-z0-9-]+):([A-Za-z0-9]+)"
+            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):states:::(" + StepFunctionsResourceType.AWS_SDK.prefix()
+                    + ")?([a-z0-9-]+):([A-Za-z0-9]+)"
                     + "(\\.sync:2|\\.sync|\\.waitForTaskToken)?$");
 
     private static final Pattern TAIL = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":states:::(.*)$");

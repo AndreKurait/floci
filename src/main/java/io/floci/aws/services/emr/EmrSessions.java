@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
@@ -51,7 +52,8 @@ final class EmrSessions {
     private static final int MIN_TOKEN_LENGTH = 1;
     private static final int MAX_TOKEN_LENGTH = 36;
     private static final String ROLE_ARN_PATTERN =
-            "^arn:(aws[a-zA-Z0-9-]*):iam::(\\d{12})?:(role((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)$";
+            "^arn:(aws[a-zA-Z0-9-]*):iam::(\\d{12})?:(" + IamResourceType.ROLE.stem()
+                    + "((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)$";
     private static final int MIN_ROLE_ARN_LENGTH = 20;
     private static final int MAX_ROLE_ARN_LENGTH = 2048;
     private static final String SPARK = "spark";

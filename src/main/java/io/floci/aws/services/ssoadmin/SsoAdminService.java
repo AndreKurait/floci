@@ -1164,7 +1164,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return false;
         }
         JsonNode aws = principal.get("AWS");
-        Pattern rootArn = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + accountId + ":root");
+        Pattern rootArn = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + accountId + ":"
+                + IamResourceType.ROOT.prefix());
         return policyStringOrArrayMatches(aws, value -> "*".equals(value)
                 || accountId.equals(value) || rootArn.matcher(value).matches());
     }
