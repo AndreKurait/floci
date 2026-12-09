@@ -201,6 +201,12 @@ conditions and shared cross-account command documents remain unsupported.
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |
 
+With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
+`iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
+YAML when `DocumentFormat` is `YAML`. A runbook
+parameter there, such as `{{ AutomationAssumeRole }}`, names no role until the automation starts, so creating the
+runbook checks none.
+
 ### Associations
 
 | Action | Description |
