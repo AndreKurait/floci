@@ -143,6 +143,23 @@ final class VpcRoutingCommands {
                                         String publicDevice, List<String> inboundPublicSources,
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress) {
+        return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
+                controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, nativeApi,
+                frontends, instanceIngress, List.of());
+    }
+
+    /**
+     * As above, with the VPC's IPv6 blocks. A VPC's local route covers its IPv6 CIDR blocks as well as its IPv4
+     * ones, so a guest carrying its ENI IPv6 (guest IPv6) reaches another member of its VPC directly on its VPC
+     * interface, after resolving it by neighbor discovery there.
+     */
+    static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
+                                        List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
+                                        List<ControlConnection> controls, boolean instanceMetadataAllowed,
+                                        String publicDevice, List<String> inboundPublicSources,
+                                        List<ControlListener> listeners, NativeApi nativeApi,
+                                        List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
+                                        List<String> localIpv6Routes) {
         String source = VpcRouteSelection.ipv4(privateAddress);
         StringBuilder script = new StringBuilder("set -eu\n");
         pruneEndpointRoutes(script, hops, deniedDestinations);
@@ -224,6 +241,14 @@ final class VpcRoutingCommands {
         for (LocalRoute route : localRoutes) {
             rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(route.destination())
                     .append(route.allowed() ? " counter accept\n" : " counter drop\n");
+        }
+        if (!localIpv6Routes.isEmpty()) {
+            rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device(privateDevice))
+                    .append("\" ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } counter accept\n");
+            for (String block : localIpv6Routes) {
+                rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device(privateDevice))
+                        .append("\" ip6 daddr ").append(block).append(" counter accept\n");
+            }
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
         return script.append(nft(rules.toString())).toString();
