@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -34,7 +35,7 @@ class IamSimulationResourceContextTest {
     private final IamService service = mock(IamService.class);
     private final IamQueryHandler handler = new IamQueryHandler(service,
             new IamPolicyEvaluator(JacksonConfig.jsonMapper()), null, null, null, null, null, null, null,
-            new RequestContext(), null, mock(IamCloudTrailEvents.class));
+            new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"aws:ResourceArn", "aws:ARN"})
