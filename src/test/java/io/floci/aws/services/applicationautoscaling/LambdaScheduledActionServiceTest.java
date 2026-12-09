@@ -172,16 +172,21 @@ class LambdaScheduledActionServiceTest {
     }
 
     @Test
-    void unsupportedDimensionStillRefusesBeforeWritingAnAction() {
+    void dynamoDbScheduleDoesNotCallLambdaOrEcsAdapters() {
         service.registerScalableTarget("dynamodb", "table/example", "dynamodb:table:ReadCapacityUnits",
                 1, 3, null, null, null, REGION);
-        AwsException failure = assertThrows(AwsException.class, () -> service.putScheduledAction(
-                "dynamodb", "table/example", "dynamodb:table:ReadCapacityUnits", "unsupported",
-                schedule(NOW), true, 1, 1, null, REGION, NOW));
-        assertEquals("ValidationException", failure.getErrorCode());
-        assertTrue(service.describeScheduledActions("dynamodb", "table/example",
-                "dynamodb:table:ReadCapacityUnits", List.of(), null, null, REGION).items().isEmpty());
-        verifyNoInteractions(ecs);
+        service.putScheduledAction(
+                "dynamodb", "table/example", "dynamodb:table:ReadCapacityUnits", "native",
+                schedule(NOW), true, 1, 1, null, REGION, NOW);
+        service.runScheduledActions(NOW);
+        assertEquals(State.SUCCEEDED, service.describeScheduledActions("dynamodb", "table/example",
+                "dynamodb:table:ReadCapacityUnits", List.of("native"), null, null, REGION)
+                .items().getFirst().getState());
+        ScalableTarget target = service.describeScalableTargets("dynamodb", List.of("table/example"),
+                "dynamodb:table:ReadCapacityUnits", REGION).getFirst();
+        assertEquals(1, target.getMinCapacity());
+        assertEquals(1, target.getMaxCapacity());
+        verifyNoInteractions(lambda, ecs);
     }
 
     private ScheduledAction put(String name, Integer min, Integer max) {
