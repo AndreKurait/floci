@@ -8,6 +8,12 @@ body before IAM checks the target log stream and its owning group's tags.
 Plain and compressed publications honor the same scoped grants and denies.
 Inflation is bounded to 10 MiB; the ordinary log-event validation still applies.
 
+Direct log-group tag routes share one local ownership resolver for authorization
+and execution. A log-group ARN from another account, region or partition receives
+`ResourceNotFoundException` before policy lookup, without reading or changing a
+same-named local group's tags. Cross-account subscription destination policies
+retain their separate authorization path.
+
 ---
 
 ## CloudWatch Logs

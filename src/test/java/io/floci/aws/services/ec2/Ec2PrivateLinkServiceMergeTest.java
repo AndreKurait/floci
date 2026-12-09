@@ -141,17 +141,50 @@ class Ec2PrivateLinkServiceMergeTest {
         }
     }
 
+    @Test
+    void rejectedLoadBalancerSelectorsPreserveTheirWireErrorsAndCreateNothing() {
+        String applicationArn = LB_ARN.replace("/net/private/", "/app/web/");
+        LoadBalancer application = new LoadBalancer();
+        application.setLoadBalancerArn(applicationArn);
+        application.setType("application");
+        Ec2PrivateLinkService provider = service(OWNER, List.of(application));
+
+        AwsException wrongKind = assertThrows(AwsException.class, () -> provider.create(REGION,
+                new Ec2PrivateLinkService.ServiceSpec(false, List.of(applicationArn), List.of(), null,
+                        List.of(), List.of(), List.of(), null)));
+        assertEquals("InvalidNetworkLoadBalancerArn.Malformed", wrongKind.getErrorCode());
+        assertEquals("", wrongKind.getMessage());
+        AwsException missingApplication = assertThrows(AwsException.class, () -> provider.create(REGION,
+                new Ec2PrivateLinkService.ServiceSpec(false, List.of(applicationArn.replace("/web/", "/absent/")),
+                        List.of(), null, List.of(), List.of(), List.of(), null)));
+        assertEquals("InvalidParameter", missingApplication.getErrorCode());
+        String malformedApplicationArn = applicationArn.replace("0123456789abcdef", "0123");
+        AwsException malformedApplication = assertThrows(AwsException.class, () -> provider.create(REGION,
+                new Ec2PrivateLinkService.ServiceSpec(false, List.of(malformedApplicationArn), List.of(), null,
+                        List.of(), List.of(), List.of(), null)));
+        assertEquals("InvalidNetworkLoadBalancerArn.Malformed", malformedApplication.getErrorCode());
+        AwsException missingNetwork = assertThrows(AwsException.class, () -> provider.create(REGION,
+                new Ec2PrivateLinkService.ServiceSpec(false, List.of(LB_ARN), List.of(), null,
+                        List.of(), List.of(), List.of(), null)));
+        assertEquals("InvalidNetworkLoadBalancerArn.NotFound", missingNetwork.getErrorCode());
+        assertTrue(store.scanAllAccounts().isEmpty());
+    }
+
     private Ec2PrivateLinkService service(String account) {
+        LoadBalancer balancer = new LoadBalancer();
+        balancer.setLoadBalancerArn(LB_ARN);
+        balancer.setType("network");
+        balancer.setAvailabilityZones(List.of());
+        return service(account, List.of(balancer));
+    }
+
+    private Ec2PrivateLinkService service(String account, List<LoadBalancer> balancers) {
         Ec2Service ec2 = mock(Ec2Service.class);
         ec2.regionResolver = new RegionResolver(REGION, account);
         when(ec2.describeAvailabilityZones(REGION, List.of(), List.of(), null))
                 .thenReturn(List.of(Map.of("zoneName", REGION + "a")));
         ElbV2Service elb = mock(ElbV2Service.class);
-        LoadBalancer balancer = new LoadBalancer();
-        balancer.setLoadBalancerArn(LB_ARN);
-        balancer.setType("network");
-        balancer.setAvailabilityZones(List.of());
-        when(elb.describeLoadBalancers(REGION, List.of(), List.of(), null, null)).thenReturn(List.of(balancer));
+        when(elb.describeLoadBalancers(REGION, List.of(), List.of(), null, null)).thenReturn(balancers);
         return new Ec2PrivateLinkService(store, ec2, elb);
     }
 
