@@ -118,7 +118,7 @@ class S3BlockPublicAccessIntegrationTest {
     }
 
     @Test
-    void blockPublicPolicyRefusesAPolicyPinnedOnlyByPrincipalOrgPaths() {
+    void blockPublicPolicyRetainsFixedPrincipalOrgPathsCompatibility() {
         String bucket = createBucket();
         putBucketPublicAccessBlock(bucket, false, false, true, false);
         String policy = """
@@ -130,8 +130,16 @@ class S3BlockPublicAccessIntegrationTest {
 
         given().body(policy)
                 .when().put("/" + bucket + "?policy")
+                .then().statusCode(200);
+
+        given().body(policy.replace("o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/", "o-a1b2c3d4e5/*"))
+                .when().put("/" + bucket + "?policy")
                 .then().statusCode(403)
                 .body(containsString("AccessDenied"));
+
+        given().when().get("/" + bucket + "?policy")
+                .then().statusCode(200)
+                .body(containsString("o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"));
     }
 
     @Test

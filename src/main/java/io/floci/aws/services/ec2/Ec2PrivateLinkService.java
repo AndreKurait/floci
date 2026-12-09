@@ -349,7 +349,7 @@ public class Ec2PrivateLinkService {
                 Optional<VpcEndpointServiceConfiguration> service = services.getForAccount(account, key(region, serviceId));
                 if (service.isEmpty()) {
                     unsuccessful.add(new Unsuccessful(serviceId, "InvalidVpcEndpointServiceId.NotFound",
-                            "The VPC endpoint service ID '" + serviceId + "' does not exist"));
+                            serviceNotFound(serviceId).getMessage()));
                 } else if (hasActiveConnections(service.get())) {
                     unsuccessful.add(new Unsuccessful(serviceId, "ExistingVpcEndpointConnections",
                             "Service " + serviceId + " has endpoints in the available or pendingAcceptance state."));
@@ -372,7 +372,10 @@ public class Ec2PrivateLinkService {
         requireParameter(serviceId, "ServiceId");
         Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), PERMISSION_FILTERS,
                 "InvalidFilter");
-        return requireOwned(region, serviceId).getAllowedPrincipals().stream()
+        return findOwned(region, serviceId).orElseThrow(() -> new AwsException(
+                        "InvalidVpcEndpointServiceId.NotFound",
+                        "The vpc-endpoint-service ID '" + serviceId + "' does not exist", 400))
+                .getAllowedPrincipals().stream()
                 .filter(permission -> filters.stream().allMatch(filter -> anyMatches(filter.getValue(),
                         "principal".equals(filter.getKey()) ? permission.getPrincipal() : permission.getPrincipalType())))
                 .toList();
@@ -620,6 +623,17 @@ public class Ec2PrivateLinkService {
         String notFound = network ? "InvalidNetworkLoadBalancerArn.NotFound" : "InvalidParameterValue";
         String kind = network ? "Network" : "Gateway";
         AwsArnUtils.Arn parsed = parsedArn(arn);
+        if (network && parsed != null && "elasticloadbalancing".equals(parsed.service())
+                && parsed.resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
+                && configuredLoadBalancing() != null) {
+            if (loadBalancer(region, arn).isPresent()) {
+                throw new AwsException(malformed, "", 400);
+            }
+            String identifier = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+            if (identifier.matches("[0-9a-f]{16}")) {
+                throw new AwsException("InvalidParameter", "The network load balancer " + arn + " was not found.", 400);
+            }
+        }
         if (parsed == null || !"elasticloadbalancing".equals(parsed.service())
                 || !parsed.resource().startsWith(network ? ElbResourceType.NETWORK_LOAD_BALANCER.prefix() : ElbResourceType.GATEWAY_LOAD_BALANCER.prefix())) {
             throw new AwsException(malformed, "The " + kind + " Load Balancer ARN '" + arn + "' is malformed.", 400);
@@ -765,11 +779,14 @@ public class Ec2PrivateLinkService {
     }
 
     private VpcEndpointServiceConfiguration requireOwned(String region, String serviceId) {
+        return findOwned(region, serviceId).orElseThrow(() -> serviceNotFound(serviceId));
+    }
+
+    private Optional<VpcEndpointServiceConfiguration> findOwned(String region, String serviceId) {
         String account = regionResolver.getAccountId();
         return services.getForAccount(account, key(region, serviceId))
                 .filter(service -> serviceId.equals(service.getServiceId()) && metadataMatches(service, account, region))
-                .map(service -> hydrate(service, account, region))
-                .orElseThrow(() -> serviceNotFound(serviceId));
+                .map(service -> hydrate(service, account, region));
     }
 
     private static boolean metadataMatches(VpcEndpointServiceConfiguration service, String account, String region) {
@@ -850,7 +867,7 @@ public class Ec2PrivateLinkService {
 
     private static AwsException serviceNotFound(String serviceId) {
         return new AwsException("InvalidVpcEndpointServiceId.NotFound",
-                "The VPC endpoint service ID '" + serviceId + "' does not exist", 400);
+                "The VpcEndpointService Id '" + serviceId + "' does not exist", 400);
     }
 
     private static AwsException invalidServiceName(String serviceName) {
