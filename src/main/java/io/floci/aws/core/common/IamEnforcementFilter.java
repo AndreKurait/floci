@@ -45,6 +45,7 @@ import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3SignatureConditions;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1245,6 +1246,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 requestPartition(), region, accountId)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
+            if (tagAction.startsWith("s3:")) {
+                context.putAll(S3SignatureConditions.request(ctx.getHeaderString("Authorization"),
+                        ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters()));
+            }
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
             }
