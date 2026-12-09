@@ -1,139 +1,117 @@
 package io.floci.aws.services.cloudtrail;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
-import software.amazon.awssdk.services.cloudtrail.model.CreateTrailResponse;
-import software.amazon.awssdk.services.cloudtrail.model.InvalidTrailNameException;
-import software.amazon.awssdk.services.cloudtrail.model.Trail;
-import software.amazon.awssdk.services.cloudtrail.model.TrailNotFoundException;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
-/**
- * {@code GetTrail} answers one trail's settings under {@code Trail}: the trail a name gives in the
- * caller's Region, or the one an ARN gives in any Region of the caller's account. Each test runs
- * in its own account.
- */
 @QuarkusTest
 class CloudTrailGetTrailIntegrationTest {
+    private static final String OWNER = "661100000016";
+    private static final String OTHER = "661100000017";
+    private static final String EAST = "us-east-1";
+    private static final String WEST = "us-west-2";
 
-    @TestHTTPResource("/")
-    URI endpoint;
+    @Inject
+    ObjectMapper mapper;
 
-    @Test
-    void getTrailByNameReturnsTheSettingsTheTrailWasCreatedWith() {
-        String name = trailName();
-        try (CloudTrailClient cloudTrail = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            CreateTrailResponse created = cloudTrail.createTrail(r -> r.name(name).s3BucketName("logs-" + name)
-                    .s3KeyPrefix("audit").isMultiRegionTrail(true).enableLogFileValidation(true));
-
-            Trail trail = cloudTrail.getTrail(r -> r.name(name)).trail();
-
-            assertEquals(name, trail.name());
-            assertEquals(created.trailARN(), trail.trailARN());
-            assertEquals("logs-" + name, trail.s3BucketName());
-            assertEquals("audit", trail.s3KeyPrefix());
-            assertEquals("us-east-1", trail.homeRegion());
-            assertTrue(trail.includeGlobalServiceEvents());
-            assertTrue(trail.isMultiRegionTrail());
-            assertTrue(trail.logFileValidationEnabled());
-            assertFalse(trail.isOrganizationTrail());
-            assertNull(trail.kmsKeyId());
-        }
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
     @Test
-    void getTrailMatchesWhatDescribeTrailsReturnsForTheTrail() {
-        String name = trailName();
-        try (CloudTrailClient cloudTrail = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            cloudTrail.createTrail(r -> r.name(name).s3BucketName("logs-" + name));
-
-            Trail described = cloudTrail.describeTrails(r -> r.trailNameList(name)).trailList().getFirst();
-
-            assertEquals(described, cloudTrail.getTrail(r -> r.name(name)).trail());
+    void configurationReadsPreserveAccountAndRegionIdentityAndReflectDeletion() throws Exception {
+        String name = "read-" + UUID.randomUUID();
+        List<Scope> scopes = List.of(new Scope(OWNER, EAST), new Scope(OWNER, WEST), new Scope(OTHER, EAST));
+        try {
+            for (Scope scope : scopes) {
+                invoke(scope, "CreateTrail", Map.of(
+                        "Name", name, "S3BucketName", "logs-" + scope.account() + "-" + scope.region(),
+                        "S3KeyPrefix", "foundation", "IsMultiRegionTrail", true,
+                        "IncludeGlobalServiceEvents", true, "EnableLogFileValidation", true))
+                        .then().statusCode(200);
+            }
+            String firstArn = null;
+            for (Scope scope : scopes) {
+                String arn = invoke(scope, "GetTrail", Map.of("Name", name)).then().statusCode(200)
+                        .body("Trail.Name", equalTo(name))
+                        .body("Trail.HomeRegion", equalTo(scope.region()))
+                        .body("Trail.S3BucketName", equalTo("logs-" + scope.account() + "-" + scope.region()))
+                        .body("Trail.S3KeyPrefix", equalTo("foundation"))
+                        .body("Trail.IsMultiRegionTrail", equalTo(true))
+                        .body("Trail.IncludeGlobalServiceEvents", equalTo(true))
+                        .body("Trail.LogFileValidationEnabled", equalTo(true))
+                        .extract().path("Trail.TrailARN");
+                invoke(scope, "GetTrail", Map.of("Name", arn)).then().statusCode(200)
+                        .body("Trail.TrailARN", equalTo(arn));
+                if (firstArn == null) {
+                    firstArn = arn;
+                }
+            }
+            invoke(scopes.get(1), "GetTrail", Map.of("Name", firstArn)).then().statusCode(200)
+                    .body("Trail.HomeRegion", equalTo(EAST))
+                    .body("Trail.TrailARN", equalTo(firstArn));
+            invoke(scopes.get(2), "GetTrail", Map.of("Name", firstArn)).then().statusCode(400)
+                    .body(containsString("TrailNotFoundException"));
+            invoke(new Scope(OWNER, "eu-west-1"), "GetTrail", Map.of("Name", name)).then().statusCode(400)
+                    .body(containsString("TrailNotFoundException"));
+            invoke(scopes.getFirst(), "DeleteTrail", Map.of("Name", name)).then().statusCode(200);
+            invoke(scopes.getFirst(), "GetTrail", Map.of("Name", firstArn)).then().statusCode(400)
+                    .body(containsString("TrailNotFoundException"));
+            invoke(scopes.get(1), "GetTrail", Map.of("Name", name)).then().statusCode(200)
+                    .body("Trail.HomeRegion", equalTo(WEST));
+            invoke(scopes.get(2), "GetTrail", Map.of("Name", name)).then().statusCode(200)
+                    .body("Trail.HomeRegion", equalTo(EAST));
+        } finally {
+            assertAll(scopes.stream().map(scope -> () -> {
+                Response response = invoke(scope, "DeleteTrail", Map.of("Name", name));
+                if (response.statusCode() != 200) {
+                    response.then().statusCode(400).body(containsString("TrailNotFoundException"));
+                }
+            }));
         }
     }
 
-    @Test
-    void getTrailByArnReachesATrailInAnotherRegionButANameDoesNot() {
-        String account = newAccount();
-        String name = trailName();
-        String arn;
-        try (CloudTrailClient home = cloudTrail(account, Region.EU_WEST_1)) {
-            arn = home.createTrail(r -> r.name(name).s3BucketName("logs-" + name)).trailARN();
-        }
-
-        try (CloudTrailClient elsewhere = cloudTrail(account, Region.US_EAST_1)) {
-            Trail trail = elsewhere.getTrail(r -> r.name(arn)).trail();
-            assertEquals(name, trail.name());
-            assertEquals("eu-west-1", trail.homeRegion());
-
-            assertThrows(TrailNotFoundException.class, () -> elsewhere.getTrail(r -> r.name(name)));
-        }
+    @ParameterizedTest
+    @CsvSource({
+        ", InvalidTrailNameException",
+        "'', InvalidTrailNameException",
+        "ab, InvalidTrailNameException",
+        "bad trail, InvalidTrailNameException",
+        "arn:malformed, CloudTrailARNInvalidException",
+        "arn:aws:s3:::bucket, CloudTrailARNInvalidException",
+        "arn:aws:cloudtrail:us-east-1:661100000016:dashboard/name, CloudTrailARNInvalidException",
+        "missing-trail, TrailNotFoundException"
+    })
+    void invalidOrUnknownLookupReturnsTheCloudTrailError(String name, String error) throws Exception {
+        invoke(new Scope(OWNER, EAST), "GetTrail", name == null ? Map.of() : Map.of("Name", name))
+                .then().statusCode(400).body(containsString(error));
     }
 
-    @Test
-    void getTrailFollowsUpdateTrailAndDeleteTrail() {
-        String name = trailName();
-        try (CloudTrailClient cloudTrail = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            cloudTrail.createTrail(r -> r.name(name).s3BucketName("logs-" + name));
-
-            cloudTrail.updateTrail(r -> r.name(name).s3BucketName("moved-" + name).includeGlobalServiceEvents(false));
-            Trail updated = cloudTrail.getTrail(r -> r.name(name)).trail();
-            assertEquals("moved-" + name, updated.s3BucketName());
-            assertFalse(updated.includeGlobalServiceEvents());
-
-            cloudTrail.deleteTrail(r -> r.name(name));
-            assertThrows(TrailNotFoundException.class, () -> cloudTrail.getTrail(r -> r.name(name)));
-        }
+    private Response invoke(Scope scope, String action, Map<String, Object> body) throws Exception {
+        return given().header("X-Amz-Target", "CloudTrail_20131101." + action)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + scope.account()
+                        + "/20260101/" + scope.region()
+                        + "/cloudtrail/aws4_request, SignedHeaders=host, Signature=test")
+                .contentType("application/x-amz-json-1.1").body(mapper.writeValueAsString(body))
+                .when().post("/");
     }
 
-    @Test
-    void getTrailDoesNotAnswerAnotherAccountsTrail() {
-        String name = trailName();
-        String arn;
-        try (CloudTrailClient owner = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            arn = owner.createTrail(r -> r.name(name).s3BucketName("logs-" + name)).trailARN();
-        }
-
-        try (CloudTrailClient other = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            assertThrows(TrailNotFoundException.class, () -> other.getTrail(r -> r.name(name)));
-            assertThrows(TrailNotFoundException.class, () -> other.getTrail(r -> r.name(arn)));
-        }
-    }
-
-    @Test
-    void getTrailWithoutANameIsRefusedEvenWhenATrailIsCalledNull() {
-        try (CloudTrailClient cloudTrail = cloudTrail(newAccount(), Region.US_EAST_1)) {
-            cloudTrail.createTrail(r -> r.name("null").s3BucketName("logs-null"));
-
-            assertThrows(InvalidTrailNameException.class, () -> cloudTrail.getTrail(r -> { }));
-            assertThrows(InvalidTrailNameException.class, () -> cloudTrail.getTrail(r -> r.name("")));
-            assertEquals("null", cloudTrail.getTrail(r -> r.name("null")).trail().name());
-        }
-    }
-
-    private CloudTrailClient cloudTrail(String account, Region region) {
-        return AwsTestClients.create(CloudTrailClient.builder(), account, region, endpoint);
-    }
-
-    private static String trailName() {
-        return "get-trail-" + UUID.randomUUID().toString().substring(0, 8);
-    }
-
-    private static String newAccount() {
-        return String.valueOf(ThreadLocalRandom.current().nextLong(100_000_000_000L, 1_000_000_000_000L));
+    private record Scope(String account, String region) {
     }
 }

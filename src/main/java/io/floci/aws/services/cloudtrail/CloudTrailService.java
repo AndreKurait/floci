@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
@@ -19,6 +20,8 @@ import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -57,7 +60,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private static final String EVENT_VERSION = "1.11";
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
-    private static final String TRAIL_RESOURCE = "trail/";
+    private static final String TRAIL_RESOURCE = CloudTrailResourceType.TRAIL.prefix();
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
     private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
@@ -283,16 +286,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return results;
     }
 
-    /**
-     * The settings of the one trail {@code GetTrail} names: by name in the caller's Region, or by ARN
-     * in any Region of the account. A request naming none is refused before the lookup, where a null
-     * name would read the key of a trail called {@code null}.
-     */
-    public Trail describeTrail(String region, String trailNameOrArn) {
-        if (trailNameOrArn == null || trailNameOrArn.isEmpty()) {
-            throw new AwsException("InvalidTrailNameException", "Trail name is required.", 400);
+    /** Public GetTrail lookup; the log writer retains its nullable home-region lookup. */
+    public Trail getTrailDetails(String region, String nameOrArn) {
+        if (AwsArnUtils.looksLikeArn(nameOrArn)) {
+            validateTrailArn(nameOrArn);
+        } else {
+            validateTrailName(nameOrArn);
         }
-        return findTrailOrThrow(region, trailNameOrArn);
+        return findTrailOrThrow(region, nameOrArn);
+    }
+
+    /** GetTrail service entry point, retaining validated name and ARN lookups. */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        return getTrailDetails(region, trailNameOrArn);
     }
 
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
@@ -453,6 +459,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      *  reading the entry itself. Callers that go on to mutate the entry must re-read it inside
      *  {@link #withTrailLock} rather than reuse a value read here. */
     private String findKeyByArnOrThrow(String resourceId) {
+        validateTrailArn(resourceId);
+        for (String k : store.keys()) {
+            CloudTrailEntry entry = store.get(k).orElse(null);
+            if (entry != null && resourceId.equals(entry.trail().trailArn())) {
+                return k;
+            }
+        }
+        throw new AwsException("ResourceNotFoundException",
+                "Resource not found: " + resourceId, 400);
+    }
+
+    private static void validateTrailArn(String resourceId) {
         AwsArnUtils.Arn arn;
         try {
             arn = AwsArnUtils.parse(resourceId);
@@ -464,14 +482,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             throw new AwsException("CloudTrailARNInvalidException",
                     resourceId + " is not a valid trail ARN.", 400);
         }
-        for (String k : store.keys()) {
-            CloudTrailEntry entry = store.get(k).orElse(null);
-            if (entry != null && resourceId.equals(entry.trail().trailArn())) {
-                return k;
-            }
-        }
-        throw new AwsException("ResourceNotFoundException",
-                "Resource not found: " + resourceId, 400);
     }
 
     /**
@@ -1178,20 +1188,34 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * or the user that requested it as its {@code sessionIssuer}. Credentials that are temporary carry
      * a {@code sessionContext}: "If the request was made with temporary security credentials,
      * sessionContext provides information about the session created for those credentials."
+     *
+     * <p>The legacy {@code test} credential retains its historical IAMUser/root stand-in. Account-id
+     * credentials and resolved root sessions use the Root identity above.
      */
     private ObjectNode buildUserIdentity(String accessKeyId) {
         ObjectNode identity = mapper.createObjectNode();
         String accountId = regionResolver.getAccountId();
 
-        if (accessKeyId == null) {
+        if (accessKeyId == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
-                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, "");
+                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, accessKeyId == null ? "" : accessKeyId);
             identity.put("userName", "root");
             return identity;
         }
-        if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId) || AccountResolver.isAccountId(accessKeyId)) {
+        if (AccountResolver.isAccountId(accessKeyId)) {
             return rootIdentity(identity, AccountResolver.isAccountId(accessKeyId) ? accessKeyId : accountId,
                     accessKeyId);
+        }
+
+        AccessKey key = iamService.findAccessKey(accessKeyId).orElse(null);
+        if (key != null) {
+            IamUser user = iamService.findUser(key.getUserName()).orElse(null);
+            if (user != null) {
+                principal(identity, "IAMUser", user.getUserId(), user.getArn(),
+                        AwsArnUtils.accountOrDefault(user.getArn(), accountId), accessKeyId);
+                identity.put("userName", user.getUserName());
+                return identity;
+            }
         }
 
         IamService.CallerArns caller = iamService.resolveCallerArns(accessKeyId).orElse(null);
@@ -1243,8 +1267,38 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         }
 
         principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
-                regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"), accountId, accessKeyId);
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("anonymous")), accountId, accessKeyId);
         identity.put("userName", "anonymous");
+        return identity;
+    }
+
+    /**
+     * The identity AWS records for a role session's request: the session's assumed-role ARN and
+     * {@code RoleId:SessionName} principal, with the role that issued it as the session issuer.
+     */
+    private ObjectNode assumedRoleIdentity(IamService.CallerArns session, String accessKeyId) {
+        String roleArn = session.principalArn();
+        String accountId = AwsArnUtils.accountOrDefault(session.callerArn(), regionResolver.getAccountId());
+        String principalId = session.userId() == null ? "" : session.userId();
+        int separator = principalId.indexOf(':');
+        ObjectNode identity = mapper.createObjectNode();
+        identity.put("type", "AssumedRole");
+        identity.put("principalId", principalId);
+        identity.put("arn", session.callerArn());
+        identity.put("accountId", accountId);
+        identity.put("accessKeyId", accessKeyId);
+        ObjectNode context = identity.putObject("sessionContext");
+        ObjectNode issuer = context.putObject("sessionIssuer");
+        issuer.put("type", "Role");
+        issuer.put("principalId", separator < 0 ? principalId : principalId.substring(0, separator));
+        issuer.put("arn", roleArn);
+        issuer.put("accountId", AwsArnUtils.accountOrDefault(roleArn, accountId));
+        issuer.put("userName", roleArn.substring(roleArn.lastIndexOf('/') + 1));
+        ObjectNode attributes = context.putObject("attributes");
+        if (session.tokenIssueTime() != null) {
+            attributes.put("creationDate", session.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS).toString());
+        }
+        attributes.put("mfaAuthenticated", String.valueOf(Boolean.TRUE.equals(session.multiFactorAuthPresent())));
         return identity;
     }
 
