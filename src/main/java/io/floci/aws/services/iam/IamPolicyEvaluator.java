@@ -66,7 +66,8 @@ public class IamPolicyEvaluator {
 
     /** An account's root principal ({@code arn:<partition>:iam::<account>:root}) in any partition. */
     private static final Pattern ROOT_PRINCIPAL_ARN =
-            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:root");
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROOT.prefix());
 
     /**
      * The verb of the stand-in action a wildcard is probed with in

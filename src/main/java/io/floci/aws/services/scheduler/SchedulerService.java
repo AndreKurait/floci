@@ -44,7 +44,9 @@ public class SchedulerService implements StoredResourceArns {
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
             "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:"
                     + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
-    private static final String ROLE_ARN_MODEL_PATTERN = "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$"; // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
+    private static final String ROLE_ARN_MODEL_PATTERN =
+            "^arn:aws(-[a-z]+)?:iam::\\d{12}:" // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
+                    + IamResourceType.ROLE.stem() + "\\/[\\w+=,.@\\/-]+$";
     private static final String DEFAULT_GROUP = "default";
     private static final String GROUP_RESOURCE = SchedulerResourceType.SCHEDULE_GROUP.prefix();
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
