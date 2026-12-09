@@ -1,8 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -28,6 +27,8 @@ import software.amazon.awssdk.services.codedeploy.model.LifecycleEventStatus;
 import software.amazon.awssdk.services.codedeploy.model.RevisionLocationType;
 import software.amazon.awssdk.services.codedeploy.model.TargetGroupInfo;
 import software.amazon.awssdk.services.codedeploy.model.TargetGroupPairInfo;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class CodeDeployTestTrafficIntegrationTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ELB_ARN = "arn:aws:elasticloadbalancing:us-east-1:000000000000:";
     private static final String BLUE = ELB_ARN + "targetgroup/blue/0123456789abcdef";
     private static final String GREEN = ELB_ARN + "targetgroup/green/fedcba9876543210";
@@ -165,11 +166,11 @@ class CodeDeployTestTrafficIntegrationTest {
                         JsonNode payload = JSON.readTree((byte[]) invocation.getArgument(2));
                         if (stopHook) {
                             client.stopDeployment(request -> request
-                                    .deploymentId(payload.get("DeploymentId").asText()));
+                                    .deploymentId(payload.get("DeploymentId").asString()));
                         }
                         client.putLifecycleEventHookExecutionStatus(request -> request
-                                .deploymentId(payload.get("DeploymentId").asText())
-                                .lifecycleEventHookExecutionId(payload.get("LifecycleEventHookExecutionId").asText())
+                                .deploymentId(payload.get("DeploymentId").asString())
+                                .lifecycleEventHookExecutionId(payload.get("LifecycleEventHookExecutionId").asString())
                                 .status(failHook ? LifecycleEventStatus.FAILED : LifecycleEventStatus.SUCCEEDED));
                         return new InvokeResult();
                     });

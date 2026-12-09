@@ -1,7 +1,7 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Locale;
 import java.util.Set;
@@ -57,6 +57,6 @@ public final class MemoryDbParameterGroupTarget {
 
     private static String text(JsonNode body, String name) {
         JsonNode value = body == null ? null : body.get(name);
-        return value != null && value.isTextual() ? value.textValue() : null;
+        return value != null && value.isString() ? value.stringValue() : null;
     }
 }

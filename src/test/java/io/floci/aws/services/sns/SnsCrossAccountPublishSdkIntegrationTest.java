@@ -1,7 +1,6 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -25,6 +24,8 @@ import software.amazon.awssdk.services.sns.model.SnsException;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -49,7 +50,7 @@ class SnsCrossAccountPublishSdkIntegrationTest {
     private static final String REGION = "eu-west-1";
     private static final String TOPIC_OWNER = "871122223333";
     private static final String PUBLISHER = "874455556666";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PUBLISH_ALLOWED = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sns:Publish","Resource":"*"}]}""";
     private static final String NOTHING_ALLOWED = """
@@ -76,10 +77,10 @@ class SnsCrossAccountPublishSdkIntegrationTest {
 
             Message delivered = recipient.receiveMessage(request -> request.queueUrl(queue)).messages().getFirst();
             JsonNode notification = JSON.readTree(delivered.body());
-            assertEquals("Notification", notification.path("Type").asText());
-            assertEquals(topic, notification.path("TopicArn").asText());
-            assertEquals(EVENT, notification.path("Message").asText());
-            assertEquals("String.Array", notification.path("MessageAttributes").path("eventType").path("Type").asText());
+            assertEquals("Notification", notification.path("Type").asString());
+            assertEquals(topic, notification.path("TopicArn").asString());
+            assertEquals(EVENT, notification.path("Message").asString());
+            assertEquals("String.Array", notification.path("MessageAttributes").path("eventType").path("Type").asString());
         }
     }
 

@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -40,7 +41,7 @@ class WebSocketIntegrationInvokerTemplateTest {
     void setUp() {
         ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
         when(serviceCalls.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
-        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), new ObjectMapper(),
+        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
                 vtlEngine, serviceCalls, new RegionResolver("us-east-1", "000000000000"), null, null);
         when(vtlEngine.evaluate(any(), any()))
                 .thenReturn(new VtlTemplateEngine.EvaluateResult("rendered", null, Map.of()));

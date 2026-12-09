@@ -1,16 +1,18 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.StorageBackend;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -28,8 +30,8 @@ final class KinesisResourcePolicies {
     private static final Pattern RESOURCE = Pattern.compile(
             KinesisResourceType.STREAM.prefix() + "([A-Za-z0-9_.-]{1,128})("
                     + KinesisResourceType.CONSUMER.prefix() + "[A-Za-z0-9_.-]{1,128}:[0-9]+)?");
-    private static final ObjectMapper JSON = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private final StorageBackend<String, KinesisStream> streams;
     private final StorageBackend<String, KinesisConsumer> consumers;
     private final RegionResolver regions;
@@ -199,10 +201,10 @@ final class KinesisResourcePolicies {
 
     static String requiredString(JsonNode body, String name) {
         JsonNode value = body.path(name);
-        if (!value.isTextual() || value.textValue().isEmpty()) {
+        if (!value.isString() || value.stringValue().isEmpty()) {
             throw invalid(name + " must be a nonempty string");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     static Map<String, String> consumerTags(JsonNode body) {
@@ -217,11 +219,11 @@ final class KinesisResourcePolicies {
         tags.properties().forEach(entry -> {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
-            if (key.isEmpty() || key.codePointCount(0, key.length()) > 128 || !value.isTextual()
-                    || value.textValue().codePointCount(0, value.textValue().length()) > 256) {
+            if (key.isEmpty() || key.codePointCount(0, key.length()) > 128 || !value.isString()
+                    || value.stringValue().codePointCount(0, value.stringValue().length()) > 256) {
                 throw invalid("Invalid consumer tag");
             }
-            result.put(key, value.textValue());
+            result.put(key, value.stringValue());
         });
         return result;
     }
@@ -236,7 +238,7 @@ final class KinesisResourcePolicies {
         JsonNode document;
         try {
             document = JSON.readTree(policy);
-        } catch (JsonProcessingException expected) {
+        } catch (JacksonException expected) {
             throw invalid("Policy validation error: This policy contains invalid Json");
         }
         if (document == null || !document.isObject()) {
@@ -253,8 +255,8 @@ final class KinesisResourcePolicies {
     }
 
     private static void validateStatement(JsonNode statement) {
-        if (!statement.isObject() || !("Allow".equals(statement.path("Effect").asText())
-                || "Deny".equals(statement.path("Effect").asText()))) {
+        if (!statement.isObject() || !("Allow".equals(JsonNodes.asText(statement.path("Effect")))
+                || "Deny".equals(JsonNodes.asText(statement.path("Effect"))))) {
             throw invalid("Policy statement Effect must be Allow or Deny");
         }
         JsonNode principal = exclusive(statement, "Principal", "NotPrincipal");
@@ -267,16 +269,16 @@ final class KinesisResourcePolicies {
         if (!strings(principal)) {
             throw invalid("Policy statement must name a principal");
         }
-        if (principal.isTextual() ? principal.textValue().contains("*")
-                : principal.valueStream().anyMatch(value -> value.textValue().contains("*"))) {
+        if (principal.isString() ? principal.stringValue().contains("*")
+                : principal.valueStream().anyMatch(value -> value.stringValue().contains("*"))) {
             throw invalid("Policy principals must not contain wildcards");
         }
         JsonNode actions = exclusive(statement, "Action", "NotAction");
         if (!strings(actions)) {
             throw invalid("Policy statement must name an action");
         }
-        if (actions.isTextual() ? actions.textValue().contains("*")
-                : actions.valueStream().anyMatch(value -> value.textValue().contains("*"))) {
+        if (actions.isString() ? actions.stringValue().contains("*")
+                : actions.valueStream().anyMatch(value -> value.stringValue().contains("*"))) {
             throw invalid("Policy actions must not contain wildcards");
         }
         if ((statement.has("Resource") || statement.has("NotResource"))
@@ -293,11 +295,11 @@ final class KinesisResourcePolicies {
     }
 
     private static boolean strings(JsonNode node) {
-        if (node.isTextual()) {
-            return !node.textValue().isEmpty();
+        if (node.isString()) {
+            return !node.stringValue().isEmpty();
         }
         return node.isArray() && !node.isEmpty()
-                && node.valueStream().allMatch(value -> value.isTextual() && !value.textValue().isEmpty());
+                && node.valueStream().allMatch(value -> value.isString() && !value.stringValue().isEmpty());
     }
 
     private static AwsException invalid(String message) {

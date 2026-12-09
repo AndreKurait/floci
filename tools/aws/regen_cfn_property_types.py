@@ -18,7 +18,9 @@ any JSON type there, a string in the published schema), so they are not used.
 The output has the request shapes' layout, so `RequestShapeModel` reads it: `operations` names each
 resource type's properties shape, and `shapes` holds a `structure` for an object with properties
 (with `required` when the schema requires some of them), a `list`, a `map` for an object keyed by pattern, `string`, `integer`, `boolean` or `double`, and
-`json` for anything else (a free-form object, a value of several types), which is not checked.
+`json` for anything else (a free-form object, a value of several types), which is not checked. A
+`string` keeps the schema's `minLength`, `maxLength` and `pattern`, and a `list` its `minItems`,
+`maxItems` and `uniqueItems`, which the resource handler's model validation checks.
 
 The archive is live rather than a pinned dependency and keeps no older copy, so, as with
 `regen_iam_authorized_actions.py`:
@@ -52,6 +54,8 @@ FETCH_TIMEOUT_SECONDS = 60
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
 RESOURCE_TYPES = [
     'AWS::AutoScaling::LaunchConfiguration',
+    'AWS::CloudWatch::OTelEnrichment',
+    'AWS::CloudWatch::ResourceMetricsConfiguration',
     'AWS::DSQL::Cluster',
     'AWS::DynamoDB::Table',
     'AWS::EC2::Instance',
@@ -73,6 +77,7 @@ RESOURCE_TYPES = [
     'AWS::Events::Rule',
     'AWS::Lambda::Function',
     'AWS::Lambda::LayerVersion',
+    'AWS::ObservabilityAdmin::TelemetryEnrichment',
     'AWS::SES::ConfigurationSetEventDestination',
     'AWS::SSM::PatchBaseline',
     'AWS::SSM::ResourceDataSync',
@@ -109,7 +114,19 @@ ANCHORS = {
     ("AWS::SSM::ResourceDataSync/S3Destination", "BucketRegion"): "AWS::SSM::ResourceDataSync/S3Destination.BucketRegion",
 }
 
-# Required members the provisioners rely on: shape -> its required members.
+# List constraints the provisioners rely on, as the schemas declare them: (shape, member) -> the list's constraints.
+LIST_ANCHORS = {
+    ("AWS::CloudWatch::ResourceMetricsConfiguration", "MetricSelections"): {"minItems": 1, "maxItems": 1},
+    ("AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection", "IncludeMetrics"): {
+        "minItems": 1, "maxItems": 500},
+    ("AWS::CloudWatch::OTelEnrichment", "IncludeFilters"): {"maxItems": 100, "uniqueItems": True},
+    ("AWS::CloudWatch::OTelEnrichment", "ExcludeFilters"): {"maxItems": 100, "uniqueItems": True},
+    ("AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector", "MetricNames"): {
+        "maxItems": 100, "uniqueItems": True},
+}
+LIST_CONSTRAINTS = ("minItems", "maxItems", "uniqueItems")
+
+# Required members the provisioners rely on, measured the same way: shape -> its required members.
 REQUIRED_ANCHORS = {
     "AWS::ECS::TaskDefinition/ContainerDefinition": ["Name", "Image"],
     "AWS::ECS::TaskDefinition/Tmpfs": ["Size"],
@@ -210,7 +227,11 @@ def body_of(schema: dict, resource_type: str, name: str, node: dict, shapes: dic
     if kind == "array":
         items = node.get("items")
         member = shape_for(schema, resource_type, f"{name}[]", items, shapes) if isinstance(items, dict) else "Json"
-        return {"type": "list", "member": member}
+        body = {"type": "list", "member": member}
+        for constraint in LIST_CONSTRAINTS:
+            if constraint in node:
+                body[constraint] = node[constraint]
+        return body
     body = {"type": SCHEMA_SCALARS.get(kind, "json")}
     if kind == "string":
         for constraint in ("minLength", "maxLength", "pattern"):
@@ -254,6 +275,12 @@ def validate(document: dict) -> list[str]:
             holds = target == expected
         if not holds:
             problems.append(f"expected {shape}.{member} to be {expected}, not {target} {actual}")
+    for (shape, member), expected in LIST_ANCHORS.items():
+        target = shapes.get(shape, {}).get("members", {}).get(member)
+        actual = shapes.get(target, {}) if target else {}
+        constraints = {key: actual[key] for key in LIST_CONSTRAINTS if key in actual}
+        if actual.get("type") != "list" or constraints != expected:
+            problems.append(f"expected {shape}.{member} to be a list with {expected}, not {target} {actual}")
     for shape, required in REQUIRED_ANCHORS.items():
         actual = shapes.get(shape, {}).get("required", [])
         if actual != required:

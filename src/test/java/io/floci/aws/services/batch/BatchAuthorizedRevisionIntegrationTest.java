@@ -1,7 +1,5 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
@@ -21,6 +19,8 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.batch.BatchClient;
 import software.amazon.awssdk.services.batch.model.BatchException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -106,7 +106,7 @@ class BatchAuthorizedRevisionIntegrationTest {
                     String next = batch.registerJobDefinition(mapper.readTree("""
                             {"jobDefinitionName":"%s","type":"container",
                              "containerProperties":{"image":"example/new-job"}}
-                            """.formatted(name)), "us-east-1").path("jobDefinitionArn").asText();
+                            """.formatted(name)), "us-east-1").path("jobDefinitionArn").asString();
                     definitions.add(next);
                 }
                 return selected;

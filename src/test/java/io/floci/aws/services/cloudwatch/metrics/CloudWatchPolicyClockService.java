@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
@@ -11,6 +10,7 @@ import io.floci.aws.testing.PolicyWorkloadTimeline;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 

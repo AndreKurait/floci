@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -30,7 +31,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class StepFunctionsActivityCfnProvisionerTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-west-2";
     private static final String ACCOUNT = "867530900003";
     private static final String TYPE = "AWS::StepFunctions::Activity";
@@ -49,7 +50,7 @@ class StepFunctionsActivityCfnProvisionerTest {
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(call -> {
             JsonNode node = call.getArgument(0);
-            return node == null || node.isNull() ? null : node.asText();
+            return node == null || node.isNull() ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
         resource = new StackResource();

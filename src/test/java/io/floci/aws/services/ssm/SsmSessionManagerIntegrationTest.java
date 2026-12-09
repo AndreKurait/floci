@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.MutableClock;
@@ -32,6 +31,8 @@ import software.amazon.awssdk.services.ssm.model.StartSessionResponse;
 import software.amazon.awssdk.services.ssm.model.TargetNotConnectedException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -60,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SsmSessionManagerIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final AwsRequestSigner ROOT = AwsRequestSigner.signedAs("test", "test", "ssmmessages");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final HttpClient http = HttpClient.newHttpClient();
     private final List<WebSocket> sockets = new ArrayList<>();
     private SsmClient ssm;
@@ -107,14 +108,14 @@ class SsmSessionManagerIntegrationTest {
                 + "?role=publish_subscribe"), URI.create(started.streamUrl()));
 
         JsonNode start = mapper.readTree(control.next("interactive_shell").payload());
-        assertEquals(sessionId, start.path("TaskId").asText());
-        JsonNode task = mapper.readTree(start.path("Content").asText());
-        assertEquals(sessionId, task.path("SessionId").asText());
-        assertEquals("AWS-StartNonInteractiveCommand", task.path("DocumentName").asText());
-        assertEquals("NonInteractiveCommands", task.at("/DocumentContent/sessionType").asText());
-        assertEquals("{{ command }}", task.at("/DocumentContent/properties/linux/commands").asText());
-        assertEquals("printf relayed", task.at("/Parameters/command").asText());
-        assertEquals("arn:aws:iam::" + regions.getDefaultAccountId() + ":root", task.path("SessionOwner").asText());
+        assertEquals(sessionId, start.path("TaskId").asString());
+        JsonNode task = mapper.readTree(start.path("Content").asString());
+        assertEquals(sessionId, task.path("SessionId").asString());
+        assertEquals("AWS-StartNonInteractiveCommand", task.path("DocumentName").asString());
+        assertEquals("NonInteractiveCommands", task.at("/DocumentContent/sessionType").asString());
+        assertEquals("{{ command }}", task.at("/DocumentContent/properties/linux/commands").asString());
+        assertEquals("printf relayed", task.at("/Parameters/command").asString());
+        assertEquals("arn:aws:iam::" + regions.getDefaultAccountId() + ":root", task.path("SessionOwner").asString());
 
         for (String invalidClientId : List.of("missing", "null", "42", "true", "[]", "{}")) {
             String clientField = "missing".equals(invalidClientId) ? "" : ",\"ClientId\":" + invalidClientId;
@@ -151,9 +152,9 @@ class SsmSessionManagerIntegrationTest {
         assertEquals("relay check", active.reason());
 
         assertEquals(sessionId, ssm.terminateSession(request -> request.sessionId(sessionId)).sessionId());
-        assertEquals(sessionId, mapper.readTree(client.next("channel_closed").payload()).path("SessionId").asText());
-        assertEquals(sessionId, mapper.readTree(agent.next("channel_closed").payload()).path("SessionId").asText());
-        assertEquals(sessionId, mapper.readTree(control.next("channel_closed").payload()).path("SessionId").asText());
+        assertEquals(sessionId, mapper.readTree(client.next("channel_closed").payload()).path("SessionId").asString());
+        assertEquals(sessionId, mapper.readTree(agent.next("channel_closed").payload()).path("SessionId").asString());
+        assertEquals(sessionId, mapper.readTree(control.next("channel_closed").payload()).path("SessionId").asString());
         assertEquals(1000, client.closed.get(5, TimeUnit.SECONDS));
         Session ended = only(SessionState.HISTORY, sessionId);
         assertEquals("Terminated", ended.statusAsString());
@@ -181,9 +182,9 @@ class SsmSessionManagerIntegrationTest {
                         "FinalTaskStatus", "Success", "InstanceId", instance, "Output", "done")));
         control.socket.sendBinary(ByteBuffer.wrap(complete.encode()), true).get(5, TimeUnit.SECONDS);
         JsonNode acknowledged = mapper.readTree(control.next("agent_task_acknowledge").payload());
-        assertEquals(complete.id().toString(), acknowledged.path("MessageId").asText());
-        assertEquals(started.sessionId(), acknowledged.path("TaskId").asText());
-        assertEquals("done", mapper.readTree(client.next("channel_closed").payload()).path("Output").asText());
+        assertEquals(complete.id().toString(), acknowledged.path("MessageId").asString());
+        assertEquals(started.sessionId(), acknowledged.path("TaskId").asString());
+        assertEquals("done", mapper.readTree(client.next("channel_closed").payload()).path("Output").asString());
         assertEquals("Terminated", only(SessionState.HISTORY, started.sessionId()).statusAsString());
     }
 
@@ -193,9 +194,9 @@ class SsmSessionManagerIntegrationTest {
         handshake(openControl(control), controlToken());
         StartSessionResponse started = ssm.startSession(request -> request.target(instance));
         JsonNode task = mapper.readTree(mapper.readTree(control.next("interactive_shell").payload())
-                .path("Content").asText());
-        assertEquals("SSM-SessionManagerRunShell", task.path("DocumentName").asText());
-        assertEquals("Standard_Stream", task.at("/DocumentContent/sessionType").asText());
+                .path("Content").asString());
+        assertEquals("SSM-SessionManagerRunShell", task.path("DocumentName").asString());
+        assertEquals("Standard_Stream", task.at("/DocumentContent/sessionType").asString());
         Receiver agent = new Receiver();
         attachAgent(started.sessionId(), agent);
         agent.next("pause_publication");
@@ -273,9 +274,9 @@ class SsmSessionManagerIntegrationTest {
             StartSessionResponse started = ssm.startSession(request -> request.target(instance).documentName(session)
                     .parameters(Map.of("logpath", List.of("/var/log/agent.log"))));
             JsonNode task = mapper.readTree(mapper.readTree(control.next("interactive_shell").payload())
-                    .path("Content").asText());
-            assertEquals(started.sessionId(), task.path("SessionId").asText());
-            assertEquals("/var/log/agent.log", task.at("/Parameters/logpath").asText());
+                    .path("Content").asString());
+            assertEquals(started.sessionId(), task.path("SessionId").asString());
+            assertEquals("/var/log/agent.log", task.at("/Parameters/logpath").asString());
         } finally {
             ssm.deleteDocument(request -> request.name(session));
         }
@@ -325,14 +326,14 @@ class SsmSessionManagerIntegrationTest {
                 .documentName("AWS-StartNonInteractiveCommand")
                 .parameters(Map.of("command", List.of("true"), "separateOutputStream", List.of("true"))));
         JsonNode task = mapper.readTree(mapper.readTree(control.next("interactive_shell").payload())
-                .path("Content").asText());
-        assertEquals(started.sessionId(), task.path("SessionId").asText());
-        assertEquals("true", task.at("/Parameters/separateOutputStream").asText());
+                .path("Content").asString());
+        assertEquals(started.sessionId(), task.path("SessionId").asString());
+        assertEquals("true", task.at("/Parameters/separateOutputStream").asString());
         for (String os : List.of("linux", "windows", "macos")) {
             assertEquals("{{ separateOutputStream }}",
-                    task.at("/DocumentContent/properties/" + os + "/separateOutputStream").asText(), os);
+                    task.at("/DocumentContent/properties/" + os + "/separateOutputStream").asString(), os);
         }
-        assertEquals("false", task.at("/DocumentContent/parameters/separateOutputStream/default").asText());
+        assertEquals("false", task.at("/DocumentContent/parameters/separateOutputStream/default").asString());
         SsmException invalid = assertThrows(SsmException.class, () -> ssm.startSession(request -> request
                 .target(instance).documentName("AWS-StartNonInteractiveCommand")
                 .parameters(Map.of("command", List.of("true"), "separateOutputStream", List.of("yes")))));

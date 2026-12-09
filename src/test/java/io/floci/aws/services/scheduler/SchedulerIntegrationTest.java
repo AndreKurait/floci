@@ -1,12 +1,13 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -254,7 +255,7 @@ class SchedulerIntegrationTest {
         // LastModificationDate (so they are byte-identical at creation). Tag only once the
         // wall clock reads later than that stamp, so the tagScheduleGroup reading below is
         // strictly later whatever the clock's granularity.
-        double created = taggedGroup().get("CreationDate").asDouble();
+        double created = JsonNodes.asDouble(taggedGroup().get("CreationDate"), 0.0);
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
                 .until(() -> {
                     Instant now = Instant.now();
@@ -291,8 +292,8 @@ class SchedulerIntegrationTest {
         // because RestAssured coerces sub-second epoch doubles to Float and loses the
         // sub-second delta the test relies on.
         JsonNode tree = taggedGroup();
-        double creation = tree.get("CreationDate").asDouble();
-        double lastMod = tree.get("LastModificationDate").asDouble();
+        double creation = JsonNodes.asDouble(tree.get("CreationDate"), 0.0);
+        double lastMod = JsonNodes.asDouble(tree.get("LastModificationDate"), 0.0);
         assertThat(lastMod, greaterThan(creation));
     }
 
@@ -304,7 +305,7 @@ class SchedulerIntegrationTest {
             .statusCode(200)
             .extract().asString();
         try {
-            return new ObjectMapper().readTree(body);
+            return JacksonConfig.jsonMapper().readTree(body);
         } catch (Exception e) {
             throw new AssertionError("Failed to parse schedule-group response: " + body, e);
         }

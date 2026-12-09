@@ -1,7 +1,7 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -11,6 +11,7 @@ import io.floci.aws.services.sqs.SqsService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -38,7 +39,7 @@ class SnsDriftReadTest {
         raw.put(KEY, legacy);
         AccountAwareStorageBackend<Topic> scoped = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         SnsService service = service(scoped);
-        ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         byte[] before = json.writeValueAsBytes(raw.scan(key -> true));
         SnsService.DriftTopic read = service.readTopicForDrift(ARN, REGION, ACCOUNT);
         assertFalse(read.absent());

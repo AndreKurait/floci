@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -20,6 +19,8 @@ import software.amazon.awssdk.services.cloudfront.model.FunctionConfig;
 import software.amazon.awssdk.services.cloudfront.model.FunctionSummary;
 import software.amazon.awssdk.services.cloudfront.model.TestResult;
 import software.amazon.awssdk.services.cloudfront.model.UpdateFunctionResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -38,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFrontTestFunctionSdkIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String REWRITE = """
             function handler(event) {
               var token = event.request.headers['x-audit-token'].value;
@@ -81,9 +82,9 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             for (String token : List.of("alpha", "beta")) {
                 TestResult result = evaluate(function, "DEVELOPMENT", event(token, "/input", false));
                 JsonNode output = JSON.readTree(result.functionOutput());
-                assertEquals("/rewritten/" + token + "/input", output.path("request").path("uri").asText());
+                assertEquals("/rewritten/" + token + "/input", output.path("request").path("uri").asString());
                 assertEquals(token.toUpperCase(),
-                        output.path("request").path("headers").path("x-audit-result").path("value").asText());
+                        output.path("request").path("headers").path("x-audit-result").path("value").asString());
                 assertEquals(List.of("rewrite:" + token + ":/input"), result.functionExecutionLogs());
                 assertEquals(function.summary, result.functionSummary());
             }
@@ -96,8 +97,8 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             JsonNode output = JSON.readTree(evaluate(function, "DEVELOPMENT", event("generated", "/asset", false))
                     .functionOutput());
             assertEquals(200, output.path("response").path("statusCode").asInt());
-            assertEquals("generated:/asset", output.path("response").path("body").asText());
-            assertEquals("generated", output.path("response").path("headers").path("x-generated").path("value").asText());
+            assertEquals("generated:/asset", output.path("response").path("body").asString());
+            assertEquals("generated", output.path("response").path("headers").path("x-generated").path("value").asString());
         }
     }
 
@@ -112,8 +113,8 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             JsonNode output = JSON.readTree(evaluate(function, "DEVELOPMENT", event("gamma", "/asset", true))
                     .functionOutput());
             assertEquals(203, output.path("response").path("statusCode").asInt());
-            assertEquals("gamma", output.path("response").path("headers").path("x-result").path("value").asText());
-            assertEquals("original", output.path("response").path("body").asText());
+            assertEquals("gamma", output.path("response").path("headers").path("x-result").path("value").asString());
+            assertEquals("original", output.path("response").path("body").asString());
         }
     }
 
@@ -142,8 +143,8 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             TestResult development = evaluate(function, "DEVELOPMENT", event("new", "/asset", false));
             TestResult published = client.testFunction(request -> request.name(function.name).stage("LIVE")
                     .ifMatch(live.eTag()).eventObject(SdkBytes.fromUtf8String(event("old", "/asset", false)))).testResult();
-            assertEquals("generated:/asset", JSON.readTree(development.functionOutput()).path("response").path("body").asText());
-            assertEquals("/rewritten/old/asset", JSON.readTree(published.functionOutput()).path("request").path("uri").asText());
+            assertEquals("generated:/asset", JSON.readTree(development.functionOutput()).path("response").path("body").asString());
+            assertEquals("/rewritten/old/asset", JSON.readTree(published.functionOutput()).path("request").path("uri").asString());
             assertEquals(live.functionSummary(), published.functionSummary());
             assertEquals(REWRITE, client.getFunction(request -> request.name(function.name).stage("LIVE")).functionCode().asUtf8String());
             assertEquals(GENERATED, client.getFunction(request -> request.name(function.name).stage("DEVELOPMENT"))
@@ -180,7 +181,7 @@ class CloudFrontTestFunctionSdkIntegrationTest {
             for (int i = 0; i < 2; i++) {
                 JsonNode output = JSON.readTree(evaluate(function, "DEVELOPMENT", event("fresh", "/asset", false))
                         .functionOutput());
-                assertEquals("1", output.path("request").path("headers").path("x-count").path("value").asText());
+                assertEquals("1", output.path("request").path("headers").path("x-count").path("value").asString());
             }
         }
     }

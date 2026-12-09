@@ -1,7 +1,5 @@
 package io.floci.aws.services.dsql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -23,6 +21,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -536,7 +536,8 @@ public class DsqlService implements Resettable {
         if (parsed == null) {
             throw new AwsException("AccessDeniedException", "Invalid input for 'resourceArn'. The cluster ARN that you"
                     + " specified isn't valid. Provide the cluster ARN in the format"
-                    + " 'arn:partition:dsql:region:account-id:cluster/cluster-id' and try again."
+                    + " 'arn:partition:dsql:region:account-id:" + DsqlResourceType.CLUSTER.prefix()
+                    + "cluster-id' and try again."
                     + AccessDeniedMessages.notAuthorized(caller, "dsql:" + action, "*",
                             PolicyType.RESOURCE_BASED_POLICY.explicitDeny()), 403);
         }

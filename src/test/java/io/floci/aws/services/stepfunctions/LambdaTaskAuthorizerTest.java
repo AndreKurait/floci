@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -15,6 +15,7 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -75,6 +76,8 @@ class LambdaTaskAuthorizerTest {
         iamService = mock(IamService.class);
         functionPolicies = mock(ResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call -> scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(call.getArgument(0)) : null);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))
                 .thenReturn(List.of(new ResourcePolicy(null, FUNCTION_ACCOUNT)));
         when(functionPolicies.getResourcePolicies("lambda", OWN_FUNCTION))
@@ -86,10 +89,10 @@ class LambdaTaskAuthorizerTest {
         when(bucketPolicies.resolveResourceArn(anyString(), anyString())).thenCallRealMethod();
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies, bucketPolicies).iterator());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider);
+                iamService, evaluator, providers);
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }

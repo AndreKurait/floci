@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.redshift.TempCredential;
@@ -11,12 +9,14 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.path.json.config.JsonPathConfig;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
@@ -32,6 +32,9 @@ import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduled
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -54,6 +57,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -71,6 +75,12 @@ import static org.mockito.Mockito.when;
 class IamRequestResourceEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
+    /** The management account of the organization a test of Organizations makes, and the account it invites. */
+    private static final String ORGANIZATION_OWNER = "868686868686";
+    private static final String INVITEE = "868686868699";
+    /** The visibility a web ACL a test of WAF v2 makes is created and updated with: no samples, no metrics. */
+    private static final String WAF_VISIBILITY = "\"VisibilityConfig\":{\"SampledRequestsEnabled\":false,"
+            + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"res\"}";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ELB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT + ":";
@@ -79,6 +89,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static final String REDSHIFT = "arn:aws:redshift:" + REGION + ":" + ACCOUNT + ":";
     /** The X-Amz-Target prefix of ECS operations. */
     private static final String ECS_API = "AmazonEC2ContainerServiceV20141113.";
+    /** The X-Amz-Target prefix of Network Firewall operations. */
+    private static final String NFW_API = "NetworkFirewall_20201112.";
     private static final String WORKGROUPS = "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT + ":workgroup/";
     /** The AWS Load Balancer Controller's create, tag-on-create and listener statements (its policy v2.14.0). */
     private static final String CONTROLLER_CREATE = "{\"Effect\":\"Allow\",\"Action\":[\"elasticloadbalancing:CreateLoadBalancer\","
@@ -96,7 +108,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*\"],\"Condition\":{\"StringEquals\":"
             + "{\"elasticloadbalancing:CreateAction\":[\"CreateTargetGroup\",\"CreateLoadBalancer\"]},"
             + "\"Null\":{\"aws:RequestTag/elbv2.k8s.aws/cluster\":\"false\"}}}";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String PASS = "{\\\"StartAt\\\":\\\"P\\\",\\\"States\\\":{\\\"P\\\":{\\\"Type\\\":\\\"Pass\\\",\\\"End\\\":true}}}";
 
     @TestHTTPResource("/")
@@ -325,8 +337,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         JsonNode error = CBOR_MAPPER.readTree(user.cbor("states")
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine").body(body)
                 .post("/service/SFN/operation/DescribeStateMachine").then().statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains("states:DescribeStateMachine"), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains("states:DescribeStateMachine"), error.toString());
     }
 
     /** The Local test-case suffix selects execution behavior; authorization still checks the underlying state machine. */
@@ -540,28 +552,35 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         user.policy(allowOn("events:PutEvents", bus));
         eventsV2(user, "PutEvents", putEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
         user.policy(allowOn("events:PutEvents", EVENTS + "event-bus/default"));
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
         user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
                 + "\"Resource\":\"" + bus + "\"}");
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
         eventsV2(user, "PutEvents", putEventsV2(other)).statusCode(200);
+
+        user.policy(allowOn("events:PutRawEvents", bus));
+        eventsV2(user, "PutRawEvents", putRawEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)), "events:PutRawEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        user.policy(allowOn("events:PutEvents", bus));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)), "events:PutRawEvents");
 
         String subscriber = EVENTS + "subscriber/res-v2-sub/" + suffix();
         user.policy(allowOn("events:DescribeSubscriber", subscriber));
         eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber)).statusCode(404)
                 .body(containsString("ResourceNotFoundException"));
-        refusedCbor(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
+        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
                 "events:DescribeSubscriber");
 
         String created = "res-v2-new-" + suffix();
         user.policy(allowOn("events:CreateEventBus", EVENTS + "event-busv2/" + created + "/*"));
-        refusedCbor(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
+        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
                 "events:CreateEventBus");
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(createdArn));
         assertTrue(createdArn.startsWith(EVENTS + "event-busv2/" + created + "/"), createdArn);
 
@@ -576,12 +595,12 @@ class IamRequestResourceEnforcementIntegrationTest {
                         "RoleArn", role),
                 "Tags", Map.of("team", "orders"));
         String subscriberArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateSubscriber", subscriberRequest)
-                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asText();
+                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asString();
         cleanup.register(() -> deleteSubscriberV2(subscriberArn));
         user.policy(allowOn("iam:PassRole", role) + "," + allowOn("events:CreateSubscriber", bus) + ","
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
                 + allowOn("events:TagResource", bus));
-        refusedCbor(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
+        refusedEventsV2(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
                 "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))),
                 "events:TagResource");
 
@@ -736,7 +755,10 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeRepositoriesWith(user, "{\"repositoryNames\":\"" + name + "\"}"), "ecr:DescribeRepositories");
     }
 
-    /** A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. */
+    /**
+     * A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. That
+     * registry is another account's, so the policy its repository holds must allow the caller too, as it must on AWS.
+     */
     @Test
     void aRepositoryIsCheckedInTheRegistryItsRequestNames() {
         String name = "res-repo-" + suffix();
@@ -753,6 +775,9 @@ class IamRequestResourceEnforcementIntegrationTest {
             String createdArn = owner.createRepository(r -> r.repositoryName(name)).repository().repositoryArn();
             try {
                 assertEquals(arn, createdArn);
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                // A repository grant to a third account does not authorize this caller.
+                allowDescribeRepositories(other, name, "444455556666");
                 refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
                 String policy = """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
@@ -783,6 +808,15 @@ class IamRequestResourceEnforcementIntegrationTest {
         return EcrClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
                 .build();
+    }
+
+    /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
+    private static void allowDescribeRepositories(String account, String name, String principal) {
+        String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + principal + "\"},\"Action\":\"ecr:DescribeRepositories\"}]}").replace("\"", "\\\"");
+        ownerJson(account, "ecr", "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy")
+                .body("{\"repositoryName\":\"" + name + "\",\"policyText\":\"" + policy + "\"}")
+                .post("/").then().statusCode(200);
     }
 
     /** A {@code registryId} of JSON null is no registry, as ECR reads it, so a deny on the caller's repository holds. */
@@ -3224,6 +3258,36 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** A Glue database is checked on the catalog and {@code database/<name>}, and a job on {@code job/<name>}. */
+    /**
+     * A request is checked on an ARN two structures deep in it too, of a type the Service Reference lists for its
+     * action: Glue's CreateCatalog on the Redshift catalog its {@code CatalogInput.TargetRedshiftCatalog} names, so a
+     * deny on that catalog refuses the create.
+     */
+    @Test
+    void aGlueCatalogCreateIsCheckedOnTheRedshiftCatalogItTargets() {
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        String target = glueArn + "catalog/res-target-" + suffix();
+        String name = "res-catalog-" + suffix();
+        String create = "{\"Name\":\"" + name + "\",\"CatalogInput\":{\"TargetRedshiftCatalog\":{\"CatalogArn\":\""
+                + target + "\"}}}";
+
+        User user = user("res-glue-catalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target));
+        refusedJson(send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create), "glue:CreateCatalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target + "-other"));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + name + "\"}"));
+
+        // Tagged, it is tagging the catalog it makes, not the one it targets, which a deny on tagging leaves alone.
+        String tagged = "res-catalog-tagged-" + suffix();
+        String createTagged = "{\"Name\":\"" + tagged + "\",\"Tags\":{\"team\":\"data\"},\"CatalogInput\":{"
+                + "\"TargetRedshiftCatalog\":{\"CatalogArn\":\"" + target + "\"}}}";
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + allowOn("glue:TagResource", "*") + ","
+                + denyOn("glue:TagResource", target));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", createTagged).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + tagged + "\"}"));
+    }
+
     @Test
     void aGlueDatabaseAndAJobAreCheckedOnTheArnsGlueGivesThem() {
         String database = "res_db_" + suffix();
@@ -3479,14 +3543,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         String second = configRule("res-rule-b-" + suffix());
         JsonNode firstRule = describeConfigRule(first);
         User user = user("res-config-put");
-        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asText()));
+        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asString()));
 
         send(user, "config", "StarlingDoveService.PutConfigRule", "1.1", "{\"ConfigRule\":{\"ConfigRuleId\":\""
-                + firstRule.path("ConfigRuleId").asText() + "\",\"ConfigRuleName\":\"" + second + "\","
+                + firstRule.path("ConfigRuleId").asString() + "\",\"ConfigRuleName\":\"" + second + "\","
                 + "\"Description\":\"changed\",\"Source\":{\"Owner\":\"AWS\","
                 + "\"SourceIdentifier\":\"S3_BUCKET_VERSIONING_ENABLED\"}}}").statusCode(200);
-        assertEquals("changed", describeConfigRule(first).path("Description").asText());
-        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asText()));
+        assertEquals("changed", describeConfigRule(first).path("Description").asString());
+        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asString()));
     }
 
     /**
@@ -3541,10 +3605,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static JsonNode describeConfigRule(String name) {
         try {
-            return new ObjectMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
+            return JacksonConfig.jsonMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
                     + "\"]}").statusCode(200).extract().asString()).path("ConfigRules").path(0);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -3996,6 +4060,60 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A WAF v2 update is checked on the web ACL whose current lock token it gives, as the table reads it through
+     * {@code LockToken}: a grant on one web ACL's ARN updates it and refuses another. A tag call is checked on the
+     * resource its {@code ResourceARN} names, an {@code aws:ResourceTag} condition reading the tags WAF v2 keeps on it.
+     */
+    @Test
+    void aWafV2UpdateIsCheckedOnTheWebAclItsLockTokenHolds() {
+        JsonPath data = webAcl("data");
+        JsonPath web = webAcl("web");
+        User user = user("res-waf");
+        String update = "wafv2:UpdateWebACL";
+        user.policy(allowOn(update, data.getString("Summary.ARN")));
+        wafV2(user, "UpdateWebACL", updateWebAcl(data)).statusCode(200);
+        refusedJson(wafV2(user, "UpdateWebACL", updateWebAcl(web)), update);
+
+        String tags = "wafv2:ListTagsForResource";
+        user.policy(onTeam(tags));
+        wafV2(user, "ListTagsForResource", "{\"ResourceARN\":\"" + data.getString("Summary.ARN") + "\"}")
+                .statusCode(200);
+        refusedJson(wafV2(user, "ListTagsForResource", "{\"ResourceARN\":\"" + web.getString("Summary.ARN") + "\"}"),
+                tags);
+    }
+
+    /** A regional web ACL allowing every request, tagged with the team, deleted afterwards; its summary. */
+    private JsonPath webAcl(String team) {
+        JsonPath acl = adminJson("wafv2", "AWSWAF_20190729.CreateWebACL").body("{\"Name\":\"res-waf-" + team + "-"
+                        + suffix() + "\",\"Scope\":\"REGIONAL\",\"DefaultAction\":{\"Allow\":{}}," + WAF_VISIBILITY
+                        + ",\"Tags\":" + teamTag(team) + "}")
+                .post("/").then().statusCode(200).extract().jsonPath();
+        cleanup.register(() -> {
+            String lockToken = adminJson("wafv2", "AWSWAF_20190729.GetWebACL").body("{" + webAclKey(acl) + "}")
+                    .post("/").then().extract().path("LockToken");
+            adminJson("wafv2", "AWSWAF_20190729.DeleteWebACL")
+                    .body("{" + webAclKey(acl) + ",\"LockToken\":\"" + lockToken + "\"}").post("/");
+        });
+        return acl;
+    }
+
+    /** An UpdateWebACL request for the web ACL of the summary, giving the lock token it was made with. */
+    private static String updateWebAcl(JsonPath acl) {
+        return "{" + webAclKey(acl) + ",\"LockToken\":\"" + acl.getString("Summary.LockToken") + "\","
+                + "\"DefaultAction\":{\"Allow\":{}}," + WAF_VISIBILITY + "}";
+    }
+
+    /** The members naming the regional web ACL of the summary: its name, scope and id. */
+    private static String webAclKey(JsonPath acl) {
+        return "\"Name\":\"" + acl.getString("Summary.Name") + "\",\"Scope\":\"REGIONAL\",\"Id\":\""
+                + acl.getString("Summary.Id") + "\"";
+    }
+
+    private static ValidatableResponse wafV2(User user, String action, String body) {
+        return send(user, "wafv2", "AWSWAF_20190729." + action, "1.1", body);
+    }
+
+    /**
      * A SageMaker model is checked on the ARN its name gives, {@code model/<name>}, so a grant on one lets the request
      * reach SageMaker, which answers that the model does not exist, and the same grant refuses another.
      */
@@ -4059,6 +4177,49 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A Lightsail instance a request names by its name is checked on the ARN Lightsail stores for it, carrying the id
+     * it mints ({@code Instance/<id>}), as the table asks the service to find it: a grant on one instance's ARN reboots
+     * it and refuses another. An {@code aws:ResourceTag} condition reads the tags Lightsail keeps on the instance.
+     */
+    @Test
+    void aLightsailInstanceIsCheckedOnTheArnLightsailStoresForItsName() {
+        String data = lightsailInstance("data");
+        String web = lightsailInstance("web");
+        User user = user("res-lightsail");
+        String reboot = "lightsail:RebootInstance";
+        user.policy(allowOn(reboot, lightsailInstanceArn(data)));
+        lightsail(user, "RebootInstance", "{\"instanceName\":\"" + data + "\"}").statusCode(200);
+        refusedJson(lightsail(user, "RebootInstance", "{\"instanceName\":\"" + web + "\"}"), reboot);
+
+        String stop = "lightsail:StopInstance";
+        user.policy(onTeam(stop));
+        lightsail(user, "StopInstance", "{\"instanceName\":\"" + data + "\"}").statusCode(200);
+        refusedJson(lightsail(user, "StopInstance", "{\"instanceName\":\"" + web + "\"}"), stop);
+    }
+
+    /** A Lightsail instance tagged with the team, deleted afterwards; its name. */
+    private String lightsailInstance(String team) {
+        String name = "res-ls-" + team + "-" + suffix();
+        adminJson("lightsail", "Lightsail_20161128.CreateInstances").body("{\"instanceNames\":[\"" + name + "\"],"
+                        + "\"availabilityZone\":\"" + REGION + "a\",\"blueprintId\":\"ubuntu_22_04\","
+                        + "\"bundleId\":\"nano_3_0\",\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("lightsail", "Lightsail_20161128.DeleteInstance")
+                .body("{\"instanceName\":\"" + name + "\"}").post("/"));
+        return name;
+    }
+
+    /** The ARN Lightsail answers for the instance of the name. */
+    private static String lightsailInstanceArn(String name) {
+        return adminJson("lightsail", "Lightsail_20161128.GetInstance").body("{\"instanceName\":\"" + name + "\"}")
+                .post("/").then().statusCode(200).extract().path("instance.arn");
+    }
+
+    private static ValidatableResponse lightsail(User user, String action, String body) {
+        return send(user, "lightsail", "Lightsail_20161128." + action, "1.1", body);
+    }
+
+    /**
      * A Transcribe transcription job is checked on the ARN its name gives, {@code transcription-job/<name>}, so a grant
      * on one lets the request reach Transcribe, which answers that the job does not exist, and refuses another.
      */
@@ -4087,6 +4248,86 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(containsString("ResourceNotFoundException"));
         refusedJson(send(user, "transfer", "TransferService.DescribeServer", "1.1",
                 "{\"ServerId\":\"s-0123456789abcdef1\"}"), "transfer:DescribeServer");
+    }
+
+    /**
+     * An Organizations request naming an account or an OU by its id alone is checked on the ARN its organization holds
+     * for it, which carries the organization's id beside the one the request gives
+     * ({@code account/o-<organization>/<account>}): a grant on one account's ARN reads it and refuses another, and an
+     * {@code aws:ResourceTag} condition reads the tags Organizations keeps on an OU. A member's request on an OU is
+     * judged across accounts, refused on the member's own grant alone and allowed where the organization's resource
+     * policy grants it too. The account the organization invites reads the handshake inviting it on its own policies,
+     * on the handshake's ARN in the management account, whatever the organization's resource policy grants.
+     */
+    @Test
+    void anOrganizationsRequestIsCheckedOnTheResourceItsIdNames() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ORGANIZATION_OWNER, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String dev = organizations.createAccount(ORGANIZATION_OWNER, "res-dev-" + suffix() + "@example.com", "Dev");
+        String ops = organizations.createAccount(ORGANIZATION_OWNER, "res-ops-" + suffix() + "@example.com", "Ops");
+        String root = organizations.request(ORGANIZATION_OWNER, "ListRoots", "{}").post("/").then().statusCode(200)
+                .extract().path("Roots[0].Id");
+        JsonPath dataUnit = organizations.request(ORGANIZATION_OWNER, "CreateOrganizationalUnit",
+                organizationalUnit(root, "data")).post("/").then().statusCode(200).extract().jsonPath();
+        String data = dataUnit.getString("OrganizationalUnit.Id");
+        String web = organizations.request(ORGANIZATION_OWNER, "CreateOrganizationalUnit", organizationalUnit(root,
+                "web")).post("/").then().statusCode(200).extract().path("OrganizationalUnit.Id");
+        String devArn = organizations.request(ORGANIZATION_OWNER, "DescribeAccount", "{\"AccountId\":\"" + dev + "\"}")
+                .post("/").then().statusCode(200).extract().path("Account.Arn");
+
+        User user = userIn(ORGANIZATION_OWNER, "res-org");
+        String account = "organizations:DescribeAccount";
+        user.policy(allowOn(account, devArn));
+        organizations(user, "DescribeAccount", "{\"AccountId\":\"" + dev + "\"}").statusCode(200);
+        refusedJson(organizations(user, "DescribeAccount", "{\"AccountId\":\"" + ops + "\"}"), account);
+        String unit = "organizations:DescribeOrganizationalUnit";
+        user.policy(onTeam(unit));
+        organizations(user, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}")
+                .statusCode(200);
+        refusedJson(organizations(user, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
+                unit);
+
+        User member = userIn(dev, "res-member");
+        member.policy(allowOn(unit, "*"));
+        refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}"),
+                unit);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy",
+                delegation(dev, unit, dataUnit.getString("OrganizationalUnit.Arn"))).post("/").then().statusCode(200);
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "DeleteResourcePolicy", "{}").post("/"));
+        organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}")
+                .statusCode(200);
+        refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
+                unit);
+
+        JsonPath invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
+                "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)
+                .extract().jsonPath();
+        String handshake = "{\"HandshakeId\":\"" + invitation.getString("Handshake.Id") + "\"}";
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
+        User invitee = userIn(INVITEE, "res-invitee");
+        String read = "organizations:DescribeHandshake";
+        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn")));
+        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
+        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn") + "0"));
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+    }
+
+    /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */
+    private static String delegation(String account, String action, String resource) {
+        return "{\"Content\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\","
+                + "\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::" + account + ":root\\\"},"
+                + "\\\"Action\\\":\\\"" + action + "\\\",\\\"Resource\\\":\\\"" + resource + "\\\"}]}\"}";
+    }
+
+    /** CreateOrganizationalUnit's body: an OU under the parent, named and tagged after the team. */
+    private static String organizationalUnit(String parent, String team) {
+        return "{\"ParentId\":\"" + parent + "\",\"Name\":\"res-" + team + "\",\"Tags\":" + teamTag(team) + "}";
+    }
+
+    private static ValidatableResponse organizations(User user, String action, String body) {
+        return send(user, "organizations", "AWSOrganizationsV20161128." + action, "1.1", body);
     }
 
     /**
@@ -4140,6 +4381,124 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "athena:GetNamedQuery");
     }
 
+    /**
+     * A Network Firewall request is checked on the firewall it names by its name or its ARN, the ARN Floci mints
+     * ({@code firewall/<name>}): with no grant the read is refused, a grant on one firewall reads it and refuses
+     * another, and a deny on one refuses it beside an allow on every resource. An {@code aws:ResourceTag} condition
+     * reads the tags Network Firewall keeps on the firewall, and on the firewall policy a tag call names by its ARN.
+     */
+    @Test
+    void aNetworkFirewallRequestIsCheckedOnTheFirewallItNames() {
+        String policy = firewallPolicy("data");
+        String otherPolicy = firewallPolicy("web");
+        String tagged = networkFirewall(policy, "data");
+        String other = networkFirewall(policy, "web");
+        String firewalls = "arn:aws:network-firewall:" + REGION + ":" + ACCOUNT + ":firewall/";
+        String describe = "network-firewall:DescribeFirewall";
+
+        User user = user("res-nfw");
+        user.policy(allowOn("network-firewall:ListFirewalls", "*"));
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}"), describe);
+        user.policy(allowOn(describe, firewalls + tagged));
+        describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}").statusCode(200);
+        describeFirewall(user, "{\"FirewallArn\":\"" + firewalls + tagged + "\"}").statusCode(200);
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}"), describe);
+        refusedJson(describeFirewall(user, "{\"FirewallArn\":\"" + firewalls + other + "\"}"), describe);
+
+        user.policy(allowOn(describe, "*") + "," + denyOn(describe, firewalls + tagged));
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}"), describe);
+        describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}").statusCode(200);
+
+        user.policy(onTeam(describe) + "," + onTeam("network-firewall:ListTagsForResource"));
+        describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}").statusCode(200);
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}"), describe);
+        send(user, "network-firewall", NFW_API + "ListTagsForResource", "1.0", "{\"ResourceArn\":\"" + policy + "\"}")
+                .statusCode(200);
+        refusedJson(send(user, "network-firewall", NFW_API + "ListTagsForResource", "1.0",
+                "{\"ResourceArn\":\"" + otherPolicy + "\"}"), "network-firewall:ListTagsForResource");
+    }
+
+    /**
+     * A Network Firewall rule group is checked on the ARN a request names it by, and one named by its name and type
+     * on {@code *}, as the table reads it. A firewall a request makes is checked on the firewall policy it names as
+     * well as on itself: a grant on every firewall alone refuses the create, and one on the policy beside it lets it
+     * run, tagging the firewall it makes as a grant of {@code TagResource} lets it.
+     */
+    @Test
+    void aNetworkFirewallRuleGroupIsCheckedOnItsArnAndACreateOnThePolicyItNames() {
+        String edge = ruleGroup();
+        String core = ruleGroup();
+        String rules = "network-firewall:DescribeRuleGroup";
+        User user = user("res-nfw-rules");
+        user.policy(allowOn(rules, edge));
+        describeRuleGroup(user, "{\"RuleGroupArn\":\"" + edge + "\"}").statusCode(200);
+        refusedJson(describeRuleGroup(user, "{\"RuleGroupArn\":\"" + core + "\"}"), rules);
+        refusedJson(describeRuleGroup(user, "{\"RuleGroupName\":\"" + edge.substring(edge.lastIndexOf('/') + 1)
+                + "\",\"Type\":\"STATEFUL\"}"), rules);
+
+        String policy = firewallPolicy("data");
+        String firewalls = "arn:aws:network-firewall:" + REGION + ":" + ACCOUNT + ":firewall/";
+        String create = "network-firewall:CreateFirewall";
+        String name = deletedAfterwards("res-nfw-made-" + suffix());
+        String request = firewallRequest(name, policy, teamTag("data"));
+        String tagging = allowOn("network-firewall:TagResource", firewalls + "*");
+        user.policy(allowOn(create, firewalls + "*") + "," + tagging);
+        refusedJson(send(user, "network-firewall", NFW_API + "CreateFirewall", "1.0", request), create);
+        user.policy(allowOn(create, firewalls + "*") + "," + allowOn(create, policy) + "," + tagging);
+        send(user, "network-firewall", NFW_API + "CreateFirewall", "1.0", request).statusCode(200);
+    }
+
+    /** A Network Firewall stateful rule group, deleted afterwards; its ARN. */
+    private String ruleGroup() {
+        String arn = adminJson("network-firewall", NFW_API + "CreateRuleGroup", "1.0")
+                .body("{\"RuleGroupName\":\"res-nfw-rules-" + suffix() + "\",\"Type\":\"STATEFUL\",\"Capacity\":10}")
+                .post("/").then().statusCode(200).extract().path("RuleGroupResponse.RuleGroupArn");
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteRuleGroup", "1.0")
+                .body("{\"RuleGroupArn\":\"" + arn + "\"}").post("/"));
+        return arn;
+    }
+
+    /** A Network Firewall firewall policy passing every packet, tagged with the team, deleted afterwards; its ARN. */
+    private String firewallPolicy(String team) {
+        String arn = adminJson("network-firewall", NFW_API + "CreateFirewallPolicy", "1.0")
+                .body("{\"FirewallPolicyName\":\"res-nfw-policy-" + suffix() + "\",\"FirewallPolicy\":"
+                        + "{\"StatelessDefaultActions\":[\"aws:pass\"],\"StatelessFragmentDefaultActions\":"
+                        + "[\"aws:pass\"]},\"Tags\":" + teamTag(team) + "}")
+                .post("/").then().statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteFirewallPolicy", "1.0")
+                .body("{\"FirewallPolicyArn\":\"" + arn + "\"}").post("/"));
+        return arn;
+    }
+
+    /** A firewall on the policy, tagged with the team, without delete protection, deleted afterwards; its name. */
+    private String networkFirewall(String policy, String team) {
+        String name = deletedAfterwards("res-nfw-" + suffix());
+        adminJson("network-firewall", NFW_API + "CreateFirewall", "1.0")
+                .body(firewallRequest(name, policy, teamTag(team))).post("/").then().statusCode(200);
+        return name;
+    }
+
+    /** The name of a firewall, which is deleted afterwards if a request makes it. */
+    private String deletedAfterwards(String name) {
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteFirewall", "1.0")
+                .body("{\"FirewallName\":\"" + name + "\"}").post("/"));
+        return name;
+    }
+
+    /** A CreateFirewall request for a firewall of the name on the policy, without delete protection, with the tags. */
+    private static String firewallRequest(String name, String policy, String tags) {
+        return "{\"FirewallName\":\"" + name + "\",\"FirewallPolicyArn\":\"" + policy + "\",\"VpcId\":\"vpc-1\","
+                + "\"SubnetMappings\":[{\"SubnetId\":\"subnet-1\"}],\"DeleteProtection\":false,\"Tags\":" + tags + "}";
+    }
+
+    private static ValidatableResponse describeFirewall(User user, String body) {
+        return send(user, "network-firewall", NFW_API + "DescribeFirewall", "1.0", body);
+    }
+
+    private static ValidatableResponse describeRuleGroup(User user, String body) {
+        return send(user, "network-firewall", NFW_API + "DescribeRuleGroup", "1.0", body);
+    }
+
     private static ValidatableResponse glue(String operation, String body) {
         return adminJson("glue", "AWSGlue." + operation).body(body).post("/").then();
     }
@@ -4161,6 +4520,12 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"S3Region\":\"" + REGION + "\",\"S3OutputConfigurations\":{\"Format\":\"PARQUET\",\"Compression\":"
                 + "\"PARQUET\",\"OutputType\":\"CUSTOM\",\"Overwrite\":\"OVERWRITE_REPORT\"}}},"
                 + "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}";
+    }
+
+    /** A JSON request signed as the root of {@code account}, which owns what it makes there. */
+    private static RequestSpecification ownerJson(String account, String service, String target) {
+        return given().header("Authorization", auth(account, REGION, service)).header("X-Amz-Target", target)
+                .contentType("application/x-amz-json-1.1");
     }
 
     private static RequestSpecification adminJson(String service, String target) {
@@ -4351,7 +4716,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .contentType("application/cbor").accept("application/cbor")
                 .body(CBOR_MAPPER.writeValueAsBytes(Map.of("Name", name)))
                 .post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(arn));
         return arn;
     }
@@ -4361,8 +4726,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("EventBusArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteEventBus");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4371,8 +4736,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("SubscriberArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteSubscriber");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4382,16 +4747,23 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "Detail", "{}")));
     }
 
+    /** One JSON event published raw to the EventBridge V2 bus. */
+    private static Map<String, Object> putRawEventsV2(String bus) {
+        return Map.of("EventBusArn", bus, "Entries", List.of(Map.of("Data", "{}".getBytes(StandardCharsets.UTF_8),
+                "SystemMetadata", Map.of("ContentType", "application/json"))));
+    }
+
     private static ValidatableResponse eventsV2(User user, String operation, Map<String, ?> body) throws IOException {
         return user.cbor("events").body(CBOR_MAPPER.writeValueAsBytes(body))
                 .post("/service/AWSEventsV2/operation/" + operation).then();
     }
 
-    /** An RPC v2 CBOR service refuses with {@code AccessDeniedException}, a 403, naming the missing permission. */
-    private static void refusedCbor(ValidatableResponse response, String action) throws IOException {
+    /** EventBridge V2 writes its modeled AccessDeniedException with a {@code Message} member and the full shape id. */
+    private static void refusedEventsV2(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains(action), error.toString());
+        assertEquals("com.amazon.nexus.v20250515.exceptions#AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("Message").asString().contains(action), error.toString());
+        assertFalse(error.has("message"), error.toString());
     }
 
     private static String publishVersion(String arn) {
@@ -4467,6 +4839,100 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(body).post("/").then();
     }
 
+    /**
+     * An Elastic Beanstalk environment a request names by its name alone is checked under the ARN its application's
+     * name is part of, which Elastic Beanstalk finds, and an {@code aws:ResourceTag} condition reads the tags it keeps
+     * on the environment.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsNameIsCheckedUnderItsApplication() {
+        String application = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(application, "web");
+
+        User user = user("res-eb");
+        user.policy(allowOn("elasticbeanstalk:UpdateEnvironment", "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT
+                + ":environment/" + application + "/" + mine));
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * An Elastic Beanstalk application, application version or configuration template is checked on its own ARN, which
+     * the members of the request naming it fill: the application's name, and the version's label or the template's
+     * name after it.
+     */
+    @Test
+    void anElasticBeanstalkApplicationVersionOrTemplateIsCheckedOnItsOwnArn() {
+        String application = beanstalkApplication();
+        String other = beanstalkApplication();
+        for (String label : List.of("v1", "v2")) {
+            admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", label)
+                    .post("/").then().statusCode(200);
+        }
+        String arn = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-eb-app");
+
+        user.policy(allowOn("elasticbeanstalk:UpdateApplication", arn + "application/" + application));
+        beanstalk(user, "UpdateApplication").formParam("ApplicationName", application)
+                .formParam("Description", "checked").post("/").then().statusCode(200);
+        refused(beanstalk(user, "UpdateApplication").formParam("ApplicationName", other)
+                .formParam("Description", "checked").post("/").then(), "elasticbeanstalk:UpdateApplication");
+
+        user.policy(allowOn("elasticbeanstalk:DescribeConfigurationSettings",
+                arn + "configurationtemplate/" + application + "/mine"));
+        beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                .formParam("TemplateName", "mine").post("/").then().statusCode(200);
+        refused(beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                        .formParam("TemplateName", "theirs").post("/").then(),
+                "elasticbeanstalk:DescribeConfigurationSettings");
+
+        user.policy(allowOn("elasticbeanstalk:DeleteApplicationVersion",
+                arn + "applicationversion/" + application + "/v1"));
+        refused(beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v2").post("/").then(), "elasticbeanstalk:DeleteApplicationVersion");
+        beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v1").post("/").then().statusCode(200);
+    }
+
+    /** Creates an application as the admin, deleted with its environments after the test, and returns its name. */
+    private String beanstalkApplication() {
+        String application = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application)
+                .formParam("TerminateEnvByForce", "true").post("/"));
+        return application;
+    }
+
+    /** An Elastic Beanstalk request of {@code action} as {@code user}, its members still to give. */
+    private static RequestSpecification beanstalk(User user, String action) {
+        return user.query("elasticbeanstalk", action).formParam("Version", "2010-12-01");
+    }
+
+    /** Creates an environment of the application as the admin, tagged with {@code team}, and returns its name. */
+    private static String beanstalkEnvironment(String application, String team) {
+        String name = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateEnvironment").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("EnvironmentName", name)
+                .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team)
+                .post("/").then().statusCode(200);
+        return name;
+    }
+
+    /** An UpdateEnvironment naming the environment by its name alone, as {@code user}. */
+    private static ValidatableResponse updateEnvironment(User user, String name) {
+        return beanstalk(user, "UpdateEnvironment")
+                .formParam("EnvironmentName", name).formParam("Description", "checked").post("/").then();
+    }
+
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
         response.statusCode(403).body(containsString("not authorized to perform: " + action));
@@ -4491,8 +4957,13 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     private User user(String name) {
+        return userIn(ADMIN, name);
+    }
+
+    /** An IAM user of the account whose root key is {@code root}, which that root makes. */
+    private User userIn(String root, String name) {
         String userName = name + "-" + suffix();
-        return new User(userName, EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ADMIN, "iam"),
+        return new User(root, userName, EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(root, "iam"),
                 userName).accessKeyId());
     }
 
@@ -4504,11 +4975,12 @@ class IamRequestResourceEnforcementIntegrationTest {
         return Long.toString(System.nanoTime(), 36);
     }
 
-    /** An IAM user whose one inline policy each test replaces. */
-    private record User(String name, String accessKeyId) {
+    /** An IAM user of the account whose root key is {@code root}, whose one inline policy each test replaces. */
+    private record User(String root, String name, String accessKeyId) {
 
         void policy(String statements) {
-            admin("iam").formParam("Action", "PutUserPolicy").formParam("UserName", name)
+            given().header("Authorization", auth(root, "iam")).formParam("Action", "PutUserPolicy")
+                    .formParam("UserName", name)
                     .formParam("PolicyName", "p")
                     .formParam("PolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}")
                     .post("/").then().statusCode(200);

@@ -1,12 +1,9 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.HybridStorage;
@@ -30,6 +27,11 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -55,8 +57,8 @@ import static org.mockito.Mockito.when;
 class AthenaBatchQueryServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "742440000001";
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     @TempDir
     Path directory;
 
@@ -71,10 +73,10 @@ class AthenaBatchQueryServiceTest {
         ObjectNode expected = (ObjectNode) before.deepCopy();
         expected.remove("_flociRegion");
         assertEquals(expected, result.path("QueryExecutions").get(0));
-        assertEquals("QUERY_EXECUTION_NOT_FOUND", result.path("UnprocessedQueryExecutionIds").get(0).path("ErrorCode").asText());
+        assertEquals("QUERY_EXECUTION_NOT_FOUND", JsonNodes.asText(result.path("UnprocessedQueryExecutionIds").get(0).path("ErrorCode")));
         assertEquals(before, MAPPER.valueToTree(fixture.queries.get("known").orElseThrow()));
         stored.setQuery("changed after read");
-        assertEquals("SELECT 7", result.path("QueryExecutions").get(0).path("Query").asText());
+        assertEquals("SELECT 7", JsonNodes.asText(result.path("QueryExecutions").get(0).path("Query")));
     }
 
 
@@ -90,7 +92,7 @@ class AthenaBatchQueryServiceTest {
         JsonNode before = MAPPER.valueToTree(scoped);
         JsonNode response = MAPPER.valueToTree(defaultOwner.batch.batchGet(REGION, request(alias)));
         assertTrue(response.path("QueryExecutions").isEmpty());
-        assertEquals(alias, response.path("UnprocessedQueryExecutionIds").get(0).path("QueryExecutionId").asText());
+        assertEquals(alias, JsonNodes.asText(response.path("UnprocessedQueryExecutionIds").get(0).path("QueryExecutionId")));
         assertEquals(before, MAPPER.valueToTree(raw.get(alias).orElseThrow()));
         assertTrue(raw.get(ACCOUNT + "/" + alias).isEmpty());
         Fixture actualOwner = new Fixture(raw, storedAccount);
@@ -147,7 +149,7 @@ class AthenaBatchQueryServiceTest {
         current.storeRegion("cn-north-1");
         Fixture fixture = new Fixture(new InMemoryStorage<>());
         assertEquals(before, MAPPER.readTree(MAPPER.writeValueAsBytes(fixture.batch.wireExecution(current))));
-        assertEquals("cn-north-1", MAPPER.valueToTree(current).path("_flociRegion").asText());
+        assertEquals("cn-north-1", JsonNodes.asText(MAPPER.valueToTree(current).path("_flociRegion")));
     }
 
     @Test
@@ -217,7 +219,7 @@ class AthenaBatchQueryServiceTest {
                 new ResultConfiguration("s3://batch-fixture/results/"));
         QueryExecution record = fixture.queries.get(id).orElseThrow();
         assertEquals(REGION, record.storedRegion());
-        assertEquals(REGION, MAPPER.valueToTree(record).path("_flociRegion").asText());
+        assertEquals(REGION, JsonNodes.asText(MAPPER.valueToTree(record).path("_flociRegion")));
         assertFalse(fixture.batch.wireExecution(record).has("_flociRegion"));
         assertFalse(fixture.batch.wireExecution(record).has("storedRegion"));
     }
@@ -280,8 +282,8 @@ class AthenaBatchQueryServiceTest {
         assertFalse(reader.isAlive());
         assertNull(failure.get());
         JsonNode status = result.get().path("QueryExecutions").get(0).path("Status");
-        assertEquals("SUCCEEDED", status.path("State").asText());
-        assertEquals(completed.getEpochSecond(), status.path("CompletionDateTime").asLong());
+        assertEquals("SUCCEEDED", JsonNodes.asText(status.path("State")));
+        assertEquals(completed.getEpochSecond(), JsonNodes.asLong(status.path("CompletionDateTime"), 0L));
     }
 
     @ParameterizedTest

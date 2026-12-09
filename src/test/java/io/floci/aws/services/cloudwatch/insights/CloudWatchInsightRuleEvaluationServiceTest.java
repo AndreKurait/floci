@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.insights;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +11,7 @@ import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;

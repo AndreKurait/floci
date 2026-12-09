@@ -1,11 +1,14 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -30,9 +33,9 @@ import java.util.regex.Pattern;
 /** Complete, read-only registry reads. Callers hold the physical manifest semaphore. */
 final class EcrLifecyclePreviewInventory implements AutoCloseable {
 
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private static final Set<String> IMAGE_TYPES = Set.of("application/vnd.oci.image.manifest.v1+json",
             "application/vnd.docker.distribution.manifest.v2+json");
     private static final String ACCEPT = String.join(", ", IMAGE_TYPES)
@@ -130,13 +133,13 @@ final class EcrLifecyclePreviewInventory implements AutoCloseable {
             }
             if ("tags".equals(member)) {
                 String expectedName = path.substring(4, path.length() - "/tags/list".length());
-                if (!document.path("name").isTextual() || !expectedName.equals(document.path("name").textValue())) {
+                if (!document.path("name").isString() || !expectedName.equals(document.path("name").textValue())) {
                     throw unavailable("Registry tag page does not identify the requested repository");
                 }
             }
             if (rows.isArray()) {
                 for (JsonNode row : rows) {
-                    if (!row.isTextual() || row.textValue().isEmpty() || !values.add(row.textValue())) {
+                    if (!row.isString() || row.textValue().isEmpty() || !values.add(row.textValue())) {
                         throw unavailable("Registry inventory pages contain invalid or repeated entries");
                     }
                     result.add(row.textValue());
@@ -193,7 +196,7 @@ final class EcrLifecyclePreviewInventory implements AutoCloseable {
                 || image.has("manifests") || image.has("subject") || image.has("artifactType")) {
             throw unavailable("Lifecycle preview does not support manifest lists, indexes or reference artifacts");
         }
-        if (image.has("mediaType") && !manifest.mediaType().equals(image.path("mediaType").asText())) {
+        if (image.has("mediaType") && !manifest.mediaType().equals(image.path("mediaType").asString())) {
             throw unavailable("Registry manifest media types disagree");
         }
         JsonNode layers = image.get("layers");
@@ -207,7 +210,7 @@ final class EcrLifecyclePreviewInventory implements AutoCloseable {
     }
 
     private void verifyBlob(String repository, JsonNode descriptor) {
-        if (descriptor == null || !descriptor.isObject() || !descriptor.path("digest").isTextual()
+        if (descriptor == null || !descriptor.isObject() || !descriptor.path("digest").isString()
                 || !DIGEST.matcher(descriptor.path("digest").textValue()).matches()
                 || !descriptor.path("size").isIntegralNumber() || !descriptor.path("size").canConvertToLong()
                 || descriptor.path("size").longValue() < 0) {
@@ -253,7 +256,7 @@ final class EcrLifecyclePreviewInventory implements AutoCloseable {
                 throw unavailable("Registry inventory returned an empty document");
             }
             return node;
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw unavailable("Registry inventory returned malformed JSON");
         }
     }

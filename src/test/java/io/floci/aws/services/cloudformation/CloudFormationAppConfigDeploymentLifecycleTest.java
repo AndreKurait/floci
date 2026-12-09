@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appconfig.AppConfigAlarmMonitor;
 import io.floci.aws.services.appconfig.AppConfigS3Source;
@@ -15,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -31,7 +32,7 @@ import static org.mockito.Mockito.mock;
 class CloudFormationAppConfigDeploymentLifecycleTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private InMemoryStorageFactory storage;
     private AppConfigService appconfig;
     private CloudFormationService cfn;

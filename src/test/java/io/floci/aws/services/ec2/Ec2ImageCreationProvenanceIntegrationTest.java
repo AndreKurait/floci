@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.Image;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;

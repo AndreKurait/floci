@@ -1,15 +1,17 @@
 package io.floci.aws.services.iam;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -112,7 +114,7 @@ final class AwsManagedPolicies {
 
     /** {@code arn:<partition>:iam::aws:policy}, without the trailing slash of the path. */
     static String arnPrefix(String partition) {
-        return AwsArnUtils.Arn.global(partition, "iam", "aws", "policy").toString();
+        return AwsArnUtils.Arn.global(partition, "iam", "aws", IamResourceType.POLICY.stem()).toString();
     }
 
     /** True for an AWS managed policy ARN in any partition ({@code arn:aws-cn:iam::aws:policy/...}). */
@@ -162,7 +164,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy catalog not found on the classpath: " + CATALOG_RESOURCE_NAME);
             }
-            ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
+            ObjectMapper mapper = JacksonConfig.yamlMapper();
             Catalog catalog = mapper.readValue(in, Catalog.class);
             Map<String, JsonNode> documents = loadDocuments();
             Map<String, VersionEntry> versions = loadVersions();
@@ -187,9 +189,9 @@ final class AwsManagedPolicies {
             LOG.debugv("Loaded {0} AWS managed policies from {1}, {2} and {3}",
                     defs.size(), CATALOG_RESOURCE_NAME, DOCUMENTS_RESOURCE_NAME, VERSIONS_RESOURCE_NAME);
             return List.copyOf(defs);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new UncheckedIOException(
-                    "Failed to read the AWS managed policy catalog: " + CATALOG_RESOURCE_NAME, e);
+                    "Failed to read the AWS managed policy catalog: " + CATALOG_RESOURCE_NAME, JacksonExceptions.asIOException(e));
         }
     }
 
@@ -226,7 +228,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy documents not found on the classpath: " + DOCUMENTS_RESOURCE_NAME);
             }
-            ObjectMapper jsonMapper = new ObjectMapper();
+            ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
             return jsonMapper.readValue(in, jsonMapper.getTypeFactory()
                     .constructMapType(Map.class, String.class, JsonNode.class));
         }
@@ -239,7 +241,7 @@ final class AwsManagedPolicies {
                 throw new IllegalStateException(
                         "AWS managed policy versions not found on the classpath: " + VERSIONS_RESOURCE_NAME);
             }
-            ObjectMapper jsonMapper = new ObjectMapper();
+            ObjectMapper jsonMapper = JacksonConfig.jsonMapper();
             return jsonMapper.readValue(in, jsonMapper.getTypeFactory()
                     .constructMapType(Map.class, String.class, VersionEntry.class));
         }

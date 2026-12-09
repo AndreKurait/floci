@@ -22,7 +22,7 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

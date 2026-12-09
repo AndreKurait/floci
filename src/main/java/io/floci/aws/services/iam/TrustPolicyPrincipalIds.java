@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -14,8 +15,8 @@ import java.util.regex.Pattern;
 /** Transforms only the role and user identities in a trust policy's Principal.AWS entries. */
 final class TrustPolicyPrincipalIds {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern ID = Pattern.compile("(?:AROA|AIDA)[A-Z0-9]+");
 
     private TrustPolicyPrincipalIds() {
@@ -32,7 +33,7 @@ final class TrustPolicyPrincipalIds {
         JsonNode root;
         try {
             root = MAPPER.readTree(document);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // Reading or restoring a historical row must preserve an older accepted document.
             return document;
         }
@@ -47,7 +48,7 @@ final class TrustPolicyPrincipalIds {
                 continue;
             }
             JsonNode aws = principal.path("AWS");
-            if (aws.isTextual()) {
+            if (aws.isString()) {
                 String replacement = mapping.apply(aws.textValue());
                 if (!replacement.equals(aws.textValue())) {
                     principal.put("AWS", replacement);
@@ -56,7 +57,7 @@ final class TrustPolicyPrincipalIds {
             } else if (aws instanceof ArrayNode array) {
                 for (int index = 0; index < array.size(); index++) {
                     JsonNode entry = array.get(index);
-                    if (entry.isTextual()) {
+                    if (entry.isString()) {
                         String replacement = mapping.apply(entry.textValue());
                         if (!replacement.equals(entry.textValue())) {
                             array.set(index, MAPPER.getNodeFactory().textNode(replacement));

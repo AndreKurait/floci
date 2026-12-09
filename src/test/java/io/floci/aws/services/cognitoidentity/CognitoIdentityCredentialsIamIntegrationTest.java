@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -30,6 +29,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -209,7 +209,7 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                     assertTrue(admin.listIdentities(r -> r.identityPoolId(otherPool).maxResults(60)).identities().isEmpty());
                 }
                 String issuer = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(developer.token().split("\\.")[1]))
-                        .path("iss").asText();
+                        .path("iss").asString();
                 Credentials enhanced = publicClient.getCredentialsForIdentity(r -> r.identityId(developer.identityId())
                         .logins(Map.of(issuer, developer.token()))).credentials();
                 sessions.add(enhanced.accessKeyId());

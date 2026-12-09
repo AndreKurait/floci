@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -40,6 +39,9 @@ import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.SimplePrefix;
 import software.amazon.awssdk.services.s3.model.TargetObjectKeyFormat;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -84,7 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(90)
 class S3ServerAccessLoggingSdkTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "741624100002";
     private static final DateTimeFormatter LOG_TIME =
@@ -100,6 +102,9 @@ class S3ServerAccessLoggingSdkTest {
 
     @Inject
     Clock clock;
+
+    @Inject
+    S3AccessLogs accessLogs;
 
     @Test
     void realCrudVersionAndRangeResponsesAppearInDeliveredLogObjects() {
@@ -133,7 +138,7 @@ class S3ServerAccessLoggingSdkTest {
             Map<String, LogRow> rows = owned.awaitRows(target, "logs/",
                     Set.of(put.responseMetadata().requestId(), get.response().responseMetadata().requestId(),
                             head, range.response().responseMetadata().requestId(), list, delete, missingId));
-            check(rows.get(put.responseMetadata().requestId()), "REST.PUT.OBJECT", 200, "-", "-", "-");
+            check(rows.get(put.responseMetadata().requestId()), "REST.PUT.OBJECT", 200, "-", "-", Integer.toString(body.length));
             check(rows.get(get.response().responseMetadata().requestId()), "REST.GET.OBJECT", 200,
                     version, Integer.toString(body.length), Integer.toString(body.length));
             check(rows.get(head), "REST.HEAD.OBJECT", 200, version, "-", Integer.toString(body.length));
@@ -149,7 +154,7 @@ class S3ServerAccessLoggingSdkTest {
                 assertEquals("-", row.field(5), "Verification-disabled traffic has no verified requester");
                 assertEquals("-", row.field(20));
                 assertEquals("-", row.field(22));
-                assertEquals("-", row.field(14));
+                assertTrue(Long.parseLong(row.field(14)) >= 0, "Total request time is measured at socket completion");
                 assertEquals("-", row.field(15));
                 assertEquals("-", row.field(27));
                 assertFalse(row.field(19).equals("-"));
@@ -185,8 +190,12 @@ class S3ServerAccessLoggingSdkTest {
             if ("EventTime".equals(format)) {
                 assertEquals(Instant.from(LOG_TIME.parse(row.field(3))).truncatedTo(ChronoUnit.DAYS), timestamp);
             } else {
-                assertFalse(timestamp.isBefore(before));
-                assertFalse(timestamp.isAfter(after));
+                assertFalse(timestamp.isBefore(before),
+                        "Delivered key " + row.objectKey + " timestamp " + timestamp + " predates request bound " + before
+                                + "; clock=" + clock.getClass().getName());
+                assertFalse(timestamp.isAfter(after),
+                        "Delivered key " + row.objectKey + " timestamp " + timestamp + " exceeds delivery bound " + after
+                                + "; clock=" + clock.getClass().getName());
             }
         }
     }
@@ -351,6 +360,7 @@ class S3ServerAccessLoggingSdkTest {
             int listRequests = 0;
             Set<String> keys;
             do {
+                accessLogs.deliver();
                 keys = owned.keys(source, "logs/");
                 listRequests++;
                 if (!keys.isEmpty()) {
@@ -383,7 +393,6 @@ class S3ServerAccessLoggingSdkTest {
             assertEquals("-", row.field(5));
             assertEquals("-", row.field(20));
             assertEquals("-", row.field(22));
-            Set<String> before = owned.keys(target, "logs/");
             String sentinel = "local-query-signature-" + owned.marker;
             S3Client query = owned.client(ACCOUNT, Region.US_EAST_1, new ExecutionInterceptor() {
                 @Override
@@ -391,8 +400,12 @@ class S3ServerAccessLoggingSdkTest {
                     return context.httpRequest().toBuilder().putRawQueryParameter("X-Amz-Signature", sentinel).build();
                 }
             }, true);
-            assertEquals("payload", query.getObjectAsBytes(b -> b.bucket(source.name).key("object")).asUtf8String());
-            owned.unchanged(target, "logs/", before);
+            ResponseBytes<GetObjectResponse> queryResponse = query.getObjectAsBytes(b -> b.bucket(source.name).key("object"));
+            assertEquals("payload", queryResponse.asUtf8String());
+            String queryId = queryResponse.response().responseMetadata().requestId();
+            LogRow queryRow = owned.awaitRows(target, "logs/", Set.of(queryId)).get(queryId);
+            assertFalse(queryRow.field(9).contains("X-Amz-Signature"));
+            assertEquals("-", queryRow.field(5), "An unverified query cannot claim a caller");
             assertTrue(owned.rows(target, "logs/").values().stream().noneMatch(value -> value.line.contains(sentinel)));
         }
     }
@@ -670,6 +683,7 @@ class S3ServerAccessLoggingSdkTest {
             long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
             Map<String, LogRow> found;
             do {
+                accessLogs.deliver();
                 found = rows(target, prefix);
                 if (found.keySet().containsAll(requestIds)) {
                     return found;
@@ -683,6 +697,7 @@ class S3ServerAccessLoggingSdkTest {
         void unchanged(Held target, String prefix, Set<String> before) {
             long deadline = System.nanoTime() + Duration.ofMillis(600).toNanos();
             do {
+                accessLogs.deliver();
                 assertEquals(before, keys(target, prefix));
                 sleep(100);
             } while (System.nanoTime() < deadline);
@@ -701,8 +716,8 @@ class S3ServerAccessLoggingSdkTest {
             policy.putObject("Bucket").put("Ref", "Destination");
             try {
                 policy.set("PolicyDocument", MAPPER.readTree(policy(target, source, false)));
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
             ObjectNode origin = resources.putObject("Source").put("Type", "AWS::S3::Bucket")
                     .put("DependsOn", "Policy").putObject("Properties").put("BucketName", source.name);

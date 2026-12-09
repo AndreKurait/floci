@@ -10,6 +10,7 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
 import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.SocketAddress;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
@@ -102,6 +103,11 @@ class EmbeddedDnsServerAddressTest {
 
     @SuppressWarnings("unchecked")
     private EmbeddedDnsServer server(EmulatorConfig config, boolean inContainer) {
+        return server(config, inContainer, List.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private EmbeddedDnsServer server(EmulatorConfig config, boolean inContainer, List<DnsSuffixSource> sources) {
         ContainerDetector containerDetector = mock(ContainerDetector.class);
         when(containerDetector.isRunningInContainer()).thenReturn(inContainer);
         CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
@@ -111,7 +117,7 @@ class EmbeddedDnsServerAddressTest {
         when(socket.close()).thenReturn(Future.succeededFuture());
         when(socket.localAddress()).thenAnswer(invocation -> SocketAddress.inetSocketAddress(
                 listeningPort.get(), "127.0.0.1"));
-        when(vertx.createNetServer(any())).thenReturn(tcp);
+        when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(tcp);
         when(tcp.connectHandler(any())).thenReturn(tcp);
         when(tcp.close()).thenReturn(Future.succeededFuture());
         when(tcp.actualPort()).thenAnswer(invocation -> listeningPort.get());
@@ -119,8 +125,29 @@ class EmbeddedDnsServerAddressTest {
             listeningPort.set(invocation.getArgument(0));
             return Future.succeededFuture(tcp);
         });
+        Instance<DnsSuffixSource> suffixSources = mock(Instance.class);
+        when(suffixSources.iterator()).thenAnswer(invocation -> sources.iterator());
         return new EmbeddedDnsServer(config, containerDetector, vertx, mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), currentContainer, dockerBridge);
+                mock(Instance.class), mock(Instance.class), suffixSources, currentContainer, dockerBridge);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void injectedProviderSuffixesRetainAwsSpoofingAndBothListeners(boolean spoof) {
+        EmulatorConfig config = config(OptionalInt.of(5354), false);
+        when(config.dns().spoofAwsEndpoints()).thenReturn(spoof);
+        when(socket.listen(5354, "127.0.0.1")).thenReturn(Future.succeededFuture(socket));
+        EmbeddedDnsServer server = server(config, false, List.of(() -> List.of("provider.example.test")));
+        try {
+            assertEquals(5354, server.listenerPort());
+            assertTrue(server.matchesSuffix("nested.provider.example.test"));
+            assertTrue(server.matchesSuffix("localhost.floci.io"));
+            assertEquals(spoof, server.matchesSuffix("sts.us-east-1.amazonaws.com"));
+            verify(tcp).listen(5354, "127.0.0.1");
+            verify(socket).listen(5354, "127.0.0.1");
+        } finally {
+            server.stop();
+        }
     }
 
     @Test

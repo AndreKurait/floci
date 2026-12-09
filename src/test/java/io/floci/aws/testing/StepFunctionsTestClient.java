@@ -1,10 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.restassured.response.Response;
 import org.awaitility.Awaitility;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ public final class StepFunctionsTestClient {
              "Principal":{"Service":"lambda.amazonaws.com"}}]}
             """;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(25);
 
     private final int port;
@@ -152,7 +153,7 @@ public final class StepFunctionsTestClient {
         history.then().statusCode(200);
         List<JsonNode> events = new ArrayList<>();
         for (JsonNode event : MAPPER.readTree(history.asString()).path("events")) {
-            if (type.equals(event.path("type").asText())) {
+            if (type.equals(event.path("type").asString())) {
                 events.add(event);
             }
         }

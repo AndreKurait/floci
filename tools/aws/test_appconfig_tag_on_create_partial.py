@@ -5,27 +5,38 @@ import json
 import pytest
 
 import regen_iam_tag_on_create as r
-from test_regen_iam_tag_on_create import TAG_SHAPES, model, reference, structure
+from test_regen_iam_tag_on_create import (TAG_SHAPES, descriptions, model, query_names, reference,
+                                        rest_models, structure)
 
 
 NAMES = [
     "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
     "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
-    "StartExperimentRun",
+    "StartExperimentRun", "TagResource", "UntagResource",
 ]
 
 
 @pytest.fixture
 def partial_document(monkeypatch, tmp_path):
     operations = NAMES + ["FutureCreate"]
-    public = reference("appconfig", {name: ["appconfig:TagResource"] for name in operations},
-                       keys={name: ["aws:RequestTag/${TagKey}", "aws:TagKeys"] for name in operations})
-    sdk = model({name: "Input" for name in operations},
-                {"Input": structure(Tags="TagMap"), **TAG_SHAPES}, protocol="rest-json")
+    public = reference("appconfig", {
+        name: [] if name in {"TagResource", "UntagResource"} else ["appconfig:TagResource"]
+        for name in operations
+    }, keys={name: ["aws:RequestTag/${TagKey}", "aws:TagKeys"] for name in operations},
+        tagging={"TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"],
+                 "UntagResource": ["aws:TagKeys"]})
+    sdk = model({name: "UntagInput" if name == "UntagResource" else "Input" for name in operations},
+                {"Input": structure(Tags="TagMap"),
+                 "UntagInput": structure(tagKeys={"shape": "TagKeys", "location": "querystring"}),
+                 "TagKeys": {"type": "list", "member": {"shape": "String"}},
+                 **TAG_SHAPES}, protocol="rest-json")
     monkeypatch.setattr(r, "NAMESPACES", ("appconfig",))
-    monkeypatch.setattr(r, "load_models", lambda data, clients: {"appconfig": sdk})
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS"):
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"appconfig": sdk} if "appconfig" in clients else {})
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES"):
         monkeypatch.setattr(r, name, {})
+    descriptions(monkeypatch, tmp_path)
+    query_names(monkeypatch, tmp_path, {})
+    rest_models(monkeypatch, {})
     return r.build([public], "public-contract-fixture", tmp_path, "test"), public
 
 
@@ -36,9 +47,13 @@ def test_only_the_reviewed_appconfig_operations_are_generated(partial_document):
     assert set(document["operations"]) == {"appconfig:" + name for name in NAMES}
     assert "appconfig" not in document["notCovered"]
     assert r.validate(document) == []
-    for entry in document["operations"].values():
-        assert entry == {"tagging": ["appconfig:TagResource"], "requestTags": True,
-                         "tags": [{"member": "Tags{}"}]}
+    for name in NAMES[:-2]:
+        assert document["operations"]["appconfig:" + name] == {
+            "tagging": ["appconfig:TagResource"], "requestTags": True, "tags": [{"member": "Tags{}"}]}
+    assert document["operations"]["appconfig:TagResource"] == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags{}"}]}
+    assert document["operations"]["appconfig:UntagResource"] == {
+        "tagging": [], "requestTags": True, "tagKeys": [{"member": "tagKeys[]", "location": "querystring"}]}
     upstream = r.tag_on_create_operations([public])
     untrue, added = r.verify_against(document, upstream)
     assert untrue == []

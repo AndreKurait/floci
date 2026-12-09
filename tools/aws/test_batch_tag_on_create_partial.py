@@ -47,6 +47,9 @@ def test_reference_comparison_leaves_excluded_batch_creates_outside_coverage():
 
 
 def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypatch, tmp_path):
+    # The full Batch integration now reads member-scoped tagging. An explicitly limited addition must still
+    # preserve its declared subset, without requiring evidence for operations it deliberately excludes.
+    monkeypatch.setitem(r.PARTIAL_NAMESPACES, "batch", ["CreateSchedulingPolicy"])
     vendored = json.loads((Path(__file__).resolve().parents[2]
                           / "src/main/resources/aws/iam-tag-on-create.json").read_text())
     original = {name: value for name, value in vendored["operations"].items()
@@ -61,15 +64,22 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
         upstream["batch:" + name] = {"tagging": ["batch:TagResource"], "createAction": False,
                                      "requestTags": True, "clients": ["batch"]}
     monkeypatch.setattr(r, "tag_on_create_operations", lambda documents: dict(sorted(upstream.items())))
-    monkeypatch.setattr(r, "with_rest_operations", lambda upstream, documents, given: upstream, raising=False)
-    monkeypatch.setattr(r, "rest_operations", lambda data: {}, raising=False)
+    monkeypatch.setattr(r, "with_rest_operations", lambda upstream, documents, given, scopes: upstream)
+    monkeypatch.setattr(r, "rest_operations", lambda data, scopes, namespaces: {})
+    monkeypatch.setattr(r, "rest_scopes", lambda data: {})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {})
+    # The synthetic reference and models carry no source-fetch questions. Validation below
+    # still checks every retained entry against the actual vendored source wording.
     monkeypatch.setattr(r, "_check_overrides", lambda covered: None)
-    monkeypatch.setattr(r, "_unmatched_exclusions", lambda covered, namespaces, data: [])
+    monkeypatch.setattr(r, "request_tag_key_problems", lambda documents, covered: [])
+    monkeypatch.setattr(r, "description_problems", lambda requests: [])
+    monkeypatch.setattr(r, "query_name_problems", lambda namespaces, data: [])
     monkeypatch.setattr(r, "entry_for", lambda operation, value, models:
                         copy.deepcopy(vendored["operations"].get(operation, document()["operations"]["batch:CreateSchedulingPolicy"])))
     monkeypatch.setattr(r, "resource_arns", lambda documents, namespaces: vendored["resourceArns"])
-    generated = r.build([], "fixture", tmp_path, "fixture")
+    documents = [{"Name": "s3", "Actions": [{"Name": "TagResource",
+                  "Annotations": {"Properties": {"IsTaggingOnly": True}}}]}]
+    generated = r.build(documents, "fixture", tmp_path, "fixture")
     assert r.validate(generated) == []
     assert {name: value for name, value in generated["operations"].items()
             if not name.startswith("batch:")} == original
@@ -78,7 +88,7 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
         "appconfig": [
             "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
             "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
-            "StartExperimentRun",
+            "StartExperimentRun", "TagResource", "UntagResource",
         ],
         "batch": ["CreateSchedulingPolicy"],
     }

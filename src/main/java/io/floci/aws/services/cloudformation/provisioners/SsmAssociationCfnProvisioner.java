@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,7 +23,7 @@ import java.util.Set;
 @ApplicationScoped
 public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociSsmAssociationUpdate";
     private final SsmService ssm;
 
@@ -91,7 +92,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw validation(key + " must be a string.");
         }
         return value.textValue();
@@ -204,7 +205,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : node) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw validation(property + " must contain strings.");
             }
             values.add(value.textValue());
@@ -263,13 +264,13 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read the SSM association update snapshot.", error);
         }
-        update(snapshot.path("id").asText(), snapshot.path("configuration"), null, snapshot.path("region").asText());
+        update(snapshot.path("id").asString(), snapshot.path("configuration"), null, snapshot.path("region").asString());
         resource.getAttributes().keySet().removeIf(SsmAssociationCfnProvisioner::restorable);
         snapshot.path("attributes").properties().forEach(
-                entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+                entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
         resource.getAttributes().remove(UPDATE_SNAPSHOT);
         return true;
     }

@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerHostConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -31,7 +32,7 @@ class VpcAwsApiBridgeRecoveryTest {
     private final ListContainersCmd listed = mock(ListContainersCmd.class, RETURNS_SELF);
     private final IllegalStateException allocation = new IllegalStateException("Replacement allocation reached");
     private final VpcAwsApiBridge bridge = new VpcAwsApiBridge(
-            config, docker, containers, lifecycle, new ObjectMapper(), endpoint);
+            config, docker, containers, lifecycle, JacksonConfig.jsonMapper(), endpoint);
 
     VpcAwsApiBridgeRecoveryTest() {
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("recovery-owner"));

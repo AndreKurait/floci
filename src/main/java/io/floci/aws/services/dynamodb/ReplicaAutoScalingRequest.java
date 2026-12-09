@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.model.ReplicaAutoScalingState.Policy;
 import io.floci.aws.services.dynamodb.model.ReplicaAutoScalingState.Settings;
 import io.floci.aws.services.dynamodb.model.ReplicaAutoScalingState.TargetTracking;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -163,10 +163,10 @@ record ReplicaAutoScalingRequest(String tableName, Settings write, List<IndexUpd
             }
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw serialization(path + " must be a string");
         }
-        String value = node.textValue();
+        String value = node.stringValue();
         int length = value.codePointCount(0, value.length());
         if (length < minimum || length > maximum) {
             throw validation(path + " length must be between " + minimum + " and " + maximum);

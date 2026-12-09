@@ -102,6 +102,8 @@ class SecurityGroupFirewallPeerFixture {
     final List<String> violations = Collections.synchronizedList(new ArrayList<>());
     final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     BiConsumer<String, String> beforeInstall = (helper, script) -> {};
+    /** {@code floci.network.security-group-enforcement.policy-write-concurrency}; 0 is the default. */
+    int policyWriteConcurrency;
     Consumer<String> beforeInspect = helper -> {};
     Consumer<String> beforeStop = helper -> {};
 
@@ -152,6 +154,7 @@ class SecurityGroupFirewallPeerFixture {
         when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
         when(config.services().ec2().vpcNetworks().isolateAddressSpaces()).thenReturn(false);
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(policyWriteConcurrency);
         EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
         when(dns.getServerIp()).thenReturn(flociAddress);
         return new SecurityGroupFirewallManager(docker(), mock(ContainerBuilder.class),

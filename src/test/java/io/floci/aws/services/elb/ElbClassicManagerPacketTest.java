@@ -1,12 +1,12 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -33,13 +34,13 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -144,7 +145,7 @@ class ElbClassicManagerPacketTest {
                     return id;
                 }).when(lifecycle).create(any(ContainerSpec.class));
                 ElbClassicFrontendManager manager = new ElbClassicFrontendManager(config, ec2, firewall,
-                        networks, builder, lifecycle, new ObjectMapper(), mock(IamService.class),
+                        networks, builder, lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                         mock(AcmService.class), routing, factory);
                 ClassicLoadBalancer lb = new ClassicLoadBalancer();
                 lb.setAccountId("111111111111");

@@ -1,16 +1,19 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.CallerIdentity;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
@@ -18,12 +21,14 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -51,11 +56,12 @@ class WebSocketIntegrationCallerTest {
     private ResourcePolicyProvider provider;
     private ServiceCallAuthorizer direct;
     private WebSocketIntegrationInvoker invoker;
+    private ApiGatewayIntegrationAuthorizer sharedAuthorizer;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iam = mock(IamService.class);
@@ -82,9 +88,20 @@ class WebSocketIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
+        sharedAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), mapper,
-                mock(VtlTemplateEngine.class), direct, new RegionResolver("us-east-1", OWNER), roles, callers);
+                mock(VtlTemplateEngine.class), config, direct, new RegionResolver("us-east-1", OWNER), roles, callers,
+                sharedAuthorizer, mock(SqsStoredResourceArns.class));
 
+    }
+
+    @Test
+    void sharedAuthorizerCanRefuseAnOtherwisePermittedCaller() {
+        doReturn(false).when(sharedAuthorizer).mayCall(any(), any(), any(), any(), any(), any());
+        AwsException refusal = assertThrows(AwsException.class, () -> invoker.invoke("us-east-1", "api", "prod",
+                "$connect", integration, "{}", Map.of(), Map.of(), Map.of(), caller));
+        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        verifyNoInteractions(lambda);
     }
 
     @ParameterizedTest
@@ -186,6 +203,10 @@ class WebSocketIntegrationCallerTest {
 
     @Test
     void legacyStarRetainsExistingLocalCompatibility() {
+        invoker.shutdown();
+        invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
+                mock(VtlTemplateEngine.class), direct, new RegionResolver("us-east-1", OWNER),
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class));
         integration.setCredentialsArn("*");
         assertEquals(200, invoke());
         verifyNoInteractions(iam);
@@ -218,14 +239,44 @@ class WebSocketIntegrationCallerTest {
         verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unsignedInvocationUsesTheFunctionPolicyWithoutBorrowingACaller(boolean allowed) {
+        when(direct.authorize(any(), any(), any(), any(), any()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        int status = invoker.invoke("us-east-1", "api", "prod", routeKey, integration, "{}",
+                Map.of(), Map.of(), Map.of()).statusCode();
+        assertEquals(allowed ? 200 : 500, status);
+        verify(direct, atLeastOnce()).authorize("apigateway", "lambda:InvokeFunction", FUNCTION,
+                "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/$connect", OWNER);
+        verifyNoInteractions(iam);
+        verify(lambda, times(allowed ? 1 : 0)).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(), any());
+    }
+
+    @Test
+    void unsignedInvocationCannotCrossPartitionsEvenWithAResourceGrant() {
+        integration.setIntegrationUri("arn:aws-cn:lambda:cn-north-1:" + OWNER + ":function:backend:live");
+        when(direct.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
+        assertThrows(AwsException.class, () -> invoker.invoke("us-east-1", "api", "prod", routeKey,
+                integration, "{}", Map.of(), Map.of(), Map.of()));
+        verifyNoInteractions(lambda, iam);
+    }
+
     @Test
     void connectionIdentityIsPrivateAndCannotBeDeserializedFromPayload() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ConnectionInfo connection = new ConnectionInfo();
         connection.callerIdentity(caller);
         assertFalse(mapper.writeValueAsString(connection).contains(KEY));
         assertNull(mapper.readValue("{\"callerIdentity\":{\"accessKey\":\"forged\"}}", ConnectionInfo.class)
                 .callerIdentity());
+        connection.callerIdentityRequired(false);
+        String json = mapper.writeValueAsString(connection);
+        assertFalse(json.contains("callerIdentityRequired"));
+        assertTrue(mapper.readValue(json, ConnectionInfo.class).callerIdentityRequired(),
+                "A restored connection cannot silently become unsigned");
+        assertTrue(mapper.readValue("{\"callerIdentityRequired\":false}", ConnectionInfo.class)
+                .callerIdentityRequired(), "Payloads cannot choose the unsigned authorization path");
     }
 
     @AfterEach

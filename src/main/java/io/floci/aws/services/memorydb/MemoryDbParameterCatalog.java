@@ -1,10 +1,11 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +33,7 @@ public class MemoryDbParameterCatalog {
                 throw new IllegalStateException("MemoryDB parameter catalog is missing");
             }
             JsonNode source = mapper.readTree(input);
-            version = source.required("version").asText();
+            version = source.required("version").asString();
             families = Set.copyOf(strings(source.required("families")));
             Map<String, Definition> parameters = new TreeMap<>();
             for (JsonNode parameter : source.required("parameters")) {
@@ -45,15 +46,15 @@ public class MemoryDbParameterCatalog {
             definitions = Collections.unmodifiableMap(parameters);
             Map<String, DefaultGroup> groups = new TreeMap<>();
             for (JsonNode group : source.required("defaultGroups")) {
-                DefaultGroup definition = new DefaultGroup(group.required("name").asText(),
-                        group.required("family").asText(), stringMap(group.required("overrides")));
+                DefaultGroup definition = new DefaultGroup(group.required("name").asString(),
+                        group.required("family").asString(), stringMap(group.required("overrides")));
                 if (!families.contains(definition.family()) || groups.put(definition.name(), definition) != null) {
                     throw new IllegalStateException("Invalid MemoryDB default group");
                 }
                 definition.overrides().forEach((name, value) -> parameter(definition.family(), name).validate(value));
             }
             defaults = Collections.unmodifiableMap(groups);
-        } catch (IOException failure) {
+        } catch (IOException | JacksonException failure) {
             throw new IllegalStateException("Cannot read MemoryDB parameter catalog", failure);
         }
     }
@@ -103,24 +104,24 @@ public class MemoryDbParameterCatalog {
         JsonNode domain = source.required("domain");
         List<Range> ranges = new ArrayList<>();
         for (JsonNode range : domain.path("ranges")) {
-            ranges.add(new Range(range.get(0).isNull() ? null : new BigInteger(range.get(0).asText()),
-                    range.get(1).isNull() ? null : new BigInteger(range.get(1).asText())));
+            ranges.add(new Range(range.get(0).isNull() ? null : new BigInteger(range.get(0).asString()),
+                    range.get(1).isNull() ? null : new BigInteger(range.get(1).asString())));
         }
-        return new Definition(source.required("name").asText(), source.required("defaultValue").asText(),
-                source.required("description").asText(), source.required("modifiable").booleanValue(),
+        return new Definition(source.required("name").asString(), source.required("defaultValue").asString(),
+                source.required("description").asString(), source.required("modifiable").booleanValue(),
                 stringMap(source.required("minimumEngineVersions")),
-                new Domain(domain.required("kind").asText(), List.copyOf(ranges), strings(domain.path("values"))));
+                new Domain(domain.required("kind").asString(), List.copyOf(ranges), strings(domain.path("values"))));
     }
 
     private static List<String> strings(JsonNode source) {
         List<String> values = new ArrayList<>();
-        source.forEach(value -> values.add(value.asText()));
+        source.forEach(value -> values.add(value.asString()));
         return List.copyOf(values);
     }
 
     private static Map<String, String> stringMap(JsonNode source) {
         Map<String, String> result = new TreeMap<>();
-        source.properties().forEach(entry -> result.put(entry.getKey(), entry.getValue().asText()));
+        source.properties().forEach(entry -> result.put(entry.getKey(), entry.getValue().asString()));
         return Map.copyOf(result);
     }
 

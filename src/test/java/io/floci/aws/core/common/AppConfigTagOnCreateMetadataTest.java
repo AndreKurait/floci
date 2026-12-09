@@ -1,13 +1,13 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -19,9 +19,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,11 +34,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class AppConfigTagOnCreateMetadataTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> NAMES = List.of("CreateApplication", "CreateConfigurationProfile",
             "CreateDeploymentStrategy", "CreateEnvironment", "CreateExperimentDefinition", "CreateExtension",
             "CreateExtensionAssociation", "StartDeployment", "StartExperimentRun");
-    private static final Set<String> OPERATIONS = NAMES.stream()
+    private static final List<String> COVERED_NAMES = Stream.concat(NAMES.stream(),
+            Stream.of("TagResource", "UntagResource")).toList();
+    private static final Set<String> OPERATIONS = COVERED_NAMES.stream()
             .map(name -> "appconfig:" + name).collect(Collectors.toSet());
 
     @Test
@@ -44,21 +48,23 @@ class AppConfigTagOnCreateMetadataTest {
         ObjectNode document = document();
         assertEquals(OPERATIONS, TagOnCreateMembers.table().entries().keySet().stream()
                 .filter(operation -> operation.startsWith("appconfig:")).collect(Collectors.toSet()));
-        assertEquals(NAMES, MAPPER.convertValue(document.path("partialNamespaces").path("appconfig"), List.class));
+        assertEquals(COVERED_NAMES, MAPPER.convertValue(document.path("partialNamespaces").path("appconfig"), List.class));
         assertTrue(document.path("notCovered").path("appconfig").isMissingNode());
-        for (String other : List.of("TagResource", "createApplication", "CreateUnreviewedResource")) {
+        for (String other : List.of("createApplication", "CreateUnreviewedResource")) {
             assertNull(TagOnCreateMembers.of("appconfig:" + other), other);
         }
         assertNull(TagOnCreateMembers.of("CreateApplication"));
+        assertNotNull(TagOnCreateMembers.of("appconfig:TagResource"));
+        assertNotNull(TagOnCreateMembers.of("appconfig:UntagResource"));
     }
 
     @Test
     void partialInventoryRejectsMissingExtraAndDuplicateOperationNames() throws Exception {
-        List<String> extra = new ArrayList<>(NAMES);
+        List<String> extra = new ArrayList<>(COVERED_NAMES);
         extra.add("CreateUnreviewedResource");
-        List<String> duplicate = new ArrayList<>(NAMES);
-        duplicate.add(NAMES.getFirst());
-        for (List<String> names : List.of(NAMES.subList(1, NAMES.size()), extra, duplicate)) {
+        List<String> duplicate = new ArrayList<>(COVERED_NAMES);
+        duplicate.add(COVERED_NAMES.getFirst());
+        for (List<String> names : List.of(COVERED_NAMES.subList(1, COVERED_NAMES.size()), extra, duplicate)) {
             ObjectNode invalid = document();
             ((ObjectNode) invalid.path("partialNamespaces")).set("appconfig", MAPPER.valueToTree(names));
             assertThrows(IllegalStateException.class, () -> parse(invalid));
@@ -77,13 +83,13 @@ class AppConfigTagOnCreateMetadataTest {
                 .getBytes(StandardCharsets.UTF_8);
         ContainerRequestContext request = request(bytes);
         TagOnCreate.Tagging tagging = TagOnCreate.of("appconfig:" + operation, request).orElseThrow();
-        assertEquals("appconfig:TagResource", tagging.action());
+        assertEquals(List.of("appconfig:TagResource"), tagging.actions());
         assertTrue(tagging.requestTags());
         assertEquals(List.of(new TagOnCreate.TagSet(null, Map.of("audit", "owned", "scope", "value"))),
                 tagging.checked());
         assertArrayEquals(bytes, request.getEntityStream().readAllBytes());
         Map<String, List<String>> context = TagOnCreate.conditionContext(
-                tagging, tagging.checked().getFirst(), "appconfig:" + operation);
+                tagging, tagging.actions().getFirst(), tagging.checked().getFirst(), "appconfig:" + operation);
         assertEquals(Set.of("aws:RequestTag/audit", "aws:RequestTag/scope", "aws:TagKeys"), context.keySet());
         assertEquals(List.of("owned"), context.get("aws:RequestTag/audit"));
         assertEquals(List.of("value"), context.get("aws:RequestTag/scope"));

@@ -1,9 +1,8 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -18,6 +17,8 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,7 +47,7 @@ import static org.mockito.Mockito.when;
 
 /** One actual cancellation, synchronous shutdown and scheduler lifetime with scripted owned cleanup effects. */
 class Ec2CancelledLaunchShutdownOwnershipTest {
-    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-west-2";
     private static final String VPC = "vpc-cancelled-shutdown";

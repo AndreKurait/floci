@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
@@ -12,6 +10,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,7 +38,7 @@ class SsmPatchBaselineCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
     private static final String ID = "pb-00000000000000001";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SsmPatchBaselineService baselines = mock(SsmPatchBaselineService.class);
     private final SsmPatchBaselineCfnProvisioner provisioner = new SsmPatchBaselineCfnProvisioner(baselines);
 
@@ -143,7 +144,7 @@ class SsmPatchBaselineCfnProvisionerTest {
         current.putArray("PatchGroups").add("one");
         when(baselines.get(address(), REGION)).thenReturn(current);
         AwsException conflict = new AwsException("AlreadyExistsException", "two is occupied", 400);
-        when(baselines.registerGroup(argThat(value -> "two".equals(value.path("PatchGroup").asText())), eq(REGION)))
+        when(baselines.registerGroup(argThat(value -> "two".equals(value.path("PatchGroup").asString())), eq(REGION)))
                 .thenThrow(conflict);
         if (cleanupFails) {
             when(baselines.delete(address(), REGION))
@@ -217,7 +218,7 @@ class SsmPatchBaselineCfnProvisionerTest {
 
     private static List<String> strings(JsonNode values) {
         List<String> result = new ArrayList<>();
-        values.forEach(value -> result.add(value.asText()));
+        values.forEach(value -> result.add(value.asString()));
         return result;
     }
 }

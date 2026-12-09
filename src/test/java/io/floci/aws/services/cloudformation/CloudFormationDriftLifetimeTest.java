@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -14,6 +13,8 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -168,7 +169,7 @@ class CloudFormationDriftLifetimeTest {
             when(config.defaultRegion()).thenReturn(REGION);
             service = new CloudFormationService(mock(CfnResourceDispatcher.class), mock(S3Service.class),
                     mock(SsmService.class), mock(GetStackOutputRoleAuthorizer.class), mock(CfnDynamicReferences.class),
-                    new ObjectMapper(), config, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), factory);
+                    JacksonConfig.jsonMapper(), config, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), factory);
         }
 
         private Stack seed(String lifetime) {

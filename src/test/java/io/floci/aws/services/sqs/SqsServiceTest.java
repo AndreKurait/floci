@@ -6,8 +6,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -16,6 +14,8 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -112,6 +112,26 @@ class SqsServiceTest {
         assertEquals("test-queue", queue.getQueueName());
         assertEquals(BASE_URL + "/000000000000/test-queue", queue.getQueueUrl());
         assertNotNull(queue.getCreatedTimestamp());
+    }
+
+    @Test
+    void aMissingLookupNameCannotFindAQueueNamedNull() {
+        Queue queue = sqsService.createQueue("null", null, "us-east-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl(null, "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", error.getErrorCode());
+        assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl("null", "us-east-1"));
+    }
+
+    @Test
+    void queueLookupKeepsTheStandardAndFifoNameLengthBoundary() {
+        for (String name : List.of("q".repeat(80), "q".repeat(75) + ".fifo")) {
+            Queue queue = sqsService.createQueue(name, null, "us-east-1");
+            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
+        }
+        String tooLong = "q".repeat(81);
+        sqsService.createQueue(tooLong, null, "us-east-1");
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
     }
 
     @Test
@@ -863,6 +883,72 @@ class SqsServiceTest {
                 List.copyOf(store.scanAllAccountsWithRawKeys().keySet()));
     }
 
+    @Test
+    void getQueueAttributes_queueStoredWithoutAnAccountPrefix_isMovedToItsAccountAndFound() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> raw = new InMemoryStorage<>();
+        raw.put(region + "::/000000000000/legacy", prefixedQueue("000000000000", "legacy"));
+        SqsService service = serviceWithStrategy(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                new RegionResolver("us-east-1", "000000000000"), EndpointStrategy.FLOCI);
+
+        Map<String, String> attributes = service.getQueueAttributes(
+                BASE_URL + "/000000000000/legacy", List.of("QueueArn"), region);
+
+        assertEquals("arn:aws:sqs:eu-west-1:000000000000:legacy", attributes.get("QueueArn"));
+        assertEquals(List.of("000000000000/" + region + "::/000000000000/legacy"), List.copyOf(raw.keys()));
+    }
+
+    @Test
+    void getQueueAttributes_queueStoredWithoutAnAccountPrefixForAnotherAccount_isMovedToThatAccount() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> raw = new InMemoryStorage<>();
+        raw.put(region + "::/111111111111/legacy", prefixedQueue("111111111111", "legacy"));
+        SqsService service = serviceWithStrategy(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                new RegionResolver("us-east-1", "000000000000"), EndpointStrategy.FLOCI);
+
+        Map<String, String> attributes = service.getQueueAttributes(
+                BASE_URL + "/111111111111/legacy", List.of("QueueArn"), region);
+
+        assertEquals("arn:aws:sqs:eu-west-1:111111111111:legacy", attributes.get("QueueArn"));
+        assertEquals(List.of("111111111111/" + region + "::/111111111111/legacy"), List.copyOf(raw.keys()));
+    }
+
+    @Test
+    void receiveMessage_messagesStoredWithoutAnAccountPrefix_areReceived() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> rawQueues = new InMemoryStorage<>();
+        rawQueues.put(region + "::/000000000000/legacy", prefixedQueue("000000000000", "legacy"));
+        InMemoryStorage<String, List<Message>> rawMessages = new InMemoryStorage<>();
+        rawMessages.put(region + "::/000000000000/legacy", new ArrayList<>(List.of(new Message("stored before"))));
+        SqsService service = new SqsService(new AccountAwareStorageBackend<>(rawQueues, null, "000000000000"),
+                new AccountAwareStorageBackend<>(rawMessages, null, "000000000000"), null, null, 30, 1048576,
+                BASE_URL, new RegionResolver("us-east-1", "000000000000"), false, null, clock,
+                ReceiptHandle.DEFAULT_SECRET, null, null, EndpointStrategy.FLOCI);
+
+        List<Message> received = service.receiveMessage(BASE_URL + "/000000000000/legacy", 10, 30, 0, region);
+
+        assertEquals(List.of("stored before"), received.stream().map(Message::getBody).toList());
+    }
+
+    @Test
+    void messageOperations_queueStoredWithoutAnAccountPrefix_findTheQueue() {
+        String region = "eu-west-1";
+        InMemoryStorage<String, Queue> raw = new InMemoryStorage<>();
+        raw.put(region + "::/000000000000/legacy", prefixedQueue("000000000000", "legacy"));
+        SqsService service = serviceWithStrategy(new AccountAwareStorageBackend<>(raw, null, "000000000000"),
+                new RegionResolver("us-east-1", "000000000000"), EndpointStrategy.FLOCI);
+        String queueUrl = BASE_URL + "/000000000000/legacy";
+
+        service.sendMessage(queueUrl, "hello", 0, region);
+        Message received = service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
+        service.changeMessageVisibility(queueUrl, received.getReceiptHandle(), 0, region);
+        Message receivedAgain = service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
+        service.deleteMessage(queueUrl, receivedAgain.getReceiptHandle(), region);
+
+        assertEquals("hello", receivedAgain.getBody());
+        assertTrue(service.receiveMessage(queueUrl, 1, 0, 0, region).isEmpty());
+    }
+
     private static Queue prefixedQueue(String accountId, String name) {
         Queue queue = new Queue(name, "http://localhost:4566/sqs/" + accountId + "/" + name);
         queue.setAccountId(accountId);
@@ -1597,6 +1683,28 @@ class SqsServiceTest {
         assertEquals(1, received.size(),
                 "The already-visible message must be returned despite a delayed message in its group");
         assertEquals("A", received.get(0).getBody());
+    }
+
+    @Test
+    void changingVisibilityRestartsTheFifoReceiptTimeout() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("visibility-change.fifo", null, region);
+        String url = queue.getQueueUrl();
+        sqsService.sendMessage(url, "message", 0, "group", "dedup", region);
+        Message received = sqsService.receiveMessage(url, 1, 30, 0, region).getFirst();
+        String receipt = received.getReceiptHandle();
+
+        time.advance(Duration.ofSeconds(20));
+        sqsService.changeMessageVisibility(url, receipt, 15, region);
+        time.advance(Duration.ofSeconds(10));
+        assertTrue(sqsService.receiveMessage(url, 1, 30, 0, region).isEmpty());
+
+        time.advance(Duration.ofSeconds(5));
+        AwsException expired = assertThrows(AwsException.class,
+                () -> sqsService.changeMessageVisibility(url, receipt, 30, region));
+        assertEquals("InvalidParameterValue", expired.getErrorCode());
+        assertTrue(expired.getMessage().contains("receipt handle has expired"));
+        assertEquals(received.getMessageId(), sqsService.receiveMessage(url, 1, 30, 0, region).getFirst().getMessageId());
     }
 
     @Test

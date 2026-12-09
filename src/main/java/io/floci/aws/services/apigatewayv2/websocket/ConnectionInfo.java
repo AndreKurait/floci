@@ -18,6 +18,11 @@ public class ConnectionInfo {
     private String userAgent;
     @JsonIgnore
     private CallerIdentity callerIdentity;
+    @JsonIgnore
+    private boolean callerIdentityRequired = true;
+
+    boolean callerIdentityRequired() { return callerIdentityRequired; }
+    void callerIdentityRequired(boolean required) { this.callerIdentityRequired = required; }
 
     CallerIdentity callerIdentity() { return callerIdentity; }
     void callerIdentity(CallerIdentity identity) { this.callerIdentity = identity; }

@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -10,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -45,7 +47,7 @@ class WebSocketProxyEventFormatTest {
     @Inject
     Clock clock;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String wsApiId;
     private static String echoFnName = "ws-event-format-echo-fn";
@@ -165,22 +167,22 @@ class WebSocketProxyEventFormatTest {
 
         // Verify all required fields exist in requestContext
         assertNotNull(requestContext.get("connectionId"), "requestContext should have connectionId");
-        assertFalse(requestContext.get("connectionId").asText().isEmpty(), "connectionId should not be empty");
+        assertFalse(requestContext.get("connectionId").asString().isEmpty(), "connectionId should not be empty");
 
         assertNotNull(requestContext.get("routeKey"), "requestContext should have routeKey");
         assertNotNull(requestContext.get("eventType"), "requestContext should have eventType");
         assertNotNull(requestContext.get("apiId"), "requestContext should have apiId");
-        assertEquals(wsApiId, requestContext.get("apiId").asText());
+        assertEquals(wsApiId, requestContext.get("apiId").asString());
 
         assertNotNull(requestContext.get("stage"), "requestContext should have stage");
-        assertEquals("test", requestContext.get("stage").asText());
+        assertEquals("test", requestContext.get("stage").asString());
 
         assertNotNull(requestContext.get("domainName"), "requestContext should have domainName");
         assertNotNull(requestContext.get("requestId"), "requestContext should have requestId");
-        assertFalse(requestContext.get("requestId").asText().isEmpty(), "requestId should not be empty");
+        assertFalse(requestContext.get("requestId").asString().isEmpty(), "requestId should not be empty");
 
         assertNotNull(requestContext.get("requestTime"), "requestContext should have requestTime");
-        assertFalse(requestContext.get("requestTime").asText().isEmpty(), "requestTime should not be empty");
+        assertFalse(requestContext.get("requestTime").asString().isEmpty(), "requestTime should not be empty");
 
         assertNotNull(requestContext.get("requestTimeEpoch"), "requestContext should have requestTimeEpoch");
         assertTrue(requestContext.get("requestTimeEpoch").isNumber(), "requestTimeEpoch should be a number");
@@ -206,17 +208,17 @@ class WebSocketProxyEventFormatTest {
 
         // Verify body field contains the original message
         assertNotNull(event.get("body"), "MESSAGE event should have body field");
-        assertEquals(messageText, event.get("body").asText(),
+        assertEquals(messageText, event.get("body").asString(),
                 "body should contain the original message text");
 
         // Verify isBase64Encoded is false
         assertNotNull(event.get("isBase64Encoded"), "MESSAGE event should have isBase64Encoded field");
-        assertFalse(event.get("isBase64Encoded").asBoolean(),
+        assertFalse(JsonNodes.asBoolean(event.get("isBase64Encoded"), false),
                 "isBase64Encoded should be false for text messages");
 
         // Verify eventType is MESSAGE
         JsonNode requestContext = event.get("requestContext");
-        assertEquals("MESSAGE", requestContext.get("eventType").asText(),
+        assertEquals("MESSAGE", requestContext.get("eventType").asString(),
                 "eventType should be MESSAGE");
     }
 
@@ -235,7 +237,7 @@ class WebSocketProxyEventFormatTest {
         // For MESSAGE, body should NOT be null
         assertNotNull(event.get("body"), "MESSAGE event body should not be null");
         assertFalse(event.get("body").isNull(), "MESSAGE event body should not be JSON null");
-        assertEquals("{\"action\":\"test\"}", event.get("body").asText(),
+        assertEquals("{\"action\":\"test\"}", event.get("body").asString(),
                 "MESSAGE body should contain the sent message");
 
         // The DISCONNECT event format is verified by the builder implementation:
@@ -253,7 +255,7 @@ class WebSocketProxyEventFormatTest {
 
         assertNotNull(identity, "requestContext should have identity object");
         assertNotNull(identity.get("sourceIp"), "identity should have sourceIp");
-        assertFalse(identity.get("sourceIp").asText().isEmpty(), "sourceIp should not be empty");
+        assertFalse(identity.get("sourceIp").asString().isEmpty(), "sourceIp should not be empty");
 
         assertNotNull(identity.get("userAgent"), "identity should have userAgent");
         // userAgent may be empty string but the field should exist
@@ -266,7 +268,7 @@ class WebSocketProxyEventFormatTest {
     void domainNameMatchesApiIdAndRegion() throws Exception {
         // domainName is {apiId}.execute-api.{region}.amazonaws.com
         JsonNode event = sendMessageAndGetEvent("{\"action\":\"domain-test\"}");
-        String domainName = event.get("requestContext").get("domainName").asText();
+        String domainName = event.get("requestContext").get("domainName").asString();
 
         // domainName should follow the pattern {apiId}.execute-api.{region}.amazonaws.com
         assertTrue(domainName.startsWith(wsApiId + ".execute-api."),
@@ -307,7 +309,7 @@ class WebSocketProxyEventFormatTest {
         JsonNode event = wrapper.get("proxyEvent");
         assertNotNull(event, "Wrapper should contain proxyEvent");
 
-        long connectedAt = event.get("requestContext").get("connectedAt").asLong();
+        long connectedAt = JsonNodes.asLong(event.get("requestContext").get("connectedAt"), 0L);
 
         // connectedAt should be a reasonable epoch millis timestamp
         assertTrue(connectedAt >= beforeConnect,
@@ -329,7 +331,7 @@ class WebSocketProxyEventFormatTest {
     void messageDirectionIsAlwaysIn() throws Exception {
         // messageDirection is always "IN"
         JsonNode event = sendMessageAndGetEvent("{\"action\":\"direction-test\"}");
-        String messageDirection = event.get("requestContext").get("messageDirection").asText();
+        String messageDirection = event.get("requestContext").get("messageDirection").asString();
 
         assertEquals("IN", messageDirection, "messageDirection should always be 'IN'");
     }
@@ -343,8 +345,8 @@ class WebSocketProxyEventFormatTest {
         JsonNode event = sendMessageAndGetEvent("{\"action\":\"requestid-test\"}");
         JsonNode requestContext = event.get("requestContext");
 
-        String requestId = requestContext.get("requestId").asText();
-        String extendedRequestId = requestContext.get("extendedRequestId").asText();
+        String requestId = requestContext.get("requestId").asString();
+        String extendedRequestId = requestContext.get("extendedRequestId").asString();
 
         assertNotNull(requestId, "requestId should not be null");
         assertNotNull(extendedRequestId, "extendedRequestId should not be null");
@@ -368,9 +370,9 @@ class WebSocketProxyEventFormatTest {
         assertTrue(stageVariables.isObject(), "stageVariables should be an object");
 
         // Verify the configured stage variables are present
-        assertEquals("test", stageVariables.get("env").asText(),
+        assertEquals("test", stageVariables.get("env").asString(),
                 "stageVariables should contain 'env' = 'test'");
-        assertEquals("1.0", stageVariables.get("version").asText(),
+        assertEquals("1.0", stageVariables.get("version").asString(),
                 "stageVariables should contain 'version' = '1.0'");
     }
 
@@ -396,11 +398,11 @@ class WebSocketProxyEventFormatTest {
         assertNotNull(event, "Response should contain proxyEvent");
 
         // Verify isBase64Encoded is true for binary frames
-        assertTrue(event.get("isBase64Encoded").asBoolean(),
+        assertTrue(JsonNodes.asBoolean(event.get("isBase64Encoded"), false),
                 "isBase64Encoded should be true for binary frames");
 
         // Verify body is base64-encoded
-        String body = event.get("body").asText();
+        String body = event.get("body").asString();
         assertNotNull(body, "body should not be null for binary frames");
         // Decode and verify it matches the original binary data
         byte[] decoded = Base64.getDecoder().decode(body);

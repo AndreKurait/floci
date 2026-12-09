@@ -1,9 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -63,11 +65,13 @@ final class IamRestRoutes {
 
     static final String RESOURCE_NAME = "aws/rest-routes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern LABEL = Pattern.compile("\\{[^}]+}");
     private static final Pattern GREEDY = Pattern.compile("\\{[^}]+\\+}");
     private static final Pattern MATRIX_PARAMETERS = Pattern.compile(";[^/]*");
     private static final String MATRIX = "(?:;[^/]*)?";
+    /** What joins a model's name and an older API version of it in the key the generated tables give that version. */
+    private static final String VERSION_MARK = "@";
     private static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS");
 
     private static final int LITERAL = 3;
@@ -77,21 +81,26 @@ final class IamRestRoutes {
 
     /**
      * A matched operation, decoded path labels, generated alternative member locations, whether the route is a
-     * documented model's, whose request carries none of the operation's members, and the model whose route it is.
+     * documented model's, whose request carries none of the operation's members, the model whose route it is, the
+     * API version of that model the route is of: the latest, or an older one an SDK built on it still sends, and the
+     * key the generated tables give that API version under ({@code modelKey}): the model's name for its latest,
+     * {@code <model>@<apiVersion>} for an older one.
      */
     record Match(String operation, Map<String, String> labels, Map<String, String> located, boolean documented,
-                 String model) {
+                 String model, String apiVersion, String modelKey) {
     }
 
     /**
      * A route: its operation, its path as a pattern capturing each label in turn, the labels' names, each segment's
      * rank, the query it names, the members its alternative locates, whether its model is a documented one, the
      * query parameters and headers its operation's request must carry where several operations share the route
-     * ({@code requires}), whether botocore marks the operation deprecated, and its model.
+     * ({@code requires}), whether botocore marks the operation deprecated, its model, the API version of the
+     * model it is of, and the key the generated tables give that API version under.
      */
     private record Route(String operation, String template, Pattern path, Pattern spanning, List<String> labels,
                          int[] ranks, Map<String, String> query, Map<String, String> located, boolean documented,
-                         Set<String> requiredQuery, Set<String> requiredHeaders, boolean deprecated, String model) {
+                         Set<String> requiredQuery, Set<String> requiredHeaders, boolean deprecated, String model,
+                         String apiVersion, String modelKey) {
 
         /** The route's pattern: each label taking one segment, or, spanning, the segments its value spans. */
         Pattern pattern(boolean spanned) {
@@ -112,12 +121,15 @@ final class IamRestRoutes {
         }
 
         /**
-         * Whether the request carries every header the route's operation requires; with no headers known, a route
-         * requiring one cannot be told to match.
+         * Whether the request carries every header the route's operation requires, each with a value: S3 runs a
+         * request whose {@code x-amz-copy-source} is empty as the PutObject or UploadPart it shares the route with,
+         * not as a copy. With no headers known, a route requiring one cannot be told to match.
          */
         boolean carries(MultivaluedMap<String, String> headers) {
             return requiredHeaders.isEmpty() || headers != null && requiredHeaders.stream()
-                    .allMatch(header -> headers.keySet().stream().anyMatch(header::equalsIgnoreCase));
+                    .allMatch(header -> headers.entrySet().stream().anyMatch(sent -> header.equalsIgnoreCase(
+                            sent.getKey()) && sent.getValue() != null
+                            && sent.getValue().stream().anyMatch(value -> value != null && !value.isEmpty())));
         }
 
         /**
@@ -230,18 +242,18 @@ final class IamRestRoutes {
     private final Map<String, Integer> accessDeniedStatuses;
     /** The credential scopes a documented model routes. */
     private final Set<String> documentedScopes;
-    /** Each botocore model's API version, by model. */
-    private final Map<String, String> apiVersions;
+    /** How each documented model that gives one refuses a request its routes take, by model. */
+    private final Map<String, DocumentedAccessDenied> documentedRefusals;
     /** Each botocore model's credential scope, the signing name AWS signs its requests with, by model. */
     private final Map<String, String> modelScopes;
 
     private IamRestRoutes(Map<String, Map<String, List<Route>>> routes, Map<String, Integer> accessDeniedStatuses,
-                          Set<String> documentedScopes, Map<String, String> apiVersions,
+                          Set<String> documentedScopes, Map<String, DocumentedAccessDenied> documentedRefusals,
                           Map<String, String> modelScopes) {
         this.routes = routes;
         this.accessDeniedStatuses = accessDeniedStatuses;
         this.documentedScopes = documentedScopes;
-        this.apiVersions = apiVersions;
+        this.documentedRefusals = documentedRefusals;
         this.modelScopes = modelScopes;
     }
 
@@ -253,11 +265,6 @@ final class IamRestRoutes {
      */
     String signedScope(String scope) {
         return scope == null || routes.containsKey(scope) ? scope : modelScopes.getOrDefault(scope, scope);
-    }
-
-    /** The API version of the botocore model of that name, null for a model the file does not give one. */
-    String apiVersion(String model) {
-        return model == null ? null : apiVersions.get(model);
     }
 
     /** The vendored routes. */
@@ -319,7 +326,8 @@ final class IamRestRoutes {
         Route best = ranked.best();
         return best == null ? Optional.empty()
                 : Optional.of(new Match(best.operation(), ranked.labels() != null ? ranked.labels()
-                        : best.labelValues(requestPath, ranked.spanned()), best.located(), best.documented(), best.model()));
+                        : best.labelValues(requestPath, ranked.spanned()), best.located(), best.documented(), best.model(),
+                        best.apiVersion(), best.modelKey()));
     }
 
     private Ranked selected(String scope, String method, String requestPath, MultivaluedMap<String, String> query,
@@ -415,6 +423,11 @@ final class IamRestRoutes {
         return documentedScopes.contains(scope);
     }
 
+    /** How the documented model refuses a request its routes take; empty when its block gives no refusal. */
+    Optional<DocumentedAccessDenied> documentedAccessDenied(String model) {
+        return Optional.ofNullable(documentedRefusals.get(model));
+    }
+
     /**
      * Whether a route of the credential scope, of any method, takes the path and query: the path is one of its
      * model's, whatever method a request sends to it.
@@ -438,16 +451,15 @@ final class IamRestRoutes {
         Map<String, Map<String, List<Route>>> routes = new HashMap<>();
         Map<String, Integer> denialStatuses = new HashMap<>();
         Set<String> documentedScopes = new HashSet<>();
-        Map<String, String> apiVersions = new HashMap<>();
+        Map<String, DocumentedAccessDenied> documentedRefusals = new HashMap<>();
         Map<String, String> modelScopes = new HashMap<>();
         models.properties().forEach(model -> {
-            String scope = model.getValue().path("credentialScope").asText("");
+            String scope = JsonNodes.asText(model.getValue().path("credentialScope"), "");
             if (!scope.isEmpty()) {
                 modelScopes.put(model.getKey(), scope);
             }
-            if (model.getValue().path("apiVersion").isTextual()) {
-                apiVersions.put(model.getKey(), model.getValue().path("apiVersion").asText());
-            }
+            String apiVersion = model.getValue().path("apiVersion").isString()
+                    ? JsonNodes.asText(model.getValue().path("apiVersion")) : null;
             JsonNode operations = model.getValue().path("operations");
             if (scope.isEmpty() || !operations.isObject() || operations.isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
@@ -455,12 +467,12 @@ final class IamRestRoutes {
             }
             if (model.getValue().has("accessDeniedStatus")) {
                 JsonNode status = model.getValue().get("accessDeniedStatus");
-                if (!status.isIntegralNumber() || !status.canConvertToInt() || status.asInt() < 400 || status.asInt() > 599) {
+                if (!status.isIntegralNumber() || !JsonNodes.canConvertToInt(status) || JsonNodes.asInt(status, 0) < 400 || JsonNodes.asInt(status, 0) > 599) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
                             + " an invalid access-denied HTTP status");
                 }
-                Integer previous = denialStatuses.putIfAbsent(scope, status.asInt());
-                if (previous != null && previous.intValue() != status.asInt()) {
+                Integer previous = denialStatuses.putIfAbsent(scope, JsonNodes.asInt(status, 0));
+                if (previous != null && previous.intValue() != JsonNodes.asInt(status, 0)) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives scope " + scope
                             + " conflicting access-denied HTTP statuses");
                 }
@@ -473,47 +485,25 @@ final class IamRestRoutes {
             boolean documented = documentation.isObject();
             if (documented) {
                 documentedScopes.add(scope);
+                JsonNode refusal = documentation.path("accessDenied");
+                if (!refusal.isMissingNode()) {
+                    documentedRefusals.put(model.getKey(), documentedAccessDenied(model.getKey(), refusal));
+                }
             }
-            operations.properties().forEach(operation -> {
-                String method = operation.getValue().path("method").asText("");
-                String requestUri = operation.getValue().path("requestUri").asText("");
-                if (!METHODS.contains(method) || !requestUri.startsWith("/")) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + model.getKey() + " "
-                            + operation.getKey() + " no HTTP method or no request URI");
+            addRoutes(routes, scope, model.getKey(), apiVersion, model.getKey(), documented, operations);
+            JsonNode olderVersions = model.getValue().path("olderVersions");
+            if (!olderVersions.isMissingNode() && !olderVersions.isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
+                        + " invalid older API versions");
+            }
+            olderVersions.properties().forEach(older -> {
+                JsonNode olderOperations = older.getValue().path("operations");
+                if (!olderOperations.isObject() || olderOperations.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
+                            + " no operations for API version " + older.getKey());
                 }
-                JsonNode requires = operation.getValue().path("requires");
-                routes.computeIfAbsent(scope, ignored -> new HashMap<>())
-                        .computeIfAbsent(method, ignored -> new ArrayList<>())
-                        .add(route(operation.getKey(), requestUri, Map.of(), documented, names(requires.path("query")),
-                                names(requires.path("headers")),
-                                operation.getValue().path("deprecated").asBoolean(false), model.getKey()));
-                JsonNode alternatives = operation.getValue().path("alternatives");
-                if (!alternatives.isMissingNode() && !alternatives.isArray()) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
-                            + " invalid alternative routes");
-                }
-                alternatives.forEach(alternative -> {
-                    String uri = alternative.path("requestUri").asText("");
-                    String alternativeMethod = alternative.has("method") ? alternative.get("method").asText("") : method;
-                    JsonNode members = alternative.path("located");
-                    if (!uri.startsWith("/") || !members.isObject() || !METHODS.contains(alternativeMethod)) {
-                        throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
-                                + " an invalid alternative route");
-                    }
-                    Map<String, String> located = new HashMap<>();
-                    members.properties().forEach(member -> {
-                        String source = member.getValue().asText("");
-                        if (!member.getValue().isTextual() || member.getKey().isEmpty()
-                                || !("body".equals(source) || source.startsWith("?") && source.length() > 1)) {
-                            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
-                                    + " an invalid alternative member location");
-                        }
-                        located.put(member.getKey(), source);
-                    });
-                    routes.get(scope).computeIfAbsent(alternativeMethod, ignored -> new ArrayList<>())
-                            .add(route(operation.getKey(), uri, Map.copyOf(located), documented, Set.of(), Set.of(),
-                                    false, model.getKey()));
-                });
+                addRoutes(routes, scope, model.getKey(), older.getKey(), model.getKey() + VERSION_MARK + older.getKey(),
+                        documented, olderOperations);
             });
         });
         Map<String, Map<String, List<Route>>> copied = new HashMap<>();
@@ -523,20 +513,82 @@ final class IamRestRoutes {
             copied.put(scope, Map.copyOf(methods));
         });
         return new IamRestRoutes(Map.copyOf(copied), Map.copyOf(denialStatuses), Set.copyOf(documentedScopes),
-                Map.copyOf(apiVersions), Map.copyOf(modelScopes));
+                Map.copyOf(documentedRefusals), Map.copyOf(modelScopes));
+    }
+
+    /**
+     * Adds the routes of a model's operations of one API version under its credential scope, each with its
+     * alternatives and the key the generated tables give that API version under.
+     */
+    private static void addRoutes(Map<String, Map<String, List<Route>>> routes, String scope, String model,
+                                  String apiVersion, String modelKey, boolean documented, JsonNode operations) {
+        operations.properties().forEach(operation -> {
+            String method = JsonNodes.asText(operation.getValue().path("method"), "");
+            String requestUri = JsonNodes.asText(operation.getValue().path("requestUri"), "");
+            if (!METHODS.contains(method) || !requestUri.startsWith("/")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + model + " "
+                        + operation.getKey() + " no HTTP method or no request URI");
+            }
+            JsonNode requires = operation.getValue().path("requires");
+            routes.computeIfAbsent(scope, ignored -> new HashMap<>())
+                    .computeIfAbsent(method, ignored -> new ArrayList<>())
+                    .add(route(operation.getKey(), requestUri, Map.of(), documented, names(requires.path("query")),
+                            names(requires.path("headers")),
+                            JsonNodes.asBoolean(operation.getValue().path("deprecated"), false), model, apiVersion,
+                            modelKey));
+            JsonNode alternatives = operation.getValue().path("alternatives");
+            if (!alternatives.isMissingNode() && !alternatives.isArray()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
+                        + " invalid alternative routes");
+            }
+            alternatives.forEach(alternative -> {
+                String uri = JsonNodes.asText(alternative.path("requestUri"), "");
+                String alternativeMethod = alternative.has("method")
+                        ? JsonNodes.asText(alternative.get("method"), "") : method;
+                JsonNode members = alternative.path("located");
+                if (!uri.startsWith("/") || !members.isObject() || !METHODS.contains(alternativeMethod)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
+                            + " an invalid alternative route");
+                }
+                Map<String, String> located = new HashMap<>();
+                members.properties().forEach(member -> {
+                    String source = JsonNodes.asText(member.getValue(), "");
+                    if (!member.getValue().isString() || member.getKey().isEmpty()
+                            || !("body".equals(source) || source.startsWith("?") && source.length() > 1)) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
+                                + " an invalid alternative member location");
+                    }
+                    located.put(member.getKey(), source);
+                });
+                routes.get(scope).computeIfAbsent(alternativeMethod, ignored -> new ArrayList<>())
+                        .add(route(operation.getKey(), uri, Map.copyOf(located), documented, Set.of(), Set.of(),
+                                false, model, apiVersion, modelKey));
+            });
+        });
+    }
+
+    private static DocumentedAccessDenied documentedAccessDenied(String model, JsonNode refusal) {
+        JsonNode status = refusal.path("status");
+        JsonNode errorWrapperMember = refusal.path("errorWrapperMember");
+        if (!status.isIntegralNumber() || !JsonNodes.canConvertToInt(status) || JsonNodes.asInt(status, 0) < 400
+                || JsonNodes.asInt(status, 0) > 599 || !errorWrapperMember.isString()
+                || JsonNodes.asText(errorWrapperMember, "").isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives model " + model + " an invalid documented refusal");
+        }
+        return new DocumentedAccessDenied(JsonNodes.asInt(status, 0), JsonNodes.asText(errorWrapperMember));
     }
 
     /** The strings of a JSON array, none when it is missing. */
     private static Set<String> names(JsonNode array) {
         Set<String> found = new HashSet<>();
-        array.forEach(name -> found.add(name.asText()));
+        array.forEach(name -> found.add(JsonNodes.asText(name)));
         return Set.copyOf(found);
     }
 
     /** A route of the operation from its request URI, its path's segments and the query after its {@code ?}. */
     private static Route route(String operation, String requestUri, Map<String, String> located, boolean documented,
                                Set<String> requiredQuery, Set<String> requiredHeaders, boolean deprecated,
-                               String model) {
+                               String model, String apiVersion, String modelKey) {
         int question = requestUri.indexOf('?');
         String path = IamActionRegistry.withoutTrailingSlash(question < 0 ? requestUri : requestUri.substring(0, question));
         List<String> segments = path.equals("/") ? List.of() : List.of(path.substring(1).split("/", -1));
@@ -579,6 +631,7 @@ final class IamRestRoutes {
         }
         return new Route(operation, path, Pattern.compile(pattern.isEmpty() ? "/" : pattern.toString()),
                 Pattern.compile(spanning.isEmpty() ? "/" : spanning.toString()), List.copyOf(labels), ranks,
-                Map.copyOf(query), located, documented, requiredQuery, requiredHeaders, deprecated, model);
+                Map.copyOf(query), located, documented, requiredQuery, requiredHeaders, deprecated, model,
+                apiVersion, modelKey);
     }
 }

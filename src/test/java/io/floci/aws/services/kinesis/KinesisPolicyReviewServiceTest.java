@@ -1,7 +1,7 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -41,7 +42,7 @@ class KinesisPolicyReviewServiceTest {
         service.addTagsToStream("review", Map.of("owner", "parent"), REGION);
         service.putResourcePolicy(parent, POLICY, REGION);
         service.putResourcePolicy(child, DENY, REGION);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         KinesisStream before = streams.get(REGION + "::review").orElseThrow();
         String serialized = mapper.writeValueAsString(before);
         for (String target : new String[]{parent, child}) {
@@ -88,7 +89,7 @@ class KinesisPolicyReviewServiceTest {
         consumer.setTags(Map.of("owner", "child"));
         streams.put(REGION + "::legacy", stream);
         consumers.put(REGION + "::" + consumerArn, consumer);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String before = mapper.writeValueAsString(stream) + mapper.writeValueAsString(consumer);
         assertEquals(Map.of("owner", child ? "child" : "parent"),
                 local.resourcePolicyTags(child ? consumerArn : parent, REGION));

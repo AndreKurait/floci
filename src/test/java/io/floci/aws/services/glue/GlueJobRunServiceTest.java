@@ -2,8 +2,6 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.ExecutionProperty;
 import io.floci.aws.services.glue.model.Job;
@@ -15,6 +13,8 @@ import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -317,18 +318,23 @@ class GlueJobRunServiceTest {
             assertTrue(store.putStarted.await(10, TimeUnit.SECONDS));
 
             AtomicReference<Thread> deleting = new AtomicReference<>();
+            CompletableFuture<Thread> deleteWorker = new CompletableFuture<>();
             Future<?> delete = pool.submit(() -> {
                 deleting.set(Thread.currentThread());
                 glueService.deleteJob("etl", REGION);
+                deleteWorker.complete(Thread.currentThread());
                 service.deleteRuns("etl");
-                return null;
             });
             ThreadStates.awaitBlockedOrDone(deleting, delete);
             assertFalse(delete.isDone(), "with the lock held by the paused start, the delete is still waiting");
+            Thread worker = deleteWorker.get(5, TimeUnit.SECONDS);
+            ThreadStates.awaitState(worker, Set.of(Thread.State.BLOCKED), Duration.ofSeconds(5),
+                    "deleteRuns waiting for the paused run write");
             store.release.countDown();
             start.get(10, TimeUnit.SECONDS);
             delete.get(10, TimeUnit.SECONDS);
         } finally {
+            store.release.countDown();
             pool.shutdownNow();
         }
 
@@ -379,7 +385,7 @@ class GlueJobRunServiceTest {
             if (putStarted.getCount() > 0) {
                 putStarted.countDown();
                 try {
-                    release.await(10, TimeUnit.SECONDS);
+                    assertTrue(release.await(10, TimeUnit.SECONDS), "the test must release the paused run write");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("interrupted while paused", e);

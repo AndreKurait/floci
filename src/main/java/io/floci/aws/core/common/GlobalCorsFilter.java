@@ -1,8 +1,8 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.iam.DerivedSigningKeyController;
 import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -62,11 +62,23 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
             "x-amz-user-agent");
 
     private final jakarta.inject.Provider<EmulatorConfig> configProvider;
+    private final List<GlobalCorsExclusion> exclusions;
     private volatile CorsSettings settings;
 
     @Inject
-    public GlobalCorsFilter(jakarta.inject.Provider<EmulatorConfig> configProvider) {
+    public GlobalCorsFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
+                            Instance<GlobalCorsExclusion> exclusions) {
+        this(configProvider, exclusions.stream().toList());
+    }
+
+    public GlobalCorsFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
+                            List<GlobalCorsExclusion> exclusions) {
         this.configProvider = configProvider;
+        this.exclusions = List.copyOf(exclusions);
+    }
+
+    public GlobalCorsFilter(jakarta.inject.Provider<EmulatorConfig> configProvider) {
+        this(configProvider, List.of());
     }
 
     private CorsSettings settings() {
@@ -89,11 +101,7 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
             return;
         }
 
-        // The API Gateway data plane owns CORS for deployed routes. REST APIs dispatch
-        // OPTIONS to an integration, while HTTP APIs answer from CorsConfiguration in
-        // ApiGatewayExecuteController; neither should be short-circuited here (#1928).
-        if (isDeployedApiPath(requestContext.getUriInfo().getPath())
-                || DerivedSigningKeyController.isKeyPath(requestContext.getUriInfo().getPath())) {
+        if (excluded(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -132,11 +140,7 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
             return;
         }
 
-        // See filter(request): deployed API Gateway responses carry either integration-owned
-        // REST CORS headers or API-owned HTTP API CORS headers. Derived signing key responses
-        // carry key material, so no browser origin is ever granted them.
-        if (isDeployedApiPath(requestContext.getUriInfo().getPath())
-                || DerivedSigningKeyController.isKeyPath(requestContext.getUriInfo().getPath())) {
+        if (excluded(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -163,22 +167,8 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         }
     }
 
-    /**
-     * True for requests to a <em>deployed</em> API Gateway stage — the {@code execute-api}
-     * paths and the LocalStack-compatible {@code _user_request_} form. Floci's global CORS
-     * must not intercept these: the API Gateway data plane owns their CORS behavior, and
-     * short-circuiting here prevents REST integrations or HTTP API configuration from handling
-     * the preflight (#1928). Management endpoints such as {@code /restapis/{id}/resources/...}
-     * are unaffected.
-     */
-    static boolean isDeployedApiPath(String path) {
-        if (path == null) {
-            return false;
-        }
-        String p = path.startsWith("/") ? path : "/" + path;
-        return p.startsWith("/execute-api/")
-                || p.startsWith("/_aws/execute-api/")
-                || p.contains("/_user_request_");
+    private boolean excluded(String path) {
+        return exclusions.stream().anyMatch(exclusion -> exclusion.excludes(path));
     }
 
     private record CorsSettings(boolean disabled,

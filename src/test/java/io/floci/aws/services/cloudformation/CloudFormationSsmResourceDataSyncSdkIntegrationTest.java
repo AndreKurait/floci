@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncAdmissionTimeline;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
@@ -34,6 +32,9 @@ import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.InventoryItem;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncItem;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -55,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSsmResourceDataSyncSdkIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final AtomicLong ACCOUNTS = new AtomicLong(830033330000L);
     /** Marks the one test that keeps the provisioner's real two-second admission pause. */
     private static final String REAL_ADMISSION_PAUSE = "real-admission-pause";
@@ -430,8 +431,8 @@ class CloudFormationSsmResourceDataSyncSdkIntegrationTest {
             await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .ignoreExceptions().untilAsserted(() -> {
                         JsonNode row = JSON.readTree(body(prefix));
-                        assertEquals(value, row.path("Name").asText());
-                        assertEquals(instance, row.path("resourceId").asText());
+                        assertEquals(value, row.path("Name").asString());
+                        assertEquals(instance, row.path("resourceId").asString());
                     });
         }
 

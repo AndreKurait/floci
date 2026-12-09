@@ -1,10 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class LogsDeliverySourceAuthorizationTest {
     private static final String ACTION = "logs:DeleteDeliverySource";
     private static final String ACCOUNT = "111122223333";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(MAPPER);
 
     @ParameterizedTest

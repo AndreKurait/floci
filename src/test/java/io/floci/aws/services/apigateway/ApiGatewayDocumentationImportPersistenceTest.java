@@ -1,9 +1,9 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -29,8 +30,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static io.floci.aws.services.apigateway.ApiGatewayDocumentationImportSdkIntegrationTest.document;
-import static io.floci.aws.services.apigateway.ApiGatewayDocumentationImportSdkIntegrationTest.part;
+import static io.floci.aws.services.apigateway.ApiGatewayDocumentationFixtures.document;
+import static io.floci.aws.services.apigateway.ApiGatewayDocumentationFixtures.part;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,10 +78,10 @@ class ApiGatewayDocumentationImportPersistenceTest {
         StorageFactory second = factory(config, mode);
         try {
             ApiGatewayService service = service(second, config);
-            assertEquals("Persisted", new ObjectMapper().readTree(service.getDocumentationPart(REGION, api, kept)
+            assertEquals("Persisted", JacksonConfig.jsonMapper().readTree(service.getDocumentationPart(REGION, api, kept)
                     .getProperties()).path("description").asText());
-            assertEquals(new ObjectMapper().readTree("{\"nested\":{\"typed\":true,\"number\":2}}"),
-                    new ObjectMapper().readTree(service.getDocumentationPart(REGION, api, added).getProperties()));
+            assertEquals(JacksonConfig.jsonMapper().readTree("{\"nested\":{\"typed\":true,\"number\":2}}"),
+                    JacksonConfig.jsonMapper().readTree(service.getDocumentationPart(REGION, api, added).getProperties()));
             assertEquals(Map.of("type", "METHOD", "path", "/", "method", "*"),
                     service.getDocumentationPart(REGION, api, added).getLocation());
             assertEquals(404, assertThrows(AwsException.class, () -> service.getDocumentationPart(REGION, api, removed)).getHttpStatus());
@@ -146,7 +147,7 @@ class ApiGatewayDocumentationImportPersistenceTest {
     void competingMutationWaitsUntilValidatedImportCommits(String operation) throws Exception {
         CountDownLatch committing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        AtomicBoolean blockNext = new AtomicBoolean(true);
+        AtomicBoolean blockNext = new AtomicBoolean(false);
         InMemoryStorage<String, DocumentationPart> backing = new InMemoryStorage<>() {
             @Override
             public void applyAtomically(Map<String, DocumentationPart> entries, Set<String> keys) {
@@ -166,6 +167,7 @@ class ApiGatewayDocumentationImportPersistenceTest {
         String api = service.createRestApi(REGION, Map.of("name", "concurrent-import")).getId();
         String id = service.createDocumentationPart(REGION, api, Map.of("location", Map.of("type", "API"), "properties", "{}"))
                 .getId();
+        blockNext.set(true);
         try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
             Future<?> importing = workers.submit(() -> service.importDocumentationParts(REGION, api, "overwrite",
                     document(List.of(part(Map.of("type", "API"), Map.of("description", "Imported")))), false));
@@ -196,8 +198,8 @@ class ApiGatewayDocumentationImportPersistenceTest {
                         assertEquals(404, assertThrows(AwsException.class, () -> service.getRestApi(REGION, api)).getHttpStatus());
                         assertTrue(backing.keys().isEmpty());
                     }
-                    default -> assertEquals(new ObjectMapper().readTree("{\"description\":\"Imported\",\"summary\":\"Later\"}"),
-                            new ObjectMapper().readTree(service.getDocumentationPart(REGION, api, id).getProperties()));
+                    default -> assertEquals(JacksonConfig.jsonMapper().readTree("{\"description\":\"Imported\",\"summary\":\"Later\"}"),
+                            JacksonConfig.jsonMapper().readTree(service.getDocumentationPart(REGION, api, id).getProperties()));
                 }
             } finally {
                 release.countDown();

@@ -1,7 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestScopes;
@@ -10,6 +8,7 @@ import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -148,7 +147,7 @@ public class DelegationNotifier {
         });
     }
 
-    private void publishToTopic(Notice notice, String region) throws JsonProcessingException {
+    private void publishToTopic(Notice notice, String region) {
         String topicArn = notice.topicArn();
         if (serviceCallAuthorizer.authorize("iam", "sns:Publish", topicArn, sourceArn(notice),
                 notice.requestorAccountId()) != IamPolicyEvaluator.Decision.ALLOW) {
@@ -175,7 +174,7 @@ public class DelegationNotifier {
      * left out rather than sent as null, which is how the rest of IAM answers a member it has no
      * value for.
      */
-    private String message(Notice notice) throws JsonProcessingException {
+    private String message(Notice notice) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("Type", notice.type());
         payload.put("RequestId", notice.requestId());

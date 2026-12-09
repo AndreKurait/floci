@@ -1,11 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -415,7 +415,7 @@ class StepFunctionsTimeoutSecondsTest {
     private List<String> childStatuses(String childStateMachineArn) {
         JsonNode executions = sfn.call("ListExecutions",
                 sfn.request().put("stateMachineArn", childStateMachineArn)).path("executions");
-        return executions.findValuesAsText("status");
+        return executions.findValuesAsString("status");
     }
 
     private static String lingeringMap() {

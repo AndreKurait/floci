@@ -1,21 +1,22 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -243,9 +244,9 @@ public class BedrockAgentCoreControlService {
         if (value.isMissingNode() || value.isNull()) {
             throw new AwsException("ValidationException", member + " is required", 400);
         }
-        if (!value.isTextual() || !allowed.contains(value.asText())) {
+        if (!value.isString() || !allowed.contains(JsonNodes.asText(value))) {
             throw SmithyValidationErrors.validationException(
-                    "Value '" + value.asText() + "' at '" + member
+                    "Value '" + JsonNodes.asText(value) + "' at '" + member
                             + "' failed to satisfy constraint: Member must satisfy enum value set: "
                             + allowed);
         }
@@ -306,11 +307,15 @@ public class BedrockAgentCoreControlService {
     /**
      * Whether a runtime referenced by an invoke ARN exists. Returns {@code true} for
      * inputs that aren't a full runtime ARN (e.g. a bare agent id), since those can't be
-     * validated here — the data plane treats them permissively.
+     * validated here. Public runtime ARNs use {@code runtime/<id>}; persisted endpoint UUIDs
+     * retain their separate CloudFormation lookup path.
      */
     public boolean runtimeArnExists(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || (!resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix()) && !resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix()))) {
+        if (resource != null && resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix())) {
+            return false;
+        }
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             return true;
         }
         return findRuntimeByResource(region, resource).isPresent()
@@ -321,7 +326,7 @@ public class BedrockAgentCoreControlService {
         boolean legacy = resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix());
         String id = resource.substring(legacy ? BedrockAgentCoreResourceType.AGENT.prefix().length() : BedrockAgentCoreResourceType.RUNTIME.prefix().length());
         return storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
-                .filter(runtime -> id.equals(legacy ? runtime.getUuid() : runtime.getAgentRuntimeId()))
+                .filter(runtime -> id.equals(runtime.getAgentRuntimeId()))
                 .findFirst();
     }
 
@@ -405,7 +410,7 @@ public class BedrockAgentCoreControlService {
 
     private static String runtimeResourceFromArn(String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || (!resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix()) && !resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix()))) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
         return resource;
@@ -545,7 +550,12 @@ public class BedrockAgentCoreControlService {
     public record EndpointLocation(AgentRuntime runtime, AgentRuntimeEndpoint endpoint) {
     }
 
-    /** The endpoint and parent runtime named by a runtime endpoint ARN, or empty when absent. */
+    /**
+     * The endpoint and parent runtime named by a runtime endpoint ARN, or empty when absent. An
+     * {@code agentEndpoint/<uuid>} ARN, the form Floci minted before it wrote AgentCore's own, still
+     * resolves here for the CloudFormation stacks that hold one as an endpoint's physical id; the
+     * tag routes refuse it before it gets here.
+     */
     public Optional<EndpointLocation> findEndpointByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
         if (resource == null) {

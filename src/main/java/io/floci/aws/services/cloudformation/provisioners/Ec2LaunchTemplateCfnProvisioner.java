@@ -1,21 +1,23 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -74,7 +76,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                     ctx.region(), lt.getLaunchTemplateId(), lt.getLatestVersionNumber(), priorLatest, priorDefault);
             try {
                 r.getAttributes().put(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Could not serialize Launch Template update snapshot for {0}: {1}",
                         r.getLogicalId(), e.getMessage());
             }
@@ -130,6 +132,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
     }
 
+    @RegisterForReflection
     public record LaunchTemplateSnapshot(
             String region,
             String launchTemplateId,
@@ -161,13 +164,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
         LaunchTemplateData.CapacityReservationSpecification specification =
                 new LaunchTemplateData.CapacityReservationSpecification();
-        specification.setCapacityReservationPreference(block.path("CapacityReservationPreference").asText(null));
+        specification.setCapacityReservationPreference(JsonNodes.asText(block.path("CapacityReservationPreference"), null));
         JsonNode targetNode = block.path("CapacityReservationTarget");
         if (targetNode.isObject()) {
             LaunchTemplateData.CapacityReservationTarget target = new LaunchTemplateData.CapacityReservationTarget();
-            target.setCapacityReservationId(targetNode.path("CapacityReservationId").asText(null));
+            target.setCapacityReservationId(JsonNodes.asText(targetNode.path("CapacityReservationId"), null));
             target.setCapacityReservationResourceGroupArn(
-                    targetNode.path("CapacityReservationResourceGroupArn").asText(null));
+                    JsonNodes.asText(targetNode.path("CapacityReservationResourceGroupArn"), null));
             specification.setCapacityReservationTarget(target);
         }
         return specification;
@@ -196,11 +199,11 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                     && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("CapacityReservationSpecification") : null;
             data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
-            String encodedUserData = node.path("UserData").asText(null);
+            String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
             data.setEncodedUserData(encodedUserData);
             data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
             return data;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationError", "LaunchTemplateData has invalid properties: "
                     + e.getOriginalMessage(), 400);
         }

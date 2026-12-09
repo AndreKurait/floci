@@ -1,7 +1,5 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.testing.AwsTestClients;
@@ -28,6 +26,9 @@ import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetProvisionedConcurrencyConfigResponse;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -376,8 +377,8 @@ class LambdaScheduledActionSdkTest {
                 JsonNode value = MAPPER.readTree(response.payload().asByteArray());
                 assertEquals("provisioned-concurrency", value.path("initialization").asText());
                 assertEquals(version, value.path("version").asText());
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
         }
 

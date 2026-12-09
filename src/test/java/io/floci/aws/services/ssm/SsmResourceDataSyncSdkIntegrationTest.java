@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.services.ssm.model.InventoryItem;
 import software.amazon.awssdk.services.ssm.model.ListResourceDataSyncResponse;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncItem;
 import software.amazon.awssdk.services.ssm.model.SsmException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SsmResourceDataSyncSdkIntegrationTest {
     private static final AtomicLong ACCOUNTS = new AtomicLong(830022220000L);
     private static final String CAPTURE = "2026-01-02T03:04:05Z";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Inject
     SsmResourceDataSyncService dataSyncs;
@@ -85,10 +86,10 @@ class SsmResourceDataSyncSdkIntegrationTest {
                 List<String> lines = body.lines().toList();
                 assertEquals(1, lines.size());
                 JsonNode entry = JSON.readTree(lines.getFirst());
-                assertEquals("inventory-agent", entry.path("Name").asText());
-                assertEquals(instance, entry.path("resourceId").asText());
-                assertEquals(CAPTURE, entry.path("captureTime").asText());
-                assertEquals("1.1", entry.path("schemaVersion").asText());
+                assertEquals("inventory-agent", entry.path("Name").asString());
+                assertEquals(instance, entry.path("resourceId").asString());
+                assertEquals(CAPTURE, entry.path("captureTime").asString());
+                assertEquals("1.1", entry.path("schemaVersion").asString());
             } finally {
                 if (created) {
                     ssm.deleteResourceDataSync(request -> request.syncName(name));
@@ -107,7 +108,7 @@ class SsmResourceDataSyncSdkIntegrationTest {
             scenario.upload("original", "first", CAPTURE);
             scenario.create("inventory-sync");
             scenario.awaitSuccess();
-            assertEquals("original", JSON.readTree(scenario.body()).path("Name").asText());
+            assertEquals("original", JSON.readTree(scenario.body()).path("Name").asString());
 
             String refreshed = "2026-01-02T05:04:05Z";
             scenario.ssm.putInventory(request -> request.instanceId(scenario.instance)
@@ -115,8 +116,8 @@ class SsmResourceDataSyncSdkIntegrationTest {
                             .captureTime(refreshed).contentHash("first").build()));
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                 JsonNode row = JSON.readTree(scenario.body());
-                assertEquals("original", row.path("Name").asText());
-                assertEquals(refreshed, row.path("captureTime").asText());
+                assertEquals("original", row.path("Name").asString());
+                assertEquals(refreshed, row.path("captureTime").asString());
             });
             scenario.ssm.putInventory(request -> request.instanceId(scenario.instance)
                     .items(InventoryItem.builder().typeName("AWS:Application").schemaVersion("1.1")

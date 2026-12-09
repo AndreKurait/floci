@@ -1,8 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.Set;
@@ -24,7 +25,7 @@ class LambdaRuntimeManagementServiceTest {
     static final String ACCOUNT = "000000000000";
     static final String REGION = "us-east-1";
     static final String PIN = "arn:aws:lambda:us-east-1::runtime:owned-opaque-build";
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, LambdaFunction> rawFunctions = new InMemoryStorage<>();
     private final InMemoryStorage<String, LambdaAlias> rawAliases = new InMemoryStorage<>();
     private final InMemoryStorage<String, LambdaRuntimeManagementConfig> rawSettings = new InMemoryStorage<>();

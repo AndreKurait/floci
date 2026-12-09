@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -12,6 +10,9 @@ import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +29,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
     private static final String SNAPSHOT = "__FlociClassicLoadBalancerUpdateSnapshot";
     private static final String USED_SUBNET = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
     private static final String USED_GROUP = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final ElbClassicService service;
 
     @Inject
@@ -263,11 +264,11 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return true;
         }
-        service.restoreLoadBalancerConfiguration(snapshot.path("region").asText(), snapshot.path("name").asText(),
+        service.restoreLoadBalancerConfiguration(snapshot.path("region").asString(), snapshot.path("name").asString(),
                 MAPPER.convertValue(snapshot.path("configuration"), ClassicLoadBalancer.class));
-        attributes(resource, service.requireLoadBalancer(snapshot.path("region").asText(), snapshot.path("name").asText()));
+        attributes(resource, service.requireLoadBalancer(snapshot.path("region").asString(), snapshot.path("name").asString()));
         if (snapshot.hasNonNull("managedPolicies")) {
-            resource.getAttributes().put(ElbClassicCfnPolicies.MANAGED, snapshot.path("managedPolicies").asText());
+            resource.getAttributes().put(ElbClassicCfnPolicies.MANAGED, snapshot.path("managedPolicies").asString());
         } else {
             resource.getAttributes().remove(ElbClassicCfnPolicies.MANAGED);
         }
@@ -299,7 +300,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String text(JsonNode props, String key) {
-        return props.hasNonNull(key) ? props.path(key).asText() : null;
+        return props.hasNonNull(key) ? props.path(key).asString() : null;
     }
 
     private static String required(JsonNode props, String key) {

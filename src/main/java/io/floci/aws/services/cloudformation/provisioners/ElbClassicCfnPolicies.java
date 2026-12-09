@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elb.ClassicSslPolicies;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,7 +25,7 @@ import java.util.UUID;
 final class ElbClassicCfnPolicies {
     static final String MANAGED = "__FlociClassicManagedPolicies";
     private static final String DEFAULT = "ELBSecurityPolicy-2016-08";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     record Plan(Map<String, ClassicLoadBalancerPolicy> policies, Map<Integer, List<String>> bindings) {}
 
@@ -49,20 +50,20 @@ final class ElbClassicCfnPolicies {
             }
             Map<String, String> attributes = new LinkedHashMap<>();
             for (JsonNode attribute : array(policy, "Attributes")) {
-                String name = attribute.path("Name").asText();
-                if (attributes.putIfAbsent(name, attribute.path("Value").asText()) != null) {
+                String name = attribute.path("Name").asString();
+                if (attributes.putIfAbsent(name, attribute.path("Value").asString()) != null) {
                     throw invalid("Repeated Classic policy attribute " + name);
                 }
             }
-            ClassicLoadBalancerPolicy desired = ClassicSslPolicies.create(policy.path("PolicyName").asText(),
-                    policy.path("PolicyType").asText(), attributes);
+            ClassicLoadBalancerPolicy desired = ClassicSslPolicies.create(policy.path("PolicyName").asString(),
+                    policy.path("PolicyType").asString(), attributes);
             if (policies.putIfAbsent(desired.policyName(), desired) != null) {
                 throw invalid("Repeated Classic PolicyName " + desired.policyName());
             }
             for (JsonNode value : array(policy, "LoadBalancerPorts")) {
                 int port;
                 try {
-                    port = Integer.parseInt(value.asText());
+                    port = Integer.parseInt(value.asString());
                 } catch (NumberFormatException failure) {
                     throw invalid("Classic policy LoadBalancerPorts must be integers.");
                 }
@@ -136,14 +137,14 @@ final class ElbClassicCfnPolicies {
         }
         try {
             return MAPPER.readValue(encoded, new TypeReference<>() {});
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot read the Classic resource's managed-policy snapshot", failure);
         }
     }
 
     private static List<String> strings(JsonNode parent, String property) {
         List<String> result = new ArrayList<>();
-        array(parent, property).forEach(value -> result.add(value.asText()));
+        array(parent, property).forEach(value -> result.add(value.asString()));
         return List.copyOf(result);
     }
 

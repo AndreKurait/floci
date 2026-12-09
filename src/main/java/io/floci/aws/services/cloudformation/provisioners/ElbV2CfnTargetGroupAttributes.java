@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -17,7 +18,7 @@ import java.util.Map;
  * keeps the previous values of those keys until it commits, and a rollback puts them back.
  */
 final class ElbV2CfnTargetGroupAttributes {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROPERTY = "TargetGroupAttributes";
     private static final String SHAPE = CfnPropertyTypes.propertyShape(
             "AWS::ElasticLoadBalancingV2::TargetGroup", PROPERTY);
@@ -54,10 +55,10 @@ final class ElbV2CfnTargetGroupAttributes {
     }
 
     void apply(StackResource resource, Map<String, String> desired, ProvisionContext ctx, boolean created) {
-        if (desired.isEmpty()) {
+        String arn = resource.getPhysicalId();
+        if (desired.isEmpty() || (!created && !ctx.reusesPriorEntity(arn))) {
             return;
         }
-        String arn = resource.getPhysicalId();
         CfnRollback.guarded(resource, ctx, created,
                 () -> service.deleteTargetGroup(ctx.region(), arn),
                 () -> restore(resource),

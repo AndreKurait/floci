@@ -111,7 +111,7 @@ without taking down the API proxy.
 
 ## Local CA and Server Certificate
 
-When `FLOCI_TLS_ENABLED=true` and no custom certificate is provided, Floci keeps a local root CA at `{persistent-path}/tls/floci-root-ca.crt` (key `floci-root-ca.key`, owner-only) and issues its server certificate `floci-server.crt` from it at startup. The server certificate:
+When `FLOCI_TLS_ENABLED=true` and no custom certificate is provided, Floci keeps a local root CA at `{persistent-path}/tls/floci-root-ca.crt` (key `floci-root-ca.key`, owner-only). It records the complete configured and learned SAN inventory in `floci-server.crt` and serves matching certificates from the managed `floci-server.p12` SNI bundle. See [Managed TLS certificates](../tls-certificate-bundles.md) for the bundle, key reuse and renewal behavior. The generated certificates:
 
 - Is persisted to `{persistent-path}/tls/` and reused across restarts
 - Includes `localhost`, `127.0.0.1`, `0.0.0.0`, `*.localhost`, `localhost.floci.io`,
@@ -150,7 +150,7 @@ The generated certificate will include `floci` in its SANs, so TLS validation su
 
 A wildcard SAN matches one label only, so `*.localhost.floci.io` covers `api.localhost.floci.io` but not `api.dev.localhost.floci.io`. For names like that, Floci can add an exact hostname to the server certificate while it runs: the certificate is reissued by the local CA with the same key and the new name, and the HTTPS listener switches to it at once. No restart, no new CA, nothing new for clients to trust. Learned names are recorded in `{persistent-path}/tls/floci-server.metadata.json`, so they survive restarts and a regeneration after a `FLOCI_HOSTNAME` change; `POST /_floci/state/reset` drops them.
 
-Only a name under a local suffix is accepted: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, the `FLOCI_BASE_URL` host, and every `FLOCI_DNS_EXTRA_SUFFIXES` entry. Any other name is refused with a warning, so a Floci certificate can never cover a public name. This only applies to the generated certificate; a user-provided one is never changed.
+Runtime learning accepts names under local or configured suffixes: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, the `FLOCI_BASE_URL` host, and every `FLOCI_DNS_EXTRA_SUFFIXES` entry. Other names are refused with a warning. Explicit bootstrap hostnames and AWS endpoint spoofing are evaluated during startup. User-provided certificates are never changed.
 
 Names are added by the custom domain operations: API Gateway `CreateDomainName`, IoT Core `CreateDomainConfiguration` with a `domainName`, and Cognito `CreateUserPoolDomain` with a `CustomDomainConfig`. EventBridge V2 `CreateEventSource` and `DescribeEventSource` add `*.c01.events-webhook.<region>.<host>`, which covers every webhook source of that Region. The AWS operation succeeds either way; a name outside the local suffixes, or a reissue that fails, is logged as a warning.
 
@@ -171,6 +171,16 @@ explicitly supplied by a workload.
 `FLOCI_TLS_EXTRA_CA_PATH` continues to configure Floci's own outbound clients;
 those certificates enter workload trust only when also supplied through
 `FLOCI_TLS_EXTRA_CA_CERTS`.
+
+A Lambda function on a managed runtime (Python, Node.js, Java, Ruby, .NET), launched in Docker, is given Floci's endpoint over HTTPS: `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT` name `https://<host>:<port>`, so the SDK calls Floci as it calls AWS, and a URL it presigns is `https://`, which a page served over HTTPS can use. That holds only when the function trusts Floci's CA and the server certificate names the host the function reaches Floci by (`localhost.floci.io`, `FLOCI_HOSTNAME`, or the Docker host). The endpoint stays `http://` when:
+
+- the certificate does not name that host, such as an IP from `FLOCI_DOCKER_HOST_OVERRIDE`;
+- the bundle could not be copied into the container, or a Java runtime's trust store could not;
+- the function sets one of the variables above, or names its own trust store in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, or a configured Java runtime image names one there;
+- the function uses a custom runtime (`provided.al2`, `provided.al2023`) or a container image, whose binary may read none of these variables;
+- the function runs on the process launcher or on Kubernetes.
+
+A function that sets `AWS_ENDPOINT_URL` itself keeps its own value, even when it names Floci over `http://`. Managed Lambda HTTPS advertisement does not change other workloads' endpoint settings.
 
 ## User-Provided Certificates
 

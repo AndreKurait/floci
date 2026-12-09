@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudwatch.insights;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlParser.XmlElement;
@@ -14,13 +13,15 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class CloudWatchInsightRulesProtocolTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String BODY = "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},"
             + "\"LogGroupNames\":[\"/example/service\"],\"LogFormat\":\"JSON\","
@@ -47,7 +48,7 @@ class CloudWatchInsightRulesProtocolTest {
         String described = query.handle("DescribeInsightRules", parameters(Map.of()), REGION).getEntity().toString();
         XmlPath xml = XmlPath.from(described);
         assertEquals("rule", xml.getString("DescribeInsightRulesResponse.DescribeInsightRulesResult.InsightRules.member.Name"));
-        assertEquals(updated.path("RuleDefinition").textValue(),
+        assertEquals(updated.path("RuleDefinition").stringValue(),
                 xml.getString("DescribeInsightRulesResponse.DescribeInsightRulesResult.InsightRules.member.Definition"));
         String arn = service.arn("rule", REGION);
         query.handle("TagResource", parameters(Map.of("ResourceARN", arn,

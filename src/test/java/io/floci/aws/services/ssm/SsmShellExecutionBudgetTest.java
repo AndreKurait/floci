@@ -1,8 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.SsmDocument;
@@ -11,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -26,7 +27,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class SsmShellExecutionBudgetTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @CsvSource({"0,3600", "5,5", "1,1", "172800,172800"})
@@ -95,7 +96,7 @@ class SsmShellExecutionBudgetTest {
             JsonNode payload = mapper.readTree((String) messages.getFirst().get("Payload"));
             assertAll("fallback retains the effective budget without changing the document default",
                     () -> assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default")
-                            .asText()),
+                            .asString()),
                     () -> assertEquals(30L + expected, Duration.between(
                             command.getRequestedDateTime(), command.getExpiresAfter()).toSeconds()),
                     () -> {
@@ -106,7 +107,7 @@ class SsmShellExecutionBudgetTest {
                     () -> {
                         if (supplied != 0) {
                             assertEquals(Integer.toString(supplied),
-                                    payload.at("/Parameters/executionTimeout").asText());
+                                    payload.at("/Parameters/executionTimeout").asString());
                         }
                     });
         } finally {
@@ -132,8 +133,8 @@ class SsmShellExecutionBudgetTest {
             assertEquals(timeout, command.getTimeoutSeconds());
             assertEquals(timeout, Duration.between(command.getRequestedDateTime(), command.getExpiresAfter())
                     .toSeconds());
-            assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default").asText());
-            assertEquals(Integer.toString(timeout), payload.at("/Parameters/executionTimeout").asText());
+            assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default").asString());
+            assertEquals(Integer.toString(timeout), payload.at("/Parameters/executionTimeout").asString());
             verifyNoInteractions(executor);
         } finally {
             service.stop();
@@ -166,15 +167,15 @@ class SsmShellExecutionBudgetTest {
             JsonNode payload = mapper.readTree(service.pendingAgentCommands("i-budget", "us-east-1").getFirst().content());
             assertEquals(30L + expected, Duration.between(command.getRequestedDateTime(), command.getExpiresAfter())
                     .toSeconds());
-            assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default").asText());
+            assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default").asString());
             if (custom) {
-                assertEquals("customStep", payload.at("/DocumentContent/mainSteps/0/name").asText());
+                assertEquals("customStep", payload.at("/DocumentContent/mainSteps/0/name").asString());
             } else {
                 assertEquals("0.aws:runPowerShellScript", payload
-                        .at("/DocumentContent/runtimeConfig/aws:runPowerShellScript/properties/0/id").asText());
+                        .at("/DocumentContent/runtimeConfig/aws:runPowerShellScript/properties/0/id").asString());
             }
             if (supplied != 0) {
-                assertEquals(Integer.toString(supplied), payload.at("/Parameters/executionTimeout").asText());
+                assertEquals(Integer.toString(supplied), payload.at("/Parameters/executionTimeout").asString());
             }
         } finally {
             service.stop();

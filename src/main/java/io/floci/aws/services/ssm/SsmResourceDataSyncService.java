@@ -1,12 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -35,6 +28,13 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Instant;
@@ -112,7 +112,7 @@ public class SsmResourceDataSyncService implements Resettable {
         if (!request.hasNonNull("S3Destination")) {
             throw invalid("S3Destination is required for SyncToDestination.");
         }
-        ObjectNode destination = request.get("S3Destination").deepCopy();
+        ObjectNode destination = ((ObjectNode) request.get("S3Destination")).deepCopy();
         if (destination.hasNonNull("AWSKMSKeyARN")) {
             throw invalid("KMS-encrypted resource data syncs are not supported.");
         }
@@ -359,14 +359,14 @@ public class SsmResourceDataSyncService implements Resettable {
             authorize(sync, account, "s3:PutObject", bucket + "/" + objectKey);
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             for (JsonNode entry : item.getValue().path("Content")) {
-                ObjectNode row = entry.deepCopy();
+                ObjectNode row = ((ObjectNode) entry).deepCopy();
                 row.put("resourceId", instance);
                 row.set("captureTime", item.getValue().get("CaptureTime"));
                 row.set("schemaVersion", item.getValue().get("SchemaVersion"));
                 try {
                     body.writeBytes(objectMapper.writeValueAsBytes(row));
                     body.write('\n');
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     throw new IllegalStateException("Inventory record could not be encoded as JSON.", e);
                 }
             }

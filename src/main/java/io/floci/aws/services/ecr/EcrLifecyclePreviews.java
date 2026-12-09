@@ -1,14 +1,16 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.model.LifecyclePolicyPreview;
 import io.floci.aws.services.ecr.model.Repository;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -20,9 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Synchronous evaluation with durable immutable completion and transient, generation-bound progress. */
 public final class EcrLifecyclePreviews {
 
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private final EcrService service;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
@@ -160,7 +162,7 @@ public final class EcrLifecyclePreviews {
         try {
             return Base64.getUrlEncoder().withoutPadding().encodeToString(JSON.writeValueAsBytes(
                     Map.of("scope", scope, "preview", preview, "filter", filter, "offset", offset)));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -172,14 +174,14 @@ public final class EcrLifecyclePreviews {
             }
             String decoded = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
             JsonNode value = JSON.readTree(decoded);
-            if (!value.isObject() || value.size() != 4 || !scope.equals(value.path("scope").asText())
-                    || !preview.equals(value.path("preview").asText()) || !filter.equals(value.path("filter").asText())
+            if (!value.isObject() || value.size() != 4 || !scope.equals(value.path("scope").asString())
+                    || !preview.equals(value.path("preview").asString()) || !filter.equals(value.path("filter").asString())
                     || !value.path("offset").isIntegralNumber() || !value.path("offset").canConvertToInt()
                     || value.path("offset").intValue() < 1) {
                 throw invalid("Pagination token does not match this preview and filter");
             }
             return value.path("offset").intValue();
-        } catch (JsonProcessingException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw invalid("Invalid pagination token");
         }
     }

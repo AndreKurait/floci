@@ -1,7 +1,7 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -11,6 +11,8 @@ import io.floci.aws.services.ecr.model.ImageMetadata;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.core.storage.StorageBatch;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -32,7 +34,7 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
     static final String NAME = "preview-unit";
     static final String KEY = REGION + "::" + ACCOUNT + "::" + NAME;
     static final String PHYSICAL = ACCOUNT + "/" + REGION + "/" + NAME;
-    static final ObjectMapper JSON = new ObjectMapper();
+    static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     final EcrLifecyclePreviewRegistry registry;
     final EcrRegistryManager manager;
     final AccountAwareStorageBackend<Repository> repositories;
@@ -121,6 +123,17 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
     static final class FaultStore<T> extends InMemoryStorage<String, T> {
         boolean failPut;
         boolean failDelete;
+
+        @Override
+        public synchronized void apply(StorageBatch<String, T> batch) {
+            if (failPut && !batch.puts().isEmpty()) {
+                throw new IllegalStateException("Injected atomic put refusal");
+            }
+            if (failDelete && !batch.deletes().isEmpty()) {
+                throw new IllegalStateException("Injected atomic delete refusal");
+            }
+            super.apply(batch);
+        }
 
         @Override
         public synchronized void putAllAtomically(Map<String, T> entries) {

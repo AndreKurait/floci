@@ -1,9 +1,8 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -34,6 +33,8 @@ import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.ServerSocket;
 import java.net.URI;
@@ -85,7 +86,7 @@ class ElbV2VpcBackendDockerIntegrationTest {
     @Inject Vertx vertx;
     @TestHTTPResource("/") URI endpoint;
     private final Deque<Executable> cleanup = new ArrayDeque<>();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @AfterEach
     void removeOwnedResources() {
@@ -185,7 +186,7 @@ class ElbV2VpcBackendDockerIntegrationTest {
         }
         assertEquals(200, reply.status(), reply.body());
         JsonNode body = mapper.readTree(reply.body());
-        assertTrue(interfaces.stream().anyMatch(eni -> eni.privateIpAddress().equals(body.path("source").asText())),
+        assertTrue(interfaces.stream().anyMatch(eni -> eni.privateIpAddress().equals(body.path("source").asString())),
                 "The target must observe an ALB ENI address: " + reply.body());
     }
 

@@ -1,7 +1,6 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -16,6 +15,8 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -44,7 +45,7 @@ import static org.mockito.Mockito.when;
 
 class CodeDeployTestTrafficTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final List<String> HOOKS = List.of(
             "BeforeInstall", "AfterInstall", "AfterAllowTestTraffic", "BeforeAllowTraffic", "AfterAllowTraffic");
 
@@ -95,10 +96,10 @@ class CodeDeployTestTrafficTest {
                     JsonNode payload = JSON.readTree((byte[]) invocation.getArgument(2));
                     events.add(hook);
                     if (hook.equals(stoppedHook)) {
-                        service.stopDeployment(REGION, payload.get("DeploymentId").asText());
+                        service.stopDeployment(REGION, payload.get("DeploymentId").asString());
                     }
-                    service.putLifecycleEventHookExecutionStatus(payload.get("DeploymentId").asText(),
-                            payload.get("LifecycleEventHookExecutionId").asText(),
+                    service.putLifecycleEventHookExecutionStatus(payload.get("DeploymentId").asString(),
+                            payload.get("LifecycleEventHookExecutionId").asString(),
                             hook.equals(failedHook) ? "Failed" : "Succeeded");
                     return new InvokeResult();
                 });

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -33,6 +32,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;

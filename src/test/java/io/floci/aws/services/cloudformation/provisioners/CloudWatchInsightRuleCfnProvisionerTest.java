@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -22,7 +23,7 @@ import static org.mockito.Mockito.*;
 class CloudWatchInsightRuleCfnProvisionerTest {
     private static final String NAME = "example-rule";
     private static final String ARN = "arn:aws:cloudwatch:us-east-1:111122223333:insight-rule/example-rule";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudWatchInsightRulesService service = mock(CloudWatchInsightRulesService.class);
     private final CloudWatchInsightRuleCfnProvisioner provisioner = new CloudWatchInsightRuleCfnProvisioner(service);
 
@@ -103,7 +104,7 @@ class CloudWatchInsightRuleCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "111122223333", "example-stack", previous);

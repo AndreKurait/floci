@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
@@ -121,7 +122,8 @@ class Ec2QueryHandlerTest {
         if (timestamp) {
             attachment.setAttachTime(instance.getLaunchTime());
         }
-        when(service.describeInstances("us-east-1", List.of(), List.of(), false)).thenReturn(List.of(reservation));
+        when(service.describeInstances("us-east-1", List.of(), List.of(), false, null, null))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
         when(service.instanceVolumeAttachments(List.of(instance))).thenReturn(Map.of("i-test", List.of(attachment)));
 
         Response response = handler(service).handle("DescribeInstances", new MultivaluedHashMap<>(), "us-east-1");
@@ -806,7 +808,8 @@ class Ec2QueryHandlerTest {
         Response response = new Ec2QueryHandler(
                 service, mock(EmulatorConfig.class), mock(FlowLogService.class),
                 mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
-                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn)
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn,
+                null, null, null)
                 .handle("DescribeClientVpnEndpoints", params, "us-east-1");
 
         assertEquals(412, response.getStatus());
@@ -853,7 +856,8 @@ class Ec2QueryHandlerTest {
         node.getNetworkInterfaces().add(eni);
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
-        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean())).thenReturn(List.of(reservation));
+        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean(), isNull(), isNull()))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
 
         String prefixSet = "<ipv4PrefixSet><item><ipv4Prefix>10.60.0.224/28</ipv4Prefix></item>"
                 + "<item><ipv4Prefix>10.60.0.208/28</ipv4Prefix></item></ipv4PrefixSet>";

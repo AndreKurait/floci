@@ -1,9 +1,9 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -235,6 +236,6 @@ class ElbClassicMultiSubnetTest {
 
     private ElbClassicFrontendManager newManager() {
         return new ElbClassicFrontendManager(config, ec2, firewall, networks, mock(ContainerBuilder.class), lifecycle,
-                new ObjectMapper(), mock(IamService.class), mock(AcmService.class), routing, factory);
+                JacksonConfig.jsonMapper(), mock(IamService.class), mock(AcmService.class), routing, factory);
     }
 }

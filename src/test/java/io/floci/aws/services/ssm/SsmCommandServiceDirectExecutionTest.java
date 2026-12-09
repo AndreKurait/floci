@@ -1,18 +1,19 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 
 class SsmCommandServiceDirectExecutionTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RegionResolver regionResolver = mock(RegionResolver.class);
 
     @BeforeEach
@@ -273,7 +274,7 @@ class SsmCommandServiceDirectExecutionTest {
             // InProgress) must go through immediately, or sendCommand itself would never return.
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -302,15 +303,16 @@ class SsmCommandServiceDirectExecutionTest {
         });
         cancelThread.start();
 
-        // cancelCommand either parks on the monitor the rollup holds or, if the lock weren't
-        // shared, runs to the end.
-        awaitBlockedInOrDone(cancelThread, SsmCommandService.class);
+        try {
+            awaitBlockedInCall(cancelThread, SsmCommandService.class, "cancelCommand", Duration.ofSeconds(5));
         assertFalse(cancelReturned.get(),
                 "cancelCommand must block while the rollup holds the command's lock, not race past it");
         assertTrue(isBlockedIn(cancelThread, SsmCommandService.class), "cancelCommand is parked on the command's lock");
 
-        releaseRollup.countDown();
-        cancelThread.join(5000);
+        } finally {
+            releaseRollup.countDown();
+            cancelThread.join(5000);
+        }
         assertTrue(cancelReturned.get(), "cancelCommand should complete once the rollup releases the lock");
 
         Command finalCommand = service.listCommands(command.getCommandId(), null, "us-west-2").getFirst();
@@ -351,7 +353,7 @@ class SsmCommandServiceDirectExecutionTest {
             Command value = invocation.getArgument(1);
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -383,15 +385,16 @@ class SsmCommandServiceDirectExecutionTest {
         });
         listThread.start();
 
-        // ListCommands either parks on the monitor the rollup holds or, if the read weren't
-        // guarded by the same lock, runs to the end.
-        awaitBlockedInOrDone(listThread, SsmJsonHandler.class);
+        try {
+            awaitBlockedInCall(listThread, SsmJsonHandler.class, "commandToNode", Duration.ofSeconds(5));
         assertFalse(listReturned.get(),
                 "ListCommands must block while the rollup holds the command's lock, not observe a torn read");
         assertTrue(isBlockedIn(listThread, SsmJsonHandler.class), "ListCommands is parked on the command's lock");
 
-        releaseRollup.countDown();
-        listThread.join(5000);
+        } finally {
+            releaseRollup.countDown();
+            listThread.join(5000);
+        }
         assertTrue(listReturned.get(), "ListCommands should complete once the rollup releases the lock");
     }
 
@@ -757,6 +760,28 @@ class SsmCommandServiceDirectExecutionTest {
      * ended. The monitor's owner here is a virtual thread, which ThreadMXBean does not report as
      * a lock owner, so this reads the thread's own state and where it stopped.
      */
+    /** Handles a monitor entered in the named operation or one of its lambdas. */
+    private static void awaitBlockedInCall(Thread worker, Class<?> code, String method, Duration timeout) {
+        await(worker.getName() + " blocked in " + code.getName() + "." + method)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast("worker finished before blocking", () -> !worker.isAlive())
+                .until(() -> {
+                    if (worker.getState() != Thread.State.BLOCKED) {
+                        return false;
+                    }
+                    StackTraceElement[] stack = worker.getStackTrace();
+                    if (stack.length == 0 || !code.getName().equals(stack[0].getClassName())) {
+                        return false;
+                    }
+                    for (StackTraceElement frame : stack) {
+                        if (code.getName().equals(frame.getClassName()) && method.equals(frame.getMethodName())) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+    }
+
     private static void awaitBlockedInOrDone(Thread thread, Class<?> code) {
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
                 .until(() -> !thread.isAlive() || isBlockedIn(thread, code));

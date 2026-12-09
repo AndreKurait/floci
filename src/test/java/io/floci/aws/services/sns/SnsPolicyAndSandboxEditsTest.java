@@ -1,17 +1,19 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -48,7 +50,7 @@ class SnsPolicyAndSandboxEditsTest {
 
     @Test
     void anOverlappingGrantWaitsSoBothGrantsLand() throws Exception {
-        ObjectMapper mapper = Mockito.spy(new ObjectMapper());
+        ObjectMapper mapper = Mockito.spy(JacksonConfig.jsonMapper());
         SnsService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 mapper);
         String topicArn = service.createTopic("edits", null, null, REGION).getTopicArn();
@@ -65,7 +67,7 @@ class SnsPolicyAndSandboxEditsTest {
 
     @Test
     void aPolicySetWhileAGrantIsBeingWrittenIsNotUndone() throws Exception {
-        ObjectMapper mapper = Mockito.spy(new ObjectMapper());
+        ObjectMapper mapper = Mockito.spy(JacksonConfig.jsonMapper());
         SnsService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 mapper);
         String topicArn = service.createTopic("replaced", null, null, REGION).getTopicArn();
@@ -81,7 +83,7 @@ class SnsPolicyAndSandboxEditsTest {
 
     @Test
     void aRemovalWhileAGrantIsBeingWrittenIsNotUndone() throws Exception {
-        ObjectMapper mapper = Mockito.spy(new ObjectMapper());
+        ObjectMapper mapper = Mockito.spy(JacksonConfig.jsonMapper());
         SnsService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 mapper);
         String topicArn = service.createTopic("removed", null, null, REGION).getTopicArn();
@@ -99,7 +101,7 @@ class SnsPolicyAndSandboxEditsTest {
     void aVerificationCannotBringBackANumberDeletedMeanwhile() throws Exception {
         ParkingStore<SmsSandboxPhoneNumber> sandbox = new ParkingStore<>();
         InMemoryStorage<String, SentSms> texts = new InMemoryStorage<>();
-        SnsService service = service(new InMemoryStorage<>(), texts, sandbox, new ObjectMapper());
+        SnsService service = service(new InMemoryStorage<>(), texts, sandbox, JacksonConfig.jsonMapper());
         service.createSmsSandboxPhoneNumber(PHONE_NUMBER, null, REGION);
         String code = onlyCodeTexted(service);
 
@@ -116,7 +118,7 @@ class SnsPolicyAndSandboxEditsTest {
     @Test
     void aResendCannotBringBackANumberDeletedMeanwhile() throws Exception {
         ParkingStore<SmsSandboxPhoneNumber> sandbox = new ParkingStore<>();
-        SnsService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), sandbox, new ObjectMapper());
+        SnsService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), sandbox, JacksonConfig.jsonMapper());
         service.createSmsSandboxPhoneNumber(PHONE_NUMBER, null, REGION);
 
         // The resend parks right after reading the number, before storing its fresh code.
@@ -132,7 +134,7 @@ class SnsPolicyAndSandboxEditsTest {
     @Test
     void aNumberWhoseTextFailsIsNotLeftBehind() {
         FailingTexts texts = new FailingTexts();
-        SnsService service = service(new InMemoryStorage<>(), texts, new InMemoryStorage<>(), new ObjectMapper());
+        SnsService service = service(new InMemoryStorage<>(), texts, new InMemoryStorage<>(), JacksonConfig.jsonMapper());
 
         texts.failing = true;
         assertThrows(IllegalStateException.class,
@@ -145,7 +147,7 @@ class SnsPolicyAndSandboxEditsTest {
     @Test
     void aResendWhoseTextFailsKeepsTheCodeAlreadySent() {
         FailingTexts texts = new FailingTexts();
-        SnsService service = service(new InMemoryStorage<>(), texts, new InMemoryStorage<>(), new ObjectMapper());
+        SnsService service = service(new InMemoryStorage<>(), texts, new InMemoryStorage<>(), JacksonConfig.jsonMapper());
         service.createSmsSandboxPhoneNumber(PHONE_NUMBER, null, REGION);
         String firstCode = onlyCodeTexted(service);
 
@@ -199,7 +201,7 @@ class SnsPolicyAndSandboxEditsTest {
     }
 
     private static SnsService service(InMemoryStorage<String, Topic> topics, InMemoryStorage<String, SentSms> texts,
-                                      InMemoryStorage<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
+                                      StorageBackend<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
         return new SnsService(topics, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 texts, new InMemoryStorage<>(), sandbox, new RegionResolver(REGION, ACCOUNT), null, null, null,
                 BASE_URL, mapper, SnsMessageSigner.inMemory(BASE_URL));

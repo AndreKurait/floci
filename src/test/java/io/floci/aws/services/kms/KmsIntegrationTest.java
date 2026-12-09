@@ -65,6 +65,33 @@ class KmsIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "true,true", "false,false", "\"yes\",true", "\"NO\",false",
+            "\"1\",true", "\"0\",false", "null,false"
+    })
+    void createKeyReadsMultiRegionThroughTheAwsBooleanDeserializer(String value, boolean expected) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "1.5", "[]", "{}", "\"maybe\"", "\" yes \""})
+    void createKeyRejectsMultiRegionValuesTheAwsBooleanDeserializerRefuses(String value) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
+
     @Test
     void replicateKeyReturnsMultiRegionMetadataThroughJsonHandler() {
         String keyId = given()
@@ -618,6 +645,32 @@ class KmsIntegrationTest {
                 .statusCode(200)
                 .body("KeyMetadata.Enabled", equalTo(true))
                 .body("KeyMetadata.KeyState", equalTo("Enabled"));
+    }
+
+    @Test
+    void scheduleKeyDeletionAnswersTheKeyStateAndTheWaitingPeriod() {
+        for (Integer days : new Integer[] {7, null}) {
+            String keyArn = given()
+                    .header("X-Amz-Target", "TrentService.CreateKey")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body("{\"Description\":\"schedule-deletion-response\"}")
+                    .when().post("/")
+                    .then().statusCode(200)
+                    .extract().path("KeyMetadata.Arn");
+
+            given()
+                    .header("X-Amz-Target", "TrentService.ScheduleKeyDeletion")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body(days == null ? "{\"KeyId\":\"" + keyArn + "\"}"
+                            : "{\"KeyId\":\"" + keyArn + "\",\"PendingWindowInDays\":" + days + "}")
+                    .when().post("/")
+                    .then()
+                    .statusCode(200)
+                    .body("KeyId", equalTo(keyArn))
+                    .body("KeyState", equalTo("PendingDeletion"))
+                    .body("PendingWindowInDays", equalTo(days == null ? 30 : days))
+                    .body("DeletionDate", notNullValue());
+        }
     }
 
     @Test

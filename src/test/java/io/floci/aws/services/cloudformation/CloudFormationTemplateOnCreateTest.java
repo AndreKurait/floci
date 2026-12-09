@@ -54,11 +54,13 @@ class CloudFormationTemplateOnCreateTest {
             assertEquals(QUEUED, service.getTemplate("queued", null, REGION));
             assertEquals(List.of("AWS::SQS::Queue"),
                     service.getTemplateSummary("queued", null, null, REGION).resourceTypes());
+            release.countDown();
+            for (Future<?> run : runs) {
+                run.get(30, TimeUnit.SECONDS);
+            }
         } finally {
             release.countDown();
-        }
-        for (Future<?> run : runs) {
-            run.get(30, TimeUnit.SECONDS);
+            service.stop();
         }
     }
 

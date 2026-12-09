@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -21,6 +21,7 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -60,7 +61,7 @@ class Ec2NativePeerRestoreTest {
         instance.setNetworkInterfaces(List.of(eni));
         SecurityGroup group = new SecurityGroup();
         group.setGroupId("sg-test");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         InspectContainerResponse worker = mapper.convertValue(Map.of("Id", WORKER,
                 "HostConfig", Map.of("NetworkMode", "container:" + HELPER),
                 "Config", Map.of("Labels", Map.of())), InspectContainerResponse.class);

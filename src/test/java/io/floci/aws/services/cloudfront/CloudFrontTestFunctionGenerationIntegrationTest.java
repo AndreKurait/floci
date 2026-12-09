@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -17,6 +16,7 @@ import software.amazon.awssdk.services.cloudfront.model.CreateFunctionResponse;
 import software.amazon.awssdk.services.cloudfront.model.DescribeFunctionResponse;
 import software.amazon.awssdk.services.cloudfront.model.FunctionConfig;
 import software.amazon.awssdk.services.cloudfront.model.TestResult;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -85,12 +85,12 @@ class CloudFrontTestFunctionGenerationIntegrationTest {
                 assertNotEquals(captured.eTag(), newer.eTag());
                 TestResult completed = pending.get(15, TimeUnit.SECONDS);
                 assertEquals(captured.functionSummary(), completed.functionSummary());
-                assertEquals("captured", mapper.readTree(completed.functionOutput()).path("response").path("body").asText());
+                assertEquals("captured", mapper.readTree(completed.functionOutput()).path("response").path("body").asString());
                 assertEquals(newer.eTag(), client.describeFunction(r -> r.name(name).stage(stage)).eTag());
                 assertEquals(replacement, client.getFunction(r -> r.name(name).stage(stage)).functionCode().asUtf8String());
                 TestResult next = client.testFunction(r -> r.name(name).stage(stage).ifMatch(newer.eTag())
                         .eventObject(SdkBytes.fromUtf8String("{}"))).testResult();
-                assertEquals("replacement", mapper.readTree(next.functionOutput()).path("response").path("body").asText());
+                assertEquals("replacement", mapper.readTree(next.functionOutput()).path("response").path("body").asString());
             } finally {
                 DescribeFunctionResponse current = client.describeFunction(r -> r.name(name).stage("DEVELOPMENT"));
                 assertEquals(ownedCreated, current.functionSummary().functionMetadata().createdTime());

@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -12,6 +11,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -54,7 +54,7 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
     void resourceBuilderUsesExplicitPartitionAndExactMintedNameThenRestoresBody() throws Exception {
         byte[] bytes = "{\"name\":\"Mixed_Name\",\"tags\":{\"team\":\"blue\"}}".getBytes(StandardCharsets.UTF_8);
         ContainerRequestContext request = body(bytes);
-        ResourceArnBuilder builder = new ResourceArnBuilder(new ObjectMapper(), null, null);
+        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null);
         assertEquals(List.of("arn:aws-us-gov:batch:us-gov-west-1:123456789012:scheduling-policy/Mixed_Name"),
                 builder.buildResources("batch", "batch:CreateSchedulingPolicy", request,
                         "us-gov-west-1", "123456789012", "aws-us-gov"));
@@ -79,7 +79,7 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
                 "tagResourcePost", HttpHeaders.class, UriInfo.class, String.class, String.class))
                 .when(route).getResourceMethod();
         assertEquals("batch:TagResource", new IamActionRegistry().resolveMatchedRoute("batch", route, request));
-        assertEquals(List.of(arn), new ResourceArnBuilder(new ObjectMapper(), null, null)
+        assertEquals(List.of(arn), new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null)
                 .buildResources("batch", "batch:TagResource", request, "us-east-1", "123456789012", "aws"));
     }
 

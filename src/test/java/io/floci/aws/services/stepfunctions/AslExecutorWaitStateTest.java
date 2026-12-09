@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -248,7 +249,7 @@ class AslExecutorWaitStateTest {
                 .nanoTime(elapsed::get)
                 .sleeper(elapsed::addAndGet)
                 .build();
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode definition = mapper.createObjectNode().put("StartAt", "W0").put("TimeoutSeconds", 1);
         ObjectNode states = definition.putObject("States");
         for (int index = 0; index < 12; index++) {
@@ -282,7 +283,7 @@ class AslExecutorWaitStateTest {
     }
 
     private static AslExecutor newExecutor(RecordingSleeper sleeper, int maxWaitSeconds) {
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         return AslExecutorFixture.builder()
                 .objectMapper(objectMapper)
                 .clock(Clock.fixed(NOW, ZoneOffset.UTC))

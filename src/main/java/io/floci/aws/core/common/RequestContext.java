@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.ec2.model.LaunchTemplate;
-import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.RequestScoped;
 
 import java.util.Objects;
@@ -21,7 +19,7 @@ public class RequestContext {
     private String signatureVerifiedAccessKeyId;
     private String sessionToken;
     /** Set only after the native SigV4 header verifier authenticates this request. */
-    private SessionCredential verifiedSession;
+    private VerifiedRequestCredential verifiedSession;
     private String verifiedSecret;
     private String verifiedToken;
 
@@ -33,8 +31,8 @@ public class RequestContext {
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
-    /** Dispatch must keep the launch template snapshot that passed this request's permission checks. */
-    private LaunchTemplate authorizedEc2LaunchTemplate;
+    /** Dispatch must keep the service snapshot that passed this request's permission checks. */
+    private AuthorizedRequestSnapshot authorizedSnapshot;
 
     /** Authentication provenance, distinct from an account-scoped internal request. */
     public boolean isSignatureVerifiedFor(String accessKey) {
@@ -46,12 +44,12 @@ public class RequestContext {
         signatureVerifiedAccessKeyId = accessKey;
     }
 
-    public SessionCredential getVerifiedSession() {
+    public VerifiedRequestCredential getVerifiedSession() {
         return verifiedSession != null && Objects.equals(verifiedSecret, verifiedSession.getSecretAccessKey())
                 && Objects.equals(verifiedToken, verifiedSession.getSessionToken()) ? verifiedSession : null;
     }
 
-    public void setVerifiedSession(SessionCredential session, String secret, String token) {
+    public void setVerifiedSession(VerifiedRequestCredential session, String secret, String token) {
         verifiedSession = session;
         verifiedSecret = secret;
         verifiedToken = token;
@@ -124,12 +122,12 @@ public class RequestContext {
         this.iamGovernanceBypass = iamGovernanceBypass;
     }
 
-    public LaunchTemplate getAuthorizedEc2LaunchTemplate() {
-        return authorizedEc2LaunchTemplate;
+    public AuthorizedRequestSnapshot getAuthorizedSnapshot() {
+        return authorizedSnapshot;
     }
 
-    public void setAuthorizedEc2LaunchTemplate(LaunchTemplate template) {
-        authorizedEc2LaunchTemplate = template;
+    public void setAuthorizedSnapshot(AuthorizedRequestSnapshot snapshot) {
+        authorizedSnapshot = snapshot;
     }
 
     /**

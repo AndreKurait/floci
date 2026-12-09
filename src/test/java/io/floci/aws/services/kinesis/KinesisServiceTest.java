@@ -1,11 +1,7 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -13,6 +9,10 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -1474,6 +1476,7 @@ class KinesisServiceTest {
             // Deterministic barrier: T2 must actually reach and block on the stream monitor while
             // T1 holds it. If the lock were gone T2 would run to completion instead, which fails here.
             LockWaits.awaitBlockedBehind(t2Thread, t1Thread, t2);
+            ThreadStates.awaitBlockedBehind(t2Thread::get, t1Thread.get(), t2, Duration.ofSeconds(5));
             assertEquals(Thread.State.BLOCKED, t2Thread.get().getState(),
                     "T2 must block entering the append critical section while T1 holds the stream lock");
 
@@ -1484,6 +1487,7 @@ class KinesisServiceTest {
             t1.get(2, TimeUnit.SECONDS);
             t2.get(2, TimeUnit.SECONDS);
         } finally {
+            release.countDown();
             pool.shutdownNow();
         }
 
@@ -1537,6 +1541,7 @@ class KinesisServiceTest {
                 return null;
             });
             LockWaits.awaitBlockedBehind(deleterThread, producerThread, deleter);
+            ThreadStates.awaitBlockedBehind(deleterThread::get, producerThread.get(), deleter, Duration.ofSeconds(5));
             assertFalse(deleter.isDone(),
                     "deleteStream must block behind the in-flight append, not delete concurrently");
 
@@ -1544,6 +1549,7 @@ class KinesisServiceTest {
             producer.get(2, TimeUnit.SECONDS);
             deleter.get(2, TimeUnit.SECONDS);
         } finally {
+            release.countDown();
             pool.shutdownNow();
         }
 
@@ -1558,6 +1564,20 @@ class KinesisServiceTest {
         kinesisService.createStream("res", 1, REGION);
         assertTrue(drainShard("res", "TRIM_HORIZON", null).isEmpty(),
                 "a recreated stream must not carry records from the deleted instance");
+    }
+
+    private CompletableFuture<Thread> holdFirstAppend(CountDownLatch release) {
+        CompletableFuture<Thread> owner = new CompletableFuture<>();
+        kinesisService.putRecordAppendHook = () -> {
+            if (owner.complete(Thread.currentThread())) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        return owner;
     }
 
     /**
@@ -1712,6 +1732,7 @@ class KinesisServiceTest {
     private static final class ParkOnResolveStore implements StorageBackend<String, KinesisStream> {
         private final StorageBackend<String, KinesisStream> delegate = new InMemoryStorage<>();
         private final AtomicBoolean armed = new AtomicBoolean();
+        final CompletableFuture<Thread> parkedWriter = new CompletableFuture<>();
         final CountDownLatch parked = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
 
@@ -1726,6 +1747,7 @@ class KinesisServiceTest {
             if (armed.compareAndSet(true, false)) {
                 parkedThread.set(Thread.currentThread());
                 parked.countDown();
+                parkedWriter.complete(Thread.currentThread());
                 try {
                     release.await();
                 } catch (InterruptedException e) {
@@ -1855,6 +1877,7 @@ class KinesisServiceTest {
             // deleteStream must block on the stream monitor while the writer holds it, which is what
             // proves the resolve happens inside the lock; an unserialized delete finishes and fails here.
             LockWaits.awaitBlockedBehind(deleterThread, store.parkedThread, deleter);
+            ThreadStates.awaitBlockedBehind(deleterThread::get, store.parkedThread.get(), deleter, Duration.ofSeconds(5));
             assertEquals(Thread.State.BLOCKED, deleterThread.get().getState(),
                     () -> "deleteStream must block on the stream monitor while " + label + " holds it");
             assertFalse(deleter.isDone(),

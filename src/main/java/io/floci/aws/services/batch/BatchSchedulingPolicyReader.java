@@ -1,17 +1,17 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Fairshare;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Quota;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Share;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,7 +29,7 @@ public class BatchSchedulingPolicyReader {
     @Inject
     public BatchSchedulingPolicyReader(ObjectMapper mapper) {
         reader = mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+                .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     }
 
     public JsonNode object(String body) {
@@ -42,7 +42,7 @@ public class BatchSchedulingPolicyReader {
                 throw invalid("The request body must be a JSON object.");
             }
             return value;
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw invalid("Malformed JSON request body.");
         }
     }

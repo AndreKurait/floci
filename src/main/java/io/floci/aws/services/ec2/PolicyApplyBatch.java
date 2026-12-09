@@ -7,16 +7,22 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Bounded Docker operations that must all finish before failure handling can quarantine helpers. */
 public final class PolicyApplyBatch {
-    private static final int MAX_WORKERS = 4;
+    static final int DEFAULT_WORKERS = 4;
 
     private PolicyApplyBatch() {}
 
     public static void run(List<Runnable> operations) {
+        run(operations, DEFAULT_WORKERS);
+    }
+
+    /** As {@link #run(List)} with at most {@code width} operations at once; below 1 means the default. */
+    public static void run(List<Runnable> operations, int width) {
+        int maxWorkers = width < 1 ? DEFAULT_WORKERS : width;
         AtomicInteger next = new AtomicInteger();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        List<Thread> workers = new ArrayList<>(MAX_WORKERS);
+        List<Thread> workers = new ArrayList<>(Math.min(maxWorkers, operations.size()));
         try {
-            for (int index = 0; index < Math.min(MAX_WORKERS, operations.size()); index++) {
+            for (int index = 0; index < Math.min(maxWorkers, operations.size()); index++) {
                 Thread worker = Thread.ofVirtual().name("security-group-policy-apply").unstarted(() -> {
                     while (failure.get() == null) {
                         int item = next.getAndIncrement();

@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
@@ -16,6 +14,9 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -314,14 +315,14 @@ final class VpcAwsApiBridge {
             if (!routes.isArray() || routes.size() != 1) {
                 throw new IllegalStateException("The public API backend requires one source route");
             }
-            String source = VpcRouteSelection.ipv4(routes.get(0).path("prefsrc").asText());
+            String source = VpcRouteSelection.ipv4(routes.get(0).path("prefsrc").asString());
             boolean owned = docker.inspectContainerCmd(namespace.id()).exec().getNetworkSettings().getNetworks()
                     .values().stream().anyMatch(network -> source.equals(network.getIpAddress()));
             if (!owned) {
                 throw new IllegalStateException("The public API source is not an owned Docker interface");
             }
             return source;
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot decode the public API source route", failure);
         }
     }
@@ -367,12 +368,12 @@ final class VpcAwsApiBridge {
         try {
             for (JsonNode deviceInfo : mapper.readTree(execute("ip", "-j", "-4", "address").stdout())) {
                 for (JsonNode value : deviceInfo.path("addr_info")) {
-                    if (address.equals(value.path("local").asText())) {
-                        return VpcRoutingCommands.device(deviceInfo.path("ifname").asText());
+                    if (address.equals(value.path("local").asString())) {
+                        return VpcRoutingCommands.device(deviceInfo.path("ifname").asString());
                     }
                 }
             }
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot decode the public AWS API interface", failure);
         }
         throw new IllegalStateException("The public AWS API transport has no interface");

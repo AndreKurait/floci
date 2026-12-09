@@ -1,15 +1,18 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -124,11 +127,11 @@ final class IamBootstrapPrincipals {
             if (Files.size(path) > MAX_FILE_BYTES) {
                 throw invalid("exceeds the size limit");
             }
-            ObjectMapper mapper = new ObjectMapper();
-            mapper.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-            mapper.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
             root = mapper.readTree(readBytes(path));
-        } catch (IOException | IllegalArgumentException error) {
+        } catch (IOException | JacksonException | IllegalArgumentException error) {
             // Jackson errors can contain the original JSON, so never retain or log the cause.
             throw invalid("must contain readable valid JSON");
         }
@@ -140,7 +143,7 @@ final class IamBootstrapPrincipals {
         Set<String> names = new HashSet<>();
         for (JsonNode node : root) {
             Set<String> fields = new HashSet<>();
-            node.fieldNames().forEachRemaining(fields::add);
+            node.propertyNames().iterator().forEachRemaining(fields::add);
             if (!node.isObject() || !fields.equals(FIELDS)) {
                 throw invalid("has missing or unrecognized fields");
             }
@@ -174,7 +177,7 @@ final class IamBootstrapPrincipals {
     }
 
     private static String text(JsonNode node, String field) {
-        if (!node.path(field).isTextual()) {
+        if (!node.path(field).isString()) {
             throw invalid("requires string fields");
         }
         return node.path(field).textValue();

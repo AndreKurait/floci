@@ -1,6 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsException;
@@ -9,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -26,6 +26,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -131,6 +132,8 @@ class SqsOuterResetPersistenceTest {
             releaseWipe.countDown();
             reset.get(5, TimeUnit.SECONDS);
             factory.flushAll();
+            service.stop();
+            factory.shutdownAll();
             StorageFactory reopened = factory();
             SqsService restored = service(reopened);
             try {
@@ -369,15 +372,12 @@ class SqsOuterResetPersistenceTest {
             doCallRealMethod().when(identities).scanAllAccountsAsMap();
             service.sendMessage(queue.getQueueUrl(), "new", null, "other-group", "new", REGION);
             factory.flushAll();
-            StorageFactory reopened = factory();
-            try {
-                List<Message> persisted = reopened.create("sqs", "messages.json", MESSAGES)
-                        .scanAllAccountsAsMap().values().stream().flatMap(List::stream).toList();
-                assertEquals(List.of("retained", "new"), persisted.stream().map(Message::getBody).toList(),
-                        "check reopened disk before receive can rewrite the queue");
-            } finally {
-                reopened.shutdownAll();
-            }
+            PersistentStorage<String, List<Message>> reopened =
+                    new PersistentStorage<>(directory.resolve("messages.json"), MESSAGES);
+            reopened.load();
+            List<Message> persisted = reopened.scan(key -> true).stream().flatMap(List::stream).toList();
+            assertEquals(List.of("retained", "new"), persisted.stream().map(Message::getBody).toList(),
+                    "check reopened disk before receive can rewrite the queue");
             Message duplicate = service.sendMessage(queue.getQueueUrl(), "retained", null, "group", "original", REGION);
             assertEquals(original.getMessageId(), duplicate.getMessageId(), "retry retains the FIFO identity");
         } finally {

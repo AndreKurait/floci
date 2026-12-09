@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsService;
@@ -24,6 +22,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -52,7 +53,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
     private static final String SOURCE = "000000000331";
     private static final String TARGET = "000000000332";
     private static final String FOREIGN = "222222222222";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PASS = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}
             """;
@@ -214,7 +215,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         Response done = terminal(SOURCE, start(machine(SOURCE, definition, "STANDARD"), "{}"));
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
-        String manifest = MAPPER.readTree(done.jsonPath().getString("output")).path("ResultWriterDetails").path("Key").asText();
+        String manifest = MAPPER.readTree(done.jsonPath().getString("output")).path("ResultWriterDetails").path("Key").asString();
         given().port(baseUri.getPort()).header("Authorization", s3).get("/" + bucket + "/" + manifest).then().statusCode(200);
     }
 
@@ -263,7 +264,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
         assertEquals("hello", queue.receive().getFirst().getBody());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     /** Nothing evaluates a role that trusts nothing, nor a publisher no policy allows. */
@@ -283,7 +284,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         Response done = terminal(SOURCE, execution);
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.asString());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     /** Nothing evaluates a role that trusts nothing, nor a writer no policy allows. */
@@ -374,7 +375,7 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertEquals(status, done.jsonPath().getString("status"), done.asString());
         String error = String.valueOf(done.jsonPath().getString("error"));
         assertFalse(error.endsWith("AccessDeniedException") || "States.Permissions".equals(error), done.asString());
-        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 
     private void dynamoDb(String action, Map<String, ?> input) {
@@ -480,10 +481,10 @@ class StepFunctionsTaskCredentialsIntegrationTest {
                     history.then().statusCode(200);
                     String submitted = null;
                     for (JsonNode event : MAPPER.readTree(history.asString()).path("events")) {
-                        if ("TaskSubmitted".equals(event.path("type").asText())) {
+                        if ("TaskSubmitted".equals(event.path("type").asString())) {
                             JsonNode output = MAPPER.readTree(
-                                    event.path("taskSubmittedEventDetails").path("output").asText());
-                            submitted = output.path("ExecutionArn").asText();
+                                    event.path("taskSubmittedEventDetails").path("output").asString());
+                            submitted = output.path("ExecutionArn").asString();
                         }
                     }
                     return submitted;

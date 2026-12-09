@@ -148,10 +148,6 @@ public class RequestOperationResolver {
                 .orElse(null);
     }
 
-    private String routeAction(String scope, ContainerRequestContext ctx, ResourceInfo resourceInfo) {
-        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo, ctx);
-        return matched != null ? matched : actionRegistry.resolveRoute(scope, ctx);
-    }
 
     private ResolvedOperation restOperation(ServiceDescriptor descriptor, ContainerRequestContext ctx,
                                             ResourceInfo resourceInfo) {
@@ -168,7 +164,13 @@ public class RequestOperationResolver {
 
     private ResolvedOperation operationForRoute(String scope, ContainerRequestContext ctx,
                                                 ResourceInfo resourceInfo) {
-        String action = routeAction(scope, ctx, resourceInfo);
+        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo, ctx);
+        if (matched != null) {
+            String operation = actionRegistry.matchedRouteOperation(scope, resourceInfo);
+            return new ResolvedOperation(scope, matched, operation != null
+                    ? operation : actionRegistry.operationForRoute(scope, matched, ctx));
+        }
+        String action = actionRegistry.resolveRoute(scope, ctx);
         return new ResolvedOperation(scope, action, actionRegistry.operationForRoute(scope, action, ctx));
     }
 

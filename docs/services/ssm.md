@@ -50,6 +50,13 @@ the selected versions and labels.
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
 
+`DescribeParameters` and `GetParameterHistory` report `LastModifiedUser`, the ARN of the caller whose
+`PutParameter` wrote the version, as `GetCallerIdentity` names it: an IAM user, a role session's
+`assumed-role` ARN, or the account root for credentials no IAM identity holds. Each history entry keeps
+its own writer, and a refused overwrite leaves the current one. Versions Floci wrote itself, such as
+CloudFormation's `AWS::SSM::Parameter` and key pair parameters, and versions stored by older Floci
+versions, have no `LastModifiedUser`.
+
 Retained flat-name parameters from older Floci versions expose canonical
 `parameter/<name>` ARNs on reads without a `PutParameter` overwrite. Normalization
 preserves the ARN's partition, region and account, along with the parameter's value,
@@ -214,8 +221,19 @@ conditions and shared cross-account command documents remain unsupported.
 | `DescribeMaintenanceWindows` | Always returns an empty list; maintenance windows are not modeled |
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
-`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. Any other setting ID is refused with `ServiceSettingNotFound`.
+`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled`,
+`/ssm/managed-instance/activation-tier` and the Default Host Management Configuration's
+`/ssm/managed-instance/default-ec2-instance-management-role`, which reads `$None` until a role is named. With IAM
+enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
+With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
+`SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
+`opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's
+leading `/`.
 
 EC2 `RegisterManagedInstance` requires a valid SigV4 request signed with the
 instance identity role credentials from IMDS. The credentials must identify the
@@ -693,9 +711,11 @@ the catalog's x86_64 Amazon Linux 2023 image. The `recommended` value is JSON wi
 matching image ID and name; its ECS agent and runtime versions are `unknown` because
 the catalog image is synthetic and does not represent an installed ECS runtime.
 
-Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/` resolve
-too, by version or codename: `24.04`/`noble` (amd64 and arm64, `ebs-gp3`) and `22.04`/`jammy`
-and `20.04`/`focal` (amd64, `ebs-gp2`), each at `stable/current`.
+Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/`
+resolve too, by version or codename, each at `stable/current`:
+
+- `26.04`/`resolute` and `24.04`/`noble`: amd64 and arm64, `ebs-gp3`
+- `22.04`/`jammy` and `20.04`/`focal`: amd64, `ebs-gp2`
 
 ```bash
 aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64

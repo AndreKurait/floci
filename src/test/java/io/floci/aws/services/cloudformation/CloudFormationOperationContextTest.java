@@ -11,6 +11,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +41,7 @@ class CloudFormationOperationContextTest {
         ChangeSet initial = new ChangeSet();
         initial.setStackId("arn:aws:cloudformation:us-east-1:000000000000:stack/context/id");
         initial.setChangeSetId("initial-id");
-        when(service.createChangeSetForCreateStack(anyString(), anyString(), any(), any(), any(), any(), any(),
+        when(service.createChangeSetForCreateStack(anyString(), anyString(), any(), any(), any(), any(), any(), any(),
                 anyString(), any(), anyBoolean(), any())).thenReturn(initial);
         when(request.getAccessKeyId()).thenReturn("caller");
         when(iam.delegatedRoleBoundaryArn("caller")).thenReturn(Optional.of(BOUNDARY));
@@ -48,6 +49,7 @@ class CloudFormationOperationContextTest {
         params.putSingle("TemplateBody", "{\"Resources\":{}}");
         params.putSingle("DisableRollback", "true");
         params.putSingle("EnableTerminationProtection", "true");
+        params.putSingle("ResourceTypes.member.1", "AWS::S3::Bucket");
 
         CloudFormationQueryHandler selectedHandler = legacyConstructor
                 ? new CloudFormationQueryHandler(service, mock(StackSetService.class)) : handler;
@@ -57,7 +59,7 @@ class CloudFormationOperationContextTest {
         }
         InOrder order = inOrder(service);
         order.verify(service).createChangeSetForCreateStack(eq("context"), eq("initial-create"), any(), any(),
-                any(), any(), any(), eq(REGION), eq(ROLE), eq(true), any());
+                any(), any(), eq(List.of("AWS::S3::Bucket")), any(), eq(REGION), eq(ROLE), eq(true), any());
         order.verify(service).recordDelegatedRoleBoundary(initial.getStackId(), REGION, legacyConstructor ? null : BOUNDARY);
         order.verify(service).executeCreateChangeSet(initial.getStackId(), "initial-id", REGION, true, "request-token");
     }

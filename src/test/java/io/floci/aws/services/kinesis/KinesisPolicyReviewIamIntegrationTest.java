@@ -1,16 +1,15 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -22,8 +21,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.KinesisException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -64,8 +64,8 @@ class KinesisPolicyReviewIamIntegrationTest {
                 new TypeReference<Map<String, KinesisStream>>() {});
         AccountAwareStorageBackend<KinesisConsumer> consumerStore = factory.create("kinesis", "kinesis-consumers.json",
                 new TypeReference<Map<String, KinesisConsumer>>() {});
-        StorageBackend<String, KinesisStream> rawStreams = raw(streamStore);
-        StorageBackend<String, KinesisConsumer> rawConsumers = raw(consumerStore);
+        LegacyStorageProbe<KinesisStream> rawStreams = raw(streamStore);
+        LegacyStorageProbe<KinesisConsumer> rawConsumers = raw(consumerStore);
         String name = "review-legacy-" + UUID.randomUUID();
         String userName = "review-user-" + UUID.randomUUID();
         String parent = "arn:aws:kinesis:" + REGION + ":" + ACCOUNT + ":stream/" + name;
@@ -99,7 +99,7 @@ class KinesisPolicyReviewIamIntegrationTest {
             Path consumerFile = directory.resolve("kinesis-consumers.json");
             byte[] streamBytes = Files.readAllBytes(streamFile);
             byte[] consumerBytes = Files.readAllBytes(consumerFile);
-            ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             String streamBefore = mapper.writeValueAsString(stream);
             String consumerBefore = mapper.writeValueAsString(consumer);
             try (KinesisClient user = AwsTestClients.create(KinesisClient.builder(),
@@ -140,10 +140,7 @@ class KinesisPolicyReviewIamIntegrationTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static <V> StorageBackend<String, V> raw(AccountAwareStorageBackend<V> scoped) throws Exception {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        return (StorageBackend<String, V>) delegate.get(scoped);
+    private static <V> LegacyStorageProbe<V> raw(AccountAwareStorageBackend<V> scoped) throws Exception {
+        return LegacyStorageProbe.of(scoped);
     }
 }

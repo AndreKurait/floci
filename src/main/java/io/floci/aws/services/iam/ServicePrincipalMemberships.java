@@ -1,16 +1,18 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,9 +34,8 @@ public class ServicePrincipalMemberships {
 
     static final int MAX_FILE_BYTES = 1024 * 1024;
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,252}");
-    private static final ObjectMapper MAPPER = new ObjectMapper(JsonFactory.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     private final Map<String, Set<String>> memberships;
 
@@ -82,15 +83,15 @@ public class ServicePrincipalMemberships {
                 }
                 Set<String> names = new HashSet<>();
                 for (JsonNode name : entry.getValue()) {
-                    if (!name.isTextual() || !NAME.matcher(name.asText()).matches()
-                            || !names.add(name.asText())) {
+                    if (!name.isString() || !NAME.matcher(name.asString()).matches()
+                            || !names.add(name.asString())) {
                         throw new IllegalArgumentException("Service-principal names must be distinct exact identifiers");
                     }
                 }
                 result.put(entry.getKey(), Set.copyOf(names));
             }
             return Map.copyOf(result);
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | JacksonException | IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid service-principal membership file: " + path, e);
         }
     }

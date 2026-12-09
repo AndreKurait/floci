@@ -26,7 +26,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ListHostedZonesByVPC` | `GET /2013-04-01/hostedzonesbyvpc?vpcid=…&vpcregion=…`. Paginates with `maxitems` / `nexttoken`. |
 | `GetHostedZoneCount` | `GET /2013-04-01/hostedzonecount` |
 | `ChangeResourceRecordSets` | `POST /2013-04-01/hostedzone/{Id}/rrset` |
-| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset` |
+| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name` is refused with `InvalidInput`. |
 | `GetChange` | `GET /2013-04-01/change/{Id}` |
 | `CreateHealthCheck` | `POST /2013-04-01/healthcheck` |
 | `GetHealthCheck` | `GET /2013-04-01/healthcheck/{HealthCheckId}` |
@@ -140,6 +140,11 @@ See [ELB v2](elb.md#route-53-aliases).
 Weighted public records select one record set per DNS response, in proportion to its `Weight`. A zero-weight record is excluded when another record in the group has positive weight; if every weight is zero, each record set has an equal chance. Selection preserves all values and the TTL of the chosen record set, including the target TTL and validated transport of supported aliases. Each weighted record requires a distinct `SetIdentifier` and a weight from 0 through 255. Simple and weighted records cannot be mixed in the same name/type group.
 
 A public `CNAME` is chased as a private one is: an `A` query answers with its target's `A` records and the shortest TTL in the chain, under the public zone's authority, and other query types receive NOERROR with no answers. In either kind of zone, a `CNAME` target outside the querying VPC's private zones that Floci answers itself (a public hosted zone, a load balancer name, or a name under an authoritative suffix) resolves as a direct query for it would, ahead of AWS endpoint spoofing; other targets keep the spoofed or upstream address. A chain followed this way stops after eight hops.
+
+Simple public `A` aliases to a regional API Gateway custom domain resolve the same way: the target DNS name must be one stored domain's `regionalDomainName` (`<domain>.regional.local`) and the hosted-zone ID its `regionalHostedZoneId`. API Gateway then routes a request by its `Host` header, the custom domain name.
+
+A single simple ALB alias resolves with either `EvaluateTargetHealth` setting. Route 53 still answers when all records are unhealthy, so the setting does not change the answer when there is only one record.
+
 
 Other public alias targets, alias IPv6 address answers, health-based or other routing policies, and delegation referrals are not implemented. Queries for supported types that require these features, ambiguous duplicate public zones or alias targets, or malformed stored records return REFUSED without claiming authority. Other query types retain the existing emulator-name and upstream resolution paths. Private-zone and VPC forwarding-rule precedence remains unchanged. UDP responses honor legacy/EDNS size limits and set truncation when necessary. Clients can retry over TCP, which supports messages up to 65,535 bytes, fragmented input, pipelining and connection reuse. TCP admission is bounded to 128 connections and 16 pending queries per connection; idle connections expire after 30 seconds.
 
@@ -277,3 +282,4 @@ the record. DELETE still requires matching record values and routing properties.
 - Query logging configs
 - DNSSEC (key signing keys, enabling/disabling)
 - Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted selection above; delegation referrals
+

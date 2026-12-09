@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.AlarmEvaluator;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.AwsTestClients;
@@ -46,6 +44,10 @@ import software.amazon.awssdk.services.dynamodb.model.ListTablesResponse;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -80,7 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(PolicyWorkloadClockProfile.class)
 @Timeout(120)
 class DynamoDbPolicyWorkloadIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ExecutionAttribute<Integer> WIRE_ID =
             new ExecutionAttribute<>("floci-ddb-policy-workload-wire-id");
     private static final String INDEX = "focused";
@@ -621,8 +623,8 @@ class DynamoDbPolicyWorkloadIntegrationTest {
         private ObjectNode lastJsonResponse() {
             try {
                 return (ObjectNode) MAPPER.readTree(Base64.getDecoder().decode((String) calls.getLast().get("responseBase64")));
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
         }
 

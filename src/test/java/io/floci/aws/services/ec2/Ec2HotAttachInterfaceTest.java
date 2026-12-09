@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -25,6 +25,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -97,7 +98,7 @@ class Ec2HotAttachInterfaceTest {
                 ContainerStorageHelper.ACCOUNT_LABEL, "000000000000",
                 ContainerStorageHelper.REGION_LABEL, REGION,
                 Ec2ContainerManager.METADATA_HELPER_LABEL, "true");
-        InspectContainerResponse helper = new ObjectMapper().convertValue(Map.of(
+        InspectContainerResponse helper = JacksonConfig.jsonMapper().convertValue(Map.of(
                 "Config", Map.of("Labels", labels), "HostConfig", Map.of("NetworkMode", "bridge"), "NetworkSettings",
                 Map.of("Networks", Map.of("bridge", Map.of("IPAddress", "172.17.0.2")))), InspectContainerResponse.class);
         when(helperInspect.exec()).thenReturn(helper);
@@ -204,7 +205,7 @@ class Ec2HotAttachInterfaceTest {
         Ec2ContainerManager manager = manager();
         InstanceNetworkInterface attached = customer();
         attached.setSharedNetworkContainerId(owner);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         InstanceNetworkInterface restored = mapper.readValue(mapper.writeValueAsBytes(attached),
                 InstanceNetworkInterface.class);
 

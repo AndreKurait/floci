@@ -1,8 +1,7 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.athena.model.UpdateWorkGroupRequest;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.services.athena.model.BatchGetPreparedStatementRes
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.PreparedStatement;
 import software.amazon.awssdk.services.athena.model.ResourceNotFoundException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -195,7 +196,7 @@ class AthenaPreparedStatementIntegrationTest {
             "{\"Description\":{}}", "{\"Description\":\"\"}", "{\"WorkGroup\":1}", "{\"WorkGroup\":\"bad group\"}"})
     void invalidRequestTypesAndShapesCannotMutateAnExistingStatement(String override) throws Exception {
         create(client, "primary", "saved", "original");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = mapper.createObjectNode().put("WorkGroup", "primary").put("StatementName", "saved")
                 .put("QueryStatement", "changed");
         body.setAll((ObjectNode) mapper.readTree(override));

@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -19,7 +20,7 @@ import java.util.Set;
 public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::StepFunctions::Activity";
     private static final String TAG_SNAPSHOT = "__FlociStepFunctionsActivityTags";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final StepFunctionsService stepFunctions;
 
@@ -121,12 +122,12 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
             Map<String, String> tags = new HashMap<>();
-            snapshot.path("tags").fields()
-                    .forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
-            stepFunctions.replaceActivityTags(snapshot.path("arn").asText(), tags);
+            snapshot.path("tags").properties().iterator()
+                    .forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
+            stepFunctions.replaceActivityTags(snapshot.path("arn").asString(), tags);
             resource.getAttributes().remove(TAG_SNAPSHOT);
             return true;
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Could not read activity update snapshot for "
                     + resource.getLogicalId(), failure);
         }

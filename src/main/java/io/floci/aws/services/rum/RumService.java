@@ -1,9 +1,5 @@
 package io.floci.aws.services.rum;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -11,11 +7,16 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rum.model.AppMonitor;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -35,7 +36,6 @@ import java.util.regex.Pattern;
 public class RumService implements ResourceProvider {
 
     private static final String SERVICE = "rum";
-    private static final String RESOURCE_APP_MONITOR = "appmonitor";
 
     private static final int DEFAULT_MAX_RESULTS = 50;
     private static final int MAX_RESULTS = 100;
@@ -110,6 +110,27 @@ public class RumService implements ResourceProvider {
         monitor.setOwnerAccountId(regionResolver.getAccountId());
         monitorStore.put(key, monitor);
         return monitor;
+    }
+
+    /**
+     * The tags RUM holds on the app monitor the ARN names, read in place in the ARN's account and Region, a
+     * pre-multi-account entry of the default account included, so reading them leaves the store as it is; empty for
+     * any other ARN, or a monitor RUM does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String prefix = RumResourceType.APP_MONITOR.prefix();
+        if (!parsed.resource().startsWith(prefix)) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(monitorStore, parsed.accountId(),
+                        storageKey(parsed.region(), parsed.resource().substring(prefix.length())))
+                .map(AppMonitor::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     public AppMonitor getAppMonitor(String region, String name) {
@@ -206,9 +227,9 @@ public class RumService implements ResourceProvider {
                     ? monitor.getOwnerAccountId()
                     : regionResolver.getAccountId();
             String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId,
-                    RESOURCE_APP_MONITOR + "/" + monitor.getName()).toString();
+                    RumResourceType.APP_MONITOR.resource(monitor.getName())).toString();
             resources.add(new ExplorerResource(
-                    arn, SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE,
+                    arn, SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE,
                     region, accountId,
                     reportedAt(monitor.getCreated()),
                     monitor.getTags() != null ? monitor.getTags() : Map.of()));
@@ -224,7 +245,7 @@ public class RumService implements ResourceProvider {
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType(
-                SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE, true));
+                SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE, true));
     }
 
     private static Instant reportedAt(String created) {
@@ -265,10 +286,10 @@ public class RumService implements ResourceProvider {
         List<String> domains = new ArrayList<>(node.size());
         for (int i = 0; i < node.size(); i++) {
             JsonNode domainNode = node.get(i);
-            if (!domainNode.isTextual()) {
+            if (!domainNode.isString()) {
                 throw validation("DomainList members must be strings.");
             }
-            String domain = domainNode.textValue();
+            String domain = domainNode.stringValue(null);
             validateDomain(domain, "DomainList");
             domains.add(domain);
         }
@@ -366,7 +387,7 @@ public class RumService implements ResourceProvider {
         ObjectNode merged = current != null && current.isObject()
                 ? (ObjectNode) current.deepCopy()
                 : JsonNodeFactory.instance.objectNode();
-        update.fields().forEachRemaining(entry -> {
+        update.properties().iterator().forEachRemaining(entry -> {
             JsonNode existingValue = merged.get(entry.getKey());
             JsonNode updateValue = entry.getValue();
             if (existingValue != null && existingValue.isObject() && updateValue.isObject()) {
@@ -387,14 +408,14 @@ public class RumService implements ResourceProvider {
             throw validation("Tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        tagsNode.fields().forEachRemaining(entry -> {
+        tagsNode.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode valueNode = entry.getValue();
             if (key.length() < 1 || key.length() > 128 || !TAG_KEY_PATTERN.matcher(key).matches()
-                    || !valueNode.isTextual() || valueNode.textValue().length() > 256) {
+                    || !valueNode.isString() || valueNode.stringValue(null).length() > 256) {
                 throw validation("Tags contains an invalid key or value.");
             }
-            tags.put(key, valueNode.textValue());
+            tags.put(key, valueNode.stringValue(null));
         });
         return tags;
     }
@@ -424,10 +445,10 @@ public class RumService implements ResourceProvider {
 
     private static String requireText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static boolean requireBoolean(JsonNode parent, String field) {
@@ -435,7 +456,7 @@ public class RumService implements ResourceProvider {
         if (value == null || !value.isBoolean()) {
             throw validation(field + " must be a boolean.");
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static void requireOptionalBoolean(JsonNode parent, String field) {
@@ -459,7 +480,7 @@ public class RumService implements ResourceProvider {
             throw validation(field + " must be an array with at most " + maxSize + " entries.");
         }
         for (JsonNode value : array) {
-            if (!value.isTextual() || (values != null && !values.contains(value.textValue()))) {
+            if (!value.isString() || (values != null && !values.contains(value.stringValue(null)))) {
                 throw validation(field + " contains an invalid value.");
             }
         }

@@ -1,14 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,7 +115,15 @@ class CloudFormationStackPersistenceTest {
         changeSet.setProcessedTemplateBody(processed);
         changeSet.setRoleArn("arn:aws:iam::000000000000:role/deployment/proposed");
         changeSet.setStackPolicyBody(PENDING_POLICY);
+        changeSet.setIncludedTemplateBody("snapshot before SAM expansion");
         stack.getChangeSets().put("initial-create", changeSet);
+        ChangeSet captured = new ChangeSet();
+        captured.setChangeSetName("captured-include");
+        captured.setStatus("CREATE_COMPLETE");
+        captured.setStackPolicyBody(PENDING_POLICY);
+        captured.setTemplateBody("submitted template");
+        captured.setIncludedTemplateBody("template with the S3 snippet");
+        stack.getChangeSets().put("captured-include", captured);
 
         PersistentStorage<String, Stack> writer = new PersistentStorage<>(
                 filePath, new TypeReference<Map<String, Stack>>() {});
@@ -159,6 +167,15 @@ class CloudFormationStackPersistenceTest {
         assertEquals(PENDING_POLICY, loaded.getChangeSets().get("initial-create").getStackPolicyBody());
         assertEquals(original, loaded.getChangeSets().get("initial-create").getTemplateBody());
         assertEquals(processed, loaded.getChangeSets().get("initial-create").getProcessedTemplateBody());
+        assertEquals("snapshot before SAM expansion",
+                loaded.getChangeSets().get("initial-create").getIncludedTemplateBody());
+        ChangeSet pending = loaded.getChangeSets().get("captured-include");
+        assertNotNull(pending);
+        assertEquals("CREATE_COMPLETE", pending.getStatus());
+        assertEquals(PENDING_POLICY, pending.getStackPolicyBody());
+        assertEquals("submitted template", pending.getTemplateBody());
+        assertEquals("template with the S3 snippet", pending.templateForExecution());
+
     }
 
     @Test
@@ -248,7 +265,8 @@ class CloudFormationStackPersistenceTest {
                       "preview" : {
                         "changeSetName" : "preview",
                         "templateBody" : "{\\\"Resources\\\":{}}"
-                      }
+                      },
+                      "legacy-preview" : {"templateBody" : "legacy template"}
                     },
                     "fieldFromFutureVersion" : "whatever"
                   }
@@ -262,6 +280,7 @@ class CloudFormationStackPersistenceTest {
 
         Optional<Stack> loaded = store.get(KEY);
         assertTrue(loaded.isPresent(), "Stacks with unknown extra fields should still load");
+        assertEquals("legacy template", loaded.get().getChangeSets().get("legacy-preview").templateForExecution());
         assertEquals("legacy-stack", loaded.get().getStackName());
         assertEquals("CREATE_COMPLETE", loaded.get().getStatus());
         assertFalse(loaded.get().isDisableRollback(), "Legacy records retain default creation rollback");

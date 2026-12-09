@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
@@ -25,6 +23,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -49,6 +48,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -475,7 +476,7 @@ class VpcNetworkManagerTest {
         Map<String, ContainerNetwork> endpoints = new LinkedHashMap<>();
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd("helper")).thenReturn(inspect);
-        when(inspect.exec()).thenAnswer(call -> new ObjectMapper().convertValue(Map.of(
+        when(inspect.exec()).thenAnswer(call -> JacksonConfig.jsonMapper().convertValue(Map.of(
                 "Config", Map.of("Labels", Map.of(
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
                         ContainerStorageHelper.ACCOUNT_LABEL, "111111111111",
@@ -485,7 +486,7 @@ class VpcNetworkManagerTest {
                 "NetworkSettings", Map.of("Networks", endpoints)), InspectContainerResponse.class));
         ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
         when(connect.exec()).thenAnswer(call -> {
-            endpoints.put(network, new ObjectMapper().convertValue(Map.of("MacAddress", mac,
+            endpoints.put(network, JacksonConfig.jsonMapper().convertValue(Map.of("MacAddress", mac,
                     "NetworkID", network, "IPAddress", "172.20.0.2", "IPPrefixLen", 16), ContainerNetwork.class));
             return null;
         });
@@ -966,8 +967,7 @@ class VpcNetworkManagerTest {
 
     @Test
     void theAddressesContainersHoldOnTheVpcNetworkAreReadFromDocker() {
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.1.231/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.1.231/16");
         existingNetwork(manager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16", ourLabels("vpc-1", "4650"),
                 Map.of("container-1", endpoint));
         manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
@@ -1014,8 +1014,7 @@ class VpcNetworkManagerTest {
         manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
         assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.2"));
         assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.3"));
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.0.4/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.0.4/16");
         String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
         existingNetwork(networkName, "10.0.0.0/16", ourLabels("vpc-1", "4650"), Map.of("container-1", endpoint));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
@@ -1028,6 +1027,70 @@ class VpcNetworkManagerTest {
         ArgumentCaptor<ContainerNetwork> placed = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connect).withContainerNetwork(placed.capture());
         assertEquals("10.0.0.5", placed.getValue().getIpamConfig().getIpv4Address());
+    }
+
+    /** A VPC peering router: the containers on the network fill .2 to .9, so it takes .10, which no instance gets. */
+    @Test
+    void anAddressAContainerHoldsIsGivenToNoInstance() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        Map<String, Network.ContainerNetworkConfig> endpoints = new LinkedHashMap<>();
+        for (int host = 2; host < 10; host++) {
+            endpoints.put("container-" + host, endpointAt("10.0.0." + host + "/16"));
+        }
+        existingNetwork(manager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16", ourLabels("vpc-1", "4650"),
+                endpoints);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+
+        assertEquals(Optional.of("10.0.0.10"),
+                manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
+    }
+
+    /** Docker refuses the address picked, and puts it at one an instance has leased: it leaves rather than hold it. */
+    @Test
+    void aContainerDockerPutsAtALeasedAddressHoldsNoneAndLeaves() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
+        existingNetwork(networkName, "10.0.0.0/16", ourLabels("vpc-1", "4650"), Map.of());
+        assertEquals(Optional.of("10.0.0.10"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        InspectContainerResponse detached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        InspectContainerResponse attached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        ContainerNetwork onTheNetwork = mock(ContainerNetwork.class);
+        when(onTheNetwork.getIpAddress()).thenReturn("10.0.0.10");
+        when(attached.getNetworkSettings().getNetworks()).thenReturn(Map.of(networkName, onTheNetwork));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(detached, attached);
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+        ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
+        doThrow(new ConflictException("Address already in use")).doNothing().when(connect).exec();
+        DisconnectFromNetworkCmd disconnect = docker.disconnectFromNetworkCmd();
+
+        assertEquals(Optional.empty(), manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        verify(disconnect).withContainerId("router-1");
+        verify(disconnect).exec();
+        // The address it was refused at is held no more.
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.2"));
+    }
+
+    /** As a restart finds a router there before the subnet is planned; given back once the router goes. */
+    @Test
+    void aHeldAddressIsGivenToNoInstanceOfASubnetPlannedLaterUntilReleased() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        assertTrue(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10"));
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.11"));
+
+        manager.releaseAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10");
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
     }
 
     @Test
@@ -1046,12 +1109,14 @@ class VpcNetworkManagerTest {
 
         verify(connect, times(2)).exec();
         ArgumentCaptor<ContainerNetwork> endpoints = ArgumentCaptor.forClass(ContainerNetwork.class);
-        verify(connect, times(2)).withContainerNetwork(endpoints.capture());
+        verify(connect).withContainerNetwork(endpoints.capture());
         assertEquals("10.0.0.2", endpoints.getAllValues().getFirst().getIpamConfig().getIpv4Address());
-        assertNull(endpoints.getAllValues().getLast().getIpamConfig(), "Docker chooses the fallback address");
+        verify(connect, times(2)).withContainerId("node-1");
+        verify(connect, times(2)).withNetworkId(manager.networkName(ACCOUNT, REGION, "vpc-1"));
+        // The fallback omits endpoint configuration so Docker chooses its address and gateway priority.
         for (ContainerNetwork endpoint : endpoints.getAllValues()) {
-            JsonNode sent = new ObjectMapper().valueToTree(endpoint);
-            assertEquals(-1, sent.required("GwPriority").intValue(), "neither attempt moves the default gateway");
+            JsonNode sent = JacksonConfig.jsonMapper().valueToTree(endpoint);
+            assertFalse(sent.has("GwPriority"), "guest routing retains Docker's default priority");
         }
     }
 
@@ -1277,12 +1342,12 @@ class VpcNetworkManagerTest {
         verify(connect, times(2)).withNetworkId(networkName);
         ArgumentCaptor<ContainerNetwork> endpoints = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connect, times(2)).withContainerNetwork(endpoints.capture());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode flociEndpoint = mapper.valueToTree(endpoints.getAllValues().get(0));
         JsonNode guestEndpoint = mapper.valueToTree(endpoints.getAllValues().get(1));
         assertEquals(-1, flociEndpoint.required("GwPriority").intValue());
         assertFalse(guestEndpoint.has("GwPriority"), "guest routing retains Docker's default priority");
-        assertEquals(address, guestEndpoint.path("IPAMConfig").path("IPv4Address").asText());
+        assertEquals(address, guestEndpoint.path("IPAMConfig").path("IPv4Address").asString());
     }
 
     @Test
@@ -1311,11 +1376,11 @@ class VpcNetworkManagerTest {
         assertTrue(manager.attach(REGION, "vpc-1", "subnet-a", "instance-1", address, ipv6).isPresent());
         ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(docker.connectToNetworkCmd()).withContainerNetwork(endpoint.capture());
-        JsonNode sent = new ObjectMapper().valueToTree(endpoint.getValue());
-        assertEquals(address, sent.path("IPAMConfig").path("IPv4Address").asText());
+        JsonNode sent = JacksonConfig.jsonMapper().valueToTree(endpoint.getValue());
+        assertEquals(address, sent.path("IPAMConfig").path("IPv4Address").asString());
         if (ipv6) {
             assertEquals(Map.of("com.docker.network.endpoint.sysctls", "net.ipv6.conf.IFNAME.disable_ipv6=0"),
-                    new ObjectMapper().convertValue(sent.required("DriverOpts"), Map.class));
+                    JacksonConfig.jsonMapper().convertValue(sent.required("DriverOpts"), Map.class));
         } else {
             assertFalse(sent.has("DriverOpts"), sent.toString());
         }
@@ -1324,7 +1389,7 @@ class VpcNetworkManagerTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void onlyDualStackNativeAttachmentsRequestEndpointIpv6(boolean ipv6) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Map<String, ContainerNetwork> endpoints = new LinkedHashMap<>();
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd("helper")).thenReturn(inspect);
@@ -1353,7 +1418,7 @@ class VpcNetworkManagerTest {
         assertEquals(ipv6, sent.has("DriverOpts"), sent.toString());
         if (ipv6) {
             assertEquals("net.ipv6.conf.IFNAME.disable_ipv6=0",
-                    sent.required("DriverOpts").required("com.docker.network.endpoint.sysctls").asText());
+                    sent.required("DriverOpts").required("com.docker.network.endpoint.sysctls").asString());
         }
     }
 
@@ -1498,8 +1563,7 @@ class VpcNetworkManagerTest {
         CurrentContainerNetworkResolver currentContainerNetworkResolver = mock(CurrentContainerNetworkResolver.class);
         when(currentContainerNetworkResolver.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         VpcNetworkManager dockerHostedManager = new VpcNetworkManager(config, docker, currentContainerNetworkResolver);
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.0.2/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.0.2/16");
         existingNetwork(dockerHostedManager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16",
                 ourLabels("vpc-1", "4650"), Map.of("instance-0", endpoint));
         dockerHostedManager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
@@ -2205,6 +2269,13 @@ class VpcNetworkManagerTest {
     }
 
     /** What a network created before the {@code io.floci.*} keys carries. */
+    /** A container's endpoint on a network, as Docker lists it, at {@code address} with its prefix length. */
+    private static Network.ContainerNetworkConfig endpointAt(String address) {
+        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
+        when(endpoint.getIpv4Address()).thenReturn(address);
+        return endpoint;
+    }
+
     private static Map<String, String> ourLabels(String vpcId, String ownerPort) {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put("floci_component", "ec2-vpc");
@@ -2259,9 +2330,9 @@ class VpcNetworkManagerTest {
         verify(connect).withNetworkId(networkName);
         ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connect).withContainerNetwork(endpoint.capture());
-        JsonNode sent = new ObjectMapper().valueToTree(endpoint.getValue());
-        assertEquals(address, sent.path("IPAMConfig").path("IPv4Address").asText());
-        assertEquals(INTERFACE_MAC, sent.path("MacAddress").asText());
+        JsonNode sent = JacksonConfig.jsonMapper().valueToTree(endpoint.getValue());
+        assertEquals(address, sent.path("IPAMConfig").path("IPv4Address").asString());
+        assertEquals(INTERFACE_MAC, sent.path("MacAddress").asString());
         assertFalse(sent.has("GwPriority"), "the attached device leaves the namespace's default route alone");
         verify(docker, never()).disconnectFromNetworkCmd();
     }
@@ -2447,4 +2518,10 @@ class VpcNetworkManagerTest {
         verify(docker.connectToNetworkCmd(), never()).exec();
     }
 
+    @Test
+    void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
+        String json = JacksonConfig.jsonMapper()
+                .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
+        assertTrue(json.contains("\"GwPriority\":-1"), json);
+    }
 }

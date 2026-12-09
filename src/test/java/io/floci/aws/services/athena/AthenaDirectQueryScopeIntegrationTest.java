@@ -1,15 +1,13 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -20,8 +18,10 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListQueryExecutionsResponse;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AthenaDirectQueryScopeIntegrationTest {
     // Storage and SDK models share QueryExecution; qualify the less-used SDK model below.
     private static final AtomicLong ACCOUNTS = new AtomicLong(742460000000L);
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     @Inject
     StorageFactory factory;
     @Inject
@@ -100,7 +100,7 @@ class AthenaDirectQueryScopeIntegrationTest {
     void rawLegacyQueryCannotBeAdoptedByAnotherAccount(String operation) throws Exception {
         AccountAwareStorageBackend<QueryExecution> scoped = factory.create("athena", "queries.json",
                 new TypeReference<Map<String, QueryExecution>>() {});
-        StorageBackend<String, QueryExecution> raw = rawBackend(scoped);
+        LegacyStorageProbe<QueryExecution> raw = rawBackend(scoped);
         String account = Long.toString(ACCOUNTS.incrementAndGet());
         String id = UUID.randomUUID().toString();
         QueryExecution legacy = legacy(id);
@@ -141,7 +141,7 @@ class AthenaDirectQueryScopeIntegrationTest {
     void genuineDefaultLegacyAndAnExplicitlyScopedPrefixShapedLogicalIdRemainReadable() throws Exception {
         AccountAwareStorageBackend<QueryExecution> scoped = factory.create("athena", "queries.json",
                 new TypeReference<Map<String, QueryExecution>>() {});
-        StorageBackend<String, QueryExecution> raw = rawBackend(scoped);
+        LegacyStorageProbe<QueryExecution> raw = rawBackend(scoped);
         String account = regionResolver.getDefaultAccountId();
         String id = UUID.randomUUID().toString();
         String logical = account + "/" + UUID.randomUUID();
@@ -186,11 +186,8 @@ class AthenaDirectQueryScopeIntegrationTest {
     }
 
     /** The native API cannot manufacture pre-account storage; only owned fixture rows use this seam. */
-    @SuppressWarnings("unchecked")
-    private static <T> StorageBackend<String, T> rawBackend(AccountAwareStorageBackend<T> backend)
+    private static <T> LegacyStorageProbe<T> rawBackend(AccountAwareStorageBackend<T> backend)
             throws ReflectiveOperationException {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        return (StorageBackend<String, T>) delegate.get(backend);
+        return LegacyStorageProbe.of(backend);
     }
 }

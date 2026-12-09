@@ -120,7 +120,7 @@ public class FlociDuckManager {
                 .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion())
-                .withDynamicPort(DUCK_PORT)
+                .withLoopbackPortBinding(DUCK_PORT, 0)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()

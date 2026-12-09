@@ -1,9 +1,10 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -63,7 +64,7 @@ public final class BackupFrameworkResources {
 
     public static String target(String action, ContainerRequestContext request, JsonNode body) {
         if ("backup:CreateFramework".equals(action)) {
-            return body == null ? null : body.path("FrameworkName").asText(null);
+            return body == null ? null : JsonNodes.asText(body.path("FrameworkName"), null);
         }
         if (request.getUriInfo() == null) {
             return null;

@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,7 +36,7 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(AcmPcaCfnProvisioner.class);
     private static final String TYPE = "AWS::ACMPCA::CertificateAuthority";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final AcmPcaService acmPcaService;
     private final EmulatorConfig config;
@@ -91,32 +92,32 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
 
         JsonNode existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), ctx.region()) : null;
         String arn;
-        if (existing != null && !"DELETED".equals(existing.path("Status").asText())
+        if (existing != null && !"DELETED".equals(existing.path("Status").asString())
                 && !ctx.changes(TYPE, props).requiresReplacement()
                 && sameCreateOnlyProperties(existing, create)) {
-            arn = existing.path("Arn").asText();
+            arn = existing.path("Arn").asString();
             acmPcaService.validateRevocationConfiguration(create);
             snapshotTags(r, arn, ctx.region());
             reconcileTags(arn, tags, ctx.region());
-            if (revocation != null && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asText())) {
+            if (revocation != null && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asString())) {
                 ObjectNode update = request(arn);
                 update.set("RevocationConfiguration", revocation);
                 acmPcaService.update(update, ctx.region());
             }
         } else {
-            arn = acmPcaService.create(create, ctx.region()).path("CertificateAuthorityArn").asText();
+            arn = acmPcaService.create(create, ctx.region()).path("CertificateAuthorityArn").asString();
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
         ReplacementCleanup.record(r, ctx, attributesBefore);
-        r.getAttributes().put("CertificateSigningRequest", acmPcaService.csr(request(arn), ctx.region()).path("Csr").asText());
+        r.getAttributes().put("CertificateSigningRequest", acmPcaService.csr(request(arn), ctx.region()).path("Csr").asString());
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("certificate authority", physicalId, () -> {
             String status = acmPcaService.describe(request(physicalId), region)
-                    .path("CertificateAuthority").path("Status").asText();
+                    .path("CertificateAuthority").path("Status").asString();
             if ("DELETED".equals(status)) {
                 return;
             }
@@ -146,13 +147,13 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
     private static boolean sameCreateOnlyProperties(JsonNode existing, ObjectNode desired) {
         JsonNode stored = existing.path("CertificateAuthorityConfiguration");
         JsonNode wanted = desired.path("CertificateAuthorityConfiguration");
-        return desired.path("CertificateAuthorityType").asText().equals(existing.path("Type").asText())
-                && wanted.path("KeyAlgorithm").asText().equals(stored.path("KeyAlgorithm").asText())
-                && wanted.path("SigningAlgorithm").asText().equals(stored.path("SigningAlgorithm").asText())
+        return desired.path("CertificateAuthorityType").asString().equals(existing.path("Type").asString())
+                && wanted.path("KeyAlgorithm").asString().equals(stored.path("KeyAlgorithm").asString())
+                && wanted.path("SigningAlgorithm").asString().equals(stored.path("SigningAlgorithm").asString())
                 && wanted.path("Subject").equals(stored.path("Subject"))
-                && desired.path("KeyStorageSecurityStandard").asText("FIPS_140_2_LEVEL_3_OR_HIGHER")
-                        .equals(existing.path("KeyStorageSecurityStandard").asText("FIPS_140_2_LEVEL_3_OR_HIGHER"))
-                && desired.path("UsageMode").asText("GENERAL_PURPOSE").equals(existing.path("UsageMode").asText());
+                && desired.path("KeyStorageSecurityStandard").asString("FIPS_140_2_LEVEL_3_OR_HIGHER")
+                        .equals(existing.path("KeyStorageSecurityStandard").asString("FIPS_140_2_LEVEL_3_OR_HIGHER"))
+                && desired.path("UsageMode").asString("GENERAL_PURPOSE").equals(existing.path("UsageMode").asString());
     }
 
     private void snapshotTags(StackResource resource, String arn, String region) {
@@ -177,8 +178,8 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        reconcileTags(snapshot.path("arn").asText(), CfnRollback.snapshotTags(snapshot),
-                snapshot.path("region").asText());
+        reconcileTags(snapshot.path("arn").asString(), CfnRollback.snapshotTags(snapshot),
+                snapshot.path("region").asString());
         clearUpdate(resource);
         return true;
     }
@@ -208,7 +209,7 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
     private Map<String, String> currentTags(String arn, String region) {
         Map<String, String> current = new LinkedHashMap<>();
         for (JsonNode tag : acmPcaService.listTags(request(arn), region).path("Tags")) {
-            current.put(tag.path("Key").asText(), tag.path("Value").asText());
+            current.put(tag.path("Key").asString(), tag.path("Value").asString());
         }
         return current;
     }

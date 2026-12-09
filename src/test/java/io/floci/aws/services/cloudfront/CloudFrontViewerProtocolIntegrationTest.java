@@ -13,10 +13,10 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
 import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpClient;
-import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketClientOptions;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.net.PemTrustOptions;
 import jakarta.inject.Inject;
@@ -158,12 +158,12 @@ class CloudFrontViewerProtocolIntegrationTest {
     @ValueSource(strings = {"https-only", "redirect-to-https"})
     void restrictedPoliciesAllowWebSocketsOverVerifiedTls(String policy) throws Exception {
         Distribution distribution = distribution(policy);
-        HttpClient client = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setForceSni(true)
+        WebSocketClient client = vertx.createWebSocketClient(new WebSocketClientOptions().setSsl(true)
                 .setTrustOptions(new PemTrustOptions().addCertPath(
                         FlociCertificateAuthority.loadOrCreate(Path.of(SelfSignedTlsProfile.TLS_DIR))
                                 .certificatePath().toString())).setVerifyHost(true));
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions().setSsl(true)
+            WebSocket socket = client.connect(new WebSocketConnectOptions().setSsl(true)
                     .setHost("localhost").setPort(sslPort).setURI("/object")
                     .putHeader("Host", distribution.getDomainName()))
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);

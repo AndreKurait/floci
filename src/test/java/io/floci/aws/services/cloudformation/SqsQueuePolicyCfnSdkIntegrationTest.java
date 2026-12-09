@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -22,6 +19,10 @@ import software.amazon.awssdk.services.cloudformation.model.StackStatus;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SqsQueuePolicyCfnSdkIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -66,7 +67,7 @@ class SqsQueuePolicyCfnSdkIntegrationTest {
             assertFalse(originalOutputs.get("Id").isBlank());
             JsonNode before = policy(sqs, first);
             assertEquals(before, policy(sqs, second));
-            assertEquals("Before", before.path("Statement").get(0).path("Sid").asText());
+            assertEquals("Before", before.path("Statement").get(0).path("Sid").asString());
             assertFalse(before.toString().contains("${AWS::"));
 
             cfn.updateStack(request -> request.stackName(stack)
@@ -75,7 +76,7 @@ class SqsQueuePolicyCfnSdkIntegrationTest {
             assertEquals(originalOutputs, outputs(cfn, stack));
             assertNull(policy(sqs, first));
             assertEquals(policy(sqs, second), policy(sqs, third));
-            assertEquals("After", policy(sqs, second).path("Statement").get(0).path("Sid").asText());
+            assertEquals("After", policy(sqs, second).path("Statement").get(0).path("Sid").asString());
 
             deleteStack(cfn, stack);
             assertNull(policy(sqs, second));
@@ -129,7 +130,7 @@ class SqsQueuePolicyCfnSdkIntegrationTest {
             String url = outputs(cfn, stack).get("QueueUrl");
             String arn = sqs.getQueueAttributes(request -> request.queueUrl(url)
                     .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
-            assertEquals(arn, policy(sqs, url).path("Statement").get(0).path("Resource").asText());
+            assertEquals(arn, policy(sqs, url).path("Statement").get(0).path("Resource").asString());
             deleteStack(cfn, stack);
             assertThrows(QueueDoesNotExistException.class, () -> sqs.getQueueAttributes(request ->
                     request.queueUrl(url).attributeNames(QueueAttributeName.QUEUE_ARN)));
@@ -159,7 +160,7 @@ class SqsQueuePolicyCfnSdkIntegrationTest {
             return JSON.writeValueAsString(Map.of("Resources", resources, "Outputs", Map.of(
                     "Reference", Map.of("Value", Map.of("Ref", "Policy")),
                     "Id", Map.of("Value", Map.of("Fn::GetAtt", List.of("Policy", "Id"))))));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

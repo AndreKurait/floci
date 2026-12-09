@@ -1,7 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -15,6 +13,8 @@ import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -60,11 +60,11 @@ public class CodeDeployClassicTraffic {
         Set<String> selected = new LinkedHashSet<>();
         for (JsonNode entry : names) {
             JsonNode name = entry.path("name");
-            if (!name.isTextual() || name.asText().isBlank()) {
+            if (!name.isString() || name.asString().isBlank()) {
                 throw new AwsException("InvalidLoadBalancerInfoException",
                         "Each Classic load balancer must have a name", 400);
             }
-            selected.add(name.asText());
+            selected.add(name.asString());
         }
         return new Plan(account, region, group.getServiceRoleArn(), List.copyOf(selected));
     }

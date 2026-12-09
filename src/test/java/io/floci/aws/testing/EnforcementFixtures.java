@@ -1,11 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.core.common.Totp;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -252,9 +252,14 @@ public final class EnforcementFixtures {
      * as {@link #auth}'s is.
      */
     public static String presignedQuery(String accessKeyId, String service) {
+        return presignedQuery(accessKeyId, service, "us-east-1");
+    }
+
+    /** A presigned query scoped to the named Region, for a request signed for a regional endpoint. */
+    public static String presignedQuery(String accessKeyId, String service, String region) {
         String amzDate = AMZ_DATE.format(Instant.now());
         String credential = URLEncoder.encode(
-                accessKeyId + "/" + amzDate.substring(0, 8) + "/us-east-1/" + service + "/aws4_request",
+                accessKeyId + "/" + amzDate.substring(0, 8) + "/" + region + "/" + service + "/aws4_request",
                 StandardCharsets.UTF_8);
         return "X-Amz-Algorithm=AWS4-HMAC-SHA256"
                 + "&X-Amz-Credential=" + credential
@@ -450,6 +455,32 @@ public final class EnforcementFixtures {
     public static void setTopicPolicy(int port, String authorization, String topicArn, String policy) {
         query(port, authorization, "SetTopicAttributes", "TopicArn", topicArn,
                 "AttributeName", "Policy", "AttributeValue", policy).statusCode(200);
+    }
+
+    /**
+     * Creates an SQS queue in the account {@code authorization} signs for, registering its deletion
+     * with {@code cleanup} as soon as it exists, and returns its URL.
+     *
+     * @param authorization an SQS-scoped header for the account the queue belongs to
+     */
+    public static String createQueue(PartitionCleanup cleanup, int port, String authorization, String name) {
+        String queueUrl = query(port, authorization, "CreateQueue", "QueueName", name)
+                .statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> query(port, authorization, "DeleteQueue", "QueueUrl", queueUrl).statusCode(200));
+        return queueUrl;
+    }
+
+    /**
+     * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
+     * body, or an empty string when none arrives.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static String receiveMessageBody(int port, String authorization, String queueUrl, int waitSeconds) {
+        return query(port, authorization, "ReceiveMessage", "QueueUrl", queueUrl,
+                "WaitTimeSeconds", String.valueOf(waitSeconds))
+                .statusCode(200).extract().xmlPath()
+                .getString("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
     }
 
     private static void addVersions(List<ObjectVersion> page, XmlPath listing, String element) {

@@ -80,9 +80,11 @@ public class GlobalSecondaryIndex {
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
     public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
 
+    @JsonIgnore
     public Long getWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
     public void setWarmReadUnitsPerSecond(Long v) { this.warmReadUnitsPerSecond = v; }
 
+    @JsonIgnore
     public Long getWarmWriteUnitsPerSecond() { return warmWriteUnitsPerSecond; }
     public void setWarmWriteUnitsPerSecond(Long v) { this.warmWriteUnitsPerSecond = v; }
 
@@ -134,7 +136,9 @@ public class GlobalSecondaryIndex {
         return Math.max(rawWarmWriteUnitsPerSecond(), warmWriteFloor(billingMode));
     }
 
+    @JsonProperty("warmReadUnitsPerSecond")
     public long rawWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond == null ? 0 : warmReadUnitsPerSecond; }
+    @JsonProperty("warmWriteUnitsPerSecond")
     public long rawWarmWriteUnitsPerSecond() { return warmWriteUnitsPerSecond == null ? 0 : warmWriteUnitsPerSecond; }
     public void setWarmReadUnitsPerSecond(long value) { warmReadUnitsPerSecond = value; }
     public void setWarmWriteUnitsPerSecond(long value) { warmWriteUnitsPerSecond = value; }

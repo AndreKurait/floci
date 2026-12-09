@@ -1,8 +1,8 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -17,6 +17,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -46,7 +48,7 @@ class AslExecutorMockedResponsesTest {
     private static final Duration RETRY_INTERVAL = Duration.ofSeconds(1);
     private static final Duration ONE_NANOSECOND = Duration.ofNanos(1);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private LambdaExecutorService lambdaExecutor;
     private AslExecutor executor;
@@ -92,8 +94,8 @@ class AslExecutorMockedResponsesTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals(200, output.path("StatusCode").asInt());
-        assertEquals(1, output.path("ResponseBody").path("id").asInt());
+        assertEquals(200, JsonNodes.asInt(output.path("StatusCode"), 0));
+        assertEquals(1, JsonNodes.asInt(output.path("ResponseBody").path("id"), 0));
         verifyNoInteractions(lambdaExecutor);
     }
 
@@ -125,8 +127,8 @@ class AslExecutorMockedResponsesTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("ApiGateway.422", output.path("Error").asText());
-        assertEquals("Unprocessable", output.path("Cause").asText());
+        assertEquals("ApiGateway.422", output.path("Error").asString());
+        assertEquals("Unprocessable", output.path("Cause").asString());
     }
 
     @Test
@@ -155,7 +157,7 @@ class AslExecutorMockedResponsesTest {
                 """.formatted(UNSUPPORTED_RESOURCE), mocks);
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertTrue(objectMapper.readTree(execution.getOutput()).path("retried").asBoolean());
+        assertTrue(JsonNodes.asBoolean(objectMapper.readTree(execution.getOutput()).path("retried"), false));
     }
 
     @Test
@@ -215,8 +217,8 @@ class AslExecutorMockedResponsesTest {
         Execution firstExecution = run(definition, mocks, "{}", "first-execution");
         Execution secondExecution = run(definition, mocks, "{}", "second-execution");
 
-        assertEquals("first", objectMapper.readTree(firstExecution.getOutput()).path("value").asText());
-        assertEquals("first", objectMapper.readTree(secondExecution.getOutput()).path("value").asText());
+        assertEquals("first", objectMapper.readTree(firstExecution.getOutput()).path("value").asString());
+        assertEquals("first", objectMapper.readTree(secondExecution.getOutput()).path("value").asString());
     }
 
     @Test

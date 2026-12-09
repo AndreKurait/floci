@@ -1,13 +1,11 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -15,6 +13,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -46,7 +46,7 @@ class IotAuthorizerServiceTest {
     private static String ecKey;
     private static String privateKey;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private final IotAuthorizerService service = new IotAuthorizerService(
             new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), time.clock());
@@ -237,6 +237,8 @@ class IotAuthorizerServiceTest {
     @Test
     void createRejectsADuplicateNameAndKeepsTheOriginal() {
         Instant created = service.createAuthorizer("dup", unsigned(), REGION).getLastModifiedDate();
+        assertEquals(time.now(), created);
+        time.advance(Duration.ofHours(1));
 
         AwsException failure = assertAwsError("ResourceAlreadyExistsException", 409,
                 "Authorizer dup already exist for this account",
@@ -292,9 +294,12 @@ class IotAuthorizerServiceTest {
         assertEquals(created.plus(Duration.ofMinutes(5)), active.getLastModifiedDate());
         assertEquals(created, active.getCreationDate());
 
+        time.advance(Duration.ofHours(1));
         IotAuthorizer moved = service.updateAuthorizer("upd", mapper.createObjectNode()
                 .put("authorizerFunctionArn", FUNCTION_ARN + "2").put("enableCachingForHttp", true)
                 .put("tokenKeyName", "tok"), REGION);
+        assertEquals(time.now(), moved.getLastModifiedDate());
+        assertEquals(created, moved.getCreationDate());
         assertEquals(FUNCTION_ARN + "2", moved.getAuthorizerFunctionArn());
         assertTrue(moved.isEnableCachingForHttp());
         assertEquals("tok", moved.getTokenKeyName());
@@ -317,7 +322,7 @@ class IotAuthorizerServiceTest {
     }
 
     @Test
-    void updateMergesSigningKeysPerKeyNameAndRefusesAThird() throws InterruptedException {
+    void updateMergesSigningKeysPerKeyNameAndRefusesAThird() {
         service.createAuthorizer("merge", signed(Map.of("k1", rsaKey1)), REGION);
 
         service.updateAuthorizer("merge", keysOnly(Map.of("k2", rsaKey2)), REGION);
@@ -445,6 +450,20 @@ class IotAuthorizerServiceTest {
         assertTrue(service.listAuthorizers(REGION, null, false, null, 250).items().isEmpty());
     }
 
+    /** IAM reads an authorizer's tags by its ARN, for its {@code aws:ResourceTag} keys, and nothing for any other. */
+    @Test
+    void iamReadsTheTagsOfTheAuthorizerAnArnNames() {
+        ObjectNode request = unsigned();
+        request.putArray("tags").addObject().put("Key", "team").put("Value", "data");
+        String arn = service.createAuthorizer("iam-tags", request, REGION).getAuthorizerArn();
+
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(ARN_PREFIX + "absent"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iot:us-east-1:000000000000:policy/iam-tags"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:sqs:us-east-1:000000000000:authorizer/iam-tags"));
+    }
+
     @Test
     void tagsAreSetAtCreateChangedByArnAndRefusedOnAMissingAuthorizer() {
         ObjectNode request = unsigned();
@@ -485,7 +504,7 @@ class IotAuthorizerServiceTest {
         IotAuthorizer created = service.setDefaultAuthorizer("persisted", REGION);
 
         // The same mapper setup PersistentStorage uses: defaults plus java.time.
-        ObjectMapper persistence = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper persistence = JacksonConfig.jsonMapper();
         String json = persistence.writeValueAsString(created);
         IotAuthorizer reloaded = persistence.readValue(json, IotAuthorizer.class);
 

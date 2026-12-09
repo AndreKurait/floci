@@ -119,6 +119,24 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return frontendsEnabled() ? frontends.addresses(balancer, origin) : List.of();
     }
 
+    List<String> frontendAddresses(LoadBalancer balancer, ClientVpc origin, String zoneName) {
+        if (!frontendsEnabled()) {
+            return List.of();
+        }
+        if (zoneName == null) {
+            return frontends.addresses(balancer, origin);
+        }
+        return balancer.getAvailabilityZones().stream()
+                .filter(zone -> zoneName.equalsIgnoreCase(zone.getZoneName()))
+                .findFirst()
+                .map(zone -> frontends.addresses(balancer, origin, zone.getSubnetId()))
+                .orElse(List.of());
+    }
+
+    List<String> externalIpv6Addresses(LoadBalancer balancer, ClientVpc origin) {
+        return frontendsEnabled() && origin == null ? frontends.externalIpv6Addresses(balancer) : List.of();
+    }
+
     private void retireFrontend(String eni) {
         if (frontends != null) {
             frontends.retire(eni);
@@ -193,7 +211,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 } else {
                     register(account, region, eni, groups, attachment);
                     if (frontendsEnabled()) {
-                        frontends.reconcile(eni.getNetworkInterfaceId());
+                        frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
                     }
                 }
                 ready.add(attachment);
@@ -220,7 +238,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             }
             String controller = controllerAddress(namespace.transportAddress());
             Attachment attachment = new Attachment(eni.getNetworkInterfaceId(), namespace.helperId(),
-                    namespace.transportAddress(), controller);
+                    namespace.transportAddress(), controller, namespace.transportIpv6Address());
             if (frontendsEnabled()) {
                 frontends.prepare(balancer, eni, attachment);
             }
@@ -272,7 +290,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                             .stream().map(PrefixListEntry::getCidr).toList()));
         }
         firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(),
-                eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), attachment.transportAddress(),
+                eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getIpv6Addresses(), attachment.transportAddress(),
+                attachment.transportIpv6Address(),
                 Set.copyOf(groupIds), groups, frontendsEnabled() ? List.of(
                         new SecurityGroupNftCompiler.ControlConnection(attachment.controllerAddress(),
                                 config.tls().awsHttpsPort())) : List.of(), false, Set.of(eni.getPrivateIpAddress()),
@@ -467,7 +486,12 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         }
     }
 
-    record Attachment(String eniId, String helperId, String transportAddress, String controllerAddress) {}
+    record Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
+                      String transportIpv6Address) {
+        Attachment(String eniId, String helperId, String transportAddress, String controllerAddress) {
+            this(eniId, helperId, transportAddress, controllerAddress, null);
+        }
+    }
 
     record BackendProxy(String host) {
         static final BackendProxy DIRECT = new BackendProxy(null);

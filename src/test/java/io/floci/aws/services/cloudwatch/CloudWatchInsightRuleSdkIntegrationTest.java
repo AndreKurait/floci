@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudwatch;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.cloudwatch.model.CloudWatchException;
 import software.amazon.awssdk.services.cloudwatch.model.DescribeInsightRulesResponse;
 import software.amazon.awssdk.services.cloudwatch.model.InsightRule;
 import software.amazon.awssdk.services.cloudwatch.model.Tag;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Public SDK calls only: this exact source can run before the native implementation exists. */
 @QuarkusTest
 class CloudWatchInsightRuleSdkIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
     private final String owner = UUID.randomUUID().toString();

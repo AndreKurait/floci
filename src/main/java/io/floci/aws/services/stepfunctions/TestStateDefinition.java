@@ -1,10 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Iterator;
 import java.util.List;
@@ -84,7 +84,7 @@ final class TestStateDefinition {
         if (state.has("Assign")) {
             throw unsupported("TestState does not yet support workflow variables or Assign.");
         }
-        Iterator<String> fields = state.fieldNames();
+        Iterator<String> fields = state.propertyNames().iterator();
         while (fields.hasNext()) {
             String field = fields.next();
             if (!COMMON_FIELDS.contains(field) && !TYPE_FIELDS.get(type).contains(field)) {
@@ -137,7 +137,7 @@ final class TestStateDefinition {
 
     private static void validateParameters(JsonNode node) {
         if (node.isObject()) {
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 if (field.getKey().endsWith(".$")) {
                     JsonNode value = field.getValue();
                     if (!value.isTextual() || !(ChoiceOperators.isReferencePath(value.asText())
@@ -167,7 +167,7 @@ final class TestStateDefinition {
         if (topLevel && rule.has("Next")) {
             requireStateName(rule.get("Next"), "Choices.Next");
         }
-        rule.fields().forEachRemaining(field -> {
+        rule.properties().iterator().forEachRemaining(field -> {
             if (("Variable".equals(field.getKey()) || field.getKey().endsWith("Path"))
                     && field.getValue().isTextual()) {
                 rejectExternalReferences(field.getValue().asText());
@@ -235,7 +235,7 @@ final class TestStateDefinition {
                 throw new AwsException(error, field + " must contain one JSON value.", 400);
             }
             return result;
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new AwsException(error, field + " must contain one valid JSON value.", 400);
         }
     }

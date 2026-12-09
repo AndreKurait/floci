@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -27,7 +28,7 @@ class CloudFormationDriftOriginTest {
         Stack root = stack("root", "first");
         prove(root);
         Map<String, Stack> rows = Map.of(key(root), root);
-        ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         String before = json.writeValueAsString(rows);
         assertEquals(new CloudFormationDriftOrigin(null, null), capture(root, rows));
         assertEquals(before, json.writeValueAsString(rows));

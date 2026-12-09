@@ -1,12 +1,14 @@
 {
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
-    "schemas": "--source-dir ../parallel-cfn/schemas",
-    "retrieved": "2026-11-25",
+    "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
+    "retrieved": "2026-12-08",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
+    "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::DynamoDB::Table": "AWS::DynamoDB::Table",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
@@ -28,6 +30,7 @@
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
+    "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync"
@@ -63,7 +66,8 @@
     },
     "AWS::AutoScaling::LaunchConfiguration.BlockDeviceMappings": {
       "type": "list",
-      "member": "AWS::AutoScaling::LaunchConfiguration/BlockDeviceMapping"
+      "member": "AWS::AutoScaling::LaunchConfiguration/BlockDeviceMapping",
+      "uniqueItems": true
     },
     "AWS::AutoScaling::LaunchConfiguration.ClassicLinkVPCSecurityGroups": {
       "type": "list",
@@ -114,6 +118,101 @@
         "HttpEndpoint": "String"
       }
     },
+    "AWS::CloudWatch::OTelEnrichment": {
+      "type": "structure",
+      "members": {
+        "AccountId": "String",
+        "Status": "AWS::CloudWatch::OTelEnrichment/Status",
+        "IncludeFilters": "AWS::CloudWatch::OTelEnrichment.IncludeFilters",
+        "ExcludeFilters": "AWS::CloudWatch::OTelEnrichment.ExcludeFilters"
+      }
+    },
+    "AWS::CloudWatch::OTelEnrichment.ExcludeFilters": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::CloudWatch::OTelEnrichment.IncludeFilters": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector": {
+      "type": "structure",
+      "members": {
+        "Namespace": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.Namespace",
+        "MetricNames": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames"
+      },
+      "required": [
+        "Namespace"
+      ]
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames[]",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^:].*$"
+    },
+    "AWS::CloudWatch::OTelEnrichment/Status": {
+      "type": "string"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::CloudWatch::ResourceMetricsConfiguration.ResourceArn",
+        "MetricSelections": "AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections",
+        "CreatedAt": "String",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "ResourceArn"
+      ]
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections": {
+      "type": "list",
+      "member": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration.ResourceArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\\d{12}:.+$"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection": {
+      "type": "structure",
+      "members": {
+        "IncludeMetrics": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics"
+      },
+      "required": [
+        "IncludeMetrics"
+      ]
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics": {
+      "type": "list",
+      "member": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics[]",
+      "minItems": 1,
+      "maxItems": 500
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
     "AWS::DSQL::Cluster": {
       "type": "structure",
       "members": {
@@ -144,7 +243,9 @@
     },
     "AWS::DSQL::Cluster.MetricGroups": {
       "type": "list",
-      "member": "AWS::DSQL::Cluster/MetricGroup"
+      "member": "AWS::DSQL::Cluster/MetricGroup",
+      "maxItems": 20,
+      "uniqueItems": true
     },
     "AWS::DSQL::Cluster.MultiRegionProperties": {
       "type": "structure",
@@ -155,11 +256,13 @@
     },
     "AWS::DSQL::Cluster.MultiRegionProperties.Clusters": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::DSQL::Cluster.Tags": {
       "type": "list",
-      "member": "AWS::DSQL::Cluster/Tag"
+      "member": "AWS::DSQL::Cluster/Tag",
+      "uniqueItems": false
     },
     "AWS::DSQL::Cluster/MetricGroup": {
       "type": "structure",
@@ -224,23 +327,29 @@
     },
     "AWS::DynamoDB::Table.AttributeDefinitions": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/AttributeDefinition"
+      "member": "AWS::DynamoDB::Table/AttributeDefinition",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table.GlobalSecondaryIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/GlobalSecondaryIndex"
+      "member": "AWS::DynamoDB::Table/GlobalSecondaryIndex",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.LocalSecondaryIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/LocalSecondaryIndex"
+      "member": "AWS::DynamoDB::Table/LocalSecondaryIndex",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.Tags": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/Tag"
+      "member": "AWS::DynamoDB::Table/Tag",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table.VectorIndexes": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/VectorIndex"
+      "member": "AWS::DynamoDB::Table/VectorIndex",
+      "minItems": 1,
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/AttributeDefinition": {
       "type": "structure",
@@ -272,7 +381,8 @@
     },
     "AWS::DynamoDB::Table/Csv.HeaderList": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/GlobalSecondaryIndex": {
       "type": "structure",
@@ -293,7 +403,8 @@
     },
     "AWS::DynamoDB::Table/GlobalSecondaryIndex.KeySchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/KeySchema"
+      "member": "AWS::DynamoDB::Table/KeySchema",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/ImportSourceSpecification": {
       "type": "structure",
@@ -350,7 +461,8 @@
     },
     "AWS::DynamoDB::Table/LocalSecondaryIndex.KeySchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/KeySchema"
+      "member": "AWS::DynamoDB::Table/KeySchema",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/OnDemandThroughput": {
       "type": "structure",
@@ -375,7 +487,8 @@
     },
     "AWS::DynamoDB::Table/Projection.NonKeyAttributes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::DynamoDB::Table/ProvisionedThroughput": {
       "type": "structure",
@@ -443,7 +556,8 @@
     },
     "AWS::DynamoDB::Table/StreamSpecification.Tags": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/Tag"
+      "member": "AWS::DynamoDB::Table/Tag",
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/Tag": {
       "type": "structure",
@@ -495,7 +609,9 @@
     },
     "AWS::DynamoDB::Table/VectorIndex.SearchSchema": {
       "type": "list",
-      "member": "AWS::DynamoDB::Table/SearchSchemaElement"
+      "member": "AWS::DynamoDB::Table/SearchSchemaElement",
+      "minItems": 1,
+      "uniqueItems": true
     },
     "AWS::DynamoDB::Table/WarmThroughput": {
       "type": "structure",
@@ -519,6 +635,7 @@
         "MetadataOptions": "AWS::EC2::Instance/MetadataOptions",
         "InstanceId": "String",
         "CpuOptions": "AWS::EC2::Instance.CpuOptions",
+        "AvailabilityZoneId": "String",
         "AvailabilityZone": "String",
         "PrivateDnsNameOptions": "AWS::EC2::Instance/PrivateDnsNameOptions",
         "HostId": "String",
@@ -559,7 +676,8 @@
     },
     "AWS::EC2::Instance.BlockDeviceMappings": {
       "type": "list",
-      "member": "AWS::EC2::Instance/BlockDeviceMapping"
+      "member": "AWS::EC2::Instance/BlockDeviceMapping",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.CpuOptions": {
       "type": "structure",
@@ -576,11 +694,13 @@
     },
     "AWS::EC2::Instance.ElasticGpuSpecifications": {
       "type": "list",
-      "member": "AWS::EC2::Instance/ElasticGpuSpecification"
+      "member": "AWS::EC2::Instance/ElasticGpuSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.ElasticInferenceAccelerators": {
       "type": "list",
-      "member": "AWS::EC2::Instance/ElasticInferenceAccelerator"
+      "member": "AWS::EC2::Instance/ElasticInferenceAccelerator",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.EnclaveOptions": {
       "type": "structure",
@@ -596,35 +716,43 @@
     },
     "AWS::EC2::Instance.Ipv6Addresses": {
       "type": "list",
-      "member": "AWS::EC2::Instance/InstanceIpv6Address"
+      "member": "AWS::EC2::Instance/InstanceIpv6Address",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.LicenseSpecifications": {
       "type": "list",
-      "member": "AWS::EC2::Instance/LicenseSpecification"
+      "member": "AWS::EC2::Instance/LicenseSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.NetworkInterfaces": {
       "type": "list",
-      "member": "AWS::EC2::Instance/NetworkInterface"
+      "member": "AWS::EC2::Instance/NetworkInterface",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.SecurityGroupIds": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.SecurityGroups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.SsmAssociations": {
       "type": "list",
-      "member": "AWS::EC2::Instance/SsmAssociation"
+      "member": "AWS::EC2::Instance/SsmAssociation",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.Tags": {
       "type": "list",
-      "member": "AWS::EC2::Instance/Tag"
+      "member": "AWS::EC2::Instance/Tag",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance.Volumes": {
       "type": "list",
-      "member": "AWS::EC2::Instance/Volume"
+      "member": "AWS::EC2::Instance/Volume",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/AssociationParameter": {
       "type": "structure",
@@ -639,7 +767,8 @@
     },
     "AWS::EC2::Instance/AssociationParameter.Value": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/BlockDeviceMapping": {
       "type": "structure",
@@ -660,6 +789,7 @@
         "VolumeType": "String",
         "KmsKeyId": "String",
         "Encrypted": "Boolean",
+        "Throughput": "Integer",
         "Iops": "Integer",
         "VolumeSize": "Integer",
         "DeleteOnTermination": "Boolean"
@@ -757,15 +887,18 @@
     },
     "AWS::EC2::Instance/NetworkInterface.GroupSet": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/NetworkInterface.Ipv6Addresses": {
       "type": "list",
-      "member": "AWS::EC2::Instance/InstanceIpv6Address"
+      "member": "AWS::EC2::Instance/InstanceIpv6Address",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/NetworkInterface.PrivateIpAddresses": {
       "type": "list",
-      "member": "AWS::EC2::Instance/PrivateIpAddressSpecification"
+      "member": "AWS::EC2::Instance/PrivateIpAddressSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/PrivateDnsNameOptions": {
       "type": "structure",
@@ -798,7 +931,8 @@
     },
     "AWS::EC2::Instance/SsmAssociation.AssociationParameters": {
       "type": "list",
-      "member": "AWS::EC2::Instance/AssociationParameter"
+      "member": "AWS::EC2::Instance/AssociationParameter",
+      "uniqueItems": false
     },
     "AWS::EC2::Instance/State": {
       "type": "structure",
@@ -846,7 +980,8 @@
     },
     "AWS::EC2::LaunchTemplate.TagSpecifications": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/LaunchTemplateTagSpecification"
+      "member": "AWS::EC2::LaunchTemplate/LaunchTemplateTagSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/AcceleratorCount": {
       "type": "structure",
@@ -1013,35 +1148,43 @@
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.AcceleratorManufacturers": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.AcceleratorNames": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.AcceleratorTypes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.AllowedInstanceTypes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.CpuManufacturers": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.ExcludedInstanceTypes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.InstanceGenerations": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/InstanceRequirements.LocalStorageTypes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/Ipv4PrefixSpecification": {
       "type": "structure",
@@ -1098,27 +1241,33 @@
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.BlockDeviceMappings": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/BlockDeviceMapping"
+      "member": "AWS::EC2::LaunchTemplate/BlockDeviceMapping",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.LicenseSpecifications": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/LicenseSpecification"
+      "member": "AWS::EC2::LaunchTemplate/LicenseSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.NetworkInterfaces": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/NetworkInterface"
+      "member": "AWS::EC2::LaunchTemplate/NetworkInterface",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.SecurityGroupIds": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.SecurityGroups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateData.TagSpecifications": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/TagSpecification"
+      "member": "AWS::EC2::LaunchTemplate/TagSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateTagSpecification": {
       "type": "structure",
@@ -1129,7 +1278,8 @@
     },
     "AWS::EC2::LaunchTemplate/LaunchTemplateTagSpecification.Tags": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Tag"
+      "member": "AWS::EC2::LaunchTemplate/Tag",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/LicenseSpecification": {
       "type": "structure",
@@ -1210,23 +1360,28 @@
     },
     "AWS::EC2::LaunchTemplate/NetworkInterface.Groups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/NetworkInterface.Ipv4Prefixes": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Ipv4PrefixSpecification"
+      "member": "AWS::EC2::LaunchTemplate/Ipv4PrefixSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/NetworkInterface.Ipv6Addresses": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Ipv6Add"
+      "member": "AWS::EC2::LaunchTemplate/Ipv6Add",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/NetworkInterface.Ipv6Prefixes": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Ipv6PrefixSpecification"
+      "member": "AWS::EC2::LaunchTemplate/Ipv6PrefixSpecification",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/NetworkInterface.PrivateIpAddresses": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/PrivateIpAdd"
+      "member": "AWS::EC2::LaunchTemplate/PrivateIpAdd",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/NetworkInterfaceCount": {
       "type": "structure",
@@ -1278,7 +1433,8 @@
     },
     "AWS::EC2::LaunchTemplate/References": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Reference"
+      "member": "AWS::EC2::LaunchTemplate/Reference",
+      "uniqueItems": true
     },
     "AWS::EC2::LaunchTemplate/SpotOptions": {
       "type": "structure",
@@ -1310,7 +1466,8 @@
     },
     "AWS::EC2::LaunchTemplate/TagSpecification.Tags": {
       "type": "list",
-      "member": "AWS::EC2::LaunchTemplate/Tag"
+      "member": "AWS::EC2::LaunchTemplate/Tag",
+      "uniqueItems": false
     },
     "AWS::EC2::LaunchTemplate/TotalLocalStorageGB": {
       "type": "structure",
@@ -1353,19 +1510,23 @@
     },
     "AWS::ECS::TaskDefinition.ContainerDefinitions": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/ContainerDefinition"
+      "member": "AWS::ECS::TaskDefinition/ContainerDefinition",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition.InferenceAccelerators": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/InferenceAccelerator"
+      "member": "AWS::ECS::TaskDefinition/InferenceAccelerator",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition.PlacementConstraints": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/TaskDefinitionPlacementConstraint"
+      "member": "AWS::ECS::TaskDefinition/TaskDefinitionPlacementConstraint",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition.RequiresCompatibilities": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition.Tags": {
       "type": "list",
@@ -1373,7 +1534,8 @@
     },
     "AWS::ECS::TaskDefinition.Volumes": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/Volume"
+      "member": "AWS::ECS::TaskDefinition/Volume",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/AuthorizationConfig": {
       "type": "structure",
@@ -1467,7 +1629,8 @@
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.Environment": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/KeyValuePair"
+      "member": "AWS::ECS::TaskDefinition/KeyValuePair",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.EnvironmentFiles": {
       "type": "list",
@@ -1479,15 +1642,18 @@
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.Links": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.MountPoints": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/MountPoint"
+      "member": "AWS::ECS::TaskDefinition/MountPoint",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.PortMappings": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/PortMapping"
+      "member": "AWS::ECS::TaskDefinition/PortMapping",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.ResourceRequirements": {
       "type": "list",
@@ -1507,7 +1673,8 @@
     },
     "AWS::ECS::TaskDefinition/ContainerDefinition.VolumesFrom": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/VolumeFrom"
+      "member": "AWS::ECS::TaskDefinition/VolumeFrom",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/ContainerDependency": {
       "type": "structure",
@@ -1526,7 +1693,8 @@
     },
     "AWS::ECS::TaskDefinition/Device.Permissions": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/DockerVolumeConfiguration": {
       "type": "structure",
@@ -1743,7 +1911,8 @@
     },
     "AWS::ECS::TaskDefinition/ProxyConfiguration.ProxyConfigurationProperties": {
       "type": "list",
-      "member": "AWS::ECS::TaskDefinition/KeyValuePair"
+      "member": "AWS::ECS::TaskDefinition/KeyValuePair",
+      "uniqueItems": true
     },
     "AWS::ECS::TaskDefinition/RepositoryCredentials": {
       "type": "structure",
@@ -1947,7 +2116,8 @@
     },
     "AWS::EKS::Cluster.Tags": {
       "type": "list",
-      "member": "AWS::EKS::Cluster/Tag"
+      "member": "AWS::EKS::Cluster/Tag",
+      "uniqueItems": true
     },
     "AWS::EKS::Cluster.Version": {
       "type": "string",
@@ -2341,7 +2511,8 @@
     },
     "AWS::EMR::Cluster.Tags": {
       "type": "list",
-      "member": "AWS::EMR::Cluster/Tag"
+      "member": "AWS::EMR::Cluster/Tag",
+      "uniqueItems": false
     },
     "AWS::EMR::Cluster/Application": {
       "type": "structure",
@@ -2487,7 +2658,8 @@
     },
     "AWS::EMR::Cluster/EbsConfiguration.EbsBlockDeviceConfigs": {
       "type": "list",
-      "member": "AWS::EMR::Cluster/EbsBlockDeviceConfig"
+      "member": "AWS::EMR::Cluster/EbsBlockDeviceConfig",
+      "uniqueItems": false
     },
     "AWS::EMR::Cluster/HadoopJarStepConfig": {
       "type": "structure",
@@ -2507,7 +2679,8 @@
     },
     "AWS::EMR::Cluster/HadoopJarStepConfig.StepProperties": {
       "type": "list",
-      "member": "AWS::EMR::Cluster/KeyValue"
+      "member": "AWS::EMR::Cluster/KeyValue",
+      "uniqueItems": true
     },
     "AWS::EMR::Cluster/InstanceFleetConfig": {
       "type": "structure",
@@ -3093,7 +3266,8 @@
     },
     "AWS::EMR::InstanceGroupConfig/EbsConfiguration.EbsBlockDeviceConfigs": {
       "type": "list",
-      "member": "AWS::EMR::InstanceGroupConfig/EbsBlockDeviceConfig"
+      "member": "AWS::EMR::InstanceGroupConfig/EbsBlockDeviceConfig",
+      "uniqueItems": false
     },
     "AWS::EMR::InstanceGroupConfig/MetricDimension": {
       "type": "structure",
@@ -3216,11 +3390,13 @@
     },
     "AWS::EMR::Step/HadoopJarStepConfig.Args": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::EMR::Step/HadoopJarStepConfig.StepProperties": {
       "type": "list",
-      "member": "AWS::EMR::Step/KeyValue"
+      "member": "AWS::EMR::Step/KeyValue",
+      "uniqueItems": true
     },
     "AWS::EMR::Step/KeyValue": {
       "type": "structure",
@@ -3310,7 +3486,8 @@
     },
     "AWS::EMR::Studio.SubnetIds": {
       "type": "list",
-      "member": "AWS::EMR::Studio/SubnetId"
+      "member": "AWS::EMR::Studio/SubnetId",
+      "minItems": 1
     },
     "AWS::EMR::Studio.Url": {
       "type": "string",
@@ -3358,7 +3535,8 @@
     },
     "AWS::EMR::Studio/Tags": {
       "type": "list",
-      "member": "AWS::EMR::Studio/Tag"
+      "member": "AWS::EMR::Studio/Tag",
+      "uniqueItems": true
     },
     "AWS::EMR::StudioSessionMapping": {
       "type": "structure",
@@ -3420,7 +3598,8 @@
     },
     "AWS::EMRContainers::VirtualCluster.Tags": {
       "type": "list",
-      "member": "AWS::EMRContainers::VirtualCluster/Tag"
+      "member": "AWS::EMRContainers::VirtualCluster/Tag",
+      "uniqueItems": true
     },
     "AWS::EMRContainers::VirtualCluster/ContainerInfo": {
       "type": "structure",
@@ -3527,7 +3706,8 @@
     },
     "AWS::EMRServerless::Application.Tags": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/Tag"
+      "member": "AWS::EMRServerless::Application/Tag",
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/Architecture": {
       "type": "string"
@@ -3563,11 +3743,13 @@
     },
     "AWS::EMRServerless::Application/CloudWatchLoggingConfiguration.LogTypeMap": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/LogTypeMapKeyValuePair"
+      "member": "AWS::EMRServerless::Application/LogTypeMapKeyValuePair",
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/ConfigurationList": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/ConfigurationObject"
+      "member": "AWS::EMRServerless::Application/ConfigurationObject",
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/ConfigurationObject": {
       "type": "structure",
@@ -3582,7 +3764,8 @@
     },
     "AWS::EMRServerless::Application/ConfigurationObject.Configurations": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/ConfigurationObject"
+      "member": "AWS::EMRServerless::Application/ConfigurationObject",
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/ConfigurationObject.Properties": {
       "type": "map",
@@ -3665,7 +3848,8 @@
     },
     "AWS::EMRServerless::Application/InitialCapacityConfigMap": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/InitialCapacityConfigKeyValuePair"
+      "member": "AWS::EMRServerless::Application/InitialCapacityConfigKeyValuePair",
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/InteractiveConfiguration": {
       "type": "structure",
@@ -3689,7 +3873,10 @@
     },
     "AWS::EMRServerless::Application/LogTypeList": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/LogTypeString"
+      "member": "AWS::EMRServerless::Application/LogTypeString",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/LogTypeMapKeyValuePair": {
       "type": "structure",
@@ -3751,11 +3938,17 @@
     },
     "AWS::EMRServerless::Application/NetworkConfiguration.SecurityGroupIds": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/SecurityGroupId"
+      "member": "AWS::EMRServerless::Application/SecurityGroupId",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/NetworkConfiguration.SubnetIds": {
       "type": "list",
-      "member": "AWS::EMRServerless::Application/SubnetId"
+      "member": "AWS::EMRServerless::Application/SubnetId",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true
     },
     "AWS::EMRServerless::Application/PrometheusMonitoringConfiguration": {
       "type": "structure",
@@ -3885,23 +4078,28 @@
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.LoadBalancerAttributes": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.SecurityGroups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.SubnetMappings": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/SubnetMapping"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/SubnetMapping",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.Subnets": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer.Tags": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/Tag"
+      "member": "AWS::ElasticLoadBalancingV2::LoadBalancer/Tag",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute": {
       "type": "structure",
@@ -3973,19 +4171,23 @@
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.LoadBalancerArns": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.Tags": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/Tag"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/Tag",
+      "uniqueItems": false
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.TargetGroupAttributes": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup.Targets": {
       "type": "list",
-      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription"
+      "member": "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription",
+      "uniqueItems": true
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup/Matcher": {
       "type": "structure",
@@ -4241,11 +4443,13 @@
     },
     "AWS::Events::Rule.Tags": {
       "type": "list",
-      "member": "AWS::Events::Rule/Tag"
+      "member": "AWS::Events::Rule/Tag",
+      "uniqueItems": false
     },
     "AWS::Events::Rule.Targets": {
       "type": "list",
-      "member": "AWS::Events::Rule/Target"
+      "member": "AWS::Events::Rule/Target",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/AppSyncParameters": {
       "type": "structure",
@@ -4269,11 +4473,13 @@
     },
     "AWS::Events::Rule/AwsVpcConfiguration.SecurityGroups": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/AwsVpcConfiguration.Subnets": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::Events::Rule/BatchArrayProperties": {
       "type": "structure",
@@ -4341,19 +4547,23 @@
     },
     "AWS::Events::Rule/EcsParameters.CapacityProviderStrategy": {
       "type": "list",
-      "member": "AWS::Events::Rule/CapacityProviderStrategyItem"
+      "member": "AWS::Events::Rule/CapacityProviderStrategyItem",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/EcsParameters.PlacementConstraints": {
       "type": "list",
-      "member": "AWS::Events::Rule/PlacementConstraint"
+      "member": "AWS::Events::Rule/PlacementConstraint",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/EcsParameters.PlacementStrategies": {
       "type": "list",
-      "member": "AWS::Events::Rule/PlacementStrategy"
+      "member": "AWS::Events::Rule/PlacementStrategy",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/EcsParameters.TagList": {
       "type": "list",
-      "member": "AWS::Events::Rule/Tag"
+      "member": "AWS::Events::Rule/Tag",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/HttpParameters": {
       "type": "structure",
@@ -4369,7 +4579,8 @@
     },
     "AWS::Events::Rule/HttpParameters.PathParameterValues": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/HttpParameters.QueryStringParameters": {
       "type": "map",
@@ -4435,7 +4646,8 @@
     },
     "AWS::Events::Rule/RedshiftDataParameters.Sqls": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::Events::Rule/RetryPolicy": {
       "type": "structure",
@@ -4455,7 +4667,8 @@
     },
     "AWS::Events::Rule/RunCommandParameters.RunCommandTargets": {
       "type": "list",
-      "member": "AWS::Events::Rule/RunCommandTarget"
+      "member": "AWS::Events::Rule/RunCommandTarget",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/RunCommandTarget": {
       "type": "structure",
@@ -4470,7 +4683,8 @@
     },
     "AWS::Events::Rule/RunCommandTarget.Values": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/SageMakerPipelineParameter": {
       "type": "structure",
@@ -4491,7 +4705,8 @@
     },
     "AWS::Events::Rule/SageMakerPipelineParameters.PipelineParameterList": {
       "type": "list",
-      "member": "AWS::Events::Rule/SageMakerPipelineParameter"
+      "member": "AWS::Events::Rule/SageMakerPipelineParameter",
+      "uniqueItems": true
     },
     "AWS::Events::Rule/SqsParameters": {
       "type": "structure",
@@ -4581,7 +4796,10 @@
     },
     "AWS::Lambda::Function.Architectures": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 1,
+      "uniqueItems": true
     },
     "AWS::Lambda::Function.CodeSigningConfigArn": {
       "type": "string",
@@ -4593,7 +4811,8 @@
     },
     "AWS::Lambda::Function.FileSystemConfigs": {
       "type": "list",
-      "member": "AWS::Lambda::Function/FileSystemConfig"
+      "member": "AWS::Lambda::Function/FileSystemConfig",
+      "maxItems": 1
     },
     "AWS::Lambda::Function.FunctionName": {
       "type": "string",
@@ -4610,7 +4829,8 @@
     },
     "AWS::Lambda::Function.Layers": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::Lambda::Function.Role": {
       "type": "string",
@@ -4618,7 +4838,8 @@
     },
     "AWS::Lambda::Function.Tags": {
       "type": "list",
-      "member": "AWS::Lambda::Function/Tag"
+      "member": "AWS::Lambda::Function/Tag",
+      "uniqueItems": true
     },
     "AWS::Lambda::Function/AcceleratorConfig": {
       "type": "structure",
@@ -4753,11 +4974,15 @@
     },
     "AWS::Lambda::Function/ImageConfig.Command": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "maxItems": 1500,
+      "uniqueItems": true
     },
     "AWS::Lambda::Function/ImageConfig.EntryPoint": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "maxItems": 1500,
+      "uniqueItems": true
     },
     "AWS::Lambda::Function/LambdaManagedInstancesCapacityProviderConfig": {
       "type": "structure",
@@ -4892,11 +5117,15 @@
     },
     "AWS::Lambda::Function/VpcConfig.SecurityGroupIds": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "maxItems": 5,
+      "uniqueItems": false
     },
     "AWS::Lambda::Function/VpcConfig.SubnetIds": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "maxItems": 16,
+      "uniqueItems": false
     },
     "AWS::Lambda::LayerVersion": {
       "type": "structure",
@@ -4915,11 +5144,13 @@
     },
     "AWS::Lambda::LayerVersion.CompatibleArchitectures": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::Lambda::LayerVersion.CompatibleRuntimes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::Lambda::LayerVersion/Content": {
       "type": "structure",
@@ -4933,6 +5164,22 @@
         "S3Bucket",
         "S3Key"
       ]
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment": {
+      "type": "structure",
+      "members": {
+        "Scope": "AWS::ObservabilityAdmin::TelemetryEnrichment/Scope",
+        "Status": "AWS::ObservabilityAdmin::TelemetryEnrichment/Status"
+      },
+      "required": [
+        "Scope"
+      ]
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment/Scope": {
+      "type": "string"
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment/Status": {
+      "type": "string"
     },
     "AWS::SES::ConfigurationSetEventDestination": {
       "type": "structure",
@@ -4954,7 +5201,8 @@
     },
     "AWS::SES::ConfigurationSetEventDestination/CloudWatchDestination.DimensionConfigurations": {
       "type": "list",
-      "member": "AWS::SES::ConfigurationSetEventDestination/DimensionConfiguration"
+      "member": "AWS::SES::ConfigurationSetEventDestination/DimensionConfiguration",
+      "uniqueItems": false
     },
     "AWS::SES::ConfigurationSetEventDestination/DimensionConfiguration": {
       "type": "structure",
@@ -5013,7 +5261,8 @@
     },
     "AWS::SES::ConfigurationSetEventDestination/EventDestination.MatchingEventTypes": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SES::ConfigurationSetEventDestination/EventDestination.Name": {
       "type": "string",
@@ -5071,7 +5320,10 @@
     },
     "AWS::SSM::PatchBaseline.ApprovedPatches": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.ApprovedPatches[]"
+      "member": "AWS::SSM::PatchBaseline.ApprovedPatches[]",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.ApprovedPatches[]": {
       "type": "string",
@@ -5097,7 +5349,8 @@
     },
     "AWS::SSM::PatchBaseline.PatchGroups": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.PatchGroups[]"
+      "member": "AWS::SSM::PatchBaseline.PatchGroups[]",
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.PatchGroups[]": {
       "type": "string",
@@ -5106,7 +5359,10 @@
     },
     "AWS::SSM::PatchBaseline.RejectedPatches": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline.RejectedPatches[]"
+      "member": "AWS::SSM::PatchBaseline.RejectedPatches[]",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.RejectedPatches[]": {
       "type": "string",
@@ -5115,11 +5371,17 @@
     },
     "AWS::SSM::PatchBaseline.Sources": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchSource"
+      "member": "AWS::SSM::PatchBaseline/PatchSource",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline.Tags": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/Tag"
+      "member": "AWS::SSM::PatchBaseline/Tag",
+      "minItems": 0,
+      "maxItems": 1000,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchFilter": {
       "type": "structure",
@@ -5130,7 +5392,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchFilter.Values": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchFilter.Values[]"
+      "member": "AWS::SSM::PatchBaseline/PatchFilter.Values[]",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchFilter.Values[]": {
       "type": "string",
@@ -5145,7 +5410,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchFilterGroup.PatchFilters": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchFilter"
+      "member": "AWS::SSM::PatchBaseline/PatchFilter",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchSource": {
       "type": "structure",
@@ -5166,7 +5434,10 @@
     },
     "AWS::SSM::PatchBaseline/PatchSource.Products": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/PatchSource.Products[]"
+      "member": "AWS::SSM::PatchBaseline/PatchSource.Products[]",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/PatchSource.Products[]": {
       "type": "string",
@@ -5196,7 +5467,10 @@
     },
     "AWS::SSM::PatchBaseline/RuleGroup.PatchRules": {
       "type": "list",
-      "member": "AWS::SSM::PatchBaseline/Rule"
+      "member": "AWS::SSM::PatchBaseline/Rule",
+      "minItems": 0,
+      "maxItems": 10,
+      "uniqueItems": false
     },
     "AWS::SSM::PatchBaseline/Tag": {
       "type": "structure",
@@ -5288,7 +5562,8 @@
     },
     "AWS::SSM::ResourceDataSync/AwsOrganizationsSource.OrganizationalUnits": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SSM::ResourceDataSync/S3Destination": {
       "type": "structure",
@@ -5345,7 +5620,8 @@
     },
     "AWS::SSM::ResourceDataSync/SyncSource.SourceRegions": {
       "type": "list",
-      "member": "String"
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SSM::ResourceDataSync/SyncSource.SourceType": {
       "type": "string",

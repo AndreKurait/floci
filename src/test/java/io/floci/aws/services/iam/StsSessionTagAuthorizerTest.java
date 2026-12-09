@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
@@ -28,7 +28,7 @@ class StsSessionTagAuthorizerTest {
     @SuppressWarnings("unchecked")
     void sharedPolicyPipelinePreservesTagTrustAndCallerCeilings(String scenario) {
         IamService iam = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         Instance<ScpProvider> providers = mock(Instance.class);
         ScpProvider scps = mock(ScpProvider.class);
         when(providers.isResolvable()).thenReturn(true);
@@ -74,7 +74,7 @@ class StsSessionTagAuthorizerTest {
             identity = IamService.CallerArns.accountRoot("arn:aws:iam::" + ACCOUNT + ":root", ACCOUNT);
         }
         StsSessionTagAuthorizer authorizer = new StsSessionTagAuthorizer(iam,
-                new AssumeRolePolicyEvaluator(new ObjectMapper(), evaluator), evaluator, providers);
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers);
         boolean expected = List.of("account-allow", "direct-allow", "foreign-allow", "request-tag-allow",
                 "caller-tag-allow", "account-root-allow", "test-root-allow").contains(scenario);
         assertEquals(expected, authorizer.allows(accessKey, identity, ACCOUNT, role,

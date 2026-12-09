@@ -1,14 +1,15 @@
 package io.floci.aws.services.kinesisvideo;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ public class KinesisVideoService implements Resettable {
     // does not say: the parts of a stream ARN, and the stream name a NextToken carries.
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_.-]{1,256}");
     private static final int DEFAULT_LIST_RESULTS = 10000;
-    private static final String DEFAULT_KMS_ALIAS = "alias/aws/kinesisvideo";
+    private static final String DEFAULT_KMS_ALIAS = KmsResourceType.ALIAS.resource("aws/kinesisvideo");
 
     private final AccountAwareStorageBackend<KinesisVideoStream> streams;
     private long lastCreationTimeMillis;

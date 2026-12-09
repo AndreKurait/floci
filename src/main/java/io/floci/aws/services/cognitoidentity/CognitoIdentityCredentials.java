@@ -1,10 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -14,15 +9,22 @@ import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StsSessionTags;
 import io.floci.aws.services.iam.WebIdentityTrustPolicyEvaluator;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -94,17 +96,17 @@ public class CognitoIdentityCredentials {
             }
             return values.stream().anyMatch(statement -> {
                 JsonNode federated = statement.path("Principal").path("Federated");
-                if (federated.isTextual()) {
-                    return PRINCIPAL.equals(federated.asText());
+                if (federated.isString()) {
+                    return PRINCIPAL.equals(federated.asString());
                 }
                 for (JsonNode value : federated) {
-                    if (PRINCIPAL.equals(value.asText())) {
+                    if (PRINCIPAL.equals(value.asString())) {
                         return true;
                     }
                 }
                 return false;
             });
-        } catch (AwsException | JsonProcessingException e) {
+        } catch (AwsException | JacksonException e) {
             return false;
         }
     }
@@ -131,7 +133,10 @@ public class CognitoIdentityCredentials {
             } catch (AwsException e) {
                 throw unauthorized();
             }
-            if (!login.getKey().equals(verified.issuer()) || !identityId.equals(verified.identityId())
+            String issuerHost = verified.issuer().startsWith("https://")
+                    ? verified.issuer().substring("https://".length()) : verified.issuer();
+            if ((!login.getKey().equals(verified.issuer()) && !login.getKey().equals(issuerHost))
+                    || !identityId.equals(verified.identityId())
                     || !pool.getIdentityPoolId().equals(verified.poolId())
                     || !pool.getAccountId().equals(verified.accountId())
                     || !verified.methods().contains("authenticated") || pool.getDeveloperProviderName() == null
@@ -149,7 +154,7 @@ public class CognitoIdentityCredentials {
                     "The enhanced-flow role must belong to the identity pool account and partition.", 400);
         }
         try {
-            requireTrust(role, verified);
+            requireTrust(role, verified, "CognitoIdentityCredentials");
         } catch (AwsException e) {
             throw new AwsException("InvalidIdentityPoolConfigurationException",
                     "The configured role does not trust this identity pool and authentication type.", 400);
@@ -162,7 +167,12 @@ public class CognitoIdentityCredentials {
         CognitoIdentityTokens.Verified verified = tokens.verify(token);
         CognitoIdentity identity = identities.publicIdentity(verified.identityId(), verified.region());
         IdentityPool pool = identities.publicPool(identity.identityPoolId(), verified.region());
-        if (!identity.active() || !pool.isAllowClassicFlow()) {
+        if (!identity.active() || !pool.isAllowClassicFlow()
+                || !verified.poolId().equals(identity.identityPoolId())
+                || !verified.poolId().equals(pool.getIdentityPoolId())
+                || !verified.accountId().equals(identity.accountId())
+                || !verified.accountId().equals(pool.getAccountId())
+                || !verified.region().equals(identity.region())) {
             throw new AwsException("AccessDenied", "The identity is not eligible for classic authentication.", 403);
         }
         IamRole role;
@@ -177,11 +187,11 @@ public class CognitoIdentityCredentials {
                 if (document == null || !document.isObject() || !document.has("Statement")) {
                     throw new AwsException("MalformedPolicyDocument", "The session policy is invalid.", 400);
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("MalformedPolicyDocument", "The session policy is invalid.", 400);
             }
         }
-        requireTrust(role, verified);
+        requireTrust(role, verified, sessionName);
         return issue(role, verified, sessionName, duration, policy, minimumSessionTokenSize);
     }
 
@@ -199,18 +209,42 @@ public class CognitoIdentityCredentials {
                         "The configured IAM role was not found.", 400));
     }
 
-    private void requireTrust(IamRole role, CognitoIdentityTokens.Verified verified) {
+    private void requireTrust(IamRole role, CognitoIdentityTokens.Verified verified, String sessionName) {
         if (!AwsRegions.partitionFor(verified.region()).equals(AwsArnUtils.parse(role.getArn()).partition())) {
             throw new AwsException("AccessDenied", "The role and identity must belong to the same partition.", 403);
         }
         String document = role.getAssumeRolePolicyDocument();
-        if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims())) {
+        Map<String, String> tags = validatedTags(verified);
+        Map<String, List<String>> tagContext = StsSessionTags.context(tags);
+        if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(), sessionName, tagContext)) {
             throw new AwsException("AccessDenied", "The role does not trust this Cognito identity.", 403);
         }
         if (!AwsArnUtils.parse(role.getArn()).accountId().equals(verified.accountId())
-                && !trust.allows(audienceRestrictedPolicy(document), PRINCIPAL, PRINCIPAL, verified.trustClaims())) {
+                && !trust.allows(audienceRestrictedPolicy(document), PRINCIPAL, PRINCIPAL, verified.trustClaims(),
+                        sessionName, tagContext)) {
             throw new AwsException("AccessDenied", "Cross-account Cognito role trust must restrict the pool audience.", 403);
         }
+        if (!tags.isEmpty() && !trust.allowsCompanion("sts:TagSession", document, PRINCIPAL, PRINCIPAL,
+                verified.trustClaims(), sessionName, tagContext)) {
+            throw new AwsException("AccessDenied", "The role does not allow this Cognito identity to pass session tags.", 403);
+        }
+    }
+
+    private Map<String, String> validatedTags(CognitoIdentityTokens.Verified verified) {
+        Map<String, String> form = new LinkedHashMap<>();
+        int index = 1;
+        for (Map.Entry<String, String> tag : verified.principalTags().entrySet()) {
+            form.put("Tags.member." + index + ".Key", tag.getKey());
+            form.put("Tags.member." + index + ".Value", tag.getValue());
+            index++;
+        }
+        index = 1;
+        for (String key : verified.transitiveTagKeys()) {
+            form.put("TransitiveTagKeys.member." + index, key);
+            index++;
+        }
+        StsSessionTags.transitiveKeys(form);
+        return StsSessionTags.readForm(form);
     }
 
     /** Retains all denies and only allow statements that positively constrain this provider's audience. */
@@ -227,7 +261,7 @@ public class CognitoIdentityCredentials {
             ArrayNode accepted = result.putArray("Statement");
             for (JsonNode statement : statements) {
                 JsonNode conditions = statement.path("Condition");
-                if ("Deny".equalsIgnoreCase(statement.path("Effect").asText())
+                if ("Deny".equalsIgnoreCase(statement.path("Effect").asString())
                         || conditions.path("StringEquals").has(PRINCIPAL + ":aud")
                         || conditions.path("StringLike").has(PRINCIPAL + ":aud")
                         || conditions.path("ForAnyValue:StringEquals").has(PRINCIPAL + ":aud")) {
@@ -235,7 +269,7 @@ public class CognitoIdentityCredentials {
                 }
             }
             return mapper.writeValueAsString(result);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("AccessDenied", "The role trust policy is invalid.", 403);
         }
     }
@@ -263,8 +297,14 @@ public class CognitoIdentityCredentials {
         String secret = randomString(40);
         String sessionToken = randomString(Math.max(200, minimumSessionTokenSize));
         Instant expiration = Instant.now().plusSeconds(duration);
-        iam.registerCognitoIdentitySession(verified.accountId(), accessKey, secret, sessionToken, role.getArn(),
-                expiration, policy, verified.accountId(), sessionName, assumedId, verified.trustClaims());
+        if (verified.principalTags().isEmpty()) {
+            iam.registerCognitoIdentitySession(verified.accountId(), accessKey, secret, sessionToken, role.getArn(),
+                    expiration, policy, verified.accountId(), sessionName, assumedId, verified.trustClaims());
+        } else {
+            iam.registerCognitoIdentitySession(verified.accountId(), accessKey, secret, sessionToken, role.getArn(),
+                    expiration, policy, verified.accountId(), sessionName, assumedId, verified.trustClaims(),
+                    verified.principalTags(), verified.transitiveTagKeys());
+        }
         return new Credentials(verified.identityId(), accessKey, secret, sessionToken, expiration,
                 assumedArn, assumedId, verified.issuer(), verified.poolId());
     }
@@ -282,7 +322,7 @@ public class CognitoIdentityCredentials {
                     Map.of("Effect", "Allow", "Action", actions, "Resource", "*"),
                     Map.of("Effect", "Deny", "Action", List.of("cognito-identity:*", "cognito-sync:*"),
                             "Resource", "*"))));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to encode Cognito session policy", e);
         }
     }

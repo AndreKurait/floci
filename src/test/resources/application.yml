@@ -22,6 +22,7 @@ floci:
     security-group-enforcement:
       enabled: true
       helper-image: floci/network-helper:local
+      policy-write-concurrency: 4
   default-region: us-east-1
   default-account-id: "000000000000"
   dns:
@@ -227,7 +228,7 @@ floci:
       enabled: true
       mock: true
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
     amazonmq:
       enabled: true
       mock: true
@@ -245,6 +246,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
     memorydb:
       enabled: true
       mock: false
@@ -276,7 +278,7 @@ floci:
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -319,6 +321,7 @@ floci:
       enabled: true
     emr:
       enabled: true
+      managed-scaling-enabled: false   # tests scale themselves, so no tick resizes another test's cluster behind its back
     wafv2:
       enabled: true
     scheduler:
@@ -363,6 +366,7 @@ floci:
       timeout-sweep-interval-millis: 0
     cloudformation:
       enabled: true
+      wait-condition-handle-transport: s3
       # Pinned to the shipped default: the retention tests advance the test clock past this
       # window by name, so the value they assume is spelled out rather than inherited.
       deleted-stack-retention-seconds: 30
@@ -394,9 +398,12 @@ floci:
       native-peer-dependencies: '${FLOCI_EC2_NATIVE_PEER_DEPENDENCIES:[]}'
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       native-init-apparmor-profile: ${FLOCI_SERVICES_EC2_NATIVE_INIT_APPARMOR_PROFILE:}
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       # Guest options do not change helper container settings.
       extra-env: ${FLOCI_SERVICES_EC2_EXTRA_ENV:}
@@ -417,7 +424,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
       mock: true
@@ -545,6 +552,7 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
     ce:
       enabled: true
     cur:
@@ -627,6 +635,8 @@ floci:
       enabled: true
     kinesisvideo:
       enabled: true
+    observabilityadmin:
+      enabled: true
     account:
       enabled: true
     controlcatalog:
@@ -639,6 +649,8 @@ floci:
     budgets:
       enabled: true
     inspector2:
+      enabled: true
+    inspector-scan:
       enabled: true
     securityhub:
       enabled: true
@@ -688,6 +700,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:

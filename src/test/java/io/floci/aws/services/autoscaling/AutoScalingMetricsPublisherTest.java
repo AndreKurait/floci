@@ -1,6 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RegionResolver;
@@ -22,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -141,6 +141,9 @@ class AutoScalingMetricsPublisherTest {
         assertEquals(1, rows("recreated").size());
         AutoScalingGroup second = group("recreated");
         assertEquals(first.getCreatedTime(), second.getCreatedTime());
+        assertNotEquals(first.getAutoScalingGroupArn(), second.getAutoScalingGroupArn());
+        // Legacy stored groups used name-based ARNs: retain the collision coverage for those identities.
+        second.setAutoScalingGroupArn(first.getAutoScalingGroupArn());
         assertEquals(first.getAutoScalingGroupArn(), second.getAutoScalingGroupArn());
         assertNotEquals(first.getMetricsIncarnation(), second.getMetricsIncarnation());
         assertTrue(second.getEnabledMetrics().isEmpty());

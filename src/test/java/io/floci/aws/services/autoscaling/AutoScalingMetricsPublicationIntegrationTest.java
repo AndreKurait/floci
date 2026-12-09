@@ -1,6 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -26,6 +26,8 @@ import software.amazon.awssdk.services.cloudwatch.model.Datapoint;
 import software.amazon.awssdk.services.cloudwatch.model.Dimension;
 import software.amazon.awssdk.services.cloudwatch.model.StandardUnit;
 import software.amazon.awssdk.services.cloudwatch.model.Statistic;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -50,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class AutoScalingMetricsPublicationIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String NAMESPACE = "AWS/AutoScaling";
     @Inject AutoScalingService service;
     @Inject AutoScalingMetricsPublisher publisher;
@@ -241,8 +243,8 @@ class AutoScalingMetricsPublicationIntegrationTest {
         try {
             JSON.writerWithDefaultPrettyPrinter().writeValue(archive.toFile(),
                     Map.of("test", test, "name", name, "reservations", reservations, "events", events, "wire", wire));
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+        } catch (JacksonException failure) {
+            throw new UncheckedIOException(new IOException(failure));
         }
     }
 

@@ -15,7 +15,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `GetRuntimeManagementConfig` | Read a version's stored runtime update mode and optional pin |
 | `PutRuntimeManagementConfig` | Replace a version's stored runtime update mode and optional pin |
 | `ListFunctions` | List all functions |
-| `UpdateFunctionCode` | Upload new code |
+| `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
 | `Invoke` | Invoke a function synchronously or asynchronously. A durable function starts a durable execution |
@@ -58,9 +58,9 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
 | `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
 | `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
-| `ListTags` | List tags on a function or event source mapping |
-| `TagResource` | Tag a function or event source mapping |
-| `UntagResource` | Untag a function or event source mapping |
+| `ListTags` | List tags on a function, event source mapping or code signing configuration |
+| `TagResource` | Tag a function, event source mapping or code signing configuration |
+| `UntagResource` | Untag a function, event source mapping or code signing configuration |
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
@@ -227,8 +227,9 @@ part in authorizing calls to the function:
   A call to a function that does not exist is refused the same way, since Lambda authorizes a call
   before it looks the function up (not measured through API Gateway); with enforcement off it is
   still answered with `404` and `Function not found`. An integration that names `credentials`
-  invokes the function as that role, so the function policy does not decide it; Floci does not
-  check that role's trust policy or identity policies either, so the call always goes through.
+  invokes the function as that role, which must exist in the API's account, trust
+  `apigateway.amazonaws.com` and be allowed to invoke the function by its own policies together with
+  the function policy; this was not measured on AWS.
   Other services that invoke a function, such as EventBridge rules and Scheduler, event source
   mappings and Pipes, are not checked against the function policy.
 - `aws:PrincipalOrgID` is in the request context for a caller whose account is in an organization,
@@ -910,7 +911,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_COMMAND` | *(unset)* | Optional Docker exec command that must succeed before a new container enters either invocation pool; quoted arguments are supported, with no implicit shell |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_TIMEOUT_SECONDS` | `60` | One readiness budget, from 1 to 900 seconds, including the final fractional second; nonzero results retry, while timeout, interruption or an unavailable executable fails launch and cleans up the container |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Explicit host/IP that spawned Lambda containers use to reach Floci's Runtime API, bypassing auto-detection |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
 | `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum concurrent first-time code-volume populates. See the note below |
 | `FLOCI_SERVICES_LAMBDA_EXECUTOR` | `docker` | Execution backend: `docker` (containers), `kubernetes` (pods) or `process` (local processes, see [Process executor](#process-executor)) |
@@ -973,7 +974,9 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     and cold-start retries. Cleanup is enabled by default. Each distinct Docker listing or removal
     failure warns once; repeated failures log at DEBUG until cleanup recovers.
 
-!!! note "Bounding warm containers"
+### Bounding warm containers
+
+!!! note
     After an invocation the container stays warm so the next call skips the cold start, and is
     reaped only after `container-idle-timeout-seconds` of inactivity. Each function keeps up to
     `warm-pool-max-per-function` idle containers across its versions within its account and region,
@@ -1037,13 +1040,19 @@ correct and needs no configuration.
 
 On unusual network topologies, for example rootless Podman, auto-detection
 can pick an address the Lambda container cannot reach, and invocations fail with
-`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`
-to the host or IP that containers can actually reach Floci on, and Floci uses it
-verbatim instead of auto-detecting:
+`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_DOCKER_HOST_OVERRIDE`
+(`floci.docker.host-override`) to the host or IP that containers can actually
+reach Floci on, and Floci uses it verbatim instead of auto-detecting:
 
 ```bash
-FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+FLOCI_DOCKER_HOST_OVERRIDE=floci
 ```
+
+The override applies to every container Floci starts, not only Lambda's. The
+former key `floci.services.lambda.docker-host-override`
+(`FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`) still works when the new one is
+unset, and Floci logs a deprecation warning the first time it uses it. When both
+are set, `FLOCI_DOCKER_HOST_OVERRIDE` wins.
 
 See [Docker Configuration → Running on Podman (rootless)](../configuration/docker.md#running-on-podman-rootless)
 for a full rootless Podman walkthrough.
@@ -1463,7 +1472,10 @@ being mounted as an empty local volume.
     Docker network is configured, Floci automatically attaches Lambda
     containers to the current Compose network. Floci then injects
     `AWS_ENDPOINT_URL=http://floci:4566` into Lambda containers and returns
-    SQS `QueueUrl` values with the same reachable host.
+    SQS `QueueUrl` values with the same reachable host. With TLS on, a function
+    on a managed runtime gets `https://floci:4566` instead, as
+    [Containers Floci Launches](../configuration/tls.md#containers-floci-launches)
+    describes.
 
     This avoids function-side rewrites from `localhost` or `localhost.floci.io`
     to `floci`, and keeps normal AWS SDK clients pointed at the Docker DNS name
@@ -1625,7 +1637,7 @@ aws lambda update-function-code \
 
 Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Self-managed Apache Kafka event source mappings are accepted, validated, persisted, and returned on the wire, but Floci does not run an active Kafka consumer poller:
 
-For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it.
+For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
 For Kinesis mappings, a function error leaves the shard checkpoint in place and the same batch is retried with exponential backoff. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, a partial batch response moves the checkpoint up to the lowest reported record and retries from there, and a malformed response retries the whole batch. Each of these retries counts toward `MaximumRetryAttempts`; when a partial batch response moves the checkpoint forward, the attempts count again from the new checkpoint, as they do for DynamoDB Streams. When the attempts run out, or a failed batch is older than `MaximumRecordAgeInSeconds`, Floci discards the batch: it sends one invocation record with a `KinesisBatchInfo` block to the SQS, SNS, or S3 `DestinationConfig.OnFailure` destination, if one is set, moves the checkpoint past the batch and goes on with the next records of the shard. If the destination refuses the record, Floci logs the failure and discards the batch all the same. With the defaults (`-1` or unset) a failing batch is retried until it succeeds. A throttle leaves the checkpoint in place, without a backoff and without using an attempt, until the batch is older than `MaximumRecordAgeInSeconds`: then it is discarded the same way, with an `approximateInvokeCount` of the invocations that ran. The record age is checked only when an invoke fails or is throttled, so records are not dropped before their first invoke. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, as for DynamoDB Streams, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and a batch already older than `MaximumRecordAgeInSeconds` is discarded rather than split. `FunctionResponseTypes` can be set or cleared on an existing mapping with `UpdateEventSourceMapping`.
 

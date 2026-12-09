@@ -1,15 +1,13 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LegacyStorageProbe;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -22,8 +20,9 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -137,7 +136,7 @@ class LambdaRuntimeManagementIamIntegrationTest {
                      new LambdaRuntimeManagementIntegrationTest.Owned(endpoint, "us-east-1")) {
             AccountAwareStorageBackend<LambdaFunction> functions = storage.create("lambda", "lambda-functions.json",
                     new TypeReference<>() {});
-            StorageBackend<String, LambdaFunction> raw = raw(functions);
+            LegacyStorageProbe<LambdaFunction> raw = raw(functions);
             String logical = "lambda::us-east-1::" + one.name + "::$LATEST";
             String scoped = "000000000000/" + logical;
             LambdaFunction legacy = raw.get(scoped).orElseThrow();
@@ -187,10 +186,7 @@ class LambdaRuntimeManagementIamIntegrationTest {
         assertEquals("AccessDeniedException", failure.awsErrorDetails().errorCode());
     }
 
-    @SuppressWarnings("unchecked")
-    private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> scoped) throws Exception {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        delegate.setAccessible(true);
-        return (StorageBackend<String, T>) delegate.get(scoped);
+    private static <T> LegacyStorageProbe<T> raw(AccountAwareStorageBackend<T> scoped) throws Exception {
+        return LegacyStorageProbe.of(scoped);
     }
 }

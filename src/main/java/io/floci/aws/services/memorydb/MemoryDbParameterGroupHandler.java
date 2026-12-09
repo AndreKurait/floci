@@ -1,14 +1,14 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -139,7 +139,7 @@ public class MemoryDbParameterGroupHandler {
         }
         List<String> result = new ArrayList<>();
         for (JsonNode value : values) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw invalid(field + " must contain strings.");
             }
             result.add(value.textValue());
@@ -169,7 +169,7 @@ public class MemoryDbParameterGroupHandler {
             }
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(field + " must be a string.");
         }
         return value.textValue();

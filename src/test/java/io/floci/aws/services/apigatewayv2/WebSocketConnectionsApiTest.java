@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
 import io.floci.aws.testing.MutableClock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -45,7 +46,7 @@ class WebSocketConnectionsApiTest {
     @Inject
     WebSocketConnectionManager connectionManager;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String wsApiId;
     private static String connectFnName = "ws-conn-api-connect-fn";
@@ -186,7 +187,7 @@ class WebSocketConnectionsApiTest {
         assertNotNull(response, "Should receive echoed event");
 
         JsonNode eventWrapper = MAPPER.readTree(response);
-        String connectionId = eventWrapper.get("event").get("requestContext").get("connectionId").asText();
+        String connectionId = eventWrapper.get("event").get("requestContext").get("connectionId").asString();
         assertNotNull(connectionId, "Should have a connectionId");
         activeConnectionId = connectionId;
 
@@ -213,7 +214,7 @@ class WebSocketConnectionsApiTest {
         assertNotNull(idResponse, "Should receive echoed event for connectionId");
 
         JsonNode idEvent = MAPPER.readTree(idResponse);
-        String connId = idEvent.get("event").get("requestContext").get("connectionId").asText();
+        String connId = idEvent.get("event").get("requestContext").get("connectionId").asString();
         assertNotNull(connId, "Should have connectionId from echo");
 
         // Now use a fresh capture for the pushed message
@@ -226,7 +227,7 @@ class WebSocketConnectionsApiTest {
         String idResp = multiCapture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(idResp, "Should get connectionId response");
         JsonNode idNode = MAPPER.readTree(idResp);
-        String ws3ConnId = idNode.get("event").get("requestContext").get("connectionId").asText();
+        String ws3ConnId = idNode.get("event").get("requestContext").get("connectionId").asString();
 
         // POST a message to this connection via @connections API
         String pushMessage = "Hello from @connections API!";
@@ -280,7 +281,7 @@ class WebSocketConnectionsApiTest {
         String idResp = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(idResp, "Should get connectionId response");
         JsonNode idNode = MAPPER.readTree(idResp);
-        String connId = idNode.get("event").get("requestContext").get("connectionId").asText();
+        String connId = idNode.get("event").get("requestContext").get("connectionId").asString();
 
         // GET connection info
         String infoBody = given()
@@ -298,10 +299,10 @@ class WebSocketConnectionsApiTest {
         assertNotNull(info.get("identity").get("userAgent"), "Should have userAgent");
 
         // Verify ISO 8601 format (contains 'T' and ends with 'Z')
-        String connectedAt = info.get("connectedAt").asText();
+        String connectedAt = info.get("connectedAt").asString();
         assertTrue(connectedAt.contains("T"), "connectedAt should be ISO 8601 format");
 
-        String lastActiveAt = info.get("lastActiveAt").asText();
+        String lastActiveAt = info.get("lastActiveAt").asString();
         assertTrue(lastActiveAt.contains("T"), "lastActiveAt should be ISO 8601 format");
 
         WebSocketTestSupport.closeAndAwait(ws);
@@ -340,7 +341,7 @@ class WebSocketConnectionsApiTest {
         String idResp = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(idResp, "Should get connectionId response");
         JsonNode idNode = MAPPER.readTree(idResp);
-        String connId = idNode.get("event").get("requestContext").get("connectionId").asText();
+        String connId = idNode.get("event").get("requestContext").get("connectionId").asString();
 
         // DELETE the connection via @connections API
         given()
@@ -387,7 +388,7 @@ class WebSocketConnectionsApiTest {
         String idResp = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(idResp, "Should get connectionId response");
         JsonNode idNode = MAPPER.readTree(idResp);
-        String connId = idNode.get("event").get("requestContext").get("connectionId").asText();
+        String connId = idNode.get("event").get("requestContext").get("connectionId").asString();
 
         // Get initial connection info
         String info1Body = given()
@@ -396,7 +397,7 @@ class WebSocketConnectionsApiTest {
                 .statusCode(200)
                 .extract().body().asString();
         JsonNode info1 = MAPPER.readTree(info1Body);
-        String lastActive1 = info1.get("lastActiveAt").asText();
+        String lastActive1 = info1.get("lastActiveAt").asString();
 
         // Let time pass on the server's clock and send another message
         Duration elapsed = Duration.ofSeconds(2);
@@ -412,7 +413,7 @@ class WebSocketConnectionsApiTest {
                 .statusCode(200)
                 .extract().body().asString();
         JsonNode info2 = MAPPER.readTree(info2Body);
-        String lastActive2 = info2.get("lastActiveAt").asText();
+        String lastActive2 = info2.get("lastActiveAt").asString();
 
         // lastActiveAt should have been updated to the time the second message arrived
         assertNotEquals(lastActive1, lastActive2,
@@ -442,7 +443,7 @@ class WebSocketConnectionsApiTest {
         String idResp = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(idResp, "Should get connectionId response");
         JsonNode idNode = MAPPER.readTree(idResp);
-        String connId = idNode.get("event").get("requestContext").get("connectionId").asText();
+        String connId = idNode.get("event").get("requestContext").get("connectionId").asString();
 
         // DELETE the connection via @connections API (server-initiated close)
         given()

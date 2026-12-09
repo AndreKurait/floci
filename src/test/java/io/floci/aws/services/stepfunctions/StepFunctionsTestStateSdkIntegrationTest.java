@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeStateMachineResponse;
 import software.amazon.awssdk.services.sfn.model.SfnException;
 import software.amazon.awssdk.services.sfn.model.TestStateResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.UUID;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class StepFunctionsTestStateSdkIntegrationTest {
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
              "Principal":{"Service":"states.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
@@ -123,7 +124,7 @@ class StepFunctionsTestStateSdkIntegrationTest {
         TestStateResponse result = states.testState(request -> request.roleArn(roleArn).inspectionLevel("DEBUG")
                 .definition("{\"Type\":\"Pass\",\"Parameters\":{\"id.$\":\"States.UUID()\"},\"End\":true}"));
         JsonNode output = MAPPER.readTree(result.output());
-        assertNotNull(UUID.fromString(output.path("id").asText()));
+        assertNotNull(UUID.fromString(output.path("id").asString()));
         assertEquals(output, MAPPER.readTree(result.inspectionData().afterParameters()));
         assertEquals(output, MAPPER.readTree(result.inspectionData().afterResultSelector()));
         assertEquals(output, MAPPER.readTree(result.inspectionData().afterResultPath()));

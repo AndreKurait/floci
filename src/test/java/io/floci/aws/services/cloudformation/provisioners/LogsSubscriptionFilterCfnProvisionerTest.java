@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -21,6 +19,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +46,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
     private static final String GROUP = "/app/source";
     private static final String OTHER = "/app/other";
     private static final String SNAPSHOT = "__FlociSubscriptionFilterUpdate";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private FaultStore store;
     private CloudWatchLogsService logs;
@@ -126,7 +127,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         JsonNode before = snapshot(GROUP, name);
         provision(resource, properties().put("FilterName", name).put("FilterPattern", "WARN"));
         assertEquals(name, resource.getPhysicalId());
-        assertEquals("WARN", snapshot(GROUP, name).path("filterPattern").asText());
+        assertEquals("WARN", snapshot(GROUP, name).path("filterPattern").asString());
         assertNotEquals(before, snapshot(GROUP, name));
         assertEquals(1, store.keys().size());
         commit(resource);
@@ -161,7 +162,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         SubscriptionFilter stored = filters.findSubscriptionFilter(GROUP, "filter", REGION).orElseThrow();
         assertEquals(GROUP, stored.getLogGroupName());
         assertEquals("", stored.getFilterPattern());
-        assertEquals(properties().path("DestinationArn").asText(), stored.getDestinationArn());
+        assertEquals(properties().path("DestinationArn").asString(), stored.getDestinationArn());
         assertEquals("Random", stored.getDistribution());
         assertTrue(stored.getCreationTime() > 0);
         JsonNode before = snapshot(GROUP, "filter");
@@ -223,7 +224,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         assertEquals("filter", resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertTrue(filters.findSubscriptionFilter(GROUP, "filter", REGION).isEmpty());
-        assertEquals("ERROR", snapshot(OTHER, "filter").path("filterPattern").asText());
+        assertEquals("ERROR", snapshot(OTHER, "filter").path("filterPattern").asString());
         assertEquals(List.of("delete", "put"), store.mutations);
         assertEquals(List.of("DELETE_IN_PROGRESS", "DELETE_COMPLETE", "CREATE_IN_PROGRESS", "CREATE_COMPLETE"),
                 events.stream().map(StackEvent::getResourceStatus).toList());
@@ -361,7 +362,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         StackResource resource = resource();
         String destination = "arn:aws:logs:us-east-1:222222222222:destination:target";
         provision(resource, properties().put("DestinationArn", destination));
-        assertEquals(destination, snapshot(GROUP, "filter").path("destinationArn").asText());
+        assertEquals(destination, snapshot(GROUP, "filter").path("destinationArn").asString());
         provisioner.delete(resource, REGION);
         assertTrue(store.keys().isEmpty());
     }
@@ -383,7 +384,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         StackResource resource = resource();
         provision(resource, props);
         assertTrue(resource.getPhysicalId().startsWith("owned-stack-Filter-"));
-        assertEquals("", snapshot(GROUP, resource.getPhysicalId()).path("filterPattern").asText());
+        assertEquals("", snapshot(GROUP, resource.getPhysicalId()).path("filterPattern").asString());
         assertThrows(AwsException.class, () -> provision(resource(), properties().put("FilterName", "")));
         props.set("FilterPattern", MAPPER.createObjectNode().put("Ref", "AWS::NoValue"));
         assertThrows(AwsException.class, () -> provision(resource(), props));
@@ -463,38 +464,47 @@ class LogsSubscriptionFilterCfnProvisionerTest {
 
         @Override
         public void putAllAtomically(Map<String, SubscriptionFilter> entries) {
-            assertTrue(Thread.holdsLock(monitor), "native metric/subscription quota monitor is held");
-            Fault failure = putFailure;
-            putFailure = null;
-            if (failure == Fault.BEFORE) {
-                throw new IllegalStateException("controlled atomic write refusal");
-            }
-            super.putAllAtomically(entries);
-            atomicPuts++;
-            mutations.add("put");
-            if (failure == Fault.UNINSPECTABLE) {
-                failReads = true;
-            }
-            if (failure != null) {
-                throw new IllegalStateException("controlled post-write refusal");
-            }
+            applyAtomically(entries, Set.of());
         }
 
         @Override
         public void deleteAllAtomically(Set<String> keys) {
-            assertTrue(Thread.holdsLock(monitor));
-            Fault failure = deleteFault;
-            deleteFault = null;
-            if (deleteFailure || failure == Fault.BEFORE) {
+            applyAtomically(Map.of(), keys);
+        }
+
+        @Override
+        public void applyAtomically(Map<String, SubscriptionFilter> entries, Set<String> keys) {
+            assertTrue(Thread.holdsLock(monitor), "native metric/subscription quota monitor is held");
+            Fault writeFailure = entries.isEmpty() ? null : putFailure;
+            Fault removalFailure = keys.isEmpty() ? null : deleteFault;
+            if (!entries.isEmpty()) {
+                putFailure = null;
+            }
+            if (!keys.isEmpty()) {
+                deleteFault = null;
+            }
+            if (writeFailure == Fault.BEFORE) {
+                throw new IllegalStateException("controlled atomic write refusal");
+            }
+            if ((!keys.isEmpty() && deleteFailure) || removalFailure == Fault.BEFORE) {
                 deleteFailure = false;
                 throw new IllegalStateException("controlled delete refusal");
             }
-            super.deleteAllAtomically(keys);
-            mutations.add("delete");
-            if (failure == Fault.UNINSPECTABLE) {
+            super.applyAtomically(entries, keys);
+            if (!entries.isEmpty()) {
+                atomicPuts++;
+                mutations.add("put");
+            }
+            if (!keys.isEmpty()) {
+                mutations.add("delete");
+            }
+            if (writeFailure == Fault.UNINSPECTABLE || removalFailure == Fault.UNINSPECTABLE) {
                 failReads = true;
             }
-            if (failure != null) {
+            if (writeFailure != null) {
+                throw new IllegalStateException("controlled post-write refusal");
+            }
+            if (removalFailure != null) {
                 throw new IllegalStateException("controlled post-delete refusal");
             }
         }

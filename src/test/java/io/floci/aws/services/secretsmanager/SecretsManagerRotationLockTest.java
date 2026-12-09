@@ -1,22 +1,24 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
@@ -28,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -51,12 +54,19 @@ class SecretsManagerRotationLockTest {
     private static final String LAMBDA_ARN = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
     private SecretsManagerService service;
+    private final List<SecretsManagerService> additionalServices = new ArrayList<>();
     private Secret secret;
+
+    @AfterEach
+    void shutdownService() {
+        service.shutdown();
+        additionalServices.forEach(SecretsManagerService::shutdown);
+    }
 
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), mock(LambdaService.class), new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"), mock(LambdaService.class), JacksonConfig.jsonMapper());
         service.createSecret(SECRET_NAME, "current-value", null, null, null, null, REGION);
         // The version a rotation registers before it invokes the Lambda: staged AWSPENDING, no value yet.
         service.putSecretValue(SECRET_NAME, null, null, PENDING_TOKEN, REGION, List.of("AWSPENDING"));
@@ -83,6 +93,8 @@ class SecretsManagerRotationLockTest {
 
         Watched rotator = start("rotator", () ->
                 service.rotateSecret(SECRET_NAME, SECOND_TOKEN, LAMBDA_ARN, null, true, REGION));
+        assertMonitorBlocked(rotator.thread, Duration.ofSeconds(5),
+                "RotateSecret did not wait for the in-flight PutSecretValue");
         assertTrue(rotator.awaitBlocked(), "RotateSecret did not wait for the in-flight PutSecretValue");
 
         versions.release();
@@ -107,6 +119,8 @@ class SecretsManagerRotationLockTest {
 
         Watched writer = start("writer", () ->
                 service.putSecretValue(SECRET_NAME, "later-value", null, THIRD_TOKEN, REGION, null));
+        assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
+                "PutSecretValue did not wait for the in-flight label move");
         assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the in-flight label move");
 
         current.release();
@@ -129,6 +143,7 @@ class SecretsManagerRotationLockTest {
         // thread. That service has no Lambda, so the lifecycle runs its steps as no-ops and
         // reaches the retirement directly.
         SecretsManagerService lambdaless = new SecretsManagerService(new InMemoryStorage<>(), 30);
+        additionalServices.add(lambdaless);
         lambdaless.createSecret(SECRET_NAME, "current-value", null, null, null, null, REGION);
         Secret target = lambdaless.describeSecret(SECRET_NAME, REGION);
         SecretVersion current = target.getVersions().get(target.getCurrentVersionId());
@@ -144,6 +159,8 @@ class SecretsManagerRotationLockTest {
 
         Watched writer = start("writer", () ->
                 lambdaless.putSecretValue(SECRET_NAME, "staged-value", null, THIRD_TOKEN, REGION, List.of("AWSPENDING")));
+        assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
+                "PutSecretValue did not wait for the rotation lifecycle");
         assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the rotation lifecycle");
 
         parking.release();
@@ -161,14 +178,14 @@ class SecretsManagerRotationLockTest {
         // A rotation adds its AWSPENDING version from the rotation executor while a request thread
         // is building DescribeSecret's VersionIdsToStages from the same map. Park the reader one
         // entry into that iteration, add the version, and let the reader continue.
-        SecretsManagerJsonHandler handler = new SecretsManagerJsonHandler(service, new ObjectMapper(),
+        SecretsManagerJsonHandler handler = new SecretsManagerJsonHandler(service, JacksonConfig.jsonMapper(),
                 mock(IamEnforcementFilter.class), mock(SecretsManagerEventPublisher.class));
         ParkingIterationVersions versions = new ParkingIterationVersions(secret.getVersions());
         secret.setVersions(versions);
         assertTrue(secret.getVersions() instanceof ConcurrentMap,
                 "the installed map must survive setVersions so the parked iteration is the one under test");
 
-        ObjectNode describe = new ObjectMapper().createObjectNode().put("SecretId", SECRET_NAME);
+        ObjectNode describe = JacksonConfig.jsonMapper().createObjectNode().put("SecretId", SECRET_NAME);
         AtomicReference<Response> response = new AtomicReference<>();
         versions.arm();
         Watched reader = start("reader", () -> response.set(handler.handle("DescribeSecret", describe, REGION)));
@@ -191,7 +208,9 @@ class SecretsManagerRotationLockTest {
     void versionsReloadedFromPersistenceAreNotFailFast() throws Exception {
         // Persisted secrets come back through Jackson as plain maps; the rotation thread mutates
         // whatever map is installed, so a reloaded secret must get the same guarantee.
-        Secret reloaded = new ObjectMapper().findAndRegisterModules().readValue("""
+        Secret reloaded = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build().readValue("""
                 {"name":"reloaded","arn":"arn:aws:secretsmanager:us-east-1:000000000000:secret:reloaded-abc123",
                  "versions":{"v1":{"versionId":"v1","secretString":"x","versionStages":["AWSCURRENT"]}}}
                 """, Secret.class);

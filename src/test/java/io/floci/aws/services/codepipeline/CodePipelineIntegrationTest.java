@@ -1,6 +1,5 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
@@ -14,9 +13,11 @@ import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -993,7 +994,7 @@ class CodePipelineIntegrationTest {
         ExecutorService callers = Executors.newFixedThreadPool(callersPerBurst);
         try {
             await("one retry to be admitted once the stopped run has finished").atMost(Duration.ofSeconds(5))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .until(() -> {
                         List<Response> completed = retryConcurrently(callers, callersPerBurst,
                                 pipelineName, "Approve", executionId, "ALL_ACTIONS");
@@ -2579,51 +2580,56 @@ class CodePipelineIntegrationTest {
         }
     }
 
-    private Response waitForJob() throws Exception {
+    private Response waitForJob() {
         return waitForJob("FlociWorker");
     }
 
-    private Response waitForJob(String provider) throws Exception {
-        return await("a custom action job for " + provider).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+    private Response waitForJob(String provider) {
+        return awaitApiResult("a custom action job for " + provider)
                 .until(() -> post("PollForJobs", """
-                    {
-                        "actionTypeId": {
-                            "category": "Build",
-                            "owner": "Custom",
-                            "provider": "%s",
-                            "version": "1"
+                        {
+                            "actionTypeId": {
+                                "category": "Build",
+                                "owner": "Custom",
+                                "provider": "%s",
+                                "version": "1"
+                            }
                         }
+                        """.formatted(provider)), response -> response.jsonPath().getList("jobs").size() == 1);
+    }
+
+    private Response waitForPipelineExecutionCount(String pipelineName, int expectedCount) {
+        return awaitApiResult(expectedCount + " executions for " + pipelineName)
+                .until(() -> post("ListPipelineExecutions", """
+                        {"pipelineName": "%s"}
+                        """.formatted(pipelineName)), response ->
+                        response.jsonPath().getList("pipelineExecutionSummaries").size() == expectedCount);
+    }
+
+    private void waitForExecution(String pipelineName, String executionId, String expected) {
+        awaitApiResult("execution " + executionId + " of " + pipelineName + " to reach " + expected)
+                .until(() -> {
+                    String status = post("GetPipelineExecution", """
+                            {"pipelineName": "%s", "pipelineExecutionId": "%s"}
+                            """.formatted(pipelineName, executionId)).jsonPath().getString("pipelineExecution.status");
+                    if ("Failed".equals(status) && !"Failed".equals(expected)) {
+                        throw new AssertionError("Pipeline execution " + executionId + " failed");
                     }
-                    """.formatted(provider)), response -> response.jsonPath().getList("jobs").size() == 1);
+                    return status;
+                }, equalTo(expected));
     }
 
-    private void waitForExecution(String pipelineName, String executionId, String expected) throws Exception {
-        await("pipeline " + pipelineName + " to reach " + expected).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("GetPipelineExecution", """
-                    {"pipelineName": "%s", "pipelineExecutionId": "%s"}
-                    """.formatted(pipelineName, executionId))
-                    .jsonPath().getString("pipelineExecution.status"), status -> {
-                        if (!expected.equals(status) && "Failed".equals(status)) {
-                            throw new AssertionError("Pipeline failed");
-                        }
-                        return expected.equals(status);
-                    });
-    }
-
-    private Response waitForApprovalStatus(String pipelineName, String expectedStatus) throws Exception {
-        return await("approval action of " + pipelineName + " to reach " + expectedStatus)
-                .atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+    private Response waitForApprovalStatus(String pipelineName, String expectedStatus) {
+        return awaitApiResult("approval for " + pipelineName + " to reach " + expectedStatus)
                 .until(() -> post("GetPipelineState", """
-                    {"name": "%s"}
-                    """.formatted(pipelineName)), response -> expectedStatus.equals(response.jsonPath()
-                            .getString("stageStates[0].actionStates[0].latestExecution.status")));
+                        {"name": "%s"}
+                        """.formatted(pipelineName)), response -> expectedStatus.equals(response.jsonPath()
+                        .getString("stageStates[0].actionStates[0].latestExecution.status")));
     }
 
     private void waitForStageStatus(String pipelineName, String stageName, String expected) {
         await("stage " + stageName + " to reach " + expected).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> post("GetPipelineState", """
                         {"name": "%s"}
                         """.formatted(pipelineName))
@@ -2634,7 +2640,7 @@ class CodePipelineIntegrationTest {
     private void waitForActionExecutionCount(String pipelineName, String executionId, String actionName,
                                              int expected) {
         await(actionName + " to run " + expected + " times").atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> post("ListActionExecutions", """
                         {"pipelineName": "%s", "filter": {"pipelineExecutionId": "%s"}}
                         """.formatted(pipelineName, executionId))
@@ -2642,29 +2648,29 @@ class CodePipelineIntegrationTest {
                                 .formatted(actionName)).size(), equalTo(expected));
     }
 
-    private String waitForApprovalToken(String pipelineName) throws Exception {
+    private String waitForApprovalToken(String pipelineName) {
         return waitForApprovalToken(pipelineName, 0);
     }
 
-    private String waitForApprovalToken(String pipelineName, int actionIndex) throws Exception {
-        return await("an approval token for pipeline " + pipelineName).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+    private String waitForApprovalToken(String pipelineName, int actionIndex) {
+        return awaitApiResult("an approval token for action " + actionIndex + " of " + pipelineName)
                 .until(() -> post("GetPipelineState", """
-                    {"name": "%s"}
-                    """.formatted(pipelineName))
-                    .jsonPath().getString(
-                            "stageStates[0].actionStates[%d].latestExecution.token".formatted(actionIndex)),
-                        Objects::nonNull);
+                        {"name": "%s"}
+                        """.formatted(pipelineName)).jsonPath().getString(
+                        "stageStates[0].actionStates[%d].latestExecution.token".formatted(actionIndex)), notNullValue());
     }
 
-    private void waitForActiveExecutions(String pipelineName, int expected) throws Exception {
-        await(expected + " active executions of " + pipelineName).atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> post("ListPipelineExecutions", "{\"pipelineName\": \"%s\"}".formatted(pipelineName))
-                    .jsonPath().getList("pipelineExecutionSummaries.status", String.class).stream()
-                    .filter("InProgress"::equals)
-                    .toList()
-                    .size() >= expected);
+    private void waitForActiveExecutions(String pipelineName, int expected) {
+        awaitApiResult(expected + " active executions of " + pipelineName)
+                .until(() -> post("ListPipelineExecutions", """
+                        {"pipelineName": "%s"}
+                        """.formatted(pipelineName)).jsonPath().getList("pipelineExecutionSummaries.status", String.class)
+                        .stream().filter("InProgress"::equals).count() >= expected);
+    }
+
+    private static ConditionFactory awaitApiResult(String description) {
+        return await(description).atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10));
     }
 
     private static String approvalPipeline(String name, String executionMode) {
@@ -2725,7 +2731,7 @@ class CodePipelineIntegrationTest {
                                        String retryMode) {
         AtomicReference<Response> response = new AtomicReference<>();
         await("the previous run of " + executionId + " to finish").atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> {
                     response.set(post("RetryStageExecution",
                             retryBody(pipelineName, stageName, executionId, retryMode)));

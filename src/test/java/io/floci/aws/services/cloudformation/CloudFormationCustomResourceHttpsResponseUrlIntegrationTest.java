@@ -197,7 +197,7 @@ class CloudFormationCustomResourceHttpsResponseUrlIntegrationTest {
             // Profile overrides do not reach TlsConfigSource; accept the public proxy's preface.
             overrides.put("quarkus.http.proxy.use-proxy-protocol", "true");
             overrides.put("floci.port", String.valueOf(FLOCI_PORT));
-            overrides.put("floci.services.lambda.docker-host-override", "localhost");
+            overrides.put("floci.docker.host-override", "localhost");
             return overrides;
         }
     }

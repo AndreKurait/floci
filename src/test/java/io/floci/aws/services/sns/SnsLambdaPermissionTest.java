@@ -1,7 +1,7 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -54,7 +55,7 @@ class SnsLambdaPermissionTest {
         when(config.services()).thenReturn(services);
         when(services.iam()).thenReturn(iam);
         when(iam.enforcementEnabled()).thenReturn(true);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class), mapper);
         @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);

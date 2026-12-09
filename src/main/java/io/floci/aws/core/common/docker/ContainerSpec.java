@@ -57,7 +57,10 @@ import java.util.regex.Pattern;
  * @param joinedNetworks Further user-defined networks the container joins before it starts, with no alias of its own
  *        there (empty = none)
  * @param ulimits Explicit process resource limits by name (empty = daemon defaults)
- * @param healthCheck Health check overriding the image default (null = image default)
+ * @param healthCheck Health check that replaces the image's HEALTHCHECK; a test of {@code NONE} turns it off
+ *        (null = the image's own)
+ * @param httpsFlociEndpoint Floci's base URL over https, which replaces its http form in {@code AWS_ENDPOINT_URL}
+ *        and {@code FLOCI_ENDPOINT} when, with TLS on, the container trusts Floci's CA (null = they stay http)
  */
 public record ContainerSpec(
         String image,
@@ -94,7 +97,8 @@ public record ContainerSpec(
         String dnsName,
         List<String> joinedNetworks,
         Map<String, ResourceLimit> ulimits,
-        HealthCheck healthCheck
+        HealthCheck healthCheck,
+        String httpsFlociEndpoint
 ) {
     /** Preserves the constructor with resource limits before the process options. */
     public ContainerSpec(
@@ -785,5 +789,13 @@ public record ContainerSpec(
      */
     public boolean hasNetworkConfiguration() {
         return networkMode != null && !networkMode.isBlank() && hasLinkLocalIps();
+    }
+
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, ulimits, healthCheck, null);
+    }
+
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, HealthCheck healthCheck, String httpsFlociEndpoint) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, Map.of(), healthCheck, httpsFlociEndpoint);
     }
 }

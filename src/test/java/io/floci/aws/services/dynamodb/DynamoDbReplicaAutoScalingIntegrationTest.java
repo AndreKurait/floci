@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -27,6 +25,9 @@ import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.TableAutoScalingDescription;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -38,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class DynamoDbReplicaAutoScalingIntegrationTest {
     private static final String ACCOUNT = "111111111111";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbClient client;
     private String table;
     private String arn;
@@ -209,7 +210,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
     @Test
     void jsonCborAndRpcV2PreserveExactTypedValues() throws Exception {
         for (String protocol : List.of("json", "cbor", "rpc-v2-cbor")) {
-            ObjectMapper codec = "json".equals(protocol) ? mapper : new ObjectMapper(new CBORFactory());
+            ObjectMapper codec = "json".equals(protocol) ? mapper : JacksonConfig.cborMapper();
             boolean rpc = "rpc-v2-cbor".equals(protocol);
             Map<String, Object> request = Map.of("TableName", table,
                     "ProvisionedWriteCapacityAutoScalingUpdate", Map.of("MinimumUnits", 9007199254740993L,

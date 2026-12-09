@@ -1,12 +1,11 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -30,6 +29,8 @@ import io.floci.aws.testing.DockerDefaultRouteAssertions;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -129,17 +130,17 @@ class Ec2HotAttachedRestartDockerIntegrationTest {
             assertEquals(Optional.empty(), runtime.plugNetworkInterface(instance, eni));
             assertTrue(run(guest, "ip", "-j", "link").contains(originalMac));
             assertDefaultRouteUsesBridge(guest);
-            JsonNode links = new ObjectMapper().readTree(run(guest, "ip", "-j", "address"));
+            JsonNode links = JacksonConfig.jsonMapper().readTree(run(guest, "ip", "-j", "address"));
             JsonNode device = null;
             for (JsonNode link : links) {
-                if (MAC.equalsIgnoreCase(link.path("address").asText())) {
+                if (MAC.equalsIgnoreCase(link.path("address").asString())) {
                     device = link;
                 }
             }
             assertTrue(device != null, links.toString());
             boolean addressFound = false;
             for (JsonNode info : device.path("addr_info")) {
-                addressFound |= address.equals(info.path("local").asText());
+                addressFound |= address.equals(info.path("local").asString());
             }
             assertTrue(addressFound, device.toString());
             String peer = namespace + "-peer";
@@ -169,7 +170,7 @@ class Ec2HotAttachedRestartDockerIntegrationTest {
             docker.startContainerCmd(guest).exec();
             recreateAttachedEndpoint(guest, network, address, peer);
             assertFalse(run(guest, "ip", "-j", "link").contains(MAC));
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             InstanceNetworkInterface restored = mapper.readValue(mapper.writeValueAsBytes(eni),
                     InstanceNetworkInterface.class);
             assertEquals(guest, restored.getSharedNetworkContainerId());
@@ -240,7 +241,7 @@ class Ec2HotAttachedRestartDockerIntegrationTest {
     private void assertDefaultRouteUsesBridge(String guest) throws Exception {
         ContainerNetwork bridge = docker.inspectContainerCmd(guest).exec().getNetworkSettings()
                 .getNetworks().get("bridge");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertDefaultRouteUsesBridge(mapper.readTree(run(guest, "ip", "-j", "-4", "route", "show", "default")),
                 mapper.readTree(run(guest, "ip", "-j", "address")), bridge);
     }

@@ -1,18 +1,20 @@
 package io.floci.aws.services.appintegrations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
 import io.floci.aws.services.appintegrations.model.EventIntegration;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,7 +69,7 @@ public class AppIntegrationsService implements TagHandler {
         integration.setEventIntegrationArn(
                 regionResolver.buildArn(SERVICE, region, AppIntegrationsResourceType.EVENT_INTEGRATION.resource(name)));
         integration.setEventBridgeBus(eventBridgeBus);
-        integration.setEventFilterSource(eventFilter.get("Source").asText());
+        integration.setEventFilterSource(JsonNodes.asText(eventFilter.get("Source")));
         integration.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         integration.setAccountId(regionResolver.getAccountId());
 
@@ -204,6 +206,45 @@ public class AppIntegrationsService implements TagHandler {
             tagKeys.forEach(tags::remove);
         }
         store(region, resource);
+    }
+
+    /**
+     * The ARN of the caller's data integration of the name in the Region; empty when it holds none.
+     */
+    public Optional<String> findDataIntegration(String name, String region) {
+        return listDataIntegrations(region).stream()
+                .filter(integration -> name.equals(integration.getName()))
+                .map(DataIntegration::getArn)
+                .findFirst();
+    }
+
+    /**
+     * The tags AppIntegrations holds on the event or data integration the ARN names, read in place in the ARN's
+     * account and Region, a pre-multi-account entry of the default account included, so reading them leaves the store
+     * as it is; empty for any other ARN, one that is not the integration's own (another partition's) included, as
+     * {@code findByArn} answers, or an integration it does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] resource = parsed.resource().split("/", 2);
+        if (resource.length != 2) {
+            return Map.of();
+        }
+        String key = key(parsed.region(), resource[1]);
+        Optional<Map<String, String>> tags;
+        if (AppIntegrationsResourceType.EVENT_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(eventIntegrations, parsed.accountId(), key)
+                    .filter(event -> arn.equals(event.getEventIntegrationArn())).map(EventIntegration::getTags);
+        } else if (AppIntegrationsResourceType.DATA_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(dataIntegrations, parsed.accountId(), key)
+                    .filter(data -> arn.equals(data.getArn())).map(DataIntegration::getTags);
+        } else {
+            tags = Optional.empty();
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     private Object findByArn(String arn, String region) {

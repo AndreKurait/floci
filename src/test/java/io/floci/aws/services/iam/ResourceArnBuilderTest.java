@@ -1,9 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -12,7 +12,6 @@ import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsStoredResourceArns;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
@@ -40,6 +39,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -138,7 +138,7 @@ class ResourceArnBuilderTest {
 
     @BeforeEach
     void setUp() {
-        builder = new ResourceArnBuilder(new ObjectMapper());
+        builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
         ctx = mock(ContainerRequestContext.class);
         uriInfo = mock(UriInfo.class);
         queryParams = new MultivaluedHashMap<>();
@@ -1359,7 +1359,7 @@ class ResourceArnBuilderTest {
                 targets.stream().map(RequestResources.Target::action).toList());
         assertEquals(List.of(List.of(DDB + "TableB"), List.of(DDB + "TableA"), List.of(DDB + "TableA")),
                 targets.stream().map(RequestResources.Target::resources).toList());
-        assertEquals("TableB", targets.getFirst().element().path("TableName").asText());
+        assertEquals("TableB", targets.getFirst().element().path("TableName").asString());
         setJsonBody("{\"TransactItems\":[{\"Get\":{\"TableName\":\"MyTable\"}}]}");
         assertEquals(List.of(new RequestResources.Target("dynamodb:GetItem", List.of(DDB + "MyTable"),
                         dynamoDbTargets("TransactGetItems").getFirst().element())),
@@ -1398,7 +1398,7 @@ class ResourceArnBuilderTest {
         List<RequestResources.Target> batch = dynamoDbTargets("BatchExecuteStatement");
         assertEquals(List.of("dynamodb:PartiQLSelect TableA", "dynamodb:PartiQLDelete TableB"), batch.stream()
                 .map(target -> target.action() + " " + target.resources().getFirst().substring(DDB.length())).toList());
-        assertTrue(batch.getFirst().element().path("Statement").asText().contains("TableA"));
+        assertTrue(batch.getFirst().element().path("Statement").asString().contains("TableA"));
         setJsonBody("{\"TransactStatements\":[{\"Statement\":\"INSERT INTO \\\"TableA\\\" VALUE {'id': '1'}\"},"
                 + "{\"Statement\":\"UPDATE \\\"TableB\\\" SET x=1 WHERE id='2'\"}]}");
         assertEquals(List.of("dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate"),
@@ -1569,7 +1569,7 @@ class ResourceArnBuilderTest {
         when(services.get()).thenReturn(kms);
         Instance<StoredResourceArns> stored = mock(Instance.class);
         when(stored.iterator()).thenAnswer(invocation -> List.of(new KmsStoredResourceArns(kms, regions)).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, null, services, stored);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, null, services, stored);
     }
 
     /** The resources a KMS request is checked on, as the table reads {@code operation}. */
@@ -1582,7 +1582,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance);
     }
 
     /** The finder of the stored ARNs of a namespace, answering one name of one type with one ARN. */
@@ -2349,7 +2349,7 @@ class ResourceArnBuilderTest {
         Instance<RequestPathLabels> labels = mock(Instance.class);
         when(labels.isUnsatisfied()).thenReturn(false);
         when(labels.iterator()).thenAnswer(invocation -> List.of(s3Keys).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), null, labels);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, labels);
     }
 
     /** A current request whose path is {@code sentPath}, the path the server received. */
@@ -2464,6 +2464,10 @@ class ResourceArnBuilderTest {
     private List<String> lambda(ResourceArnBuilder from, String method, String sent, String operation) {
         when(ctx.getMethod()).thenReturn(method);
         request(sent);
+        // Claimed as a REST request, as every one reaching the filter is: its route gives the API version it is read
+        // for, never an older one's reading of the same member.
+        contextProperties.put(AwsProtocolClaimFilter.CLAIM_PROPERTY, new ProtocolClaim(WireProtocol.REST, null, null,
+                null));
         return from.buildResources("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
@@ -3137,21 +3141,21 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<LambdaMicrovmsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(microvms);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, instance);
     }
 
     private static ResourceArnBuilder backedBy(SecretsManagerService secrets) {
         @SuppressWarnings("unchecked")
         Instance<SecretsManagerService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(secrets);
-        return ResourceArnBuilder.withIamAndSecretsManager(new ObjectMapper(), null, instance);
+        return ResourceArnBuilder.withIamAndSecretsManager(JacksonConfig.jsonMapper(), null, instance);
     }
 
     private static ResourceArnBuilder backedBy(EksService eks) {
         @SuppressWarnings("unchecked")
         Instance<EksService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(eks);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, instance);
     }
 
 
@@ -4566,7 +4570,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<KmsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(kms);
-        return new ResourceArnBuilder(new ObjectMapper(), null, null, null, null, instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null, null, null, instance);
     }
     private static ResourceArnBuilder legacyEksHolding() {
         EksService eks = mock(EksService.class);

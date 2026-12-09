@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Timeout;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.UUID;
@@ -29,7 +30,7 @@ class CloudFormationAcmPcaDisabledIntegrationTest {
 
     @Test
     void disabledPcaStubsTheStackResourceWithoutCreatingAnAuthority() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertTrue(authorities.list(mapper.createObjectNode(), "us-east-1").path("CertificateAuthorities").isEmpty());
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(),
                 "000000000000", Region.US_EAST_1)) {

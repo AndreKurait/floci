@@ -13,7 +13,6 @@ import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -284,6 +283,7 @@ public class ContainerBuilder {
         private Long pidsLimit;
         private boolean noNewPrivileges;
         private HealthCheck healthCheck;
+        private String httpsFlociEndpoint;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -437,6 +437,20 @@ public class ContainerBuilder {
          */
         public Builder withJavaTrustStore() {
             this.javaTrustStore = true;
+            return this;
+        }
+
+        /**
+         * Names Floci over https, {@code httpsFlociEndpoint}, instead of over http in the container's
+         * {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT}, once the container trusts Floci's CA: the CA bundle
+         * went in, the Java trust store too when {@link #withJavaTrustStore} asked for it, and neither the
+         * environment nor, for the JVM's options, the image names a trust store of its own. Otherwise both stay
+         * http. Only Floci's own entry for each is switched, the first in the environment, so an entry the workload
+         * adds after it, which the container gets instead, is kept as it is. For a container whose every runtime
+         * reads the CA bundle's variables, or the Java trust store, so an https endpoint works wherever http did.
+         */
+        public Builder withHttpsFlociEndpoint(String httpsFlociEndpoint) {
+            this.httpsFlociEndpoint = httpsFlociEndpoint;
             return this;
         }
 
@@ -1016,7 +1030,8 @@ public class ContainerBuilder {
                     dnsName,
                     List.copyOf(joinedNetworks),
                     Map.copyOf(ulimits),
-                    healthCheck
+                    healthCheck,
+                    httpsFlociEndpoint
             );
         }
     }

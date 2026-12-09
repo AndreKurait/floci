@@ -1,10 +1,11 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -14,7 +15,7 @@ import static org.mockito.Mockito.*;
 class ApiGatewayResourcePolicyProviderTest {
 
     private final ApiGatewayService service = mock(ApiGatewayService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ApiGatewayResourcePolicyProvider provider = new ApiGatewayResourcePolicyProvider(service, mapper);
 
     @Test
@@ -31,11 +32,11 @@ class ApiGatewayResourcePolicyProviderTest {
         when(service.getRestApi("cn-north-1", "api")).thenReturn(api);
         List<ResourcePolicy> policies = provider.getResourcePolicies("execute-api", arn);
         assertEquals("111122223333", policies.getFirst().ownerAccountId());
-        assertEquals(arn, mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/0/Resource/0").asText());
-        assertEquals("*", mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/0/Resource/1").asText());
-        assertEquals(arn, mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/1/NotResource").asText());
+        assertEquals(arn, mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/0/Resource/0").asString());
+        assertEquals("*", mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/0/Resource/1").asString());
+        assertEquals(arn, mapper.readTree(policies.getFirst().policyDocument()).at("/Statement/1/NotResource").asString());
         assertEquals("execute-api:/unchanged", mapper.readTree(policies.getFirst().policyDocument())
-                .at("/Statement/0/Condition/StringEquals/literal").asText());
+                .at("/Statement/0/Condition/StringEquals/literal").asString());
         assertEquals(policy, api.getPolicy());
     }
 

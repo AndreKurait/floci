@@ -1,8 +1,8 @@
 package io.floci.aws.services.acmpca;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTags;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
@@ -36,7 +36,7 @@ final class PrivateCaRequests {
 
     static String text(JsonNode object, String field) {
         JsonNode value = object.path(field);
-        if (!value.isTextual() || value.textValue().isEmpty()) {
+        if (!value.isString() || value.textValue().isEmpty()) {
             throw invalid(field + " must be a nonempty string");
         }
         return value.textValue();
@@ -152,8 +152,8 @@ final class PrivateCaRequests {
         List<Tag> result = new ArrayList<>();
         for (JsonNode tag : tags) {
             fields(tag, "Tag", Set.of("Key", "Value"));
-            String key = tag.path("Key").isTextual() ? tag.path("Key").textValue() : null;
-            String value = tag.hasNonNull("Value") && tag.path("Value").isTextual() ? tag.path("Value").textValue() : null;
+            String key = tag.path("Key").isString() ? tag.path("Key").textValue() : null;
+            String value = tag.hasNonNull("Value") && tag.path("Value").isString() ? tag.path("Value").textValue() : null;
             if (key == null || key.isEmpty() || key.codePointCount(0, key.length()) > 128 || !TAG_TEXT.matcher(key).matches()
                     || tag.hasNonNull("Value") && (value == null || value.codePointCount(0, value.length()) > 256
                     || !TAG_TEXT.matcher(value).matches())) {

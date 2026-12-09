@@ -1,10 +1,7 @@
 package io.floci.aws.services.acmpca;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -33,6 +30,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AcmPcaServiceTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "811234567890";
     private static final String REGION = "us-east-1";
     private static final TypeReference<Map<String, CertificateAuthority>> TYPE = new TypeReference<>() {};
@@ -80,7 +81,7 @@ class AcmPcaServiceTest {
             ca = create(service, "same-token");
             issued = root(service, first.get(ca).orElseThrow());
             service.importCertificate(importRequest(ca, service.certificate(
-                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText()), REGION);
+                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString()), REGION);
             service.update(arn(ca).put("Status", "DISABLED"), REGION);
             service.delete(arn(ca).put("PermanentDeletionTimeInDays", 7), REGION);
             expected = first.get(ca).orElseThrow();
@@ -95,16 +96,16 @@ class AcmPcaServiceTest {
             assertEquals(expected, reopened.get(ca).orElseThrow());
             assertEquals(ca, create(service, "same-token"));
             service.restore(arn(ca), REGION);
-            assertEquals("DISABLED", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asText());
+            assertEquals("DISABLED", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asString());
             assertEquals(expected.certificates().get(issued).certificatePem(),
-                    service.certificate(arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText());
-            assertEquals(expected.csrPem(), service.csr(arn(ca), REGION).path("Csr").asText());
+                    service.certificate(arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString());
+            assertEquals(expected.csrPem(), service.csr(arn(ca), REGION).path("Csr").asString());
             assertEquals(expected.privateKeyPem(), reopened.get(ca).orElseThrow().privateKeyPem());
             service.update(arn(ca).put("Status", "ACTIVE"), REGION);
-            String leaf = service.issue(issueRequest(ca, expected.csrPem(), false), REGION).path("CertificateArn").asText();
+            String leaf = service.issue(issueRequest(ca, expected.csrPem(), false), REGION).path("CertificateArn").asString();
             assertNotEquals(issued, leaf);
             X509Certificate certificate = PrivateCaCertificates.certificate(service.certificate(
-                    arn(ca).put("CertificateArn", leaf), REGION).path("Certificate").asText());
+                    arn(ca).put("CertificateArn", leaf), REGION).path("Certificate").asString());
             assertEquals(-1, certificate.getBasicConstraints());
             assertDoesNotThrow(() -> certificate.verify(
                     PrivateCaCertificates.certificate(expected.certificatePem()).getPublicKey()));
@@ -121,10 +122,10 @@ class AcmPcaServiceTest {
         String ca = create(service, null);
         ObjectNode request = issueRequest(ca, store.get(ca).orElseThrow().csrPem(), true);
         request.putObject("Validity").put("Type", "ABSOLUTE").put("Value", clock.instant().getEpochSecond() + 60);
-        String issued = service.issue(request, REGION).path("CertificateArn").asText();
+        String issued = service.issue(request, REGION).path("CertificateArn").asString();
         CertificateAuthority before = store.get(ca).orElseThrow();
         clock.advance(61);
-        assertEquals(issued, service.issue(request, REGION).path("CertificateArn").asText());
+        assertEquals(issued, service.issue(request, REGION).path("CertificateArn").asString());
         assertEquals(before, store.get(ca).orElseThrow());
         error("InvalidArgsException", () -> service.issue(request.deepCopy().put("IdempotencyToken", "new-token"), REGION));
         clock.advance(239);
@@ -138,30 +139,30 @@ class AcmPcaServiceTest {
         InMemoryStorage<String, CertificateAuthority> store = new InMemoryStorage<>();
         AcmPcaService service = new AcmPcaService(store, new RegionResolver("cn-north-1", ACCOUNT), MAPPER, clock);
         String region = "future-1";
-        String ca = service.create(createRequest(null), region).path("CertificateAuthorityArn").asText();
+        String ca = service.create(createRequest(null), region).path("CertificateAuthorityArn").asString();
         assertTrue(ca.startsWith("arn:aws-cn:acm-pca:future-1:"));
-        assertEquals(ca, service.describe(arn(ca), region).path("CertificateAuthority").path("Arn").asText());
+        assertEquals(ca, service.describe(arn(ca), region).path("CertificateAuthority").path("Arn").asString());
         ObjectNode request = issueRequest(ca, store.get(ca).orElseThrow().csrPem(), true)
                 .put("TemplateArn", "arn:aws-cn:acm-pca:::template/RootCACertificate/V1");
-        String certificate = service.issue(request, region).path("CertificateArn").asText();
+        String certificate = service.issue(request, region).path("CertificateArn").asString();
         assertTrue(certificate.startsWith(ca + "/certificate/"));
         assertFalse(service.certificate(arn(ca).put("CertificateArn", certificate), region)
-                .path("Certificate").asText().isEmpty());
+                .path("Certificate").asString().isEmpty());
         service.create(createRequest(null), region);
         AcmPcaService foreignPartition = new AcmPcaService(store, new RegionResolver(REGION, ACCOUNT), MAPPER, clock);
-        String foreign = foreignPartition.create(createRequest(null), region).path("CertificateAuthorityArn").asText();
+        String foreign = foreignPartition.create(createRequest(null), region).path("CertificateAuthorityArn").asString();
         assertEquals(1, foreignPartition.list(MAPPER.createObjectNode(), region).path("CertificateAuthorities").size());
         assertEquals(foreign, foreignPartition.describe(arn(foreign), region)
-                .path("CertificateAuthority").path("Arn").asText());
+                .path("CertificateAuthority").path("Arn").asString());
         assertEquals(2, service.list(MAPPER.createObjectNode(), region).path("CertificateAuthorities").size());
-        String token = service.list(MAPPER.createObjectNode().put("MaxResults", 1), region).path("NextToken").asText();
+        String token = service.list(MAPPER.createObjectNode().put("MaxResults", 1), region).path("NextToken").asString();
         assertFalse(token.isEmpty());
         assertEquals(1, service.list(MAPPER.createObjectNode().put("NextToken", token), region)
                 .path("CertificateAuthorities").size());
         error("InvalidArnException", () -> service.describe(arn(ca.replace("arn:aws-cn:", "arn:aws:")), region));
         error("ResourceNotFoundException", () -> service.describe(arn(ca), "future-2"));
         service.delete(arn(ca).put("PermanentDeletionTimeInDays", 7), region);
-        assertEquals("DELETED", service.describe(arn(ca), region).path("CertificateAuthority").path("Status").asText());
+        assertEquals("DELETED", service.describe(arn(ca), region).path("CertificateAuthority").path("Status").asString());
     }
 
     @Test
@@ -171,11 +172,11 @@ class AcmPcaServiceTest {
         AcmPcaService service = service(store, clock);
         String ca = create(service, null);
         ObjectNode request = issueRequest(ca, store.get(ca).orElseThrow().csrPem(), true);
-        String issued = service.issue(request, REGION).path("CertificateArn").asText();
+        String issued = service.issue(request, REGION).path("CertificateArn").asString();
         service.importCertificate(importRequest(ca, service.certificate(
-                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText()), REGION);
+                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString()), REGION);
         clock.advance(299);
-        assertEquals(issued, service.issue(request, REGION).path("CertificateArn").asText());
+        assertEquals(issued, service.issue(request, REGION).path("CertificateArn").asString());
         assertEquals(1, store.get(ca).orElseThrow().certificates().size());
         clock.advance(1);
         error("InvalidStateException", () -> service.issue(request, REGION));
@@ -189,9 +190,9 @@ class AcmPcaServiceTest {
         AcmPcaService service = service(store, clock);
         String ca = create(service, null);
         ObjectNode request = issueRequest(ca, store.get(ca).orElseThrow().csrPem(), true);
-        String issued = service.issue(request, REGION).path("CertificateArn").asText();
+        String issued = service.issue(request, REGION).path("CertificateArn").asString();
         service.importCertificate(importRequest(ca, service.certificate(
-                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText()), REGION);
+                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString()), REGION);
         error("InvalidStateException", () -> service.issue(request.deepCopy().put("IdempotencyToken", "fresh"), REGION));
         ObjectNode withoutToken = request.deepCopy();
         withoutToken.remove("IdempotencyToken");
@@ -216,7 +217,7 @@ class AcmPcaServiceTest {
         assertNotEquals(issued, root(service, store.get(ca).orElseThrow()));
         service.delete(arn(ca).put("PermanentDeletionTimeInDays", 7), REGION);
         clock.advance(7 * 86400 - 1);
-        assertEquals("DELETED", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asText());
+        assertEquals("DELETED", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asString());
         clock.advance(1);
         error("ResourceNotFoundException", () -> service.describe(arn(ca), REGION));
         assertFalse(store.keys().contains(ca));
@@ -277,12 +278,12 @@ class AcmPcaServiceTest {
         reopened.load();
         AcmPcaService service = service(reopened, clock);
         ObjectNode description = (ObjectNode) service.describe(arn(ca), REGION).path("CertificateAuthority");
-        assertEquals("ROOT", description.path("Type").asText());
+        assertEquals("ROOT", description.path("Type").asString());
         assertFalse(description.has("KeyStorageSecurityStandard"));
         String issued = root(service, reopened.get(ca).orElseThrow());
         service.importCertificate(importRequest(ca, service.certificate(
-                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText()), REGION);
-        assertEquals("ACTIVE", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asText());
+                arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString()), REGION);
+        assertEquals("ACTIVE", service.describe(arn(ca), REGION).path("CertificateAuthority").path("Status").asString());
     }
 
     @Test
@@ -293,7 +294,7 @@ class AcmPcaServiceTest {
         AcmPcaService service = service(store, clock);
         String ca = create(service, null);
         String issued = root(service, store.get(ca).orElseThrow());
-        String pem = service.certificate(arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText();
+        String pem = service.certificate(arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString();
         CertificateAuthority before = store.get(ca).orElseThrow();
         Path path = directory.resolve("authorities.json");
         Path retained = directory.resolve("prior.json");
@@ -371,7 +372,7 @@ class AcmPcaServiceTest {
         for (String scalar : List.of(new String(Character.toChars(0x1F642)), "é")) {
             String value = scalar.repeat(maximum);
             request.withObject("/CertificateAuthorityConfiguration/Subject").put(field, value);
-            String ca = service.create(request, REGION).path("CertificateAuthorityArn").asText();
+            String ca = service.create(request, REGION).path("CertificateAuthorityArn").asString();
             CertificateAuthority authority = store.get(ca).orElseThrow();
             assertEquals(value, authority.subject().get(field));
             PKCS10CertificationRequest csr = PrivateCaCertificates.csr(authority.csrPem());
@@ -393,7 +394,7 @@ class AcmPcaServiceTest {
             ObjectNode request = createRequest(null);
             for (String value : List.of("#not-hex", "\\leading")) {
                 request.withObject("/CertificateAuthorityConfiguration/Subject").put(field.getKey(), value);
-                String arn = service.create(request, REGION).path("CertificateAuthorityArn").asText();
+                String arn = service.create(request, REGION).path("CertificateAuthorityArn").asString();
                 PKCS10CertificationRequest csr = PrivateCaCertificates.csr(store.get(arn).orElseThrow().csrPem());
                 assertEquals(value, assertInstanceOf(ASN1String.class,
                         csr.getSubject().getRDNs(field.getValue())[0].getFirst().getValue()).getString());
@@ -521,7 +522,7 @@ class AcmPcaServiceTest {
         try {
             error("RequestFailedException", write);
             assertEquals(original, store.get(ca).orElseThrow());
-            assertEquals(ca, service.describe(arn(ca), REGION).path("CertificateAuthority").path("Arn").asText());
+            assertEquals(ca, service.describe(arn(ca), REGION).path("CertificateAuthority").path("Arn").asString());
             service.clear();
             error("RequestFailedException", write);
             assertTrue(store.scan(key -> true).isEmpty());
@@ -592,7 +593,7 @@ class AcmPcaServiceTest {
         ObjectNode configuration = createRequest(null).put("CertificateAuthorityType", "SUBORDINATE");
         ((ObjectNode) configuration.path("CertificateAuthorityConfiguration").path("Subject"))
                 .put("CommonName", rollover ? "Intermediate" : "Signer");
-        String ca = service.create(configuration, REGION).path("CertificateAuthorityArn").asText();
+        String ca = service.create(configuration, REGION).path("CertificateAuthorityArn").asString();
         CertificateAuthority pending = store.get(ca).orElseThrow();
         PrivateCaCertificates.KeyMaterial rootKey = PrivateCaCertificates.create(Map.of("CommonName", "Root"));
         PrivateCaCertificates.KeyMaterial intermediateKey =
@@ -624,9 +625,9 @@ class AcmPcaServiceTest {
                     + requestedPathLength + "/V1");
         }
         if (allowed) {
-            String issued = service.issue(request, REGION).path("CertificateArn").asText();
+            String issued = service.issue(request, REGION).path("CertificateArn").asString();
             X509Certificate certificate = PrivateCaCertificates.certificate(service.certificate(
-                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText());
+                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString());
             assertEquals(requestedPathLength, certificate.getBasicConstraints());
             assertDoesNotThrow(() -> certificate.verify(signer.getPublicKey()));
         } else {
@@ -646,7 +647,7 @@ class AcmPcaServiceTest {
         InMemoryStorage<String, CertificateAuthority> store = new InMemoryStorage<>();
         AcmPcaService service = service(store, clock);
         String ca = service.create(createRequest(null).put("CertificateAuthorityType", "SUBORDINATE"), REGION)
-                .path("CertificateAuthorityArn").asText();
+                .path("CertificateAuthorityArn").asString();
         CertificateAuthority pending = store.get(ca).orElseThrow();
         PrivateCaCertificates.KeyMaterial rootKey = PrivateCaCertificates.create(Map.of("CommonName", "Root"));
         PrivateCaCertificates.KeyMaterial intermediateKey =
@@ -672,9 +673,9 @@ class AcmPcaServiceTest {
             request.put("TemplateArn", "arn:aws:acm-pca:::template/SubordinateCACertificate_PathLen0/V1");
         }
         if (allowed) {
-            String issued = service.issue(request, REGION).path("CertificateArn").asText();
+            String issued = service.issue(request, REGION).path("CertificateArn").asString();
             X509Certificate certificate = PrivateCaCertificates.certificate(service.certificate(
-                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asText());
+                    arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString());
             assertEquals(clock.instant().plus(requestedDays, ChronoUnit.DAYS), certificate.getNotAfter().toInstant());
             assertDoesNotThrow(() -> certificate.verify(signer.getPublicKey()));
         } else {
@@ -688,7 +689,7 @@ class AcmPcaServiceTest {
     }
 
     private static String create(AcmPcaService service, String token) {
-        return service.create(createRequest(token), REGION).path("CertificateAuthorityArn").asText();
+        return service.create(createRequest(token), REGION).path("CertificateAuthorityArn").asString();
     }
 
     private static ObjectNode createRequest(String token) {
@@ -702,7 +703,7 @@ class AcmPcaServiceTest {
     }
 
     private static String root(AcmPcaService service, CertificateAuthority authority) {
-        return service.issue(issueRequest(authority.arn(), authority.csrPem(), true), REGION).path("CertificateArn").asText();
+        return service.issue(issueRequest(authority.arn(), authority.csrPem(), true), REGION).path("CertificateArn").asString();
     }
 
     private static ObjectNode issueRequest(String ca, String csr, boolean root) {

@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -15,6 +13,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentGroupInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(CloudFormationWaitConditionHandleIntegrationTest.StrictResources.class)
 class CloudFormationCodeDeployIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final String stack = "codedeploy-cfn-" + UUID.randomUUID();
     private String account;
     private CloudFormationClient cfn;
@@ -293,7 +294,7 @@ class CloudFormationCodeDeployIntegrationTest {
                 "arn:aws:codedeploy:us-east-1:" + account + ":application:" + stack)).tags().isEmpty());
     }
 
-    private ObjectNode template() throws JsonProcessingException {
+    private ObjectNode template() throws JacksonException {
         return (ObjectNode) MAPPER.readTree("""
                 {"Resources":{
                   "Application":{"Type":"AWS::CodeDeploy::Application","Properties":{}},

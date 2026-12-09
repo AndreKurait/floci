@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -18,6 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -63,7 +64,7 @@ class EcrRolePullAuthorizationTest {
         clock = new MutableClock();
         storage = AccountAwareStorageBackend.inMemory(ACCOUNT);
         authorization = new EcrRegistryAuthorization(storage, iam,
-                new IamPolicyEvaluator(new ObjectMapper()), request, config, clock);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), request, config, clock);
     }
 
     @Test

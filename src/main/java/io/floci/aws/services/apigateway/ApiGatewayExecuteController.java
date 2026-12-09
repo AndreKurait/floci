@@ -2,17 +2,11 @@ package io.floci.aws.services.apigateway;
 
 // REST and v2 both define Authorizer; the less-used REST type is qualified below.
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
-import com.jayway.jsonpath.spi.json.JacksonJsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.JacksonMappingProvider;
+import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
+import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion;
@@ -27,6 +21,8 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -76,6 +72,12 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -127,6 +129,9 @@ import java.util.stream.Collectors;
 public class ApiGatewayExecuteController {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayExecuteController.class);
+    // Request validation's JSON Schema library takes Jackson 2 trees.
+    private static final com.fasterxml.jackson.databind.ObjectMapper SCHEMA_TREES =
+            new com.fasterxml.jackson.databind.ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final String DEFAULT_STAGE = "$default";
     private static final int EXECUTE_API_PREFIX_SEGMENTS = 2;
@@ -165,6 +170,7 @@ public class ApiGatewayExecuteController {
     private final Clock clock;
     private final AwsServiceIntegrationMapper awsServiceIntegrationMapper;
     private final HttpProxyInvoker httpProxyInvoker;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
@@ -280,7 +286,6 @@ public class ApiGatewayExecuteController {
                 new HttpProxyInvoker(), Clock.systemUTC());
     }
 
-    @Inject
     public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
                                        CognitoUserPoolAuthorizer cognitoAuthorizer,
                                        ApiGatewayV2Service apiGatewayV2Service,
@@ -304,6 +309,61 @@ public class ApiGatewayExecuteController {
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker,
                                        Clock clock) {
+        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
+                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler,
+                routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
+                authorizerPolicyEvaluator, serviceCallAuthorizer, serviceRoleCallAuthorizer, callerCallAuthorizer,
+                cloudMapInstanceResolver, httpProxyInvoker, clock, null);
+    }
+
+    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService, CognitoUserPoolAuthorizer cognitoAuthorizer,
+                                       ApiGatewayV2Service apiGatewayV2Service,
+                                       LambdaService lambdaService, RegionResolver regionResolver,
+                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
+                                       AwsServiceRouter serviceRouter,
+                                       WebSocketConnectionManager webSocketConnectionManager,
+                                       ElbV2Service elbV2Service,
+                                       SqsQueryHandler sqsQueryHandler,
+                                       ApiGatewayExecuteRouteContext routeContext,
+                                       JwtSignatureVerifier jwtSignatureVerifier,
+                                       RequestContext requestContext,
+                                       ExecuteApiSigV4Authorizer sigV4Authorizer, RestLambdaAuthorizer restLambdaAuthorizer,
+                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
+                                       CloudMapInstanceResolver cloudMapInstanceResolver,
+                                       HttpProxyInvoker httpProxyInvoker,
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver,
+                objectMapper, vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler,
+                routeContext, jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
+                authorizerPolicyEvaluator, null, null, null, cloudMapInstanceResolver, httpProxyInvoker,
+                Clock.systemUTC(), integrationAuthorizer);
+    }
+
+    @Inject
+    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService,
+                                       CognitoUserPoolAuthorizer cognitoAuthorizer,
+                                       ApiGatewayV2Service apiGatewayV2Service,
+                                       LambdaService lambdaService,
+                                       RegionResolver regionResolver,
+                                       ObjectMapper objectMapper,
+                                       VtlTemplateEngine vtlEngine,
+                                       AwsServiceRouter serviceRouter,
+                                       WebSocketConnectionManager webSocketConnectionManager,
+                                       ElbV2Service elbV2Service,
+                                       SqsQueryHandler sqsQueryHandler,
+                                       ApiGatewayExecuteRouteContext routeContext,
+                                       JwtSignatureVerifier jwtSignatureVerifier,
+                                       RequestContext requestContext,
+                                       ExecuteApiSigV4Authorizer sigV4Authorizer,
+                                       RestLambdaAuthorizer restLambdaAuthorizer,
+                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
+                                       ServiceCallAuthorizer serviceCallAuthorizer,
+                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                       CallerCallAuthorizer callerCallAuthorizer,
+                                       CloudMapInstanceResolver cloudMapInstanceResolver,
+                                       HttpProxyInvoker httpProxyInvoker,
+                                       Clock clock,
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -314,8 +374,8 @@ public class ApiGatewayExecuteController {
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new JacksonJsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new JacksonMappingProvider(objectMapper))
+                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
+                .mappingProvider(new Jackson3MappingProvider(objectMapper))
                 .build();
         this.vtlEngine = vtlEngine;
         this.serviceRouter = serviceRouter;
@@ -332,6 +392,7 @@ public class ApiGatewayExecuteController {
         this.cloudMapInstanceResolver = cloudMapInstanceResolver;
         this.clock = clock;
         this.httpProxyInvoker = httpProxyInvoker;
+        this.integrationAuthorizer = integrationAuthorizer;
     }
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
@@ -839,7 +900,7 @@ public class ApiGatewayExecuteController {
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
                     iamIdentity);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
-                    matched, integration, headers, uriInfo, body, authorizerResult);
+                    matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, proxy, stageName,
@@ -941,7 +1002,9 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, functionName, region, apiId, stageName, httpMethod, path)) {
+        LambdaIntegrationAuthorization authorization = apiGatewayMayInvoke(integration, stage, functionName,
+                region, apiId, stageName, httpMethod, path, iamIdentity);
+        if (!authorization.allowed()) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -950,8 +1013,8 @@ public class ApiGatewayExecuteController {
                 resource.getId(), stageName, stage, headers, uriInfo, body, requestId,
                 authorizerResult.principalId(), authorizerResult.context(), resolvedApiKey, iamIdentity);
 
-        functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-        Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
+        functionName = authorization.functionArn();
+        Response permissionError = lambdaIntegrationPermission(scope, authorization, functionName, httpMethod, path,
                 headers, uriInfo, body);
         if (permissionError != null) {
             return permissionError;
@@ -982,10 +1045,14 @@ public class ApiGatewayExecuteController {
                 scope.region(), regionResolver.getAccountId());
     }
 
-    private Response lambdaIntegrationPermission(GatewayResponseScope scope, Integration integration,
+    private Response lambdaIntegrationPermission(GatewayResponseScope scope, LambdaIntegrationAuthorization authorization,
                                                   String functionArn, String httpMethod, String path,
                                                   HttpHeaders headers, UriInfo uriInfo, byte[] body) {
-        String credentials = integration.getCredentials();
+        if (integrationAuthorizer != null && serviceCallAuthorizer == null
+                && serviceRoleCallAuthorizer == null && callerCallAuthorizer == null) {
+            return null;
+        }
+        String credentials = authorization.credentials();
         Decision decision;
         if (credentials != null && !credentials.isBlank()) {
             if ("*".equals(credentials)) {
@@ -994,32 +1061,56 @@ public class ApiGatewayExecuteController {
             }
             if (callerCredentialsPassthrough(credentials)) {
                 ExecuteApiSigV4Authorizer.CallerIdentity caller = scope.iamIdentity();
+                boolean unsigned = false;
                 if (caller == null) {
                     ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
                             httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
                     if (verified.authorized()) {
                         caller = verified.identity();
+                    } else {
+                        unsigned = verified.failure() == ExecuteApiSigV4Authorizer.Failure.MISSING
+                                && acceptsUnsignedLambdaCaller(scope);
                     }
                 }
-                decision = callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
-                        caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                        "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
+                decision = unsigned ? lambdaServicePolicyDecision(scope, functionArn, httpMethod, path)
+                        : callerCallAuthorizer.authorize(caller == null ? null : caller.accessKey(),
+                                caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
+                                "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
             } else {
-                decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                        "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(), regionResolver.getPartition());
+                // Reuse only the decision for the captured credentials and the exact target invoked below.
+                decision = authorization.sharedRoleDecision() ? Decision.ALLOW
+                        : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                                "lambda:InvokeFunction", functionArn, regionResolver.getAccountId(),
+                                regionResolver.getPartition());
             }
         } else {
-            // Lambda's API Gateway guide uses the function's region in a cross-region source ARN.
-            String sourceArn = buildMethodArn(AwsArnUtils.parse(functionArn).region(), scope.apiId(),
-                    scope.stageName(), httpMethod, path);
-            decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
-                    sourceArn, regionResolver.getAccountId());
+            decision = lambdaServicePolicyDecision(scope, functionArn, httpMethod, path);
         }
         if (decision == Decision.DENY) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Internal server error");
         }
         return null;
+    }
+
+    private boolean acceptsUnsignedLambdaCaller(GatewayResponseScope scope) {
+        Map<String, MethodConfig> methods = scope.resource() == null ? null : scope.resource().getResourceMethods();
+        if (methods == null) {
+            return false;
+        }
+        MethodConfig method = methods.get(scope.httpMethod().toUpperCase(Locale.ROOT));
+        if (method == null) {
+            method = methods.get("ANY");
+        }
+        return method != null && "NONE".equalsIgnoreCase(method.getAuthorizationType());
+    }
+
+    private Decision lambdaServicePolicyDecision(GatewayResponseScope scope, String functionArn,
+                                                 String httpMethod, String path) {
+        String sourceArn = buildMethodArn(AwsArnUtils.parse(functionArn).region(), scope.apiId(),
+                scope.stageName(), httpMethod, path);
+        return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
+                sourceArn, regionResolver.getAccountId());
     }
 
     private boolean callerCredentialsPassthrough(String credentials) {
@@ -1504,7 +1595,7 @@ public class ApiGatewayExecuteController {
         }
         try {
             return !objectMapper.readTree(payload).isObject();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return true;
         }
     }
@@ -1606,8 +1697,8 @@ public class ApiGatewayExecuteController {
 
     private AuthorizerResult lambdaAuthorizerFailure(GatewayResponseScope scope, InvokeResult invocation) throws IOException {
         JsonNode error = objectMapper.readTree(invocation.getPayload());
-        boolean unauthorized = error != null && ("Unauthorized".equals(error.asText())
-                || "Unauthorized".equals(error.path("errorMessage").asText()));
+        boolean unauthorized = error != null && ("Unauthorized".equals(JsonNodes.asText(error))
+                || "Unauthorized".equals(JsonNodes.asText(error.path("errorMessage"))));
         return authorizerError(scope, unauthorized ? GatewayResponseType.UNAUTHORIZED
                 : GatewayResponseType.AUTHORIZER_FAILURE, unauthorized ? 401 : 500);
     }
@@ -1723,7 +1814,7 @@ public class ApiGatewayExecuteController {
                                         "Invalid request body");
                             }
                             JsonNode schemaNode = modelValidationSchema(models, schemaStr);
-                            JsonNode bodyNode = objectMapper.readTree(bodyStr);
+                            com.fasterxml.jackson.databind.JsonNode bodyNode = SCHEMA_TREES.readTree(bodyStr);
 
                             JsonSchemaFactory factory =
                                     JsonSchemaFactory.getInstance(
@@ -1742,7 +1833,7 @@ public class ApiGatewayExecuteController {
                                                                 modelValidationSchema(models, referencedSchema)
                                                                         .toString().getBytes(StandardCharsets.UTF_8));
                                                     })));
-                            JsonSchema schema = factory.getSchema(schemaNode);
+                            JsonSchema schema = factory.getSchema(SCHEMA_TREES.readTree(schemaNode.toString()));
                             Set<ValidationMessage> errors = schema.validate(bodyNode);
                             if (!errors.isEmpty()) {
                                 String errorMsg = errors.iterator().next().getMessage();
@@ -1761,7 +1852,7 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
-    private JsonNode modelValidationSchema(Map<String, String> models, String schema) throws JsonProcessingException {
+    private JsonNode modelValidationSchema(Map<String, String> models, String schema) {
         JsonNode root = objectMapper.readTree(schema);
         if (!(root instanceof ObjectNode document)) {
             return root;
@@ -1776,7 +1867,7 @@ public class ApiGatewayExecuteController {
             if (!definitions.has(model.getKey())) {
                 try {
                     definitions.set(model.getKey(), objectMapper.readTree(model.getValue()));
-                } catch (JsonProcessingException ignored) {
+                } catch (JacksonException ignored) {
                     // An unrelated malformed model must not invalidate this request. If referenced,
                     // its absent definition is rejected by the schema validator itself.
                 }
@@ -1903,27 +1994,41 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * Whether the function policy lets API Gateway invoke {@code functionName} for this request. The
+     * Whether API Gateway may invoke {@code functionName} for this request. The
      * source ARN names the API's account, the stage, the request verb and the concrete request path,
      * in the function's Region rather than the API's, as Lambda checks it for a cross-Region API; a
      * function reference without a Region is taken to be in the API's. An integration with
-     * {@code credentials} invokes as that role instead, so the function policy is not consulted for it.
+     * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
+     * from the stage; one without is decided by the function policy alone.
      */
-    private boolean apiGatewayMayInvoke(Integration integration, String functionName, String apiRegion,
-                                        String apiId, String stageName, String httpMethod, String requestPath) {
-        if (serviceCallAuthorizer == null
-                || (integration.getCredentials() != null && !integration.getCredentials().isBlank())) {
-            return true;
-        }
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String sourceArn = buildMethodArn(functionRegion != null ? functionRegion : apiRegion, apiId, stageName,
+    private LambdaIntegrationAuthorization apiGatewayMayInvoke(Integration integration, Stage stage,
+                                        String functionName, String apiRegion, String apiId, String stageName,
+                                        String httpMethod, String requestPath,
+                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                stage == null ? null : stage.getVariables());
+        String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn, sourceArn,
-                source.accountId()) == Decision.ALLOW;
+        if (integrationAuthorizer == null || "*".equals(credentials)) {
+            return new LambdaIntegrationAuthorization(credentials, functionArn, true, false);
+        }
+        // Signed caller passthrough retains its independent identity, resource, boundary, session and SCP gate.
+        boolean allowed = iamIdentity != null
+                || (callerCallAuthorizer != null && callerCredentialsPassthrough(credentials))
+                ? integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
+                        sourceArn, source.accountId())
+                : integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
+                        functionArn, source.region(), sourceArn, source.accountId());
+        boolean sharedRoleDecision = allowed && credentials != null && !credentials.isBlank()
+                && !callerCredentialsPassthrough(credentials) && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials);
+        return new LambdaIntegrationAuthorization(credentials, functionArn, allowed, sharedRoleDecision);
     }
+
+    private record LambdaIntegrationAuthorization(String credentials, String functionArn, boolean allowed,
+                                                   boolean sharedRoleDecision) {}
 
     /**
      * Extracts function name from integration URI like
@@ -2169,14 +2274,14 @@ public class ApiGatewayExecuteController {
                 // statusCode: 200, application/json, and the result itself as the body. A string
                 // result is the body text; any other result is returned exactly as the function
                 // produced it, response-shaped fields included.
-                byte[] inferredBody = node.isTextual()
-                        ? node.textValue().getBytes(StandardCharsets.UTF_8)
+                byte[] inferredBody = node.isString()
+                        ? node.stringValue(null).getBytes(StandardCharsets.UTF_8)
                         : result.getPayload();
                 return Response.status(200).entity(inferredBody).type(MediaType.APPLICATION_JSON).build();
             }
-            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(node.path("isBase64Encoded").asBoolean(false));
+            Boolean base64 = httpApi ? httpApiBase64(node) : Boolean.valueOf(JsonNodes.asBoolean(node.path("isBase64Encoded"), false));
             if (httpApi && (httpApiStatusCode(node) == null || base64 == null
-                    || node.path("body").isContainerNode())) {
+                    || node.path("body").isContainer())) {
                 // Measured (eu-west-1, 2026-10-19): an HTTP API answers a response it cannot read
                 // with 500 and its generic message, in format 1.0 a result that is not an object with
                 // a statusCode, and in either format a statusCode that is not a whole number from 100
@@ -2185,31 +2290,31 @@ public class ApiGatewayExecuteController {
                 // that does not decode reaches the catch below.
                 return httpApiError(500, "Internal Server Error");
             }
-            int statusCode = httpApi ? httpApiStatusCode(node) : node.path("statusCode").asInt(200);
+            int statusCode = httpApi ? httpApiStatusCode(node) : JsonNodes.asInt(node.path("statusCode"), 200);
             if (result.getFunctionError() != null && !node.has("statusCode")) statusCode = 502;
 
             Response.ResponseBuilder builder = Response.status(statusCode);
 
             JsonNode respHeaders = node.get("headers");
             if (respHeaders != null && respHeaders.isObject()) {
-                respHeaders.fields().forEachRemaining(e -> builder.header(e.getKey(), e.getValue().asText()));
+                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
             }
             JsonNode multiHeaders = node.get("multiValueHeaders");
             if (multiHeaders != null && multiHeaders.isObject()) {
-                multiHeaders.fields().forEachRemaining(e -> {
-                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), v.asText()));
+                multiHeaders.properties().iterator().forEachRemaining(e -> {
+                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
                 });
             }
             if (payloadV2) {
                 JsonNode cookies = node.get("cookies");
                 if (cookies != null && cookies.isArray()) {
-                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, cookie.asText()));
+                    cookies.forEach(cookie -> builder.header(HttpHeaders.SET_COOKIE, JsonNodes.asText(cookie)));
                 }
             }
 
             JsonNode bodyNode = node.get("body");
             if (bodyNode != null && !bodyNode.isNull()) {
-                String bodyStr = bodyNode.asText();
+                String bodyStr = JsonNodes.asText(bodyNode);
                 byte[] bytes = base64 ? Base64.getDecoder().decode(bodyStr) : bodyStr.getBytes();
                 String ct = findHeaderIgnoreCase(multiHeaders, "Content-Type")
                         .or(() -> findHeaderIgnoreCase(respHeaders, "Content-Type"))
@@ -2247,7 +2352,7 @@ public class ApiGatewayExecuteController {
         if (flag.isMissingNode() || flag.isNull()) {
             return false;
         }
-        String text = flag.isContainerNode() ? "" : flag.asText();
+        String text = flag.isContainer() ? "" : JsonNodes.asText(flag);
         if (TRUE_TEXT.contains(text)) {
             return true;
         }
@@ -2260,7 +2365,7 @@ public class ApiGatewayExecuteController {
      */
     private static Integer httpApiStatusCode(JsonNode response) {
         JsonNode status = response.path("statusCode");
-        String text = status.isIntegralNumber() ? status.asText() : status.isTextual() ? status.textValue() : "";
+        String text = status.isIntegralNumber() ? JsonNodes.asText(status) : status.isString() ? status.stringValue(null) : "";
         if (!WHOLE_STATUS.matcher(text).matches()) {
             return null;
         }
@@ -2280,12 +2385,12 @@ public class ApiGatewayExecuteController {
         if (headersNode == null || !headersNode.isObject()) {
             return Optional.empty();
         }
-        Iterator<Map.Entry<String, JsonNode>> it = headersNode.fields();
+        Iterator<Map.Entry<String, JsonNode>> it = headersNode.properties().iterator();
         while (it.hasNext()) {
             Map.Entry<String, JsonNode> e = it.next();
             if (e.getKey().equalsIgnoreCase(name)) {
                 JsonNode value = e.getValue().isArray() ? e.getValue().get(0) : e.getValue();
-                return value == null || value.isNull() ? Optional.empty() : Optional.of(value.asText());
+                return value == null || value.isNull() ? Optional.empty() : Optional.of(JsonNodes.asText(value));
             }
         }
         return Optional.empty();
@@ -2333,7 +2438,8 @@ public class ApiGatewayExecuteController {
                                           String stageName, ApiGatewayResource resource,
                                           Integration integration, HttpHeaders headers,
                                           UriInfo uriInfo, byte[] body,
-                                          AuthorizerResult authorizerResult) {
+                                          AuthorizerResult authorizerResult,
+                                          ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(integration.getUri());
         if (target == null) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
@@ -2422,8 +2528,14 @@ public class ApiGatewayExecuteController {
                     throw new AwsException("InvalidParameterValueException",
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
-                functionName = resolvedLambdaIntegrationTarget(scope, functionName);
-                Response permissionError = lambdaIntegrationPermission(scope, integration, functionName, httpMethod, path,
+                LambdaIntegrationAuthorization authorization = apiGatewayMayInvoke(integration, scope.stage(),
+                        functionName, region, scope.apiId(), stageName, httpMethod, path, iamIdentity);
+                if (!authorization.allowed()) {
+                    return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
+                            "Internal server error");
+                }
+                functionName = authorization.functionArn();
+                Response permissionError = lambdaIntegrationPermission(scope, authorization, functionName, httpMethod, path,
                         headers, uriInfo, body);
                 if (permissionError != null) {
                     return permissionError;
@@ -2442,7 +2554,7 @@ public class ApiGatewayExecuteController {
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
             } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = parseFormUrlEncoded(transformedBody);
+                MultivaluedMap<String, String> formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
 
                 if ("sqs".equals(target.service()) && target.path() != null) {
                     formParams.computeIfAbsent("QueueUrl", (_) -> {
@@ -2494,11 +2606,8 @@ public class ApiGatewayExecuteController {
             if (serviceStatus >= 400) {
                 try {
                     JsonNode errorNode = objectMapper.readTree(responseBodyStr);
-                    errorType = errorNode.path("__type").asText(
-                            errorNode.path("errorType").asText(null));
-                    errorMessage = errorNode.path("message").asText(
-                            errorNode.path("Message").asText(
-                                    errorNode.path("errorMessage").asText("Service error")));
+                    errorType = JsonNodes.asText(errorNode.path("__type"), JsonNodes.asText(errorNode.path("errorType"), null));
+                    errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), JsonNodes.asText(errorNode.path("errorMessage"), "Service error")));
                 } catch (Exception ignored) {
                     errorType = "ServiceError";
                     errorMessage = responseBodyStr;
@@ -2613,13 +2722,7 @@ public class ApiGatewayExecuteController {
 
     /** The {@code errorMessage} of a Lambda error payload, or null when the payload does not carry one. */
     private String functionErrorMessage(String payload) {
-        try {
-            JsonNode message = objectMapper.readTree(payload).path("errorMessage");
-            return message.isTextual() ? message.asText() : null;
-        } catch (IOException e) {
-            LOG.debugv("execute-api: function error payload is not JSON: {0}", e.getMessage());
-            return null;
-        }
+        return LambdaFunctionErrors.errorMessage(objectMapper.reader(), payload);
     }
 
     private Response mapIntegrationResponse(Integration integration, String selectionMatchString,
@@ -2755,7 +2858,7 @@ public class ApiGatewayExecuteController {
             try {
                 JsonNode root = objectMapper.readTree(responseBody);
                 JsonNode node = VtlTemplateEngine.InputVariable.resolvePath(root, jsonPath);
-                return node.isMissingNode() ? null : node.asText();
+                return node.isMissingNode() ? null : JsonNodes.asText(node);
             } catch (Exception e) {
                 return null;
             }
@@ -2971,8 +3074,8 @@ public class ApiGatewayExecuteController {
             if (value.isMissingNode() || value.isNull()) {
                 return null;
             }
-            return value.isContainerNode() ? value.toString() : value.asText();
-        } catch (IOException | InvalidPathException exception) {
+            return value.isContainer() ? value.toString() : JsonNodes.asText(value);
+        } catch (JacksonException | InvalidPathException exception) {
             LOG.debugv("Request body parameter {0} could not be resolved: {1}", source, exception.getMessage());
             return null;
         }
@@ -4151,7 +4254,7 @@ public class ApiGatewayExecuteController {
                             .entity(jsonMessage("Internal Server Error"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
                 }
-                if (!isAuthorized.asBoolean(false)) {
+                if (!JsonNodes.asBoolean(isAuthorized, false)) {
                     return new RequestAuthorizerResult(Response.status(403)
                             .entity(jsonMessage("Forbidden"))
                             .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4314,7 +4417,7 @@ public class ApiGatewayExecuteController {
     }
 
     private static String httpApiAuthorizerIdentityValue(ObjectNode event, String source) {
-        boolean formatTwo = "2.0".equals(event.path("version").asText());
+        boolean formatTwo = "2.0".equals(JsonNodes.asText(event.path("version")));
         JsonNode value;
         if (source.startsWith("$request.header.")) {
             return findHeaderIgnoreCase(event.path("headers"), source.substring("$request.header.".length())).orElse(null);
@@ -4326,8 +4429,8 @@ public class ApiGatewayExecuteController {
             String variable = source.substring("$context.".length());
             if ("path".equals(variable)) {
                 JsonNode context = event.path("requestContext");
-                String stage = context.path("stage").asText();
-                String path = formatTwo ? context.path("http").path("path").asText() : context.path("path").asText();
+                String stage = JsonNodes.asText(context.path("stage"));
+                String path = formatTwo ? JsonNodes.asText(context.path("http").path("path")) : JsonNodes.asText(context.path("path"));
                 return ("$default".equals(stage) ? "" : "/" + stage) + path;
             }
             String field = "extendedRequestId".equals(variable) ? "requestId" : variable;
@@ -4346,7 +4449,7 @@ public class ApiGatewayExecuteController {
         } else {
             return null;
         }
-        return value.isValueNode() && !value.isNull() ? value.asText() : null;
+        return value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
     private String extractToken(Authorizer authorizer, HttpHeaders headers, UriInfo uriInfo) {
@@ -4406,14 +4509,14 @@ public class ApiGatewayExecuteController {
 
     /** The token's {@code aud} claim as a list: a string becomes one entry, an array keeps its strings. */
     private static List<String> parseAudiences(JsonNode aud) {
-        if (aud.isTextual()) {
-            return List.of(aud.asText());
+        if (aud.isString()) {
+            return List.of(JsonNodes.asText(aud));
         }
         if (aud.isArray()) {
             List<String> audiences = new ArrayList<>();
             for (JsonNode item : aud) {
-                if (item.isTextual()) {
-                    audiences.add(item.asText());
+                if (item.isString()) {
+                    audiences.add(JsonNodes.asText(item));
                 }
             }
             return List.copyOf(audiences);
@@ -4428,20 +4531,20 @@ public class ApiGatewayExecuteController {
             byte[] payloadBytes = Base64.getUrlDecoder().decode(padBase64(parts[1]));
             String payload = new String(payloadBytes, StandardCharsets.UTF_8);
             JsonNode claims = objectMapper.readTree(payload);
-            String iss = claims.path("iss").asText(null);
+            String iss = JsonNodes.asText(claims.path("iss"), null);
             boolean audPresent = claims.hasNonNull("aud");
             List<String> audiences = parseAudiences(claims.path("aud"));
             // Cognito access tokens omit `aud` and use `client_id` instead. AWS HTTP API
             // JWT authorizers fall back to `client_id` only when `aud` is absent.
-            String clientId = claims.path("client_id").asText(null);
-            long exp = claims.path("exp").asLong(0);
+            String clientId = JsonNodes.asText(claims.path("client_id"), null);
+            long exp = JsonNodes.asLong(claims.path("exp"), 0);
 
             // AWS's real requestContext.authorizer.jwt.claims flattens every claim to a string
             // - mirrored here rather than dropping or restructuring anything, since callers may
             // read any claim name, not just the ones this method itself validates. The exact
             // per-type rendering is renderClaimValue's (measured, not JSON for arrays/nulls).
             Map<String, String> raw = new LinkedHashMap<>();
-            java.util.Iterator<Map.Entry<String, JsonNode>> fields = claims.fields();
+            java.util.Iterator<Map.Entry<String, JsonNode>> fields = claims.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String rendered = renderClaimValue(field.getValue());
@@ -4464,12 +4567,12 @@ public class ApiGatewayExecuteController {
      */
     private static String renderClaimValue(JsonNode value) {
         if (value == null || value.isNull()) return null;
-        if (value.isTextual()) return value.asText();
+        if (value.isString()) return JsonNodes.asText(value);
         if (value.isArray()) {
             StringBuilder sb = new StringBuilder("[");
             for (JsonNode item : value) {
                 if (sb.length() > 1) sb.append(' ');
-                sb.append(item.isTextual() ? item.asText() : item.toString());
+                sb.append(item.isString() ? JsonNodes.asText(item) : item.toString());
             }
             return sb.append(']').toString();
         }
@@ -4489,11 +4592,11 @@ public class ApiGatewayExecuteController {
             if (value == null) continue;
             if (value.isArray() && !value.isEmpty()) {
                 List<String> scopes = new java.util.ArrayList<>();
-                value.forEach(item -> scopes.add(item.isTextual() ? item.asText() : item.toString()));
+                value.forEach(item -> scopes.add(item.isString() ? JsonNodes.asText(item) : item.toString()));
                 return List.copyOf(scopes);
             }
-            if (value.isTextual() && !value.asText().isBlank()) {
-                return List.of(value.asText().trim().split("\\s+"));
+            if (value.isString() && !JsonNodes.asText(value).isBlank()) {
+                return List.of(JsonNodes.asText(value).trim().split("\\s+"));
             }
         }
         return null;
@@ -5030,7 +5133,7 @@ public class ApiGatewayExecuteController {
         String messageString;
         try {
             messageString = objectMapper.writeValueAsString(message);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             messageString = "null";
         }
         Map<String, Object> error = new LinkedHashMap<>();
@@ -5093,27 +5196,6 @@ public class ApiGatewayExecuteController {
         } else {
             node.put(field, value);
         }
-    }
-
-    /**
-     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
-     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
-     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
-     */
-    private MultivaluedMap<String, String> parseFormUrlEncoded(String body) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        if (body == null || body.isEmpty()) {
-            return params;
-        }
-        for (String pair : body.split("&")) {
-            if (pair.isEmpty()) continue;
-            int eq = pair.indexOf('=');
-            String key = eq >= 0 ? pair.substring(0, eq) : pair;
-            String value = eq >= 0 ? pair.substring(eq + 1) : "";
-            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
-                    URLDecoder.decode(value, StandardCharsets.UTF_8));
-        }
-        return params;
     }
 
     // ──────────────────────────── Path matching ────────────────────────────

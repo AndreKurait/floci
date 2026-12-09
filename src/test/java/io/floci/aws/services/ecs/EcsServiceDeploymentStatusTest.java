@@ -1,11 +1,8 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -25,6 +22,10 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -84,7 +85,7 @@ class EcsServiceDeploymentStatusTest {
     void aNewDeploymentCarriesItsOwnStartTimeNotTheServiceCreationTime() {
         TestTime time = TestTime.create();
         EcsService service = newMockModeService(time.clock());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EcsJsonHandler handler = new EcsJsonHandler(service, mapper,
                 new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
         service.createCluster("dtime-cluster", REGION);
@@ -103,8 +104,8 @@ class EcsServiceDeploymentStatusTest {
 
         JsonNode after = describedService(handler, mapper, "dtime-cluster", "dtime-svc");
         assertEquals(1, after.path("deployments").size());
-        assertNotEquals(before.path("deployments").path(0).path("id").asText(),
-                after.path("deployments").path(0).path("id").asText());
+        assertNotEquals(before.path("deployments").path(0).path("id").asString(),
+                after.path("deployments").path(0).path("id").asString());
         assertEquals(EpochSeconds.fromInstant(created.plusMillis(1)),
                 after.path("deployments").path(0).path("createdAt").asDouble(),
                 "a new deployment carries the instant it started");

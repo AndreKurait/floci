@@ -1,9 +1,8 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.model.BuildResponseItem;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +18,8 @@ import software.amazon.awssdk.services.ec2.model.NatGateway;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -68,7 +69,7 @@ class VpcSdkEndpointPacketIntegrationTest extends VpcPublicAwsApiPacketIntegrati
               return result;
             };
             """;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     public static class SdkWorkloads extends PublicAwsApis {
         @Override
@@ -189,12 +190,12 @@ class VpcSdkEndpointPacketIntegrationTest extends VpcPublicAwsApiPacketIntegrati
         assertTrue(result.path("ok").asBoolean(), result.toString());
         assertTrue(result.path("endpointOverride").isNull(), result.toString());
         assertEquals(1, result.path("vpcs").size(), result.toString());
-        assertEquals(vpc, result.path("vpcs").get(0).asText(), result.toString());
+        assertEquals(vpc, result.path("vpcs").get(0).asString(), result.toString());
     }
 
     private void assertBlocked(JsonNode result) {
         assertFalse(result.path("ok").asBoolean(), result.toString());
-        assertEquals("AbortError", result.path("error").asText(), result.toString());
+        assertEquals("AbortError", result.path("error").asString(), result.toString());
         assertTrue(result.path("elapsedMs").asLong() >= 2000, result.toString());
     }
 

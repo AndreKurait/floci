@@ -1,8 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -10,6 +8,9 @@ import io.restassured.response.Response;
 import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.*;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Map;
@@ -29,7 +30,7 @@ class ApiGatewayAwsIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String DDB_CONTENT_TYPE = "application/x-amz-json-1.0";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String apiId;
     private static String rootId;
@@ -96,7 +97,7 @@ class ApiGatewayAwsIntegrationTest {
                 .then().statusCode(200)
                 .extract().asString();
 
-        stateMachineArn = mapper.readTree(response).path("stateMachineArn").asText();
+        stateMachineArn = mapper.readTree(response).path("stateMachineArn").asString();
         assertNotNull(stateMachineArn);
         assertFalse(stateMachineArn.isEmpty());
     }
@@ -252,7 +253,7 @@ class ApiGatewayAwsIntegrationTest {
         JsonNode result = mapper.readTree(response);
         assertTrue(result.has("executionArn"), "Response should have executionArn");
         assertTrue(result.has("startDate"), "Response should have startDate");
-        String executionArn = result.path("executionArn").asText();
+        String executionArn = result.path("executionArn").asString();
         assertTrue(executionArn.contains("apigw-test-sm"), "Execution ARN should reference state machine");
     }
 
@@ -274,7 +275,7 @@ class ApiGatewayAwsIntegrationTest {
 
                     JsonNode executions = mapper.readTree(listResponse).path("executions");
                     assertTrue(executions.isArray() && executions.size() > 0, "Should have at least one execution");
-                    assertEquals("SUCCEEDED", executions.get(0).path("status").asText());
+                    assertEquals("SUCCEEDED", executions.get(0).path("status").asString());
                 });
     }
 
@@ -312,8 +313,8 @@ class ApiGatewayAwsIntegrationTest {
 
         JsonNode result = mapper.readTree(response);
         assertTrue(result.has("Item"));
-        assertEquals("apigw-ddb-1", result.path("Item").path("id").path("S").asText());
-        assertEquals("direct dynamodb write", result.path("Item").path("message").path("S").asText());
+        assertEquals("apigw-ddb-1", result.path("Item").path("id").path("S").asString());
+        assertEquals("direct dynamodb write", result.path("Item").path("message").path("S").asString());
     }
 
     // ──────────────── Test: Passthrough (no request template) ────────────────
@@ -402,7 +403,7 @@ class ApiGatewayAwsIntegrationTest {
 
         JsonNode result = mapper.readTree(getResponse);
         assertTrue(result.has("Item"));
-        assertEquals("passthrough-1", result.path("Item").path("id").path("S").asText());
+        assertEquals("passthrough-1", result.path("Item").path("id").path("S").asString());
     }
 
     // ──────────────── Test: VTL $context and $util ────────────────
@@ -485,8 +486,8 @@ class ApiGatewayAwsIntegrationTest {
 
         JsonNode result = mapper.readTree(getResponse);
         assertTrue(result.has("Item"), "Item should exist with context-derived key");
-        assertEquals("ctx-test", result.path("Item").path("id").path("S").asText());
-        assertEquals("POST", result.path("Item").path("method").path("S").asText());
+        assertEquals("ctx-test", result.path("Item").path("id").path("S").asString());
+        assertEquals("POST", result.path("Item").path("method").path("S").asString());
     }
 
     // ──────────────── Test: Error path with selectionPattern ────────────────
@@ -598,8 +599,8 @@ class ApiGatewayAwsIntegrationTest {
                 .extract().asString();
 
         JsonNode result = mapper.readTree(response);
-        assertEquals("resp-map-1", result.path("id").asText());
-        assertEquals("mapped response", result.path("message").asText());
+        assertEquals("resp-map-1", result.path("id").asString());
+        assertEquals("mapped response", result.path("message").asString());
     }
 
     @Test @Order(31)
@@ -670,8 +671,8 @@ class ApiGatewayAwsIntegrationTest {
                 .extract().asString();
 
         JsonNode result = mapper.readTree(response);
-        assertEquals("resp-json-1", result.path("itemId").asText());
-        assertEquals("json path test", result.path("msg").asText());
+        assertEquals("resp-json-1", result.path("itemId").asString());
+        assertEquals("json path test", result.path("msg").asString());
     }
 
     // ──────────────── Test: SFN startDate format ────────────────
@@ -835,7 +836,7 @@ class ApiGatewayAwsIntegrationTest {
 
         JsonNode result = mapper.readTree(getResp);
         assertTrue(result.has("Item"), "JSON template should have been selected");
-        assertEquals("json-template", result.path("Item").path("source").path("S").asText());
+        assertEquals("json-template", result.path("Item").path("source").path("S").asString());
     }
 
     // ──────────────── Test: passthroughBehavior ────────────────
@@ -1051,9 +1052,9 @@ class ApiGatewayAwsIntegrationTest {
 
         JsonNode result = mapper.readTree(getResp);
         assertTrue(result.has("Item"), "Item should exist with param-mapped key");
-        assertEquals("param-123", result.path("Item").path("id").path("S").asText());
-        assertEquals("req-param-mapped", result.path("Item").path("source").path("S").asText());
-        assertEquals("first-header", result.path("Item").path("header").path("S").asText());
+        assertEquals("param-123", result.path("Item").path("id").path("S").asString());
+        assertEquals("req-param-mapped", result.path("Item").path("source").path("S").asString());
+        assertEquals("first-header", result.path("Item").path("header").path("S").asString());
     }
 
     // ──────────────── Test: Response body JSONPath (deep) ────────────────

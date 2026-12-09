@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -71,7 +72,7 @@ final class SamDeploymentPreferences {
         if (!passthrough.isMissingNode() && !booleanValue(passthrough)) {
             throw invalid(logicalId, "'PassthroughCondition' must resolve to a boolean.");
         }
-        String condition = truthy(passthrough) ? source.path("Condition").asText(null) : null;
+        String condition = truthy(passthrough) ? JsonNodes.asText(source.path("Condition"), null) : null;
         if (condition == null) {
             unconditional = true;
         } else {
@@ -205,7 +206,7 @@ final class SamDeploymentPreferences {
     private JsonNode alarmConfiguration(String logicalId, JsonNode alarms) {
         if (alarms.isObject() && alarms.has("Fn::If")) {
             JsonNode branches = alarms.get("Fn::If");
-            if (!branches.isArray() || branches.size() != 3 || !branches.get(0).isTextual()) {
+            if (!branches.isArray() || branches.size() != 3 || !branches.get(0).isString()) {
                 throw invalid(logicalId, "'Alarms' Fn::If requires a condition and two lists.");
             }
             ObjectNode conditional = mapper.createObjectNode();
@@ -227,9 +228,9 @@ final class SamDeploymentPreferences {
     }
 
     private JsonNode replaceTypes(JsonNode node, String key) {
-        if (node.isTextual() && PREDEFINED_TYPES.contains(node.asText())) {
+        if (node.isString() && PREDEFINED_TYPES.contains(JsonNodes.asText(node))) {
             ArrayNode expression = mapper.createArrayNode().add("CodeDeployDefault.Lambda${ConfigName}")
-                    .add(mapper.createObjectNode().put("ConfigName", node.asText()));
+                    .add(mapper.createObjectNode().put("ConfigName", JsonNodes.asText(node)));
             if ("Fn::Sub".equals(key)) {
                 return expression;
             }
@@ -255,9 +256,9 @@ final class SamDeploymentPreferences {
             node.properties().forEach(entry -> resolved.set(entry.getKey(), resolveMappings(entry.getValue())));
             JsonNode keys = resolved.path("Fn::FindInMap");
             if (resolved.size() == 1 && keys.isArray() && keys.size() == 3
-                    && keys.get(0).isTextual() && keys.get(1).isTextual() && keys.get(2).isTextual()) {
-                JsonNode value = template.path("Mappings").path(keys.get(0).asText())
-                        .path(keys.get(1).asText()).path(keys.get(2).asText());
+                    && keys.get(0).isString() && keys.get(1).isString() && keys.get(2).isString()) {
+                JsonNode value = template.path("Mappings").path(JsonNodes.asText(keys.get(0)))
+                        .path(JsonNodes.asText(keys.get(1))).path(JsonNodes.asText(keys.get(2)));
                 if (!value.isMissingNode()) {
                     return value.deepCopy();
                 }
@@ -314,16 +315,16 @@ final class SamDeploymentPreferences {
     }
 
     private static boolean noValue(JsonNode value) {
-        return value.isObject() && value.size() == 1 && value.path("Ref").asText().equals("AWS::NoValue");
+        return value.isObject() && value.size() == 1 && JsonNodes.asText(value.path("Ref")).equals("AWS::NoValue");
     }
 
     private static boolean truthy(JsonNode value) {
         return SamTransformProcessor.isTruthy(value)
-                && (!value.isTextual() || !Set.of("false", "False").contains(value.asText()));
+                && (!value.isString() || !Set.of("false", "False").contains(JsonNodes.asText(value)));
     }
 
     private static boolean booleanValue(JsonNode value) {
-        return value.isBoolean() || value.isTextual() && Set.of("true", "True", "false", "False").contains(value.asText());
+        return value.isBoolean() || value.isString() && Set.of("true", "True", "false", "False").contains(JsonNodes.asText(value));
     }
 
     private static AwsException invalid(String logicalId, String message) {

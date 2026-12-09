@@ -422,12 +422,11 @@ class S3ControlIamEnforcementIntegrationTest {
     }
 
     /**
-     * A tagging ARN naming a bucket its account does not own answers {@code NoSuchBucket}, not
-     * the tags of the caller's same-named bucket: the handler acts on the bucket the ARN names
-     * or on nothing.
+     * A foreign ARN needs more than the caller's identity grant. The local root bypass reaches
+     * the handler, which still cannot borrow the caller's same-named bucket.
      */
     @Test
-    void aRegionalArnNamingABucketItsAccountDoesNotOwnAnswersNoSuchBucket() {
+    void aForeignRegionalArnIsDeniedAndRootCannotBorrowTheLocalBucket() {
         String bucket = "control-absent-" + UUID.randomUUID().toString().substring(0, 8);
         cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(),
                 auth("test", "s3"), bucket));
@@ -443,9 +442,28 @@ class S3ControlIamEnforcementIntegrationTest {
         .when()
                 .get("/v20180820/tags/arn:aws:s3:us-east-1:" + OTHER_ACCOUNT + ":bucket/" + bucket)
         .then()
+                .statusCode(403)
+                .body(containsString(S3_CONTROL_ERROR_ENVELOPE))
+                .body(containsString("<Code>AccessDenied</Code>"));
+
+        given()
+                .header("Authorization", auth("test", "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+        .when()
+                .get("/v20180820/tags/arn:aws:s3:us-east-1:" + OTHER_ACCOUNT + ":bucket/" + bucket)
+        .then()
                 .statusCode(404)
                 .body(containsString(S3_CONTROL_ERROR_ENVELOPE))
                 .body(containsString("<Code>NoSuchBucket</Code>"));
+
+        given()
+                .header("Authorization", auth(user, "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+        .when()
+                .get("/v20180820/tags/arn:aws:s3:us-east-1:" + ACCOUNT + ":bucket/" + bucket)
+        .then()
+                .statusCode(200)
+                .body(containsString("own"));
     }
 
     /**
@@ -481,6 +499,53 @@ class S3ControlIamEnforcementIntegrationTest {
         .then()
                 .statusCode(403)
                 .body(containsString("is not authorized to perform: s3:TagResource"));
+    }
+
+    /**
+     * The tags TagResource stores are the ones it is checked with: a tag giving its value twice is checked and stored
+     * with the later one, so a caller cannot store a value the policy refuses behind one it allows.
+     */
+    @Test
+    void tagResourceStoresTheTagsItIsCheckedWith() {
+        String bucket = bucketWithTags("control-stored-tag");
+        String user = userWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:TagResource","Resource":"arn:aws:s3:::%1$s",
+                   "Condition":{"StringEquals":{"aws:RequestTag/Owner":"team"}}}]}"""
+                .formatted(bucket));
+
+        given()
+                .header("Authorization", auth(user, "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+                .contentType("application/xml")
+                .body("<Tagging><Tags><Tag><Key>Owner</Key><Value>team</Value><Value>other</Value></Tag></Tags>"
+                        + "</Tagging>")
+        .when()
+                .post("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(403)
+                .body(containsString("is not authorized to perform: s3:TagResource"));
+
+        given()
+                .header("Authorization", auth(user, "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+                .contentType("application/xml")
+                .body("<Tagging><Tags><Tag><Key>Owner</Key><Value>other</Value><Value>team</Value></Tag></Tags>"
+                        + "</Tagging>")
+        .when()
+                .post("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .header("Authorization", auth("test", "s3"))
+                .header("x-amz-account-id", ACCOUNT)
+        .when()
+                .get("/v20180820/tags/arn:aws:s3:::" + bucket)
+        .then()
+                .statusCode(200)
+                .body(containsString("<Value>team</Value>"))
+                .body(not(containsString("<Value>other</Value>")));
     }
 
     /**
