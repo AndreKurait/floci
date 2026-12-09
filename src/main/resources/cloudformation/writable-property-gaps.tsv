@@ -1,3 +1,4 @@
+AWS::ACMPCA::CertificateAuthority	ServiceAffiliation	accepted and ignored
 AWS::ApiGateway::ApiKey	StageKeys	accepted and ignored, as the ApiGatewayApiKeyCfnProvisioner javadoc records
 AWS::ApiGateway::Authorizer	AuthType	accepted and ignored
 AWS::ApiGateway::Authorizer	IdentityValidationExpression	accepted and ignored
