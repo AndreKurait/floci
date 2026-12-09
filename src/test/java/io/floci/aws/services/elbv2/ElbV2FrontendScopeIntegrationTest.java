@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -117,7 +118,7 @@ class ElbV2FrontendScopeIntegrationTest {
             assertEquals(owner.partition(), regions.getPartition());
             return null;
         }).when(routing).publishFrontendListeners(eq(owner.account()), eq(owner.region()), eq(eniId),
-                eq(helperId), anySet(), eq("172.28.0.10"));
+                eq(helperId), anySet(), eq("172.28.0.10"), isNull());
         LoadBalancer balancer = new LoadBalancer();
         balancer.setLoadBalancerArn("arn:" + owner.partition() + ":elasticloadbalancing:" + owner.region()
                 + ":" + owner.account() + ":loadbalancer/app/" + owner.name() + "/1");
@@ -131,6 +132,7 @@ class ElbV2FrontendScopeIntegrationTest {
         eni.setVpcId(balancer.getVpcId());
         ElbV2FrontendManager manager = new ElbV2FrontendManager(config, mock(ContainerLifecycleManager.class),
                 routing, new LoadBalancerProxySources());
+        assertTrue(manager.enabled(), "The fixture must enable native ALB frontends before starting workers");
         manager.prepare(balancer, eni, new ElbV2VpcNetworkManager.Attachment(
                 eniId, helperId, "172.28.0.10", "172.28.0.2"));
         assertEquals(List.of(), manager.addresses(balancer, null));
