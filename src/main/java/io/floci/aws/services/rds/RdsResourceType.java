@@ -27,13 +27,29 @@ public enum RdsResourceType implements ArnResourcePrefix {
     DB_SUBNET_GROUP("subgrp:");
 
     private final String prefix;
+    private final String kind;
 
     RdsResourceType(String prefix) {
         this.prefix = prefix;
+        this.kind = prefix.substring(0, prefix.indexOf(':'));
     }
 
     @Override
     public String prefix() {
         return prefix;
+    }
+
+    /** The ARN kind, excluding any fixed identifier prefix such as the proxy target group's. */
+    public String kind() {
+        return kind;
+    }
+
+    public static RdsResourceType forKind(String kind) {
+        for (RdsResourceType type : values()) {
+            if (type.kind.equals(kind)) {
+                return type;
+            }
+        }
+        return null;
     }
 }

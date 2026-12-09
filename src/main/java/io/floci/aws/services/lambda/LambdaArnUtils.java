@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 
 import java.util.Arrays;
 import java.util.regex.Matcher;
@@ -361,7 +362,7 @@ public final class LambdaArnUtils {
         try {
             String resource = AwsArnUtils.parse(uri).resource();
             String[] parts = resource.split("/");
-            if (parts.length >= 4 && "path".equals(parts[0]) && "functions".equals(parts[2])) {
+            if (parts.length >= 4 && ApiGatewayIntegrationResourceType.PATH.stem().equals(parts[0]) && "functions".equals(parts[2])) {
                 return extractFunctionReferenceFromUri(String.join("/", Arrays.copyOfRange(parts, 3, parts.length)));
             }
             return uri.split("/", 2)[0];

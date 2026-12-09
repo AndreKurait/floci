@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,7 +18,6 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
-import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -706,7 +706,7 @@ public class NeptuneService {
                 snapshotTags.putAll(tags);
             }
             NeptuneClusterSnapshot snapshot = new NeptuneClusterSnapshot(id,
-                    regionResolver.buildArn("rds", currentRegion(), RdsResourceType.DB_CLUSTER_SNAPSHOT.prefix() + id),
+                    regionResolver.buildArn("rds", currentRegion(), NeptuneResourceType.CLUSTER_SNAPSHOT.prefix() + id),
                     source.getDbClusterIdentifier(), source.getDbClusterArn(), source.getEngineVersion(),
                     source.isIamDatabaseAuthenticationEnabled(), source.getCreatedAt(), Instant.now(),
                     snapshotSettings(source, source.isDeletionProtection()), snapshotTags, mock, archive);
@@ -1062,12 +1062,12 @@ public class NeptuneService {
         }
         String type = resource.substring(0, separator);
         String id = resource.substring(separator + 1);
-        return switch (type) {
-            case "cluster-snapshot" -> {
+        return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), type)) {
+            case CLUSTER_SNAPSHOT -> {
                 NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(resourceName);
                 yield new TagTarget(snapshot.tags(), updated -> putSnapshot(snapshot.withTags(updated)));
             }
-            case "cluster" -> {
+            case CLUSTER -> {
                 NeptuneCluster cluster = scanClusters().stream()
                         .filter(c -> resourceName.equalsIgnoreCase(c.getDbClusterArn()))
                         .findFirst()
@@ -1078,7 +1078,7 @@ public class NeptuneService {
                     putCluster(cluster);
                 });
             }
-            case "db" -> {
+            case DB_INSTANCE -> {
                 NeptuneInstance instance = scanInstances().stream()
                         .filter(i -> resourceName.equalsIgnoreCase(i.getDbInstanceArn()))
                         .findFirst()
@@ -1089,7 +1089,7 @@ public class NeptuneService {
                     putInstance(instance);
                 });
             }
-            default -> throw new AwsException("InvalidParameterValue",
+            case null, default -> throw new AwsException("InvalidParameterValue",
                     "Tagging for resource type '" + type + "' is not supported by Neptune in Floci: " + resourceName, 400);
         };
     }

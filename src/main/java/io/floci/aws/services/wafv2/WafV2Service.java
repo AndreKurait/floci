@@ -439,7 +439,7 @@ public class WafV2Service {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] path = parsed.resource().split("/", -1);
-        if (path.length != 4 || !"regional".equals(path[0]) && !"global".equals(path[0])) {
+        if (path.length != 4 || !WafV2Scope.REGIONAL.stem().equals(path[0]) && !WafV2Scope.CLOUDFRONT.stem().equals(path[0])) {
             return Map.of();
         }
         StorageBackend<String, ? extends WafV2Resource> store = switch (path[1]) {
@@ -454,7 +454,7 @@ public class WafV2Service {
         }
         String key;
         try {
-            key = key("global".equals(path[0]) ? "CLOUDFRONT" : "REGIONAL", path[3], parsed.region());
+            key = key(WafV2Scope.CLOUDFRONT.stem().equals(path[0]) ? "CLOUDFRONT" : "REGIONAL", path[3], parsed.region());
         } catch (AwsException e) {
             return Map.of();
         }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.*;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
@@ -3681,8 +3682,8 @@ public class IamQueryHandler {
      */
     private AccessAdvisorTarget resolveAccessAdvisorTarget(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
                 IamUser user = requireMatchingArn(iamService.getUser(parsed.name()).getArn(), arn,
                         iamService.getUser(parsed.name()));
                 // The report lists "every AWS service that the resource could access using
@@ -3696,12 +3697,12 @@ public class IamQueryHandler {
                 documents.addAll(iamService.implicitUserGrants(accountId, arn));
                 yield new AccessAdvisorTarget(documents, List.of(entityOf(user)));
             }
-            case "role" -> {
+            case ROLE -> {
                 IamRole role = requireMatchingArn(iamService.getRole(parsed.name()).getArn(), arn,
                         iamService.getRole(parsed.name()));
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), List.of(entityOf(role)));
             }
-            case "group" -> {
+            case GROUP -> {
                 IamGroup group = requireMatchingArn(iamService.getGroup(parsed.name()).getArn(), arn,
                         iamService.getGroup(parsed.name()));
                 List<ServiceLastAccessedEntity> members = new ArrayList<>();
@@ -3713,7 +3714,7 @@ public class IamQueryHandler {
                 }
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), members);
             }
-            case "policy" -> {
+            case POLICY -> {
                 IamPolicy policy = iamService.getPolicy(arn);
                 IamService.PolicyEntities holders = iamService.listEntitiesForPolicy(arn);
                 // A user reached through an attached group could have used the policy exactly as a
@@ -3738,7 +3739,7 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(List.of(defaultPolicyDocument(policy)),
                         List.copyOf(byArn.values()));
             }
-            default -> throw new AwsException("InvalidInput",
+            case null, default -> throw new AwsException("InvalidInput",
                     "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
         };
     }
@@ -3810,8 +3811,8 @@ public class IamQueryHandler {
      */
     private List<GrantingPolicy> policiesForIdentity(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
                 IamUser user = iamService.getUser(parsed.name());
                 requireMatchingArn(user.getArn(), arn, user);
                 List<GrantingPolicy> policies = new ArrayList<>();
@@ -3821,14 +3822,14 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            case "group" -> {
+            case GROUP -> {
                 IamGroup group = iamService.getGroup(parsed.name());
                 requireMatchingArn(group.getArn(), arn, group);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectGroupPolicies(group.getGroupName(), policies);
                 yield policies;
             }
-            case "role" -> {
+            case ROLE -> {
                 IamRole role = iamService.getRole(parsed.name());
                 requireMatchingArn(role.getArn(), arn, role);
                 List<GrantingPolicy> policies = new ArrayList<>();
@@ -3841,7 +3842,7 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            default -> throw new AwsException("InvalidInput",
+            case null, default -> throw new AwsException("InvalidInput",
                     "The ARN " + arn + " must identify an IAM user, group, or role.", 400);
         };
     }

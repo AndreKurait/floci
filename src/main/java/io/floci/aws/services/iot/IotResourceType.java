@@ -17,7 +17,8 @@ public enum IotResourceType implements ArnResourcePrefix {
     PACKAGE("package/"),
     CLIENT("client/"),
     TOPIC("topic/"),
-    COMMAND("command/");
+    COMMAND("command/"),
+    TOPIC_FILTER("topicfilter/");
 
     private final String prefix;
 

@@ -603,10 +603,10 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         if (identifier.isBlank()) {
             throw invalidSource();
         }
-        switch (type) {
-            case "cluster" -> requireClusterSource(rdsService.getDbCluster(identifier, region));
-            case "db" -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
-            default -> throw invalidSource();
+        switch (RdsResourceType.forKind(type)) {
+            case DB_CLUSTER -> requireClusterSource(rdsService.getDbCluster(identifier, region));
+            case DB_INSTANCE -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
+            case null, default -> throw invalidSource();
         }
     }
 

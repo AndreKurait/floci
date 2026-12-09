@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateMaterialException;
@@ -732,14 +733,15 @@ public class IotService {
             return Map.of();
         }
         String id = resource.substring(slash + 1);
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "policy" -> AccountAwareStorageBackend.readInAccount(policyStore, account, policyKey(region, id))
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                IotResourceType.values(), resource.substring(0, slash))) {
+            case POLICY -> AccountAwareStorageBackend.readInAccount(policyStore, account, policyKey(region, id))
                     .filter(policy -> arn.equals(policy.getPolicyArn()))
                     .map(IotPolicy::getTags);
-            case "rule" -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
+            case RULE -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
                     .filter(rule -> arn.equals(rule.getRuleArn()))
                     .map(IotTopicRule::getTags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }

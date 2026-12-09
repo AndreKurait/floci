@@ -1,5 +1,6 @@
 package io.floci.aws.services.fis;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** IAM's lookup of the tags AWS FIS holds on an experiment template, an experiment or an action. */
@@ -22,6 +24,21 @@ class FisStoredTagsTest {
     private static final String ACCOUNT = "000000000000";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @Test
+    void unsupportedResourceKindsKeepEmptyStoredTagsAndRejectTagOperations() {
+        FisService service = service(new InMemoryStorageFactory(ACCOUNT));
+        for (String kind : List.of("safety-lever", "unknown-resource", "EXPERIMENT")) {
+            String arn = "arn:aws:fis:" + REGION + ":" + ACCOUNT + ":" + kind + "/default";
+            assertTrue(service.storedTags(arn).isEmpty());
+            for (Runnable operation : List.<Runnable>of(
+                    () -> service.listTags(REGION, arn),
+                    () -> service.tagResource(REGION, arn, Map.of("owner", "test")),
+                    () -> service.untagResource(REGION, arn, List.of("owner")))) {
+                assertEquals("ValidationException", assertThrows(AwsException.class, operation::run).getErrorCode());
+            }
+        }
+    }
 
     /**
      * The lookup reads the tags of the template, the experiment or the action the ARN names, as the tag calls leave
