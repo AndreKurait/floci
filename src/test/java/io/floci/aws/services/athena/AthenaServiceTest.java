@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -90,7 +92,7 @@ class AthenaServiceTest {
         when(services.athena()).thenReturn(athena);
         when(athena.mock()).thenReturn(false);
 
-        regionResolver = mock(RegionResolver.class);
+        regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
                 config, vertx, ddlBuilder, regionResolver, icebergStatements,
                 mock(IamEnforcementFilter.class));

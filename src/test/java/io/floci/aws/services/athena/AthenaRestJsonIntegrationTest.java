@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -7,12 +8,16 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.ResourceNotFoundException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
@@ -24,6 +29,8 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Athena as the SDKs released since December 2026 send it: REST-JSON, each operation on the route
@@ -62,6 +69,64 @@ class AthenaRestJsonIntegrationTest {
         athena().when().get("/workgroups/primary")
                 .then().statusCode(200)
                 .body("WorkGroup.Name", equalTo("primary"));
+    }
+
+    @Test
+    void preparedStatementRestRoutesShareSdkStateAndHonorPathLabels() {
+        String group = createWorkGroup();
+        String other = createWorkGroup();
+        String path = "/workgroups/" + group + "/prepared-statements";
+        try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.of(REGION))) {
+            athena().body(Map.of("StatementName", "saved", "QueryStatement", "SELECT 1",
+                            "Description", "original", "WorkGroup", other))
+                    .when().post(path).then().statusCode(200);
+            assertEquals("SELECT 1", client.getPreparedStatement(r -> r.workGroup(group)
+                    .statementName("saved")).preparedStatement().queryStatement());
+            assertThrows(ResourceNotFoundException.class, () -> client.getPreparedStatement(
+                    r -> r.workGroup(other).statementName("saved")));
+
+            athena().when().get(path + "/saved").then().statusCode(200)
+                    .body("PreparedStatement.WorkGroupName", equalTo(group))
+                    .body("PreparedStatement.Description", equalTo("original"));
+            athena().body(Map.of("QueryStatement", "SELECT 2", "StatementName", "redirected", "WorkGroup", other))
+                    .when().patch(path + "/saved").then().statusCode(200);
+            assertEquals("SELECT 2", client.getPreparedStatement(r -> r.workGroup(group)
+                    .statementName("saved")).preparedStatement().queryStatement());
+            assertEquals("original", client.getPreparedStatement(r -> r.workGroup(group)
+                    .statementName("saved")).preparedStatement().description());
+            assertThrows(ResourceNotFoundException.class, () -> client.getPreparedStatement(
+                    r -> r.workGroup(other).statementName("redirected")));
+
+            athena().body(Map.of("PreparedStatementNames", List.of("saved", "missing")))
+                    .when().post("/workgroups/" + group + "/batch-get-prepared-statements")
+                    .then().statusCode(200)
+                    .body("PreparedStatements.StatementName", equalTo(List.of("saved")))
+                    .body("UnprocessedPreparedStatementNames.StatementName", equalTo(List.of("missing")))
+                    .body("UnprocessedPreparedStatementNames.ErrorCode", equalTo(List.of("STATEMENTNAME_NOT_FOUND")));
+            athena().when().delete(path + "/saved").then().statusCode(200);
+            assertThrows(ResourceNotFoundException.class, () -> client.getPreparedStatement(
+                    r -> r.workGroup(group).statementName("saved")));
+        }
+    }
+
+    @Test
+    void batchQueryExecutionRestRouteReadsSdkQueriesAndReportsMissingIds() {
+        String group = createWorkGroup();
+        String missing = UUID.randomUUID().toString();
+        try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.of(REGION))) {
+            String first = client.startQueryExecution(r -> r.workGroup(group).queryString("SELECT 11")
+                    .resultConfiguration(c -> c.outputLocation("s3://athena-rest-fixture/results/"))).queryExecutionId();
+            String second = client.startQueryExecution(r -> r.workGroup(group).queryString("SELECT 29")
+                    .resultConfiguration(c -> c.outputLocation("s3://athena-rest-fixture/results/"))).queryExecutionId();
+            athena().body(Map.of("QueryExecutionIds", List.of(second, missing, first)))
+                    .when().post("/batch-get-query-executions").then().statusCode(200)
+                    .body("QueryExecutions.QueryExecutionId", equalTo(List.of(second, first)))
+                    .body("QueryExecutions.Query", equalTo(List.of("SELECT 29", "SELECT 11")))
+                    .body("UnprocessedQueryExecutionIds.QueryExecutionId", equalTo(List.of(missing)))
+                    .body("UnprocessedQueryExecutionIds.ErrorCode", equalTo(List.of("QUERY_EXECUTION_NOT_FOUND")));
+            assertEquals("SELECT 11", client.getQueryExecution(r -> r.queryExecutionId(first)).queryExecution().query());
+            assertEquals("SELECT 29", client.getQueryExecution(r -> r.queryExecutionId(second)).queryExecution().query());
+        }
     }
 
     @Test
@@ -354,7 +419,7 @@ class AthenaRestJsonIntegrationTest {
         athena().when().get("/query-executions/rest-execution/runtime-statistics")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
-        athena().body("{}").when().post("/workgroups/primary/prepared-statements")
+        athena().when().get("/workgroups/primary/prepared-statements")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
         athena().body("{}").when().put("/workgroups/primary")
