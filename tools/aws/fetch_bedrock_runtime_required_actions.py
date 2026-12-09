@@ -97,6 +97,12 @@ def operations(reference: dict) -> list[str]:
     return sorted(found)
 
 
+def specified_operations(reference: dict) -> list[str]:
+    """Runtime operations whose API pages may identify their inference target, independent of action-name mapping."""
+    return sorted(operation["Name"] for operation in reference.get("Operations", [])
+                  if {sdk.get("Name") for sdk in operation.get("SDK") or []} == {CLIENT})
+
+
 def requirement(operation: str, page: str) -> list[str]:
     """The operation's sentence saying the action it requires permission for, and the sentences after it in its
     paragraph."""
@@ -176,21 +182,23 @@ SENTENCES = {"omitted": omitted, "specified": specified}
 
 def build(reference: dict, pages: dict[str, str]) -> dict:
     named = operations(reference)
+    specified = specified_operations(reference)
     return {
         "_source": {
-            "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in named)],
+            "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in sorted(set(named + specified)))],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it "
                     "requires permission for, for the operations the Service Reference lists as authorized by "
                     "several actions, none of their own name, copied as it stands with the action it names, and "
                     "the sentence after it saying what a request leaving a member out acts on, with the member, "
-                    "the value it stands for and the type it names, and the note saying which member names the "
-                    "resources inference actions deny, with the member and the actions.",
+                    "the value it stands for and the type it names. Target-member notes are read for every runtime "
+                    "operation, including ones with an action of their own name or a single authorized action, "
+                    "with the member and the actions.",
         },
         "required": [read_required(operation, pages[operation]) for operation in named],
         "omitted": [found for operation in named for found in read_omitted(operation, pages[operation])],
-        "specified": [found for operation in named for found in read_specified(operation, pages[operation])],
+        "specified": [found for operation in specified for found in read_specified(operation, pages[operation])],
     }
 
 
@@ -201,9 +209,10 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
-    """The Service Reference and the page of each operation `operations` keeps."""
+    """The Service Reference and pages needed for required-action and target-member sentences."""
     reference = json.loads(fetch(REFERENCE))
-    return reference, {operation: fetch(API_PAGE.format(operation=operation)) for operation in operations(reference)}
+    named = sorted(set(operations(reference) + specified_operations(reference)))
+    return reference, {operation: fetch(API_PAGE.format(operation=operation)) for operation in named}
 
 
 def stale(vendored: dict, reference: dict, pages: dict[str, str]) -> bool:

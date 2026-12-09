@@ -41,9 +41,11 @@ class AppConfigNativeUpdateDiskFailureTest {
                 ? service.createEnvironment(app, Map.of("Name", "owned-env", "Description", "original")).getId()
                 : service.createDeploymentStrategy(Map.of("Name", "owned-strategy", "Description", "original",
                         "GrowthFactor", 20, "DeploymentDurationInMinutes", 10, "FinalBakeTimeInMinutes", 2)).getId();
-        Object original = environment ? service.getEnvironment(app, id) : service.getDeploymentStrategy(id);
-        JsonNode before = snapshot(original);
+        Object response = environment ? service.getEnvironment(app, id) : service.getDeploymentStrategy(id);
+        JsonNode before = snapshot(response);
         String key = ACCOUNT + "/" + REGION + "/" + id;
+        Object original = disk.get(key).orElseThrow();
+        assertEquals(before, snapshot(original));
         assertSame(original, disk.get(key).orElseThrow());
         byte[] committed = Files.readAllBytes(snapshot);
         Files.delete(snapshot);
