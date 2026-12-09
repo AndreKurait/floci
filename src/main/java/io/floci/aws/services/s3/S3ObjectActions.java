@@ -60,15 +60,17 @@ public final class S3ObjectActions {
 
     /**
      * The actions a PutObject, CopyObject or CreateMultipartUpload needs besides {@code s3:PutObject},
-     * one for each thing its headers set on the new object: an ACL, a retention period, a legal hold.
-     * The permissions table marks each one conditionally required for all three operations. The
-     * s3:PutObjectTagging the tags it sets need is the tag-on-create table's.
+     * one for each thing its headers set on the new object: an ACL other than the default private
+     * ACL, a retention period, or a legal hold. The permissions table marks each one conditionally
+     * required for all three operations. Tags are evaluated through the tag-on-create table.
      *
      * @param header reads one request header, null when it is absent
      */
     public static List<String> objectCreationActions(Function<String, String> header) {
         List<String> actions = new ArrayList<>();
-        if (header.apply("x-amz-acl") != null || GRANT_HEADERS.stream().anyMatch(name -> header.apply(name) != null)) {
+        String cannedAcl = header.apply("x-amz-acl");
+        if ((cannedAcl != null && !"private".equals(cannedAcl))
+                || GRANT_HEADERS.stream().anyMatch(name -> header.apply(name) != null)) {
             actions.add("s3:PutObjectAcl");
         }
         if (header.apply("x-amz-object-lock-mode") != null
@@ -116,7 +118,7 @@ public final class S3ObjectActions {
      * @param now    the moment {@code s3:object-lock-remaining-retention-days} counts from
      */
     public static Map<String, List<String>> objectCreationConditions(Function<String, String> header, Instant now) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        Map<String, List<String>> conditions = new LinkedHashMap<>(cannedAclConditions(header));
         Map<String, List<String>> lock = objectLockConditions(header.apply("x-amz-object-lock-mode"),
                 header.apply("x-amz-object-lock-retain-until-date"), header.apply("x-amz-object-lock-legal-hold"),
                 now);
@@ -126,6 +128,12 @@ public final class S3ObjectActions {
         conditions.putAll(encryptionConditions(header.apply("x-amz-server-side-encryption"),
                 header.apply("x-amz-server-side-encryption-aws-kms-key-id")));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /** The requested canned ACL, without inventing a private ACL when the header is absent. */
+    public static Map<String, List<String>> cannedAclConditions(Function<String, String> header) {
+        String acl = header.apply("x-amz-acl");
+        return acl == null ? Map.of() : Map.of("s3:x-amz-acl", List.of(acl));
     }
 
     /**
