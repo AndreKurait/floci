@@ -19,6 +19,21 @@ public final class VpcRouteSelection {
 
     public static List<Entry> entries(String vpc, String subnet, List<RouteTable> tables,
                                      Function<String, List<String>> prefixLists) {
+        List<Entry> result = new ArrayList<>();
+        for (Route route : subnetRoutes(vpc, subnet, tables)) {
+            if (route.getDestinationCidrBlock() != null) {
+                result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
+            } else if (route.getDestinationPrefixListId() != null) {
+                prefixLists.apply(route.getDestinationPrefixListId()).stream()
+                        .filter(value -> !value.contains(":"))
+                        .forEach(value -> result.add(new Entry(cidr(value), route)));
+            }
+        }
+        result.sort(Comparator.comparingInt((Entry entry) -> entry.destination().prefix()).reversed());
+        return List.copyOf(result);
+    }
+
+    static List<Route> subnetRoutes(String vpc, String subnet, List<RouteTable> tables) {
         List<RouteTable> owned = tables.stream().filter(table -> vpc.equals(table.getVpcId())).toList();
         List<RouteTable> explicit = owned.stream().filter(table -> table.getAssociations().stream()
                 .anyMatch(association -> !association.isMain() && subnet.equals(association.getSubnetId())
@@ -31,20 +46,7 @@ public final class VpcRouteSelection {
         if (selected.size() > 1) {
             throw new IllegalStateException("Subnet has ambiguous native route-table associations: " + subnet);
         }
-        List<Entry> result = new ArrayList<>();
-        for (RouteTable table : selected) {
-            for (Route route : table.getRoutes()) {
-                if (route.getDestinationCidrBlock() != null) {
-                    result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
-                } else if (route.getDestinationPrefixListId() != null) {
-                    prefixLists.apply(route.getDestinationPrefixListId()).stream()
-                            .filter(value -> !value.contains(":"))
-                            .forEach(value -> result.add(new Entry(cidr(value), route)));
-                }
-            }
-        }
-        result.sort(Comparator.comparingInt((Entry entry) -> entry.destination().prefix()).reversed());
-        return List.copyOf(result);
+        return selected.stream().flatMap(table -> table.getRoutes().stream()).toList();
     }
 
     public static Optional<Route> to(String address, List<Entry> entries) {
@@ -99,7 +101,7 @@ public final class VpcRouteSelection {
         return targets == 1;
     }
 
-    private static boolean sameTarget(Route first, Route second) {
+    static boolean sameTarget(Route first, Route second) {
         return target(first).equals(target(second));
     }
 
