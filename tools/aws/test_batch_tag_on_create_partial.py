@@ -65,7 +65,7 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
                                      "requestTags": True, "clients": ["batch"]}
     monkeypatch.setattr(r, "tag_on_create_operations", lambda documents: dict(sorted(upstream.items())))
     monkeypatch.setattr(r, "with_rest_operations", lambda upstream, documents, given, scopes: upstream)
-    monkeypatch.setattr(r, "rest_operations", lambda data: {})
+    monkeypatch.setattr(r, "rest_operations", lambda data, scopes, namespaces: {})
     monkeypatch.setattr(r, "rest_scopes", lambda data: {})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {})
     # The synthetic reference and models carry no source-fetch questions. Validation below
@@ -77,7 +77,9 @@ def test_regeneration_preserves_every_existing_namespace_operation_set(monkeypat
     monkeypatch.setattr(r, "entry_for", lambda operation, value, models:
                         copy.deepcopy(vendored["operations"].get(operation, document()["operations"]["batch:CreateSchedulingPolicy"])))
     monkeypatch.setattr(r, "resource_arns", lambda documents, namespaces: vendored["resourceArns"])
-    generated = r.build([], "fixture", tmp_path, "fixture")
+    documents = [{"Name": "s3", "Actions": [{"Name": "TagResource",
+                  "Annotations": {"Properties": {"IsTaggingOnly": True}}}]}]
+    generated = r.build(documents, "fixture", tmp_path, "fixture")
     assert r.validate(generated) == []
     assert {name: value for name, value in generated["operations"].items()
             if not name.startswith("batch:")} == original
