@@ -14,8 +14,9 @@ import java.util.Set;
 @ApplicationScoped
 public class AppConfigResourceArns implements StoredResourceArns {
     private static final Set<String> APPLICATION_TYPES = Set.of(
-            "application", "environment", "configurationprofile", "hostedconfigurationversion",
-            "configuration", "deployment");
+            AppConfigResourceType.APPLICATION.kind(), AppConfigResourceType.ENVIRONMENT.kind(),
+            AppConfigResourceType.CONFIGURATION_PROFILE.kind(), "hostedconfigurationversion",
+            AppConfigResourceType.CONFIGURATION.kind(), AppConfigResourceType.DEPLOYMENT.kind());
 
     private final AppConfigService appConfig;
     private final AppConfigDataService data;
@@ -44,7 +45,7 @@ public class AppConfigResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "application".equals(type) && names.size() == 1
+        return AppConfigResourceType.APPLICATION.kind().equals(type) && names.size() == 1
                 ? findByVariables(type, Map.of("ApplicationId", names.getFirst()), region) : Optional.empty();
     }
 
@@ -54,7 +55,8 @@ public class AppConfigResourceArns implements StoredResourceArns {
             return Optional.empty();
         }
         try {
-            if ("deploymentstrategy".equals(type) && variables.containsKey("DeploymentStrategyId")) {
+            if (AppConfigResourceType.DEPLOYMENT_STRATEGY.kind().equals(type)
+                    && variables.containsKey("DeploymentStrategyId")) {
                 String strategy = appConfig.getDeploymentStrategy(variables.get("DeploymentStrategyId")).getId();
                 return Optional.of(regions.buildArn("appconfig", region, AppConfigResourceType.DEPLOYMENT_STRATEGY.resource(strategy)));
             }

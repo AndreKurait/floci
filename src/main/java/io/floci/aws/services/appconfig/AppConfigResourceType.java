@@ -12,9 +12,14 @@ public enum AppConfigResourceType {
     DEPLOYMENT_STRATEGY(ArnResourcePath.root("deploymentstrategy/"));
 
     private final ArnResourcePath path;
+    private final String kind;
 
     AppConfigResourceType(ArnResourcePath path) {
         this.path = path;
+        String segment = path.segment();
+        int start = segment.startsWith("/") ? 1 : 0;
+        int end = segment.endsWith("/") ? segment.length() - 1 : segment.length();
+        this.kind = segment.substring(start, end);
     }
 
     AppConfigResourceType(AppConfigResourceType parent, String segment) {
@@ -23,6 +28,10 @@ public enum AppConfigResourceType {
 
     public String segment() {
         return path.segment();
+    }
+
+    public String kind() {
+        return kind;
     }
 
     public String resource(String... identifiers) {

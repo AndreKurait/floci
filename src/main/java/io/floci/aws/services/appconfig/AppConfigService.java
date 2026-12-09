@@ -52,10 +52,12 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class AppConfigService implements Resettable {
     private static final Logger LOG = Logger.getLogger(AppConfigService.class);
+    private static final String READY_FOR_DEPLOYMENT = "ReadyForDeployment";
 
     private final RegionScopedStorage<Application> applicationStore;
     private final RegionScopedStorage<Environment> environmentStore;
@@ -247,16 +249,60 @@ public class AppConfigService implements Resettable {
         env.setApplicationId(appId);
         env.setName((String) request.get("Name"));
         env.setDescription((String) request.get("Description"));
-        env.setState("READY");
+        env.setState(READY_FOR_DEPLOYMENT);
         env.setMonitors(monitors);
         env.setTags(tags);
         environmentStore.put(env.getId(), env);
         return env;
     }
 
-    public Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+    public synchronized Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        return withState(storedEnvironment(applicationIdentifier, environmentIdentifier));
+    }
+
+    /** Fails as {@link #getEnvironment} does when the environment does not exist, without deriving its state. */
+    public void requireEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        storedEnvironment(applicationIdentifier, environmentIdentifier);
+    }
+
+    private Environment storedEnvironment(String applicationIdentifier, String environmentIdentifier) {
         String appId = resolveApplication(applicationIdentifier).getId();
         return resolveEnvironment(appId, environmentIdentifier);
+    }
+
+    /** {@link #withState(Environment, List)} over the environment's own deployments. */
+    private Environment withState(Environment env) {
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
+    }
+
+    /**
+     * A copy of the environment whose State is the one AppConfig reports for it, which follows its
+     * deployments: {@code Deploying} while one is deploying or baking, otherwise the outcome of the
+     * latest one. AppConfig writes this State in CamelCase ({@code ReadyForDeployment},
+     * {@code RolledBack}...) even though its API model lists the values in upper case, as the
+     * deployment states are.
+     */
+    private Environment withState(Environment env, List<Deployment> deployments) {
+        List<Deployment> current = deployments.stream().map(this::refreshDeployment).toList();
+        String state = READY_FOR_DEPLOYMENT;
+        if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
+            state = "Deploying";
+        } else {
+            Optional<Deployment> latest = current.stream()
+                    .max(Comparator.comparingInt(Deployment::getDeploymentNumber));
+            if (latest.isPresent()) {
+                state = switch (String.valueOf(latest.get().getState())) {
+                    case "ROLLING_BACK" -> "RollingBack";
+                    case "ROLLED_BACK" -> "RolledBack";
+                    case "REVERTED" -> "Reverted";
+                    default -> READY_FOR_DEPLOYMENT;
+                };
+            }
+        }
+        Environment answer = copy(env);
+        answer.setState(state);
+        return answer;
     }
 
     public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier) {
@@ -309,11 +355,19 @@ public class AppConfigService implements Resettable {
                 .toList();
     }
 
-    public PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
-                                                              Integer maxResults, String nextToken) {
+    public synchronized PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
+                                                                           Integer maxResults, String nextToken) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String scope = "appconfig-environments:" + regions.getAccountId() + ":" + regions.getRegion() + ":" + appId;
-        return pageAppConfigList(listEnvironments(appId), Environment::getId, maxResults, nextToken, scope);
+        PaginatedResult<Environment> page = pageAppConfigList(listEnvironments(appId), Environment::getId,
+                maxResults, nextToken, scope);
+        // One scan of the application's deployments serves the whole page.
+        Map<String, List<Deployment>> deployments = deploymentStore.scan(key -> key.startsWith(appId + "::")).stream()
+                .filter(deployment -> deployment.getEnvironmentId() != null)
+                .collect(Collectors.groupingBy(Deployment::getEnvironmentId));
+        return new PaginatedResult<>(page.items().stream()
+                .map(env -> withState(env, deployments.getOrDefault(env.getId(), List.of())))
+                .toList(), page.nextToken());
     }
 
     /** The environment whose ID is exactly {@code environmentId}, in whichever application holds it. */
@@ -348,6 +402,7 @@ public class AppConfigService implements Resettable {
      * {@code AWS::AppConfig::Environment} does: all three are written, so a null description or
      * monitor list clears it. The monitors are checked as CreateEnvironment checks them, before
      * anything is written. The native PATCH overload preserves omitted members instead.
+     * The answer carries the State that {@link #getEnvironment} reports.
      */
     public synchronized Environment updateEnvironment(String applicationId, String environmentId, String name,
                                                       String description, Object monitors) {
@@ -359,7 +414,7 @@ public class AppConfigService implements Resettable {
         env.setDescription(description);
         env.setMonitors(checked);
         environmentStore.put(env.getId(), env);
-        return env;
+        return withState(env);
     }
 
     /** The request's Monitors, checked against the limits AWS documents for CreateEnvironment. */
@@ -1540,7 +1595,7 @@ public class AppConfigService implements Resettable {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
         if (!parsed.region().equals(regions.getRegion()) || !parsed.accountId().equals(regions.getAccountId())
-                || parts.length < 2 || !"application".equals(parts[0])) {
+                || parts.length < 2 || !AppConfigResourceType.APPLICATION.kind().equals(parts[0])) {
             return Optional.empty();
         }
         try {
@@ -1549,11 +1604,12 @@ public class AppConfigService implements Resettable {
             String resource;
             if (parts.length == 2) {
                 resource = application;
-            } else if (parts.length == 4 && "environment".equals(parts[2])) {
+            } else if (parts.length == 4 && AppConfigResourceType.ENVIRONMENT.kind().equals(parts[2])) {
                 resource = application + AppConfigResourceType.ENVIRONMENT.segment() + resolveEnvironment(appId, parts[3]).getId();
-            } else if (parts.length == 4 && "configurationprofile".equals(parts[2])) {
+            } else if (parts.length == 4 && AppConfigResourceType.CONFIGURATION_PROFILE.kind().equals(parts[2])) {
                 resource = application + AppConfigResourceType.CONFIGURATION_PROFILE.segment() + resolveConfigurationProfile(appId, parts[3]).getId();
-            } else if (parts.length == 6 && "environment".equals(parts[2]) && "configuration".equals(parts[4])) {
+            } else if (parts.length == 6 && AppConfigResourceType.ENVIRONMENT.kind().equals(parts[2])
+                    && AppConfigResourceType.CONFIGURATION.kind().equals(parts[4])) {
                 resource = application + AppConfigResourceType.ENVIRONMENT.segment() + resolveEnvironment(appId, parts[3]).getId()
                         + AppConfigResourceType.CONFIGURATION.segment() + resolveConfigurationProfile(appId, parts[5]).getId();
             } else {
@@ -1585,10 +1641,10 @@ public class AppConfigService implements Resettable {
                     .orElse(Map.of());
         }
         String[] environmentPath = id.split("/", -1);
-        if (environmentPath.length == 3 && "environment".equals(environmentPath[1])) {
+        if (environmentPath.length == 3 && AppConfigResourceType.ENVIRONMENT.kind().equals(environmentPath[1])) {
             return storedEnvironmentTags(parsed, environmentPath[0], environmentPath[2]);
         }
-        if (environmentPath.length == 3 && "configurationprofile".equals(environmentPath[1])) {
+        if (environmentPath.length == 3 && AppConfigResourceType.CONFIGURATION_PROFILE.kind().equals(environmentPath[1])) {
             String appId = environmentPath[0];
             String profileId = environmentPath[2];
             return profileStore.readInAccount(parsed.accountId(), parsed.region(), profileId)
@@ -1625,17 +1681,17 @@ public class AppConfigService implements Resettable {
     }
 
     public Map<String, String> getEnvironmentTags(String appId, String envId) {
-        return getEnvironment(appId, envId).getTags();
+        return storedEnvironment(appId, envId).getTags();
     }
 
     public synchronized void tagEnvironment(String appId, String envId, Map<String, String> tags) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         env.getTags().putAll(tags);
         environmentStore.put(env.getId(), env);
     }
 
     public synchronized void untagEnvironment(String appId, String envId, List<String> tagKeys) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         tagKeys.forEach(env.getTags()::remove);
         environmentStore.put(env.getId(), env);
     }
