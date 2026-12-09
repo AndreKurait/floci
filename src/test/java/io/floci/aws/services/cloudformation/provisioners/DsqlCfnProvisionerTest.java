@@ -131,6 +131,35 @@ class DsqlCfnProvisionerTest {
         assertEquals(TestTime.DEFAULT_START.plus(Duration.ofMinutes(5)), time.now());
     }
 
+    @Test
+    void aCreateWaitsForTheClusterToBecomeActive() {
+        DsqlCluster creating = cluster("CREATING", Map.of());
+        DsqlCluster active = cluster("ACTIVE", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.getCluster(REGION, ID)).thenReturn(creating, active);
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props("{}"), context(null));
+
+        assertEquals(ID, resource.getPhysicalId());
+        assertEquals("ACTIVE", resource.getAttributes().get("Status"));
+        verify(dsql, times(2)).getCluster(REGION, ID);
+    }
+
+    @Test
+    void aFailedClusterFailsTheCreate() {
+        DsqlCluster creating = cluster("CREATING", Map.of());
+        DsqlCluster failed = cluster("FAILED", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.getCluster(REGION, ID)).thenReturn(failed).thenThrow(new AssertionError("Polled after FAILED"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props("{}"), context(null)));
+
+        assertEquals("InternalFailure", error.getErrorCode());
+        assertEquals("Cluster " + ID + " did not become ACTIVE (status FAILED)", error.getMessage());
+    }
+
     /** A created cluster that reads as CREATING until the timeline reaches {@code instant}; always, when null. */
     private DsqlCluster createdClusterBecomes(String status, Instant instant) {
         DsqlCluster cluster = cluster("CREATING", Map.of());
