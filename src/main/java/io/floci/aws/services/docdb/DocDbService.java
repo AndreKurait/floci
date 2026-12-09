@@ -1194,13 +1194,14 @@ public class DocDbService {
             return;
         }
         try {
-            if (cluster.getContainerId() == null) {
+            String containerId = cluster.getContainerId();
+            if (containerId == null) {
                 throw new IllegalStateException("No running MongoDB backend is available for the restored cluster");
             }
-            containerManager.restoreCluster(cluster.getContainerId(), data);
+            containerManager.restoreCluster(containerId, data);
         } catch (RuntimeException e) {
             try {
-                discardRestoredCluster(cluster.getDbClusterIdentifier());
+                discardRestoredCluster(cluster);
             } catch (RuntimeException cleanup) {
                 LOG.warnv(cleanup, "Could not remove DocDB cluster {0} after its failed restore",
                         cluster.getDbClusterIdentifier());
@@ -1215,10 +1216,13 @@ public class DocDbService {
      * Removes a cluster this restore just created and could not load. It bypasses deletion
      * protection, which the request may have asked for: the caller never received the cluster.
      */
-    private void discardRestoredCluster(String id) {
+    private void discardRestoredCluster(DocDbCluster restored) {
+        String id = restored.getDbClusterIdentifier();
         String region = regionResolver.getRegion();
-        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
-            findCluster(region, id).ifPresent(cluster -> removeCluster(region, cluster, true));
+        synchronized (lockFor(DocDbResourceType.CLUSTER.resource(key(region, id)))) {
+            findCluster(region, id)
+                    .filter(cluster -> Objects.equals(cluster.getDbClusterResourceId(), restored.getDbClusterResourceId()))
+                    .ifPresent(cluster -> removeCluster(region, cluster, true));
         }
     }
 

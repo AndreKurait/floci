@@ -46,7 +46,7 @@ public class LambdaCodeSigningConfigService {
     private static final int LIST_PAGE_SIZE = 10000;
     private static final Pattern CODE_SIGNING_CONFIG_ARN = Pattern.compile(
             "arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:code-signing-config:csc-[a-z0-9]{17}");
+                    + ":\\d{12}:" + LambdaResourceType.CODE_SIGNING_CONFIG.prefix() + "csc-[a-z0-9]{17}");
     private static final int ARN_MAX_LENGTH = 200;
 
     /** The model documents Warn as the default when the request names no policy. */

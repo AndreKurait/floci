@@ -86,7 +86,8 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
         created.setName(name);
         created.setId(UUID.randomUUID().toString());
         created.setComment(effectiveComment);
-        created.setArn(regionResolver.buildGlobalArn("cloudfront", "key-value-store/" + created.getId()));
+        created.setArn(regionResolver.buildGlobalArn("cloudfront",
+                CloudFrontResourceType.KEY_VALUE_STORE.prefix() + created.getId()));
         created.setStatus(STATUS_READY);
         created.setEtag(newEtag());
         created.setDataEtag(newEtag());

@@ -48,7 +48,7 @@ public class EmrStudioService {
     // "A Studio can have a maximum of 5 subnets."
     static final int MAX_SUBNETS = 5;
     // A Studio's ARN's resource, before its id.
-    static final String STUDIO_RESOURCE = "studio/";
+    static final String STUDIO_RESOURCE = EmrResourceType.STUDIO.prefix();
     // Where a Studio's URL points; nothing answers there, as Floci serves no Studio.
     static final String URL_PATH = "/_aws/emr/studios/";
     // A page of ListStudios or ListStudioSessionMappings: no source gives AWS's size; EMR's other Marker lists give 50.

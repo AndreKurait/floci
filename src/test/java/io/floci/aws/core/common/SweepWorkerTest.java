@@ -27,11 +27,6 @@ class SweepWorkerTest {
         return new SweepWorker("test-sweep", enabled, 60, false, sweep);
     }
 
-    private static SweepWorker timed(TestTime time, long intervalSeconds, boolean sweepAtStart,
-                                     Consumer<Instant> sweep) {
-        return new SweepWorker("test-sweep", intervalSeconds, sweepAtStart, sweep, time.scheduler(), time.clock());
-    }
-
     private static void awaitQueuedSweeps(SweepWorker worker, int expected) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (worker.queuedSweeps() < expected) {
@@ -163,7 +158,31 @@ class SweepWorkerTest {
     }
 
     @Test
-    void startWaitsOneIntervalBeforeTheFirstSweepByDefault() {
+    void startWaitsOneIntervalBeforeTheFirstSweepByDefault() throws Exception {
+        CountDownLatch first = new CountDownLatch(1);
+        SweepWorker worker = new SweepWorker("test-sweep", true, 3600, false, now -> first.countDown());
+        try {
+            worker.start();
+            assertEquals(1, first.getCount());
+        } finally {
+            worker.stop();
+        }
+    }
+
+    @Test
+    void stopWithoutABackgroundThreadDoesNothing() {
+        SweepWorker worker = worker(false, swept::add);
+        worker.start();
+        worker.stop();
+        assertTrue(swept.isEmpty());
+    }
+    private static SweepWorker timed(TestTime time, long intervalSeconds, boolean sweepAtStart,
+                                     Consumer<Instant> sweep) {
+        return new SweepWorker("test-sweep", intervalSeconds, sweepAtStart, sweep, time.scheduler(), time.clock());
+    }
+
+    @Test
+    void controlledSchedulerWaitsOneIntervalBeforeTheFirstSweep() {
         TestTime time = TestTime.create();
         SweepWorker worker = timed(time, 3600, false, swept::add);
         Instant started = time.now();
@@ -275,11 +294,4 @@ class SweepWorkerTest {
         assertEquals(0, time.pendingTasks());
     }
 
-    @Test
-    void stopWithoutABackgroundThreadDoesNothing() {
-        SweepWorker worker = worker(false, swept::add);
-        worker.start();
-        worker.stop();
-        assertTrue(swept.isEmpty());
-    }
 }

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.signer.SignerPlatforms;
+import io.floci.aws.services.signer.SignerResourceType;
 import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.signer.model.SigningProfile;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,7 +42,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern PROFILE_NAME = Pattern.compile("[0-9a-zA-Z_]{2,64}");
     private static final Map<String, Integer> MAX_VALIDITY = Map.of("DAYS", 4105, "MONTHS", 135, "YEARS", 11);
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    private static final String PROFILE_RESOURCE = "/signing-profiles/";
+    private static final String PROFILE_RESOURCE = SignerResourceType.PROFILE.prefix();
     /** The create-only properties the profile was minted from, so an update can tell whether it is replaced. */
     private static final String CREATE_ONLY_ATTR = "FlociSigningProfileCreateOnly";
     /**

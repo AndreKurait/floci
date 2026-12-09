@@ -754,7 +754,7 @@ public class DurableExecutionService implements Resettable {
         execution.setFunctionName(target.functionName());
         execution.setFunctionArn(target.functionArn());
         execution.setVersion(target.version());
-        execution.setExecutionArn(target.functionArn() + "/durable-execution/" + name + "/" + executionId);
+        execution.setExecutionArn(target.functionArn() + LambdaResourceType.DURABLE_EXECUTION.prefix() + name + "/" + executionId);
         execution.setStartTimestamp(now);
         execution.setTraceHeader(traceHeader);
         execution.setInputPayload(request.inputPayload());

@@ -83,7 +83,7 @@ public class ElasticBeanstalkService implements Resettable {
         Instant now = Instant.now();
         BeanstalkApplication app = new BeanstalkApplication();
         app.setApplicationName(name);
-        app.setApplicationArn(regionResolver.buildArn("elasticbeanstalk", region, "application/" + name));
+        app.setApplicationArn(regionResolver.buildArn("elasticbeanstalk", region, ElasticBeanstalkResourceType.APPLICATION.resource(name)));
         app.setDescription(description);
         app.setDateCreated(now);
         app.setDateUpdated(now);
@@ -234,7 +234,7 @@ public class ElasticBeanstalkService implements Resettable {
         env.setEnvironmentId(envId);
         env.setEnvironmentName(environmentName);
         env.setEnvironmentArn(regionResolver.buildArn("elasticbeanstalk", region,
-                "environment/" + applicationName + "/" + environmentName));
+                ElasticBeanstalkResourceType.ENVIRONMENT.prefix() + applicationName + "/" + environmentName));
         env.setDescription(description);
         env.setCname(cname(cnamePrefix, environmentName));
         env.setEndpointUrl("awseb-" + envId + "." + region + ".elasticbeanstalk.local");

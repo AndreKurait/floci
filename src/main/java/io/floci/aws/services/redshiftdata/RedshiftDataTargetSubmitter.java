@@ -145,10 +145,11 @@ public class RedshiftDataTargetSubmitter {
             String cluster = request.path("ClusterIdentifier").asText();
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbuser:" + cluster + "/" + request.path("DbUser").asText()).toString()));
+                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + request.path("DbUser").asText())
+                            .toString()));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            "dbname:" + cluster + "/" + request.path("Database").asText()).toString()));
+                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + request.path("Database").asText()).toString()));
         }
         return permissions;
     }

@@ -504,7 +504,7 @@ public class EksAccessEntryService {
                 && arn.service().equals("eks")
                 && arn.region().isEmpty()
                 && arn.accountId().equals("aws") // partition-literal: the AWS-managed account, "aws" in every partition
-                && arn.resource().matches("cluster-access-policy/[A-Za-z0-9]+");
+                && arn.resource().matches(EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + "[A-Za-z0-9]+");
         if (!accessPolicy) {
             throw invalid("policyArn must identify an EKS cluster access policy");
         }

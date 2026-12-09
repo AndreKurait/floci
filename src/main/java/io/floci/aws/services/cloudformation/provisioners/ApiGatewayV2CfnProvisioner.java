@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -1451,7 +1452,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void reconcileVpcLinkTags(String region, String vpcLinkId, Map<String, String> desired) {
-        String arn = AwsArnUtils.Arn.of("apigateway", region, "", "/vpclinks/" + vpcLinkId).toString();
+        String arn = AwsArnUtils.Arn.of("apigateway", region, "",
+                ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId)).toString();
         Map<String, String> current = apiGatewayV2Service.getTags(arn);
         // Only new or changed tags are sent: TagResource refuses a reserved key, even one the link
         // already carries from its creation.

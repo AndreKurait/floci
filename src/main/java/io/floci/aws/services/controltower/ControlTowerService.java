@@ -490,7 +490,7 @@ public class ControlTowerService {
     }
 
     private boolean isIdentityCenterBaseline(String arn) {
-        return arn != null && arn.endsWith(":enabledbaseline/" + IDENTITY_CENTER_ENABLED_BASELINE_ID);
+        return arn != null && arn.endsWith((":" + ControlTowerResourceType.ENABLED_BASELINE.prefix()) + IDENTITY_CENTER_ENABLED_BASELINE_ID);
     }
 
     public synchronized EnableBaselineResult enableBaseline(String accountId, String region, JsonNode request) {
@@ -645,7 +645,7 @@ public class ControlTowerService {
     }
 
     private static String baselineArn(String region, String baselineId) {
-        return AwsArnUtils.Arn.of("controltower", region, "", "baseline/" + baselineId).toString();
+        return AwsArnUtils.Arn.of("controltower", region, "", ControlTowerResourceType.BASELINE.resource(baselineId)).toString();
     }
 
     private static String shortId() {

@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class DmsService implements Resettable {
@@ -43,7 +44,7 @@ public class DmsService implements Resettable {
     private static final Pattern SUBNET_GROUP_IDENTIFIER = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String SUBNET_GROUP_ID_FILTER = "replication-subnet-group-id";
     private static final int MINIMUM_AVAILABILITY_ZONES = 2;
-    private static final String SUBNET_GROUP_ARN_RESOURCE_TYPE = "subgrp";
+    private static final String SUBNET_GROUP_ARN_RESOURCE_TYPE = DmsResourceType.SUBNET_GROUP.typeName();
     private static final int DEFAULT_MAX_RECORDS = 100;
     private static final int MINIMUM_MAX_RECORDS = 20;
     private static final int MAXIMUM_MAX_RECORDS = 100;
@@ -80,7 +81,7 @@ public class DmsService implements Resettable {
             Set.of("start-replication", "resume-processing", "reload-target");
 
     /** One of the three ARN-addressed resource families and the names DMS uses for it. */
-    private record Kind(String label, AccountAwareStorageBackend<DmsResource> store, String arnType,
+    private record Kind(String label, AccountAwareStorageBackend<DmsResource> store, DmsResourceType arnType,
                         String idMember, String arnMember, int maxIdLength, boolean lowercaseId,
                         Map<String, List<String>> filters) {
     }
@@ -102,21 +103,21 @@ public class DmsService implements Resettable {
                 new TypeReference<Map<String, ReplicationSubnetGroup>>() {});
         TypeReference<Map<String, DmsResource>> type = new TypeReference<>() {};
         this.endpoints = new Kind("Endpoint", storageFactory.create("dms", "dms-endpoints.json", type),
-                "endpoint", "EndpointIdentifier", "EndpointArn", 255, false,
+                DmsResourceType.ENDPOINT, "EndpointIdentifier", "EndpointArn", 255, false,
                 Map.of("endpoint-arn", List.of("EndpointArn"),
                         "endpoint-type", List.of("EndpointType"),
                         "endpoint-id", List.of("EndpointIdentifier"),
                         "engine-name", List.of("EngineName")));
         this.instances = new Kind("Replication instance",
                 storageFactory.create("dms", "dms-replication-instances.json", type),
-                "rep", "ReplicationInstanceIdentifier", "ReplicationInstanceArn", 63, true,
+                DmsResourceType.REPLICATION_INSTANCE, "ReplicationInstanceIdentifier", "ReplicationInstanceArn", 63, true,
                 Map.of("replication-instance-arn", List.of("ReplicationInstanceArn"),
                         "replication-instance-id", List.of("ReplicationInstanceIdentifier"),
                         "replication-instance-class", List.of("ReplicationInstanceClass"),
                         "engine-version", List.of("EngineVersion")));
         this.tasks = new Kind("Replication task",
                 storageFactory.create("dms", "dms-replication-tasks.json", type),
-                "task", "ReplicationTaskIdentifier", "ReplicationTaskArn", 255, false,
+                DmsResourceType.REPLICATION_TASK, "ReplicationTaskIdentifier", "ReplicationTaskArn", 255, false,
                 Map.of("replication-task-arn", List.of("ReplicationTaskArn"),
                         "replication-task-id", List.of("ReplicationTaskIdentifier"),
                         "migration-type", List.of("MigrationType"),
@@ -212,6 +213,14 @@ public class DmsService implements Resettable {
         return create(instances, region, identifier, attributes, request,
                 () -> attributes.putObject("ReplicationSubnetGroup")
                         .put("ReplicationSubnetGroupIdentifier", resolveInstanceSubnetGroup(request, region)));
+    }
+
+    /**
+     * The ARN of the caller's {@code default} replication subnet group in {@code region}, the one a replication
+     * instance a create names no subnet group for goes into ({@link #resolveInstanceSubnetGroup}).
+     */
+    public String defaultSubnetGroupArn(String region) {
+        return regionResolver.buildArn("dms", region, DmsResourceType.SUBNET_GROUP.prefix() + "default");
     }
 
     private String resolveInstanceSubnetGroup(JsonNode request, String region) {
@@ -443,6 +452,75 @@ public class DmsService implements Resettable {
                 .toList();
     }
 
+    /**
+     * The ARN of the caller's endpoint, replication instance, replication task or replication subnet group in
+     * {@code region} that {@code value} names, its identifier or the ARN DMS gave it, read in place; empty for another
+     * type or a value naming none. An endpoint's, an instance's or a task's ARN ends in the id DMS minted, not in its
+     * identifier, so a request naming one by its identifier is checked on the ARN this finds; a subnet group's ends in
+     * its identifier. A resource stored before keys carried the account is the default account's and is found too.
+     */
+    public synchronized Optional<String> storedArn(String type, String value, String region) {
+        if ("ReplicationSubnetGroup".equals(type)) {
+            String identifier = value.toLowerCase(Locale.ROOT);
+            return AccountAwareStorageBackend.readInAccount(subnetGroups, regionResolver.getAccountId(),
+                            storageKey(region, identifier))
+                    .map(group -> regionResolver.buildArn("dms", region,
+                            DmsResourceType.SUBNET_GROUP.prefix() + identifier));
+        }
+        Kind kind = switch (type) {
+            case "Endpoint" -> endpoints;
+            case "ReplicationInstance" -> instances;
+            case "ReplicationTask" -> tasks;
+            default -> null;
+        };
+        if (kind == null) {
+            return Optional.empty();
+        }
+        String identifier = kind.lowercaseId() ? value.toLowerCase(Locale.ROOT) : value;
+        String account = regionResolver.getAccountId();
+        // Every resource of the kind in the Region the handlers can load, pre-multi-account ones of the default account
+        // included, each read where it is.
+        return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
+                .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
+                .flatMap(Optional::stream)
+                .filter(resource -> value.equals(resource.getAttributes().path(kind.arnMember()).asText(null))
+                        || identifier.equals(resource.getAttributes().path(kind.idMember()).asText(null)))
+                .map(resource -> resource.getAttributes().path(kind.arnMember()).asText(null))
+                .filter(Objects::nonNull)
+                .findFirst();
+    }
+
+    /**
+     * The tags of the endpoint, replication instance, replication task or replication subnet group the ARN names, in
+     * the account and Region it names, the ones {@code ListTagsForResource} reads, read in place and copied under the
+     * monitor DMS's tag changes hold; empty for an ARN of another account, of a kind DMS holds none of, or naming no
+     * resource it holds. The lookups the handlers make move a pre-multi-account entry into the caller's account, which
+     * a read made before the request is allowed must not do.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        String region;
+        String[] parsed;
+        try {
+            region = AwsArnUtils.parse(arn).region();
+            parsed = parseArn(arn, region);
+        } catch (IllegalArgumentException | AwsException expected) {
+            // An ARN that names no resource DMS holds has no stored tags for IAM to read.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        Optional<Map<String, String>> tags;
+        if (SUBNET_GROUP_ARN_RESOURCE_TYPE.equals(parsed[0])) {
+            tags = AccountAwareStorageBackend.readInAccount(subnetGroups, account,
+                    storageKey(region, parsed[1].toLowerCase(Locale.ROOT))).map(ReplicationSubnetGroup::getTags);
+        } else {
+            tags = Stream.of(endpoints, instances, tasks).filter(kind -> kind.arnType().typeName().equals(parsed[0])).findFirst()
+                    .flatMap(kind -> AccountAwareStorageBackend.readInAccount(kind.store(), account,
+                            storageKey(region, parsed[1])))
+                    .map(DmsResource::getTags);
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     public synchronized void addTagsToResource(JsonNode request, String region) {
         String resourceArn = requireResourceArn(request);
         JsonNode tagsNode = request == null ? null : request.get("Tags");
@@ -501,7 +579,7 @@ public class DmsService implements Resettable {
         Map<String, String> tags = readTags(request.get("Tags"));
         beforeStore.run();
         attributes.put(kind.idMember(), identifier);
-        attributes.put(kind.arnMember(), regionResolver.buildArn("dms", region, kind.arnType() + ":" + resourceId));
+        attributes.put(kind.arnMember(), regionResolver.buildArn("dms", region, kind.arnType().prefix() + resourceId));
         DmsResource resource = new DmsResource();
         resource.setAttributes(attributes);
         resource.setTags(tags);
@@ -578,7 +656,7 @@ public class DmsService implements Resettable {
             throw invalidParameter("The parameter " + member + " must be provided and must not be blank.");
         }
         String[] parsed = parseArn(arn, region);
-        if (!kind.arnType().equals(parsed[0])) {
+        if (!kind.arnType().typeName().equals(parsed[0])) {
             throw notFoundForArn(arn);
         }
         String key = storageKey(region, parsed[1]);
@@ -588,7 +666,7 @@ public class DmsService implements Resettable {
 
     private Kind kindForArnType(String arnType, String resourceArn) {
         for (Kind kind : List.of(endpoints, instances, tasks)) {
-            if (kind.arnType().equals(arnType)) {
+            if (kind.arnType().typeName().equals(arnType)) {
                 return kind;
             }
         }

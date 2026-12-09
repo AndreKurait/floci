@@ -10,6 +10,8 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetGroup;
 
+import java.util.UUID;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,49 +20,62 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ElbV2HealthIntervalIntegrationTest {
 
     @ParameterizedTest
-    @ValueSource(ints = {-1, 0, 4, 301})
+    @ValueSource(ints = {-1, 0, 4, 301, Integer.MAX_VALUE})
     void invalidIntervalRejectsCreateAndPreservesUpdatedGroup(int interval) {
         try (ElasticLoadBalancingV2Client client = AwsTestClients.create(
                 ElasticLoadBalancingV2Client.builder(), "000000000000", Region.US_EAST_1)) {
-            String name = "interval-rejected-" + Math.abs(interval);
+            String name = "interval-" + UUID.randomUUID().toString().substring(0, 8);
             ElasticLoadBalancingV2Exception createError = assertThrows(ElasticLoadBalancingV2Exception.class,
-                    () -> client.createTargetGroup(b -> b.name(name).targetType("ip").protocol("HTTP")
-                            .port(80).healthCheckIntervalSeconds(interval)));
-            assertEquals("ValidationError", createError.awsErrorDetails().errorCode());
+                    () -> client.createTargetGroup(r -> r.name(name).targetType("ip").protocol("HTTP")
+                            .port(80).vpcId("vpc-health").healthCheckIntervalSeconds(interval)));
+            assertValidationError(createError, interval);
             assertTrue(client.describeTargetGroups().targetGroups().stream()
                     .noneMatch(group -> name.equals(group.targetGroupName())));
-            String arn = client.createTargetGroup(b -> b.name(name).targetType("ip").protocol("HTTP")
-                    .port(80).healthCheckPath("/original")).targetGroups().getFirst().targetGroupArn();
+
+            TargetGroup group = client.createTargetGroup(r -> r.name(name).targetType("ip").protocol("HTTP")
+                    .port(80).vpcId("vpc-health").healthCheckPath("/original")).targetGroups().getFirst();
             try {
                 ElasticLoadBalancingV2Exception modifyError = assertThrows(ElasticLoadBalancingV2Exception.class,
-                        () -> client.modifyTargetGroup(b -> b.targetGroupArn(arn)
+                        () -> client.modifyTargetGroup(r -> r.targetGroupArn(group.targetGroupArn())
                                 .healthCheckPath("/changed").healthCheckIntervalSeconds(interval)));
-                assertEquals("ValidationError", modifyError.awsErrorDetails().errorCode());
-                TargetGroup group = client.describeTargetGroups(b -> b.targetGroupArns(arn))
+                assertValidationError(modifyError, interval);
+                TargetGroup retained = client.describeTargetGroups(r -> r.targetGroupArns(group.targetGroupArn()))
                         .targetGroups().getFirst();
-                assertEquals("/original", group.healthCheckPath());
-                assertEquals(30, group.healthCheckIntervalSeconds());
+                assertEquals("/original", retained.healthCheckPath());
+                assertEquals(30, retained.healthCheckIntervalSeconds());
             } finally {
-                client.deleteTargetGroup(b -> b.targetGroupArn(arn));
+                client.deleteTargetGroup(r -> r.targetGroupArn(group.targetGroupArn()));
             }
         }
     }
 
     @Test
-    void upperBoundValidationPrecedesMissingGroupLookup() {
+    void intervalValidationPrecedesMissingTargetGroupLookup() {
         try (ElasticLoadBalancingV2Client client = AwsTestClients.create(
                 ElasticLoadBalancingV2Client.builder(), "000000000000", Region.US_EAST_1)) {
-            String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:"
-                    + "targetgroup/interval-missing/0000000000000000";
-            ElasticLoadBalancingV2Exception error = assertThrows(ElasticLoadBalancingV2Exception.class,
-                    () -> client.modifyTargetGroup(b -> b.targetGroupArn(arn).healthCheckIntervalSeconds(301)));
-            assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-            assertTrue(error.getMessage().contains("less than or equal to 300"));
-            for (int interval : new int[]{5, 300}) {
+            String name = "interval-missing-" + UUID.randomUUID().toString().substring(0, 8);
+            String arn = client.createTargetGroup(r -> r.name(name).targetType("ip").protocol("HTTP")
+                    .port(80).vpcId("vpc-health")).targetGroups().getFirst().targetGroupArn();
+            client.deleteTargetGroup(r -> r.targetGroupArn(arn));
+
+            ElasticLoadBalancingV2Exception invalid = assertThrows(ElasticLoadBalancingV2Exception.class,
+                    () -> client.modifyTargetGroup(r -> r.targetGroupArn(arn).healthCheckIntervalSeconds(301)));
+            assertValidationError(invalid, 301);
+
+            for (int interval : new int[] {5, 300}) {
                 ElasticLoadBalancingV2Exception missing = assertThrows(ElasticLoadBalancingV2Exception.class,
-                        () -> client.modifyTargetGroup(b -> b.targetGroupArn(arn).healthCheckIntervalSeconds(interval)));
+                        () -> client.modifyTargetGroup(r -> r.targetGroupArn(arn)
+                                .healthCheckIntervalSeconds(interval)));
                 assertEquals("TargetGroupNotFound", missing.awsErrorDetails().errorCode());
             }
         }
+    }
+
+    private static void assertValidationError(ElasticLoadBalancingV2Exception error, int interval) {
+        assertEquals("ValidationError", error.awsErrorDetails().errorCode());
+        assertEquals(400, error.statusCode());
+        assertTrue(error.getMessage().contains("healthCheckIntervalSeconds"));
+        String constraint = interval < 5 ? "greater than or equal to 5" : "less than or equal to 300";
+        assertTrue(error.getMessage().contains(constraint));
     }
 }

@@ -71,6 +71,11 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
+# image is pulled for the /eks/ package below.
+if starts EksNodeRestartDockerNightlyIntegrationTest; then
+    pull alpine:3.21
+fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: TestImages.$1 not readable" >> "$PREFETCH_LOG"
@@ -87,6 +92,7 @@ BUSYBOX_IMAGE="$(test_image BUSYBOX)"
 starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerIntegrationTest EcsServiceDiscoveryDockerNightlyIntegrationTest \
        EcsContainerManagerEfsIsolationDockerIntegrationTest EcsContainerManagerFirelensDockerNightlyIntegrationTest \
        EcsContainerManagerStatsDockerIntegrationTest EcsContainerManagerVolumesFromDockerNightlyIntegrationTest \
+       EcsHealthCheckDockerNightlyIntegrationTest \
        EcsExecChannelDockerIntegrationTest EcsImagePullDockerIntegrationTest EcsLeftoverContainersDockerIntegrationTest \
        BatchDockerRunnerDockerIntegrationTest SageMakerDockerNightlyIntegrationTest DockerPoolSaturationNightlyIntegrationTest \
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
@@ -154,7 +160,8 @@ starts EcsContainerManagerFirelensDockerNightlyIntegrationTest && [ -n "$FLUENT_
 # nodejs:20 is the runtime the API Gateway, ELBv2 and Lambda integration tests resolve and every
 # shard reaches it; the two Python runtimes each have one Docker-backed class; nodejs:18 was
 # pulled by every shard and started by none. A class missed here pulls inline, as before.
-grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:20
+{ grep -qE '/apigateway/|/apigatewayv2/|/lambda/' "$SHARD_FILE" \
+    || starts EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest; } && ecr public.ecr.aws/lambda/nodejs:20
 grep -qE '/lambdaweb/' "$SHARD_FILE" && ecr public.ecr.aws/lambda/nodejs:24
 starts SwfLambdaIntegrationTest && ecr public.ecr.aws/lambda/python:3.12
 starts ElbV2LambdaTargetDataPlaneIntegrationTest && ecr public.ecr.aws/lambda/python:3.14
@@ -201,7 +208,6 @@ starts EmrContainersGatewayNightlyIntegrationTest \
 
 # package token in shard.txt -> images its tests are known to launch
 # (measured inline pulls; update alongside image-catalog changes)
-grep -q '/docdb/'       "$SHARD_FILE" && pull mongo:7.0
 configured_image() {
     image="$(bash .github/ci/service-image.sh "$1" "$2")"
     if [ -n "$image" ]; then
@@ -220,8 +226,10 @@ if starts NeptuneGraphVolumeDockerNightlyIntegrationTest NeptuneClusterRestartDo
     configured_image neptune default-image
     configured_image neptune default-neo4j-image
 fi
-# DocDbClusterRestartDockerNightlyIntegrationTest restarts clusters on the configured MongoDB image.
-starts DocDbClusterRestartDockerNightlyIntegrationTest && configured_image docdb default-image
+if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDockerNightlyIntegrationTest \
+    || grep -q '/docdb/' "$SHARD_FILE"; then
+    configured_image docdb default-image
+fi
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
@@ -246,7 +254,7 @@ grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_I
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/redshift/|/cloudformation/|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
 grep -qE '/rds/|/rdsdata/' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
@@ -286,6 +294,15 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
     for version in $MYSQL_VERSIONS; do
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
+fi
+# Snapshot coverage names MySQL and MariaDB versions in its parameterized fixture.
+# Prefetch those exact images so the first API call does not also pay for a cold pull.
+if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
+    SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
+    SNAPSHOT_IMAGES="$(awk -F'|' '/^[[:space:]]*"(mysql|mariadb)[[:space:]]*\|/ {
+        gsub(/[[:space:]"]/, "", $1); gsub(/[[:space:]]/, "", $2); print $1 ":" $2
+    }' "${SNAPSHOT_TEST:-/dev/null}")"
+    for image in $SNAPSHOT_IMAGES; do pull "$image"; done
 fi
 # The InfluxDB and k3s pins live in application.yml like the sidecars above.
 INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

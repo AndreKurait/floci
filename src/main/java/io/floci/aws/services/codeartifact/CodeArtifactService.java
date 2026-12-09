@@ -25,6 +25,7 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -535,9 +536,9 @@ public class CodeArtifactService implements Resettable {
         d.setName(domain);
         d.setOwner(owner);
         d.setRegion(region);
-        d.setArn(regionResolver.buildArn("codeartifact", region, "domain/" + domain));
+        d.setArn(regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.DOMAIN.prefix() + domain));
         d.setEncryptionKey(encryptionKey != null ? encryptionKey
-                : regionResolver.buildArn("kms", region, "alias/aws/codeartifact"));
+                : regionResolver.buildArn("kms", region, KmsResourceType.ALIAS.resource("aws/codeartifact")));
         d.setCreatedTime(Instant.now().getEpochSecond());
         d.setTags(validateTags(tags, Map.of(), domain, "domain"));
         domains.putForAccount(owner, key, d);
@@ -710,7 +711,8 @@ public class CodeArtifactService implements Resettable {
         r.setDomainOwner(owner);
         r.setAdministratorAccount(regionResolver.getAccountId());
         r.setRegion(region);
-        r.setArn(regionResolver.buildArn("codeartifact", region, "repository/" + domain + "/" + repository));
+        r.setArn(regionResolver.buildArn("codeartifact", region,
+                CodeArtifactResourceType.REPOSITORY.prefix() + domain + "/" + repository));
         r.setDescription(description);
         r.setUpstreams(upstreams != null ? new ArrayList<>(upstreams) : new ArrayList<>());
         r.setCreatedTime(Instant.now().getEpochSecond());

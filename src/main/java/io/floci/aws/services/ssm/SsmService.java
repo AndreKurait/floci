@@ -26,6 +26,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -65,7 +66,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
     private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
     private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
-    private static final String ASSOCIATION_PREFIX = "association/";
+    private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
     private static final String ECS_AL2023_RECOMMENDED =
             "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended";
     private static final String ECS_AL2023_ARM64_RECOMMENDED =
@@ -78,7 +79,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     private static final Set<String> DESCRIBE_PARAMETERS_FILTER_KEYS =
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
-    private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
+    private static final String DEFAULT_SSM_KEY_ID = KmsResourceType.ALIAS.resource("aws/ssm");
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
@@ -369,7 +370,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         String effectiveType = type;
         if (effectiveType == null) {
             // Type is not needed on an overwrite: the parameter keeps the type it has.
-            effectiveType = existing != null ? existing.getType() : "String";
+            effectiveType = existing != null && existing.getType() != null ? existing.getType() : "String";
         }
         Parameter parameter = new Parameter(name, value, effectiveType);
         parameter.setVersion(version);

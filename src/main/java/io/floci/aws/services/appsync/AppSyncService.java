@@ -754,7 +754,7 @@ public class AppSyncService {
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            Map<String, String> tags = resourceArn.contains(":domainnames/")
+            Map<String, String> tags = resourceArn.contains((":" + AppSyncResourceType.DOMAIN_NAME.segment()))
                     ? taggedDomainName(resourceArn).getTags() : taggedApi(resourceArn).getTags();
             return tags == null ? Map.of() : Map.copyOf(tags);
         } catch (AwsException expected) {
@@ -765,8 +765,8 @@ public class AppSyncService {
 
     /** The domain name {@code resourceArn} names: the request's Region's one whose ARN it is. */
     private DomainName taggedDomainName(String resourceArn) {
-        DomainName domainName = getDomainName(resourceArn.substring(resourceArn.indexOf(":domainnames/")
-                + ":domainnames/".length()));
+        DomainName domainName = getDomainName(resourceArn.substring(resourceArn.indexOf((":" + AppSyncResourceType.DOMAIN_NAME.segment()))
+                + (1 + AppSyncResourceType.DOMAIN_NAME.segment().length())));
         if (!resourceArn.equals(domainName.getDomainNameArn())) {
             throw new AwsException("NotFoundException", "Domain name not found: " + resourceArn, 404);
         }
@@ -815,7 +815,7 @@ public class AppSyncService {
         dn.setCertificateArn((String) request.get("certificateArn"));
         applyCloudFrontFront(dn, regionResolver.getRegion());
         dn.setDomainNameArn(regionResolver.buildArn("appsync", regionResolver.getRegion(),
-            "domainnames/" + domainName));
+            AppSyncResourceType.DOMAIN_NAME.resource(domainName)));
 
         Object tagsObj = request.get("tags");
         if (tagsObj instanceof Map<?, ?> tagMap) {

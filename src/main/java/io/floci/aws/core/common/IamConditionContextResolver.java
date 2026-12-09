@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
@@ -46,6 +47,7 @@ import io.floci.aws.services.kms.KmsGrantConditions;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsAlias;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaRuntimeManagementService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
@@ -60,6 +62,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3SignatureConditions;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -493,7 +496,10 @@ public class IamConditionContextResolver {
      * ({@link StoredResourceArns#storedTags}), whatever the namespace; null when the table gives the type no such keys or
      * the service holds no tags there. Tag keys differing only in case are one condition key, as IAM's keys are,
      * holding every value, so a set operator sees each. Read for each ARN on its own, never borrowed from another
-     * target in the same request; {@link #withResourceTags} puts them in that ARN's context.
+     * target in the same request; {@link #withResourceTags} puts them in that ARN's context. A resource the table
+     * gives a tag parent ({@code tagParents}) has its parent's tags too, under its own (an API Gateway method has its
+     * REST API's), and a key the table names after a type the resource lies in has that resource's tags
+     * ({@link #containerTagKeys}).
      */
     public Map<String, List<String>> resourceTags(String resource) {
         return resourceTags(null, resource);
@@ -507,8 +513,8 @@ public class IamConditionContextResolver {
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
-        StoredResourceArns stored = storedResourceArns(namespace);
-        Map<String, String> tags = stored == null ? Map.of() : stored.storedTags(resource);
+        List<StoredResourceArns> stored = storedResourceArns(namespace);
+        Map<String, String> tags = withInheritedTags(resource, stored);
         Set<String> prefixes = new LinkedHashSet<>(resourceTagPrefixes(namespace, resource, types));
         if (action != null && action.contains(":")) {
             String callerNamespace = action.substring(0, action.indexOf(':'));
@@ -516,12 +522,17 @@ public class IamConditionContextResolver {
                     .getOrDefault(callerNamespace, Map.of());
             prefixes.addAll(resourceTagPrefixes(callerNamespace, resource, callerTypes));
         }
-        if (tags.isEmpty() || prefixes.isEmpty()) {
-            return null;
-        }
         Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         tags.forEach((key, value) -> prefixes.forEach(prefix ->
                 conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
+        Map<String, List<String>> containerConditions = containerTagKeys(resource,
+                container -> storedTags(container, stored));
+        if (containerConditions != null) {
+            conditions.putAll(containerConditions);
+        }
+        if (conditions.isEmpty()) {
+            return null;
+        }
         Set<String> unread = IamConditionKeys.unreadTagPrefixes(action);
         if (unread.isEmpty()) {
             return conditions;
@@ -533,6 +544,41 @@ public class IamConditionContextResolver {
             }
         });
         return read.isEmpty() ? null : read;
+    }
+
+    /**
+     * The condition keys each resource-tag key the request-resources table names after another type gives the
+     * resource {@code resource} names ({@code containerTagKeys}): the tags {@code tagsOf} gives the resource of that
+     * type it lies in, under the key, as an S3 Tables table's {@code s3tables:TableBucketTag/<key>} holds its table
+     * bucket's tags while its {@code aws:ResourceTag/<key>} holds its own. Null when there are none.
+     */
+    public static Map<String, List<String>> containerTagKeys(String resource,
+                                                             Function<String, Map<String, String>> tagsOf) {
+        Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        RequestResourceMembers.table().containerTagKeys(resource).forEach((prefix, container) ->
+                tagsOf.apply(container).forEach((key, value) ->
+                        conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
+        return conditions.isEmpty() ? null : conditions;
+    }
+
+    private static Map<String, String> storedTags(String resource, List<StoredResourceArns> readers) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (StoredResourceArns reader : readers) {
+            tags.putAll(reader.storedTags(resource));
+        }
+        return tags;
+    }
+
+    /** The resource's own tags override those inherited from its generated tag parent. */
+    private static Map<String, String> withInheritedTags(String resource, List<StoredResourceArns> stored) {
+        Map<String, String> own = storedTags(resource, stored);
+        Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
+        if (parent.isEmpty()) {
+            return own;
+        }
+        Map<String, String> tags = new LinkedHashMap<>(storedTags(parent.get(), stored));
+        tags.putAll(own);
+        return tags;
     }
 
     /**
@@ -571,14 +617,20 @@ public class IamConditionContextResolver {
         if (keys.isEmpty() || !AwsArnUtils.isArn(resource)) {
             return null;
         }
-        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(resource).service());
-        if (stored == null) {
+        List<StoredResourceArns> stored = storedResourceArns(AwsArnUtils.parse(resource).service());
+        if (stored.isEmpty()) {
             return null;
         }
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         keys.forEach((key, held) -> {
             if (held.arn().matcher(resource).matches()) {
-                stored.recorded(resource, held.member()).ifPresent(value -> conditions.put(key, List.of(value)));
+                for (StoredResourceArns reader : stored) {
+                    Optional<String> value = reader.recorded(resource, held.member());
+                    if (value.isPresent()) {
+                        conditions.put(key, List.of(value.get()));
+                        break;
+                    }
+                }
             }
         });
         return conditions.isEmpty() ? null : conditions;
@@ -623,17 +675,18 @@ public class IamConditionContextResolver {
         return prefixes;
     }
 
-    /** The registered finder of the namespace's stored resources; null when there is none. */
-    private StoredResourceArns storedResourceArns(String namespace) {
+    /** All registered readers for the namespace's resource types. */
+    private List<StoredResourceArns> storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return null;
+            return List.of();
         }
+        List<StoredResourceArns> readers = new ArrayList<>();
         for (StoredResourceArns stored : storedResourceArns) {
             if (stored.namespace().equals(namespace)) {
-                return stored;
+                readers.add(stored);
             }
         }
-        return null;
+        return readers;
     }
 
     public Map<String, List<String>> resolve(String credentialScope, String action,
@@ -861,7 +914,8 @@ public class IamConditionContextResolver {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
             String[] resource = arn.resource().split(":", -1);
             if ("states".equals(arn.service()) && resource.length == 3
-                    && "stateMachine".equals(resource[0]) && !resource[1].isBlank() && !resource[2].isBlank()) {
+                    && StepFunctionsResourceType.STATE_MACHINE.typeName().equals(resource[0])
+                    && !resource[1].isBlank() && !resource[2].isBlank()) {
                 return Map.of("states:StateMachineQualifier", List.of(resource[2]));
             }
         } catch (IllegalArgumentException expected) {
@@ -1129,7 +1183,7 @@ public class IamConditionContextResolver {
                         : AwsArnUtils.Arn.global(AwsPartitions.forRegion(region).map(AwsPartition::id)
                                 .orElseGet(() -> RegionResolver.effectivePartition(
                                         config.defaultRegion(), config.partitions().id())), "acm-pca", "",
-                                "template/EndEntityCertificate/V1").toString();
+                                AcmPcaResourceType.TEMPLATE.resource("EndEntityCertificate/V1")).toString();
                 conditions.put("acm-pca:TemplateArn", List.of(value));
             }
         }
@@ -1140,7 +1194,8 @@ public class IamConditionContextResolver {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
         Map<String, IamConditionKeys.RequestTags> requestTags = IamConditionKeys.requestTags(action);
-        if (members.isEmpty() && targets.isEmpty() && requestTags.isEmpty()) {
+        Map<String, IamConditionKeys.MapKeyPart> mapKeyParts = IamConditionKeys.mapKeyParts(action);
+        if (members.isEmpty() && targets.isEmpty() && requestTags.isEmpty() && mapKeyParts.isEmpty()) {
             return null;
         }
         Map<String, String> form = formParameters(ctx);
@@ -1175,13 +1230,46 @@ public class IamConditionContextResolver {
         if (!requestTags.isEmpty()) {
             addIamRequestTags(conditions, form, requestTags);
         }
+        if (!mapKeyParts.isEmpty()) {
+            addIamMapKeyParts(conditions, form, mapKeyParts);
+        }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys a request takes from a part of each key of a map it carries, as the table gives them from the format the
+     * API reference gives the map's keys: {@code iam:AccountPropertyNamespaces} is the {@code Namespace} of each
+     * {@code PutAccountProperties} {@code Properties} key, "each key uses the format Namespace/PropertyName". A key not
+     * in the format names nothing, and a part two keys share is named once.
+     */
+    private static void addIamMapKeyParts(Map<String, List<String>> conditions, Map<String, String> form,
+                                          Map<String, IamConditionKeys.MapKeyPart> mapKeyParts) {
+        MultivaluedMap<String, String> parameters = queryParameters(form);
+        mapKeyParts.forEach((key, part) -> {
+            List<String> values = new ArrayList<>();
+            for (AwsQueryLists.IndexedMember entry : AwsQueryLists.members(parameters, part.member(), "entry")) {
+                String mapKey = form.get(entry.prefix() + "." + part.keyMember());
+                String value = mapKey == null ? null : part.of(mapKey);
+                if (value != null && !values.contains(value)) {
+                    values.add(value);
+                }
+            }
+            if (!values.isEmpty()) {
+                conditions.put(key, values);
+            }
+        });
+    }
+
+    /** A Query request's flat form as the parameters the Query list readers take. */
+    private static MultivaluedMap<String, String> queryParameters(Map<String, String> form) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        form.forEach(parameters::putSingle);
+        return parameters;
     }
 
     private static void addIamRequestTags(Map<String, List<String>> conditions, Map<String, String> form,
                                           Map<String, IamConditionKeys.RequestTags> requestTags) {
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        form.forEach(parameters::putSingle);
+        MultivaluedMap<String, String> parameters = queryParameters(form);
         requestTags.forEach((key, fields) -> {
             List<String> keys = new ArrayList<>();
             for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(parameters, fields.member(), null)) {
@@ -1236,6 +1324,24 @@ public class IamConditionContextResolver {
         }
         return withRequestTags(withMembers, TagOnCreate.ofForm(action, form).filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).orElse(List.of()));
+    }
+
+    /**
+     * The tags a request passes as the keys it carries them as, {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
+     * written as the caller's own policies read a tagged create's: for a trust policy an operation reads itself with
+     * tags that arrive outside the request's members, an assertion's or a token's. Empty for no tags.
+     */
+    public static Map<String, List<String>> requestTagKeys(Map<String, String> tags) {
+        return tags == null || tags.isEmpty() ? Map.of() : TagOnCreate.requestTagContext(tags);
+    }
+
+    /**
+     * The tagging action the generated tag-on-create table gives {@code operation} for the tags its request passes
+     * ({@code sts:TagSession} for an AssumeRole), or null for an operation it gives none.
+     */
+    public static String taggingAction(String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? null : entry.tagging();
     }
 
     /**
@@ -1625,16 +1731,17 @@ public class IamConditionContextResolver {
             return null;
         }
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String endpointPrefix = LambdaResourceType.WEB_ENDPOINT.prefix();
         String endpointArn = RequestResources.of(action, ctx, regionResolver.partitionForRegion(region), region,
                         requestContext.getAccountId(), null, IamActionRegistry.pathLabels("lambda", ctx)).stream()
-                .filter(arn -> arn.contains("/endpoint/")).findFirst().orElse("");
-        int child = endpointArn.lastIndexOf("/endpoint/");
+                .filter(arn -> arn.contains(endpointPrefix)).findFirst().orElse("");
+        int child = endpointArn.lastIndexOf(endpointPrefix);
         if (child < 0) {
             return null;
         }
         try {
             WebFunctionEndpoint endpoint = lambdaWebService.get().getEndpoint(region, endpointArn.substring(0, child),
-                    endpointArn.substring(child + "/endpoint/".length()));
+                    endpointArn.substring(child + endpointPrefix.length()));
             return endpoint == null ? null : endpoint.authType;
         } catch (AwsException expected) {
             // The handler refuses the same names, so the key is only left out, as for a missing endpoint on AWS.
@@ -1670,12 +1777,12 @@ public class IamConditionContextResolver {
     private Map<String, List<String>> s3ActionConditionContext(String action, ContainerRequestContext ctx) {
         return switch (action) {
             case "s3:ListBucket" -> s3BucketListConditionContext(ctx.getUriInfo().getQueryParameters());
-            // DeleteBucketTagging is checked as s3:PutBucketTagging, and sends no tags of its own:
-            // what it has is the bucket's current tags, as GetBucketTagging does.
+            // DeleteBucketTagging is checked as s3:PutBucketTagging and sends no tags of its own. A bucket's own tags,
+            // for it and every other bucket action, are its stored tags once ABAC is enabled on it, which
+            // resourceTags reads.
             case "s3:PutBucketTagging" -> "DELETE".equalsIgnoreCase(ctx.getMethod())
-                    ? s3BucketResourceTagConditionContext(ctx)
+                    ? null
                     : s3PutBucketTaggingConditionContext(ctx);
-            case "s3:GetBucketTagging", "s3:DeleteBucket" -> s3BucketResourceTagConditionContext(ctx);
             // Object tags. Which action is given which key is what real AWS was measured to do,
             // not what reads naturally: s3:DeleteObject is given neither key, and s3:PutObject is
             // given the tags of the REQUEST only, never those of an object it is about to
@@ -1900,28 +2007,6 @@ public class IamConditionContextResolver {
             conditions.put("aws:TagKeys", List.copyOf(requested.keySet()));
         }
         return conditions.isEmpty() ? null : conditions;
-    }
-
-    /** {@code aws:ResourceTag/<key>} from the target bucket's current tags. */
-    private Map<String, List<String>> s3BucketResourceTagConditionContext(ContainerRequestContext ctx) {
-        String bucket = s3BucketName(ctx.getUriInfo().getPath());
-        if (bucket == null || !s3Service.isResolvable()) {
-            return null;
-        }
-        Map<String, String> existing;
-        try {
-            existing = s3Service.get().getBucketTagging(bucket);
-        } catch (RuntimeException e) {
-            // A bucket that does not exist has no tags to offer; the request fails on its own later.
-            LOG.debugv(e, "Could not read bucket tags for the IAM condition context: {0}", bucket);
-            return null;
-        }
-        if (existing == null || existing.isEmpty()) {
-            return null;
-        }
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        existing.forEach((key, value) -> conditions.put(RESOURCE_TAG_PREFIX + key, List.of(value)));
-        return conditions;
     }
 
     /** Path-style bucket, the same reading {@code ResourceArnBuilder} applies to S3 paths. */
@@ -2347,7 +2432,7 @@ public class IamConditionContextResolver {
         if (cached instanceof Map<?, ?> map) {
             return (Map<String, String>) map;
         }
-        MediaType mediaType = ctx.getMediaType();
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
         byte[] body = bufferEntity(ctx);
         if (body == null || body.length == 0) {
             return Map.of();
@@ -2541,6 +2626,11 @@ public class IamConditionContextResolver {
         return cached instanceof JsonNode node ? node : null;
     }
 
+    private static boolean isLegacyDynamoDbMediaType(ContainerRequestContext ctx) {
+        MediaType mediaType = ResteasyRequests.mediaType(ctx);
+        return mediaType != null && mediaType.isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+    }
+
     private DynamoDbConditionKeys.Result dynamoDbKeys(
             String action, JsonNode body, TableDefinition table, ContainerRequestContext ctx) {
         String target = ctx.getHeaderString("X-Amz-Target");
@@ -2550,8 +2640,7 @@ public class IamConditionContextResolver {
                     .filter(match -> "dynamodb".equals(match.descriptor().externalKey()))
                     .filter(match -> match.action().equals(action.substring("dynamodb:".length())))
                     .isPresent()
-                && ctx.getMediaType() != null
-                && ctx.getMediaType().isCompatible(MediaType.valueOf("application/x-amz-json-1.0"));
+                && isLegacyDynamoDbMediaType(ctx);
         return legacy ? DynamoDbConditionKeys.extractLegacy(action, body, table)
                 : DynamoDbConditionKeys.extract(action, body, table);
     }

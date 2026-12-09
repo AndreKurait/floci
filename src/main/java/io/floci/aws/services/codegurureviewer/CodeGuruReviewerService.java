@@ -43,7 +43,7 @@ public class CodeGuruReviewerService implements TagHandler {
     private static final Set<String> ENCRYPTION_OPTIONS = Set.of("AWS_OWNED_CMK", "CUSTOMER_MANAGED_CMK");
     private static final String ASSOCIATED = "Associated";
     private static final String DISASSOCIATED = "Disassociated";
-    private static final String ARN_RESOURCE_PREFIX = "association:";
+    private static final String ARN_RESOURCE_PREFIX = CodeGuruReviewerResourceType.ASSOCIATION.prefix();
 
     private final StorageBackend<String, RepositoryAssociation> associations;
     private final RegionResolver regionResolver;

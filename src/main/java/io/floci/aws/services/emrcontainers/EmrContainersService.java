@@ -85,11 +85,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     static final String SERVICE = "emr-containers";
     private static final Logger LOG = Logger.getLogger(EmrContainersService.class);
-    static final String VIRTUAL_CLUSTERS = "/virtualclusters/";
-    static final String JOB_RUNS = "/jobruns/";
-    static final String ENDPOINTS = "/endpoints/";
-    static final String JOB_TEMPLATES = "/jobtemplates/";
-    static final String SECURITY_CONFIGURATIONS = "/securityconfigurations/";
+    static final String VIRTUAL_CLUSTERS = EmrContainersResourceType.VIRTUAL_CLUSTER.prefix();
+    static final String JOB_RUNS = EmrContainersResourceType.JOB_RUN.prefix();
+    static final String ENDPOINTS = EmrContainersResourceType.ENDPOINT.prefix();
+    static final String JOB_TEMPLATES = EmrContainersResourceType.JOB_TEMPLATE.prefix();
+    static final String SECURITY_CONFIGURATIONS = EmrContainersResourceType.SECURITY_CONFIGURATION.prefix();
 
     static final int VIRTUAL_CLUSTER_ID_LENGTH = 25;
     static final int JOB_RUN_ID_LENGTH = 19;
@@ -164,9 +164,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private static final String ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
     private static final Pattern TEMPLATE_PARAMETER = Pattern.compile("\\$\\{([.\\-_#A-Za-z0-9]+)}");
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
-    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile("/virtualclusters/([0-9a-z]+)");
+    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)");
     private static final Pattern NESTED_ARN =
-            Pattern.compile("/virtualclusters/([0-9a-z]+)/(jobruns|endpoints)/([0-9a-z]+)");
+            Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)/(" + EmrContainersResourceType.JOB_RUN.prefix().replace("/", "")
+                    + "|" + EmrContainersResourceType.ENDPOINT.prefix().replace("/", "") + ")/([0-9a-z]+)");
 
     private final AccountAwareStorageBackend<ObjectNode> virtualClusters;
     private final AccountAwareStorageBackend<ObjectNode> jobRuns;
@@ -1120,7 +1121,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private AccountAwareStorageBackend<ObjectNode> storeOf(String resource) {
         Matcher nested = NESTED_ARN.matcher(resource);
         if (nested.matches()) {
-            return "jobruns".equals(nested.group(2)) ? jobRuns : endpoints;
+            return EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/") ? jobRuns : endpoints;
         }
         if (VIRTUAL_CLUSTER_ARN.matcher(resource).matches()) {
             return virtualClusters;
@@ -1272,7 +1273,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             return new Taggable(virtualClusters, cluster, !TERMINATED.equals(cluster.path("state").textValue()));
         }
         Matcher nested = NESTED_ARN.matcher(resource);
-        if (nested.matches() && "jobruns".equals(nested.group(2))) {
+        if (nested.matches() && EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/")) {
             settledRuns(nested.group(1));
             ObjectNode run = jobRuns.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
             return new Taggable(jobRuns, run, !FINISHED_JOB_RUN_STATES.contains(run.path("state").textValue()));

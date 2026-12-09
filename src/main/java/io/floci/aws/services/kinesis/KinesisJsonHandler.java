@@ -141,11 +141,11 @@ public class KinesisJsonHandler {
     }
 
     private String parseStreamNameFromArn(String streamArn) {
-        int streamIdx = streamArn.indexOf(":stream/");
+        int streamIdx = streamArn.indexOf((":" + KinesisResourceType.STREAM.prefix()));
         if (streamIdx < 0) {
             return null;
         }
-        String after = streamArn.substring(streamIdx + 8);
+        String after = streamArn.substring(streamIdx + 1 + KinesisResourceType.STREAM.prefix().length());
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;

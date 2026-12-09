@@ -232,7 +232,7 @@ public class BackupService {
                 throw new AwsException("AlreadyExistsException", "Backup vault already exists: " + vaultName, 400);
             }
             vault.setBackupVaultName(vaultName);
-            vault.setBackupVaultArn(regionResolver.buildArn("backup", region, "backup-vault:" + vaultName));
+            vault.setBackupVaultArn(regionResolver.buildArn("backup", region, BackupResourceType.BACKUP_VAULT.resource(vaultName)));
             vault.setEncryptionKeyArn(encryptionKeyArn);
             long now = clock.instant().getEpochSecond();
             vault.setCreationDate(now);
@@ -1015,7 +1015,7 @@ public class BackupService {
                 BackupVault currentVault = vault.orElseThrow();
                 String notificationKey = subResourceKey(region, currentVault);
                 String rpArn = job.getRecoveryPointArn() != null ? job.getRecoveryPointArn()
-                        : regionResolver.buildArn("backup", region, "recovery-point:" + jobId);
+                        : regionResolver.buildArn("backup", region, BackupResourceType.RECOVERY_POINT.resource(jobId));
                 if (recoveryStore.get(rpArn).isEmpty()) {
                     RecoveryPoint rp = new RecoveryPoint();
                     rp.setRecoveryPointArn(rpArn);

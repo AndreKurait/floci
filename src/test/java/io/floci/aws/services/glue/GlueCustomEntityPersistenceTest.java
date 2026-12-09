@@ -24,7 +24,10 @@ import java.util.Map;
 import static io.floci.aws.services.glue.GlueCustomEntityServiceTest.json;
 import static io.floci.aws.services.glue.GlueCustomEntityServiceTest.named;
 import static io.floci.aws.services.glue.GlueCustomEntityServiceTest.pattern;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GlueCustomEntityPersistenceTest {
     private static final String REGION = "us-east-1";

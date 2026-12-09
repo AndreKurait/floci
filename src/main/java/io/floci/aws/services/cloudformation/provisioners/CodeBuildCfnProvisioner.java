@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
+import io.floci.aws.services.codebuild.CodeBuildResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -63,7 +64,8 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         r.getAttributes().put("Arn",
                 response.path("project").path("arn").asText(
-                        AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(), "project/" + name).toString()));
+                        AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(),
+                                CodeBuildResourceType.PROJECT.prefix() + name).toString()));
     }
 
     @Override

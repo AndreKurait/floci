@@ -67,7 +67,7 @@ public class EmrNotebookExecutionService {
     static final Duration DEFAULT_LISTING_WINDOW = Duration.ofDays(30);
     private static final int ID_LENGTH = 29;
     // A notebook execution's ARN's resource, before its id.
-    static final String EXECUTION_RESOURCE = "notebook-execution/";
+    static final String EXECUTION_RESOURCE = EmrResourceType.NOTEBOOK_EXECUTION.prefix();
     private static final int MAX_NAME_LENGTH = 256;
 
     private final AccountAwareStorageBackend<EmrNotebookExecution> store;

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -51,12 +52,12 @@ public final class Ec2LaunchAuthorization {
             return List.of("*");
         }
         Set<String> resources = new LinkedHashSet<>();
-        resources.add(arn(partition, region, "", "image", image));
-        resources.add(arn(partition, region, account, "instance", "*"));
-        resources.add(arn(partition, region, account, "volume", "*"));
+        resources.add(arn(partition, region, "", Ec2ResourceType.IMAGE, image));
+        resources.add(arn(partition, region, account, Ec2ResourceType.INSTANCE, "*"));
+        resources.add(arn(partition, region, account, Ec2ResourceType.VOLUME, "*"));
         String key = first(form.get("KeyName"), data.getKeyName());
         if (!blank(key)) {
-            resources.add(arn(partition, region, account, "key-pair", key));
+            resources.add(arn(partition, region, account, Ec2ResourceType.KEY_PAIR, key));
         }
 
         String subnet = first(form.get("SubnetId"), form.get("NetworkInterface.1.SubnetId"));
@@ -86,12 +87,12 @@ public final class Ec2LaunchAuthorization {
             groups = network.securityGroupIds();
         }
         if (!blank(subnet)) {
-            resources.add(arn(partition, region, account, "subnet", subnet));
+            resources.add(arn(partition, region, account, Ec2ResourceType.SUBNET, subnet));
         }
         for (String group : groups) {
-            resources.add(arn(partition, region, account, "security-group", group));
+            resources.add(arn(partition, region, account, Ec2ResourceType.SECURITY_GROUP, group));
         }
-        resources.add(arn(partition, region, account, "network-interface",
+        resources.add(arn(partition, region, account, Ec2ResourceType.NETWORK_INTERFACE,
                 blank(networkInterface) ? "*" : networkInterface));
         return List.copyOf(resources);
     }
@@ -104,8 +105,8 @@ public final class Ec2LaunchAuthorization {
         return values;
     }
 
-    private static String arn(String partition, String region, String account, String type, String id) {
-        return new AwsArnUtils.Arn(partition, "ec2", region, account, type + "/" + id).toString();
+    private static String arn(String partition, String region, String account, Ec2ResourceType type, String id) {
+        return new AwsArnUtils.Arn(partition, "ec2", region, account, type.resource(id)).toString();
     }
 
     private static String first(String value, String fallback) {

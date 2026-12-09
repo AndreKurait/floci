@@ -1,9 +1,11 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,10 +23,12 @@ final class RedshiftDestinationValidator {
     private static final String JDBC_URL_REGEX =
             "jdbc:(redshift|postgresql)://((?!-)[A-Za-z0-9-]{1,63}(?<!-)\\.)+(redshift(-serverless)?)\\.([a-zA-Z0-9\\.\\-]+):\\d{1,5}/[a-zA-Z0-9_$-]+";
     private static final Pattern JDBC_URL = Pattern.compile(JDBC_URL_REGEX);
-    private static final String ROLE_ARN_REGEX = "arn:.*:iam::\\d{12}:role/[a-zA-Z_0-9+=,.@\\-_/]+";
+    private static final String ROLE_ARN_REGEX = "arn:.*:iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[a-zA-Z_0-9+=,.@\\-_/]+";
     private static final Pattern ROLE_ARN = Pattern.compile(ROLE_ARN_REGEX);
     private static final String SECRET_ARN_REGEX =
-            "arn:.*:secretsmanager:[a-zA-Z0-9\\-]+:\\d{12}:secret:[a-zA-Z0-9\\-/_+=.@!]+";
+            "arn:.*:secretsmanager:[a-zA-Z0-9\\-]+:\\d{12}:"
+                    + SecretsManagerResourceType.SECRET.prefix() + "[a-zA-Z0-9\\-/_+=.@!]+";
     private static final Pattern SECRET_ARN = Pattern.compile(SECRET_ARN_REGEX);
     private static final Pattern UNREADABLE_KEY_CHARS = Pattern.compile("[\\s'\"]");
     private static final Set<String> BACKUP_MODES = Set.of("Disabled", "Enabled");

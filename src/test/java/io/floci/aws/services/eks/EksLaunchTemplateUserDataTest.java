@@ -20,6 +20,7 @@ import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.NodegroupStatus;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +58,13 @@ class EksLaunchTemplateUserDataTest {
     private EksService eksService;
     private Ec2Service ec2Service;
     private EksClusterManager clusterManager;
+
+    @AfterEach
+    void shutdownService() {
+        if (eksService != null) {
+            eksService.shutdown();
+        }
+    }
 
     @BeforeEach
     void setUp() {

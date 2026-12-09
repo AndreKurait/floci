@@ -15,6 +15,10 @@ public record CustomEntityType(String name, String regexString, List<String> con
         tags = tags == null ? Map.of() : Map.copyOf(tags);
     }
 
+    public CustomEntityType(String name, String regexString, List<String> contextWords) {
+        this(name, regexString, contextWords, Map.of());
+    }
+
     public Map<String, Object> response() {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("Name", name);

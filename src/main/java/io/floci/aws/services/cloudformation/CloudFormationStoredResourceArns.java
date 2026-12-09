@@ -49,7 +49,7 @@ public class CloudFormationStoredResourceArns implements StoredResourceArns {
     /** The tags of the stack, stack set or change set {@code arn} names, which a resource-tag condition reads. */
     @Override
     public Map<String, String> storedTags(String arn) {
-        return arn.contains(":stackset/")
+        return arn.contains((":" + CloudFormationResourceType.STACK_SET.prefix()))
                 ? (stackSets == null ? Map.of() : stackSets.storedTags(arn)) : stacks.storedTags(arn);
     }
 

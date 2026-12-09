@@ -43,7 +43,7 @@ final class S3PublicAccessEvaluator {
     private static final String DATA_ACCESS_POINT_ARN_CONDITION_KEY = "s3:dataaccesspointarn";
     private static final String PRINCIPAL_ARN_CONDITION_KEY = "aws:principalarn";
     private static final Pattern BUCKET_POLICY_ACCESS_POINT_ARN = Pattern.compile(
-            "arn:[a-z0-9-]+:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-zA-Z0-9*?._-]+");
+            "arn:[a-z0-9-]+:s3:[a-z0-9-]+:[0-9]{12}:" + S3ResourceType.ACCESS_POINT.prefix() + "[a-zA-Z0-9*?._-]+");
 
     enum PublicAccessDecision {
         ALLOW,

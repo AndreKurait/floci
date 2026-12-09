@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3Service;
@@ -148,7 +149,7 @@ public class RdsExportTaskService implements Resettable {
         task.setRegion(effectiveRegion);
         task.setAccountId(accountId);
         task.setRuntimeArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "export-task:" + exportTaskIdentifier));
+                RdsResourceType.EXPORT_TASK.prefix() + exportTaskIdentifier));
         task.setRuntimeVolumeId("export-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
 
         synchronized (lock) {

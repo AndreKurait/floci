@@ -6,6 +6,7 @@ import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
+import io.floci.aws.services.autoscaling.AutoScalingResourceType;
 import io.floci.aws.services.cloudwatch.metrics.AlarmActionHandler;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -82,7 +83,7 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
 
     @Override
     public boolean supports(String actionArn) {
-        return actionArn != null && actionArn.contains(":autoscaling:") && actionArn.contains(":scalingPolicy:");
+        return actionArn != null && actionArn.contains(":autoscaling:") && actionArn.contains((":" + AutoScalingResourceType.SCALING_POLICY.prefix()));
     }
 
     @Override

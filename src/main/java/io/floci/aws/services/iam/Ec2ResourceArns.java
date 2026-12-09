@@ -42,9 +42,9 @@ final class Ec2ResourceArns {
             case "ec2:TerminateInstances" -> instances(context, region, account, partition);
             case "ec2:CopyImage" -> copy(context, region, partition);
             case "ec2:DescribeImageAttribute", "ec2:ModifyImageAttribute", "ec2:DeregisterImage" ->
-                    named(RequestBodyReader.formField(context, "ImageId"), "image", region, partition);
+                    named(RequestBodyReader.formField(context, "ImageId"), Ec2ResourceType.IMAGE, region, partition);
             case "ec2:DescribeSnapshotAttribute", "ec2:ModifySnapshotAttribute", "ec2:DeleteSnapshot" ->
-                    named(RequestBodyReader.formField(context, "SnapshotId"), "snapshot", region, partition);
+                    named(RequestBodyReader.formField(context, "SnapshotId"), Ec2ResourceType.SNAPSHOT, region, partition);
             case "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress",
                  "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress" ->
                     group(context, region, account, partition);
@@ -82,11 +82,11 @@ final class Ec2ResourceArns {
             return List.of("*");
         }
         // The source is known; the destination AMI and snapshot IDs have not been allocated yet.
-        return List.of(arn(AwsRegions.partitionFor(sourceRegion), sourceRegion, "image", source),
-                arn(partition, region, "image", "*"), arn(partition, region, "snapshot", "*"));
+        return List.of(arn(AwsRegions.partitionFor(sourceRegion), sourceRegion, Ec2ResourceType.IMAGE, source),
+                arn(partition, region, Ec2ResourceType.IMAGE, "*"), arn(partition, region, Ec2ResourceType.SNAPSHOT, "*"));
     }
 
-    private static List<String> named(String id, String type, String region, String partition) {
+    private static List<String> named(String id, Ec2ResourceType type, String region, String partition) {
         return id == null || id.isBlank() ? List.of("*") : List.of(arn(partition, region, type, id));
     }
 
@@ -106,15 +106,15 @@ final class Ec2ResourceArns {
                 break;
             }
             if (id.startsWith("ami-")) {
-                resources.add(arn(partition, region, "image", id));
+                resources.add(arn(partition, region, Ec2ResourceType.IMAGE, id));
             } else if (id.startsWith("snap-")) {
-                resources.add(arn(partition, region, "snapshot", id));
+                resources.add(arn(partition, region, Ec2ResourceType.SNAPSHOT, id));
             } else if (id.startsWith("sg-")) {
                 resources.add(groupArn(partition, region, account, id));
             } else if (id.startsWith("eni-")) {
                 resources.add(networkInterfaceArn(id, region, account, partition));
             } else if (id.startsWith("vpce-") && !id.startsWith("vpce-svc-")) {
-                resources.add(owned(partition, region, account, "vpc-endpoint", id));
+                resources.add(owned(partition, region, account, Ec2ResourceType.VPC_ENDPOINT, id));
             } else {
                 // Other EC2 resource types retain their existing unscoped authorization.
                 resources.add("*");
@@ -127,13 +127,13 @@ final class Ec2ResourceArns {
     private static List<String> createNetworkInterface(ContainerRequestContext context, String region,
                                                        String account, String partition) {
         List<String> resources = new ArrayList<>();
-        resources.add(owned(partition, region, account, "network-interface", "*"));
+        resources.add(owned(partition, region, account, Ec2ResourceType.NETWORK_INTERFACE, "*"));
         String subnet = RequestBodyReader.formField(context, "SubnetId");
         if (!blank(subnet)) {
-            resources.add(owned(partition, region, account, "subnet", subnet));
+            resources.add(owned(partition, region, account, Ec2ResourceType.SUBNET, subnet));
         }
         for (String group : numbered(context, "SecurityGroupId.")) {
-            resources.add(owned(partition, region, account, "security-group", group));
+            resources.add(owned(partition, region, account, Ec2ResourceType.SECURITY_GROUP, group));
         }
         return List.copyOf(resources);
     }
@@ -141,7 +141,7 @@ final class Ec2ResourceArns {
     private static List<String> attachNetworkInterface(ContainerRequestContext context, String region,
                                                        String account, String partition) {
         String instance = RequestBodyReader.formField(context, "InstanceId");
-        return List.of(owned(partition, region, account, "instance", blank(instance) ? "*" : instance),
+        return List.of(owned(partition, region, account, Ec2ResourceType.INSTANCE, blank(instance) ? "*" : instance),
                 networkInterfaceArn(RequestBodyReader.formField(context, "NetworkInterfaceId"),
                         region, account, partition));
     }
@@ -157,25 +157,25 @@ final class Ec2ResourceArns {
         Optional<Ec2Service.AttachmentTarget> target = service == null
                 ? Optional.empty() : service.attachmentForAuthorization(region, attachment);
         if (target.isEmpty()) {
-            return List.of(owned(partition, region, account, "instance", "*"),
-                    owned(partition, region, account, "network-interface", "*"));
+            return List.of(owned(partition, region, account, Ec2ResourceType.INSTANCE, "*"),
+                    owned(partition, region, account, Ec2ResourceType.NETWORK_INTERFACE, "*"));
         }
         Ec2Service.AttachmentTarget joined = target.get();
-        return List.of(owned(partition, region, account, "instance", joined.instanceId()),
-                owned(partition, region, account, "network-interface", joined.networkInterfaceId()));
+        return List.of(owned(partition, region, account, Ec2ResourceType.INSTANCE, joined.instanceId()),
+                owned(partition, region, account, Ec2ResourceType.NETWORK_INTERFACE, joined.networkInterfaceId()));
     }
 
     private static List<String> createVpcEndpoint(ContainerRequestContext context, String region,
                                                   String account, String partition) {
         List<String> resources = new ArrayList<>();
-        resources.add(owned(partition, region, account, "vpc-endpoint", "*"));
+        resources.add(owned(partition, region, account, Ec2ResourceType.VPC_ENDPOINT, "*"));
         String vpc = RequestBodyReader.formField(context, "VpcId");
         if (!blank(vpc)) {
-            resources.add(owned(partition, region, account, "vpc", vpc));
+            resources.add(owned(partition, region, account, Ec2ResourceType.VPC, vpc));
         }
-        addAll(resources, context, "SubnetId.", "subnet", region, account, partition);
-        addAll(resources, context, "SecurityGroupId.", "security-group", region, account, partition);
-        addAll(resources, context, "RouteTableId.", "route-table", region, account, partition);
+        addAll(resources, context, "SubnetId.", Ec2ResourceType.SUBNET, region, account, partition);
+        addAll(resources, context, "SecurityGroupId.", Ec2ResourceType.SECURITY_GROUP, region, account, partition);
+        addAll(resources, context, "RouteTableId.", Ec2ResourceType.ROUTE_TABLE, region, account, partition);
         return List.copyOf(resources);
     }
 
@@ -183,11 +183,11 @@ final class Ec2ResourceArns {
                                                   String account, String partition) {
         String endpoint = RequestBodyReader.formField(context, "VpcEndpointId");
         List<String> resources = new ArrayList<>();
-        resources.add(owned(partition, region, account, "vpc-endpoint", blank(endpoint) ? "*" : endpoint));
+        resources.add(owned(partition, region, account, Ec2ResourceType.VPC_ENDPOINT, blank(endpoint) ? "*" : endpoint));
         for (String change : List.of("Add", "Remove")) {
-            addAll(resources, context, change + "SubnetId.", "subnet", region, account, partition);
-            addAll(resources, context, change + "SecurityGroupId.", "security-group", region, account, partition);
-            addAll(resources, context, change + "RouteTableId.", "route-table", region, account, partition);
+            addAll(resources, context, change + "SubnetId.", Ec2ResourceType.SUBNET, region, account, partition);
+            addAll(resources, context, change + "SecurityGroupId.", Ec2ResourceType.SECURITY_GROUP, region, account, partition);
+            addAll(resources, context, change + "RouteTableId.", Ec2ResourceType.ROUTE_TABLE, region, account, partition);
         }
         return List.copyOf(resources);
     }
@@ -195,18 +195,18 @@ final class Ec2ResourceArns {
     private static List<String> deleteVpcEndpoints(ContainerRequestContext context, String region,
                                                    String account, String partition) {
         List<String> resources = new ArrayList<>();
-        addAll(resources, context, "VpcEndpointId.", "vpc-endpoint", region, account, partition);
-        return resources.isEmpty() ? List.of(owned(partition, region, account, "vpc-endpoint", "*"))
+        addAll(resources, context, "VpcEndpointId.", Ec2ResourceType.VPC_ENDPOINT, region, account, partition);
+        return resources.isEmpty() ? List.of(owned(partition, region, account, Ec2ResourceType.VPC_ENDPOINT, "*"))
                 : List.copyOf(resources);
     }
 
     /** A network interface's ARN in the caller's account, or the type wildcard when the request names none. */
     private static String networkInterfaceArn(String id, String region, String account, String partition) {
-        return owned(partition, region, account, "network-interface", blank(id) ? "*" : id);
+        return owned(partition, region, account, Ec2ResourceType.NETWORK_INTERFACE, blank(id) ? "*" : id);
     }
 
     private static void addAll(List<String> resources, ContainerRequestContext context, String prefix,
-                               String type, String region, String account, String partition) {
+                               Ec2ResourceType type, String region, String account, String partition) {
         for (String id : numbered(context, prefix)) {
             resources.add(owned(partition, region, account, type, id));
         }
@@ -224,20 +224,20 @@ final class Ec2ResourceArns {
         }
     }
 
-    private static String owned(String partition, String region, String account, String type, String id) {
-        return new AwsArnUtils.Arn(partition, "ec2", region, account, type + "/" + id).toString();
+    private static String owned(String partition, String region, String account, Ec2ResourceType type, String id) {
+        return new AwsArnUtils.Arn(partition, "ec2", region, account, type.resource(id)).toString();
     }
 
     private static boolean blank(String value) {
         return value == null || value.isBlank();
     }
 
-    private static String arn(String partition, String region, String type, String id) {
+    private static String arn(String partition, String region, Ec2ResourceType type, String id) {
         // EC2 image and snapshot ARNs omit the account component.
-        return new AwsArnUtils.Arn(partition, "ec2", region, "", type + "/" + id).toString();
+        return new AwsArnUtils.Arn(partition, "ec2", region, "", type.resource(id)).toString();
     }
 
     private static String groupArn(String partition, String region, String account, String id) {
-        return new AwsArnUtils.Arn(partition, "ec2", region, account, "security-group/" + id).toString();
+        return new AwsArnUtils.Arn(partition, "ec2", region, account, Ec2ResourceType.SECURITY_GROUP.resource(id)).toString();
     }
 }

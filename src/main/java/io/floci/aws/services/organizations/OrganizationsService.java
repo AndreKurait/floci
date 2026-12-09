@@ -2048,7 +2048,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         handshake.setExpirationTimestamp(now.plus(HANDSHAKE_TTL_DAYS, ChronoUnit.DAYS));
         handshake.setOrganizationId(organization.getId());
         handshake.setArn(arn(organization.getMasterAccountId(),
-                "handshake/" + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
+                OrganizationsResourceType.HANDSHAKE.prefix() + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
                         + "/" + handshake.getId()));
         return handshake;
     }
@@ -2174,7 +2174,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private String policyArn(Organization organization, String policyId, String type) {
         return arn(organization.getMasterAccountId(),
-                "policy/" + organization.getId() + "/" + type.toLowerCase(Locale.ROOT) + "/" + policyId);
+                OrganizationsResourceType.POLICY.prefix() + organization.getId() + "/"
+                        + type.toLowerCase(Locale.ROOT) + "/" + policyId);
     }
 
     /** Organizations ARNs carry no region; they take the request's partition. */

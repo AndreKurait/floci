@@ -93,7 +93,7 @@ public class AmazonMqConfigurationService implements Resettable {
 
     public static String configurationArn(Scope scope, String id) {
         return new AwsArnUtils.Arn(scope.partition(), "mq", scope.region(), scope.accountId(),
-                "configuration:" + configurationId(id)).toString();
+                AmazonMqResourceType.CONFIGURATION.resource(configurationId(id))).toString();
     }
 
     public synchronized Configuration create(Create request, Consumer<String> authorizeTags) {

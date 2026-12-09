@@ -1115,7 +1115,9 @@ class EmrServiceContainerStepsTest {
                 + "{\"Classification\": \"trino-log\", \"Properties\": {\"io.trino\": \"DEBUG\"}}, "
                 + "{\"Classification\": \"trino-env\", \"Configurations\": [{\"Classification\": \"export\", "
                 + "\"Properties\": {\"DB_PASSWORD\": \"s3cret\"}}]}, "
-                + "{\"Classification\": \"trino-exchange-manager\"}]");
+                + "{\"Classification\": \"trino-exchange-manager\"}, "
+                + "{\"Classification\": \"trino-password-authenticator\", \"Properties\": "
+                + "{\"password-authenticator.name\": \"ldap\", \"ldap.url\": \"ldaps://ldap.example.com:636\"}}]");
         withTrino.runJobFlow(requested, REGION);
 
         fixture.runStepThread();
@@ -1126,10 +1128,13 @@ class EmrServiceContainerStepsTest {
                 "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest", "true", "false")),
                 fixture.releaseImages.asked);
         assertEquals(List.of("trinodb/trino:446"), fixture.releaseImages.trinoImages);
-        assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of("hive", Map.of("hive.metastore",
-                "glue"), "tpch", Map.of()), Map.of("http-server.http.port", "8890"),
-                Map.of("node.environment", "production"), Map.of("io.trino", "DEBUG"),
-                Map.of("DB_PASSWORD", "s3cret"), Map.of()), fixture.clusterStorage.metastores.get(0).trino());
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048,
+                Map.of("hive", Map.of("hive.metastore", "glue"), "tpch", Map.of()),
+                Map.of("http-server.http.port", "8890"), Map.of("node.environment", "production"),
+                Map.of("io.trino", "DEBUG"),
+                Map.of("DB_PASSWORD", "s3cret"), Map.of(), Map.of("password-authenticator.name", "ldap", "ldap.url",
+                "ldaps://ldap.example.com:636"), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).queryEngine());
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(args, job.command());
         String host = fixture.clusterStorage.hdfs.get(0).get(1);
@@ -1152,9 +1157,251 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
         assertEquals(List.of("true"), runner.jobs.get(0).command());
-        assertEquals(new ClusterStorage.Trino("trinodb/trino:446", 2048, Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), null), fixture.clusterStorage.metastores.get(0).trino());
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null),
+                fixture.clusterStorage.metastores.get(0).queryEngine());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersTrinoCopiesTheFilesItsPasswordAuthenticatorNamesFromTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        bootstrap.outcomes = ran -> BootstrapRunner.Outcome.succeeded("sha256:" + ran.name());
+        EmrService withTrino = bootstrapping.withTrino();
+        EmrCluster requested = bootstrapped(cluster("trino", true));
+        requested.setApplications(TRINO);
+        requested.setConfigurations("""
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator", "Properties": {
+                  "password-authenticator.name": "file", "file.password-file": "/home/hadoop/password.db"}}]""");
+        String id = withTrino.runJobFlow(requested, REGION).getId();
+
+        // Its bootstrap, then its primary node and Trino, as it becomes ready.
+        while (bootstrapping.stepThreadsWaiting() > 0) {
+            bootstrapping.runStepThread();
+        }
+
+        // What the actions wrote is in the image they left, the primary node's.
+        assertEquals(new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(),
+                Map.of("http-server.authentication.type", "PASSWORD"), Map.of(), Map.of(), Map.of(), null,
+                Map.of("password-authenticator.name", "file", "file.password-file", "/home/hadoop/password.db"),
+                "sha256:" + id, 4, 1024, null), bootstrapping.clusterStorage.metastores.get(0).queryEngine());
+    }
+
+    @Test
+    void aClusterWithPrestoRunsPrestoDbBesideItsMetastoreAndItsStepsPrestoCliReachesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPresto = fixture.withEngines(false, true);
+        List<String> args = List.of("presto-cli", "--catalog", "hive", "--execute", "SHOW SCHEMAS");
+        EmrStep step = sparkStep("presto", "CONTINUE");
+        step.setArgs(args);
+        EmrCluster requested = cluster("presto", true, step);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+        requested.setConfigurations("[{\"Classification\": \"presto-connector-hive\", \"Properties\": "
+                + "{\"hive.metastore\": \"glue\"}}, {\"Classification\": \"presto-config\", \"Properties\": "
+                + "{\"http-server.http.port\": \"8890\"}}, {\"Classification\": \"presto-node\", \"Properties\": "
+                + "{\"node.environment\": \"production\"}}, {\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory\": \"1GB\"}}]");
+        withPresto.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The image has Hive, as EMR installs hive-client and hcatalog-server with Presto, and the CLI of the PrestoDB
+        // the release ships, 0.287 for emr-7.5.0.
+        assertEquals(List.of("prestodb/presto:0.287"), fixture.releaseImages.trinoImages);
+        ClusterStorage.QueryEngine presto = fixture.clusterStorage.metastores.get(0).queryEngine();
+        assertEquals(EmrPresto.ENGINE, presto.engine());
+        assertEquals("prestodb/presto:0.287", presto.image());
+        // Its presto- classifications, no trino- one, and no exchange manager.
+        assertEquals(Map.of("hive", Map.of("hive.metastore", "glue")), presto.connectors());
+        assertEquals(Map.of("http-server.http.port", "8890"), presto.config());
+        assertEquals(Map.of("node.environment", "production"), presto.node());
+        assertNull(presto.exchangeManager());
+        String host = fixture.clusterStorage.hdfs.get(0).get(1);
+        assertEquals("http://" + host + ":8890", runner.jobs.get(0).environment().get("FLOCI_PRESTO_SERVER"));
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_TRINO_SERVER"));
+    }
+
+    @Test
+    void aClusterWhosePrestoWouldLetEveryoneInSaysWhyItsHostRefusesItsClients() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPresto = fixture.withEngines(false, true);
+        EmrCluster requested = cluster("presto", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+        requested.setConfigurations("[{\"Classification\": \"presto-config\", \"Properties\": "
+                + "{\"http-server.authentication.type\": \"PASSWORD\"}}]");
+        String id = withPresto.runJobFlow(requested, REGION).getId();
+
+        assertEquals(EmrPresto.NO_AUTHENTICATION, withPresto.queryEngineCluster(id).orElseThrow().refusal());
+        // Nothing of it starts as the cluster becomes ready, its image not even pulled.
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterThatNamesTrinoAndPrestoRunsTrinoAsTheyCannotRunTogether() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withBoth = fixture.withEngines(true, true);
+        EmrCluster requested = cluster("both", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}, {\"Name\": \"Trino\"}]");
+        withBoth.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // "Trino and Presto can't run simultaneously on the same cluster."
+        assertEquals(EmrTrino.ENGINE, fixture.clusterStorage.metastores.get(0).queryEngine().engine());
+    }
+
+    @Test
+    void aClusterWithPrestoRunsNoneWhereFlocisPrestoIsOff() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("presto", true);
+        requested.setApplications("[{\"Name\": \"Presto\"}]");
+
+        fixture.withEngines(true, false).runJobFlow(requested, REGION);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714RunsItsMetastoreAndTrinoWithoutHdfsOrYarn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+
+        withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS"; the
+        // metastore EMR installs with Trino runs, and the release's Trino, 479.
+        ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
+        assertFalse(metastore.hdfs());
+        assertEquals("trinodb/trino:479", metastore.queryEngine().image());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        // In the release's Hive image, as on a cluster without YARN.
+        assertEquals("public.ecr.aws/emr-serverless/hive/emr-7.14.0:latest", fixture.clusterStorage.hdfs.get(0).get(2));
+    }
+
+    @Test
+    void aClusterThatAddsHadoopToTrinoOrIsOfAnEarlierReleaseRunsHdfsAndYarnAsBefore() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list
+        // of applications at cluster launch."
+        EmrCluster withHadoop = cluster("trino-hadoop", true);
+        withHadoop.setReleaseLabel("emr-7.14.0");
+        withHadoop.setApplications("[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]");
+        EmrCluster earlier = cluster("trino-7.13", true);
+        earlier.setReleaseLabel("emr-7.13.0");
+        earlier.setApplications(TRINO);
+
+        withTrino.runJobFlow(withHadoop, REGION);
+        withTrino.runJobFlow(earlier, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        assertEquals(List.of(true, true), fixture.clusterStorage.metastores.stream()
+                .map(ClusterStorage.HiveMetastore::hdfs).toList());
+        assertEquals(2, fixture.clusterStorage.yarns.size());
+        // Their Trino's workers run on YARN's nodes.
+        assertTrue(fixture.clusterStorage.metastores.stream()
+                .allMatch(metastore -> metastore.queryEngine().ownNodes() == null));
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714GivesItsTrinoItsNodesAsTheyAreWhenReadAndAResizeItsWorkers() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        EmrCluster cluster = withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // Its core and task nodes run Trino's workers, and no YARN.
+        ClusterStorage.QueryEngine trino = fixture.clusterStorage.metastores.get(0).queryEngine();
+        assertEquals(List.of("1-1", "2-1"), trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        withTrino.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 2, null)));
+        fixture.runStepThread();
+
+        // Its workers follow its nodes, read as the storage brings them there.
+        assertEquals(List.of(cluster.getId()), fixture.clusterStorage.trinoResizes);
+        assertEquals(List.of(), fixture.clusterStorage.resizes);
+        assertEquals(List.of("1-1", "2-1", "2-2"),
+                trino.ownNodes().get().stream().map(ClusterStorage.Node::id).toList());
+    }
+
+    @Test
+    void theNodesOfATrinoAloneRunTheBootstrapActionsAsThemselvesAndItsWorkersCopyFromWhatTheyLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        bootstrap.outcomes = ran -> BootstrapRunner.Outcome.succeeded("sha256:" + ran.name());
+        EmrService withTrino = bootstrapping.withTrino();
+        EmrCluster requested = bootstrapped(cluster("trino", true));
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1), group("TASK", 1))));
+        String id = withTrino.runJobFlow(requested, REGION).getId();
+
+        while (bootstrapping.stepThreadsWaiting() > 0) {
+            bootstrapping.runStepThread();
+        }
+
+        // Each node as itself, as on a cluster whose nodes run YARN.
+        Map<String, String> roles = new HashMap<>();
+        bootstrap.bootstraps.forEach(ran -> roles.put(String.valueOf(ran.node()), ran.instanceRole()));
+        assertEquals(Map.of("null", "MASTER", "1-1", "CORE", "2-1", "TASK"), roles);
+        assertEquals(List.of("sha256:" + id + "-1-1", "sha256:" + id + "-2-1"), bootstrapping.clusterStorage.metastores
+                .get(0).queryEngine().workers(null).stream().map(ClusterStorage.Node::image).toList());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoGetsTheClustersVolumesAlone() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, and no metastore, which Floci runs for its Trino.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt"),
+                runner.jobs.get(0).storage());
+    }
+
+    @Test
+    void aStepOnAClusterWithTrinoAloneWhereFlociRunsNoTrinoStillJoinsTheNetworkOfItsInstanceMetadata() {
+        fixture.clusterStorage.ownNetwork = true;
+        fixture.clusterStorage.metadata = true;
+        EmrStep step = sparkStep("ls", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "ls"));
+        EmrCluster requested = cluster("trino", true, step);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // No HDFS, but the cluster's network, where the step reads its primary node's metadata, as on any cluster.
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(new SparkJobRunner.Storage(cluster.getId() + "-home", cluster.getId() + "-mnt")
+                .withMetadata(EmrServiceFixture.RecordingStorage.HDFS_NETWORK, "169.254.0.1"),
+                runner.jobs.get(0).storage());
     }
 
     @Test
@@ -1185,14 +1432,15 @@ class EmrServiceContainerStepsTest {
         hive.setApplications("[{\"Name\": \"Hive\"}]");
         String hiveId = withTrino.runJobFlow(hive, REGION).getId();
 
-        assertEquals(Optional.of(new EmrService.TrinoCluster(ACCOUNT, REGION, trinoId, "WAITING", 8890)),
-                withTrino.trinoCluster(trinoId));
-        assertEquals(Optional.empty(), withTrino.trinoCluster(hiveId));
-        assertEquals(Optional.empty(), withTrino.trinoCluster("j-NOSUCHCLUSTER"));
+        assertEquals(Optional.of(new EmrService.QueryEngineCluster(ACCOUNT, REGION, trinoId, "WAITING",
+                EmrTrino.ENGINE, 8890)),
+                withTrino.queryEngineCluster(trinoId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(hiveId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster("j-NOSUCHCLUSTER"));
         // With Floci's Trino off, or on a network its steps share, it runs none.
-        assertEquals(Optional.empty(), service.trinoCluster(trinoId));
+        assertEquals(Optional.empty(), service.queryEngineCluster(trinoId));
         fixture.clusterStorage.ownNetwork = false;
-        assertEquals(Optional.empty(), withTrino.trinoCluster(trinoId));
+        assertEquals(Optional.empty(), withTrino.queryEngineCluster(trinoId));
     }
 
     @Test

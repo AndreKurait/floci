@@ -114,6 +114,7 @@ class S3PostEncryptionContextTest {
         UriInfo uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost:4566/post-bucket"));
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost:4566/"));
 
         try (Response response = controller.handleBucketPost(bucket, "multipart/form-data; boundary=" + boundary,
                 mock(HttpHeaders.class), uri, form.toString().getBytes(StandardCharsets.UTF_8))) {
