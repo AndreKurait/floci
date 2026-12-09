@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -4592,7 +4593,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             AwsArnUtils.Arn arn = AwsArnUtils.isArn(value) ? AwsArnUtils.parse(value) : null;
             if (arn == null || !"iam".equals(arn.service()) || !arn.region().isEmpty()
                     || !partition.equals(arn.partition()) || !account.equals(arn.accountId())
-                    || !arn.resource().matches("instance-profile/([\\w+=,.@-]+/)*[\\w+=,.@-]{1,128}")) {
+                    || !arn.resource().matches(IamResourceType.INSTANCE_PROFILE.prefix()
+                    + "([\\w+=,.@-]+/)*[\\w+=,.@-]{1,128}")) {
                 throw new AwsException("InvalidParameterException", "Attribute " + IAM_INSTANCE_PROFILE_ATTRIBUTE
                         + " must be the ARN of an instance profile in account " + account
                         + " and partition " + partition + ": " + value, 400);

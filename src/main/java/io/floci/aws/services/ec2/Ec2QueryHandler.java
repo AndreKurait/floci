@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.model.*;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -2668,6 +2669,7 @@ public class Ec2QueryHandler {
     // ─── IPAM ─────────────────────────────────────────────────────────────────
 
     private Response handleEnableIpamOrgAdmin(MultivaluedMap<String, String> p) {
+        checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.enableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("EnableIpamOrganizationAdminAccountResponse", AwsNamespaces.EC2)
@@ -2678,6 +2680,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisableIpamOrgAdmin(MultivaluedMap<String, String> p) {
+        checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.disableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DisableIpamOrganizationAdminAccountResponse", AwsNamespaces.EC2)
@@ -2950,6 +2953,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleProvisionIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         IpamPoolCidr cidr = ipamService.provisionIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"), p.getFirst("Cidr"), p.getFirst("ClientToken"));
         XmlBuilder xml = new XmlBuilder()
@@ -2979,13 +2983,16 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAllocateIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"), "NetmaskLength");
+        List<Tag> allocationTags = parseTagsForResource(p, "ipam-pool-allocation");
+        checkDryRun(p, "IpamPoolId");
         IpamPoolAllocation allocation = ipamService.allocateIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"),
-                parseOptionalInt(p.getFirst("NetmaskLength"), "NetmaskLength"),
+                netmaskLength,
                 p.getFirst("Cidr"),
                 p.getFirst("Description"),
                 p.getFirst("ClientToken"),
-                parseTagsForResource(p, "ipam-pool-allocation"));
+                allocationTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("AllocateIpamPoolCidrResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -2996,6 +3003,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseIpamPoolAllocation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId", "Cidr", "IpamPoolAllocationId");
         ipamService.releaseIpamPoolAllocation(region,
                 p.getFirst("IpamPoolId"),
                 p.getFirst("IpamPoolAllocationId"),
@@ -3180,13 +3188,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateManagedPrefixList(MultivaluedMap<String, String> p, String region) {
+        Integer maxEntries = intOrNull(p, "MaxEntries");
+        List<PrefixListEntry> entries = parsePrefixListEntries(p, "Entry");
+        List<Tag> listTags = parseTagsForResource(p, "prefix-list");
+        // An address family or an entry the real call refuses is answered with DryRunOperation too, as AWS answers
+        // it (measured in us-east-1).
+        checkDryRun(p, "PrefixListName", "MaxEntries", "AddressFamily");
         ManagedPrefixList list = service.createManagedPrefixList(
                 region,
                 p.getFirst("PrefixListName"),
                 p.getFirst("AddressFamily"),
-                intOrNull(p, "MaxEntries"),
-                parsePrefixListEntries(p, "Entry"),
-                parseTagsForResource(p, "prefix-list"));
+                maxEntries,
+                entries,
+                listTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateManagedPrefixListResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3231,13 +3245,17 @@ public class Ec2QueryHandler {
 
     private Response handleModifyManagedPrefixList(MultivaluedMap<String, String> p, String region) {
         List<PrefixListEntry> removeEntries = parsePrefixListEntries(p, "RemoveEntry");
+        Long currentVersion = longOrNull(p, "CurrentVersion");
+        Integer maxEntries = intOrNull(p, "MaxEntries");
+        List<PrefixListEntry> addEntries = parsePrefixListEntries(p, "AddEntry");
+        checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.modifyManagedPrefixList(
                 region,
                 p.getFirst("PrefixListId"),
-                longOrNull(p, "CurrentVersion"),
+                currentVersion,
                 p.getFirst("PrefixListName"),
-                intOrNull(p, "MaxEntries"),
-                parsePrefixListEntries(p, "AddEntry"),
+                maxEntries,
+                addEntries,
                 removeEntries.stream().map(PrefixListEntry::getCidr).toList());
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyManagedPrefixListResponse", AwsNamespaces.EC2)
@@ -3248,6 +3266,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteManagedPrefixList(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.deleteManagedPrefixList(region, p.getFirst("PrefixListId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteManagedPrefixListResponse", AwsNamespaces.EC2)
@@ -5332,6 +5351,7 @@ public class Ec2QueryHandler {
 
     private Response handleCreateNetworkAcl(MultivaluedMap<String, String> p, String region) {
         List<Tag> tags = parseTagsForResource(p, "network-acl");
+        checkDryRun(p, "VpcId");
         NetworkAcl acl = service.createNetworkAcl(region, p.getFirst("VpcId"));
         applyResourceTags(tags, region, acl.getNetworkAclId());
         XmlBuilder xml = new XmlBuilder()
@@ -5359,40 +5379,56 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNetworkAcl(MultivaluedMap<String, String> p, String region) {
-        service.deleteNetworkAcl(region, p.getFirst("NetworkAclId"));
+        // AWS looks the network ACL up first, so the dry run is answered once it is found (measured in us-east-1).
+        boolean dryRun = dryRun(p);
+        service.deleteNetworkAcl(region, requiredParam(p, "NetworkAclId"), dryRun);
         return booleanResponse("DeleteNetworkAcl");
     }
 
     private Response handleNetworkAclEntry(MultivaluedMap<String, String> p, String region, String action) {
-        String fromStr = p.getFirst("PortRange.From");
-        String toStr = p.getFirst("PortRange.To");
-        String icmpType = p.getFirst("Icmp.Type");
-        String icmpCode = p.getFirst("Icmp.Code");
+        // An unknown or malformed network ACL, a rule number out of range or a malformed CIDR block is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        // Its numbers are parsed first, so one that isn't a number, or is blank, is refused with InvalidParameterValue
+        // rather than failing the request. A missing Egress reads as false, dry run or not.
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
+        Integer icmpType = intOrNull(p, "Icmp.Type");
+        Integer icmpCode = intOrNull(p, "Icmp.Code");
+        Integer from = intOrNull(p, "PortRange.From");
+        Integer to = intOrNull(p, "PortRange.To");
+        checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction");
+        requiredParam(p, "RuleNumber");
         service.createNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
-                Integer.parseInt(p.getFirst("RuleNumber")),
+                ruleNumber,
                 p.getFirst("Protocol"),
                 p.getFirst("RuleAction"),
                 Boolean.parseBoolean(p.getFirst("Egress")),
                 p.getFirst("CidrBlock"),
                 p.getFirst("Ipv6CidrBlock"),
-                icmpType != null ? Integer.valueOf(icmpType) : null,
-                icmpCode != null ? Integer.valueOf(icmpCode) : null,
-                fromStr != null ? Integer.valueOf(fromStr) : null,
-                toStr != null ? Integer.valueOf(toStr) : null,
+                icmpType,
+                icmpCode,
+                from,
+                to,
                 "ReplaceNetworkAclEntry".equals(action));
         return booleanResponse(action);
     }
 
     private Response handleDeleteNetworkAclEntry(MultivaluedMap<String, String> p, String region) {
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
+        boolean dryRun = dryRun(p);
+        requiredParam(p, "NetworkAclId");
+        requiredParam(p, "RuleNumber");
+        // AWS looks the network ACL up first, so the dry run is answered once it is found (measured in us-east-1).
         service.deleteNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
-                Integer.parseInt(p.getFirst("RuleNumber")),
-                Boolean.parseBoolean(p.getFirst("Egress")));
+                ruleNumber,
+                Boolean.parseBoolean(p.getFirst("Egress")),
+                dryRun);
         return booleanResponse("DeleteNetworkAclEntry");
     }
 
     private Response handleReplaceNetworkAclAssociation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "AssociationId", "NetworkAclId");
         NetworkAclAssociation assoc = service.replaceNetworkAclAssociation(region,
                 p.getFirst("AssociationId"), p.getFirst("NetworkAclId"));
         XmlBuilder xml = new XmlBuilder()
@@ -5549,22 +5585,29 @@ public class Ec2QueryHandler {
 
     private Response handleCreateCapacityReservation(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, "capacity-reservation");
+        Integer instanceCount = intOrNull(p, "InstanceCount");
+        Instant endDate = instantOrNull(p, "EndDate");
+        Instant startDate = instantOrNull(p, "StartDate");
+        Long commitmentDuration = longOrNull(p, "CommitmentDuration");
+        // An unknown instance type, a count of 0 or no Availability Zone is answered with DryRunOperation too, as
+        // AWS answers it (measured in us-east-1).
+        checkDryRun(p, "InstanceType", "InstancePlatform", "InstanceCount");
         CapacityReservation reservation = service.createCapacityReservation(
                 region,
                 p.getFirst("InstanceType"),
                 p.getFirst("InstancePlatform"),
                 p.getFirst("AvailabilityZone"),
                 p.getFirst("AvailabilityZoneId"),
-                intOrNull(p, "InstanceCount"),
+                instanceCount,
                 p.getFirst("Tenancy"),
                 p.getFirst("EbsOptimized") != null ? Boolean.valueOf(p.getFirst("EbsOptimized")) : null,
                 p.getFirst("EphemeralStorage") != null ? Boolean.valueOf(p.getFirst("EphemeralStorage")) : null,
                 p.getFirst("EndDateType"),
-                instantOrNull(p, "EndDate"),
+                endDate,
                 p.getFirst("InstanceMatchCriteria"),
                 p.getFirst("OutpostArn"),
                 p.getFirst("PlacementGroupArn"),
-                instantOrNull(p, "StartDate"), longOrNull(p, "CommitmentDuration"),
+                startDate, commitmentDuration,
                 p.getFirst("DeliveryPreference"), p.getFirst("ClientToken"), resourceTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateCapacityReservationResponse", AwsNamespaces.EC2)
@@ -5603,6 +5646,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCancelCapacityReservation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "CapacityReservationId");
         service.cancelCapacityReservation(region, p.getFirst("CapacityReservationId"));
         return booleanResponse("CancelCapacityReservation");
     }
@@ -5979,7 +6023,17 @@ public class Ec2QueryHandler {
             if (Boolean.TRUE.equals(t.get("instanceStorageSupported"))) {
                 xml.start("instanceStorageInfo")
                         .elem("totalSizeInGB", String.valueOf(t.get("localStorageGiB")))
-                        .end("instanceStorageInfo");
+                        .elem("nvmeSupport", (String) t.get("instanceStoreNvmeSupport"));
+                List<CatalogDisk> disks = (List<CatalogDisk>) t.get("disks");
+                if (!disks.isEmpty()) {
+                    xml.start("disks");
+                    for (CatalogDisk disk : disks) {
+                        xml.start("item").elem("count", disk.count()).elem("sizeInGB", disk.sizeInGB())
+                                .elem("type", disk.type()).end("item");
+                    }
+                    xml.end("disks");
+                }
+                xml.end("instanceStorageInfo");
             }
             xml.start("processorInfo")
                     .elem("manufacturer", (String) t.get("processorManufacturer"))

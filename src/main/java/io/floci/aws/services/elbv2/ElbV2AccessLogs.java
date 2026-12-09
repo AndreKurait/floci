@@ -286,8 +286,9 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
 
     /** A load balancer's resource ID, such as {@code app/my-lb/50dc6c495c0c9188}, from its ARN. */
     static String loadBalancerId(String loadBalancerArn) {
-        int start = loadBalancerArn.indexOf(":loadbalancer/");
-        return start < 0 ? loadBalancerArn : loadBalancerArn.substring(start + ":loadbalancer/".length());
+        String prefix = ":" + ElbResourceType.LOAD_BALANCER.prefix();
+        int start = loadBalancerArn.indexOf(prefix);
+        return start < 0 ? loadBalancerArn : loadBalancerArn.substring(start + prefix.length());
     }
 
     private static String accountFolder(Log log) {

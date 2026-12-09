@@ -194,7 +194,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * The regional ALB zone policy: {@code floci.services.elbv2.alb-zone-rule-by-region} for the
      * region, then {@code floci.services.elbv2.alb-zone-rule}, then the default requirement for two Availability Zones.
      */
-    private boolean requiresTwoAlbZones(String region) {
+    public boolean requiresTwoAlbZones(String region) {
         EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
         if (config != null) {
             EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
@@ -622,6 +622,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
 
+
+    /** Checks a replacement ALB subnet set before its existing load balancer is removed. */
+    public void validateAlbSubnets(String region, List<String> subnetIds) {
+        requireSubnets(region, "application", subnetIds);
+        resolveSubnetVpcId(region, "application", subnetIds);
+    }
 
     /**
      * A subnet is in use while a load balancer is configured with it. Account-scoped through the
