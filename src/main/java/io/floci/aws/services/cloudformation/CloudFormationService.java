@@ -7156,7 +7156,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             String resource = arn.resource();
             String[] parts = resource.split("/");
-            if (parts.length >= 2 && "changeSet".equals(parts[0])) {
+            if (parts.length >= 2 && CloudFormationResourceType.CHANGE_SET.stem().equals(parts[0])) {
                 return parts[1];
             }
         } catch (IllegalArgumentException e) {
@@ -7959,7 +7959,8 @@ public class CloudFormationService implements ResourceProvider {
                     || !name.equals(current.getStackName()) || !account.equals(arn.accountId())
                     || !region.equals(arn.region()) || !"cloudformation".equals(arn.service())
                     || !AwsRegions.partitionFor(region).equals(arn.partition())
-                    || identity.length != 3 || !"stack".equals(identity[0]) || !name.equals(identity[1])
+                || identity.length != 3 || !CloudFormationResourceType.STACK.stem().equals(identity[0])
+                || !name.equals(identity[1])
                     || identity[2].isEmpty() || current.getCreationTime() == null) {
                 throw driftValidation("Stored stack identity does not match its account, Region or name");
             }
@@ -8005,7 +8006,7 @@ public class CloudFormationService implements ResourceProvider {
             if (!account.equals(arn.accountId()) || !region.equals(arn.region())
                     || !"cloudformation".equals(arn.service())
                     || !AwsRegions.partitionFor(region).equals(arn.partition())
-                    || identity.length != 3 || !"stack".equals(identity[0])
+                || identity.length != 3 || !CloudFormationResourceType.STACK.stem().equals(identity[0])
                     || !identity[1].matches("[a-zA-Z][-a-zA-Z0-9]*") || identity[2].isEmpty()) {
                 throw driftValidation("Stack ARN does not match the request account or Region");
             }

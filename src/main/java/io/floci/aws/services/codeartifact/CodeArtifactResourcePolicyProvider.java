@@ -44,7 +44,8 @@ public class CodeArtifactResourcePolicyProvider implements ResourcePolicyProvide
             return List.of();
         }
         List<String> documents = new ArrayList<>();
-        if (("repository".equals(parts[0]) || "package".equals(parts[0])) && parts.length > 2
+        if ((CodeArtifactResourceType.REPOSITORY.stem().equals(parts[0])
+                || CodeArtifactResourceType.PACKAGE.stem().equals(parts[0])) && parts.length > 2
                 && !parts[2].contains("*")) {
             codeArtifact.repositoryPolicyDocument(arn.accountId(), arn.region(), parts[1], parts[2])
                     .ifPresent(documents::add);
