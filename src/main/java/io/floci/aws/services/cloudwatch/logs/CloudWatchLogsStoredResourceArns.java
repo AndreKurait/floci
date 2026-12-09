@@ -46,7 +46,7 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
     /** The ARN of the caller's delivery of the id {@code names} gives, as the service stored it; empty for none. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (!"delivery".equals(type) || names.size() != 1) {
+        if (!CloudWatchLogsResourceType.DELIVERY.stem().equals(type) || names.size() != 1) {
             return Optional.empty();
         }
         try {
