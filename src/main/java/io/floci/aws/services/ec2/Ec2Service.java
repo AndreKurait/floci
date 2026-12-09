@@ -9737,7 +9737,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
+        notifyGatewayEndpointChanged(endpoint);
         return endpoint;
+    }
+
+    /**
+     * A Gateway endpoint is a route-table target, and an Interface endpoint with a private DNS name opens a
+     * destination to its whole VPC, so their lifecycle changes native packet routes.
+     */
+    private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
+        if (routesPackets(endpoint)) {
+            notifyPacketTopologyChanged();
+        }
+    }
+
+    private static boolean routesPackets(VpcEndpoint endpoint) {
+        return "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) || endpointPrivateDnsName(endpoint) != null;
     }
 
     private static void validateVpcEndpointIpAddressType(String ipAddressType) {
@@ -9798,14 +9813,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // each caller reads the same association list, adds its own id, and the last write
         // wins -- leaving the other caller's waiter polling for an association that was
         // silently dropped.
+        VpcEndpoint modified;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, endpointId))) {
-                return modifyVpcEndpointLocked(region, endpointId,
+                modified = modifyVpcEndpointLocked(region, endpointId,
                         addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
                         addSecurityGroupIds, removeSecurityGroupIds,
                         policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType);
             }
         }
+        notifyGatewayEndpointChanged(modified);
+        return modified;
     }
 
     private VpcEndpoint modifyVpcEndpointLocked(String region, String endpointId,
@@ -9961,6 +9979,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     deleted.add(endpoint);
                 }
             }
+        }
+        if (deleted.stream().anyMatch(Ec2Service::routesPackets)) {
+            notifyPacketTopologyChanged();
         }
         return deleted;
     }
@@ -10198,14 +10219,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .distinct()
                 .sorted()
                 .forEach(az -> entries.add(new VpcEndpointDnsEntry(name + "-" + az + "." + domain, hostedZoneId)));
-        if (endpoint.isPrivateDnsEnabled() && !serviceToken.startsWith("vpce-svc-")) {
-            String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-            if (!privateName.isEmpty()) {
-                entries.add(new VpcEndpointDnsEntry(privateName + "." + region + "." + dnsSuffix,
-                        privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
-            }
+        String privateName = endpoint.isPrivateDnsEnabled() ? endpointPrivateDnsName(endpoint) : null;
+        if (privateName != null) {
+            entries.add(new VpcEndpointDnsEntry(privateName, privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
         }
         return entries;
+    }
+
+    /**
+     * The private DNS name an Interface endpoint answers to when private DNS is enabled, whether or not it is:
+     * the service's regional name, or null for an endpoint service ({@code vpce-svc-*}) and for the services
+     * AWS serves no private name for.
+     */
+    public static String endpointPrivateDnsName(VpcEndpoint endpoint) {
+        if (!"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+            return null;
+        }
+        String region = endpoint.getRegion();
+        String serviceToken = endpointServiceToken(endpoint.getServiceName(), region);
+        String privateName = serviceToken.startsWith("vpce-svc-") ? ""
+                : PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
+        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {
