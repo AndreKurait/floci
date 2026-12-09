@@ -1868,16 +1868,36 @@ public class DynamoDbService {
                 null, maxBytes);
     }
 
+    QueryResult query(String tableName, JsonNode keyConditions, JsonNode expressionAttrValues,
+                      String keyConditionExpression, String filterExpression, Integer limit, Boolean scanIndexForward,
+                      String indexName, JsonNode exclusiveStartKey, JsonNode exprAttrNames, String region, int maxBytes,
+                      boolean fetchItems) {
+        return queryWithCapacity(tableName, keyConditions, expressionAttrValues, keyConditionExpression,
+                filterExpression, limit, scanIndexForward, indexName, exclusiveStartKey, exprAttrNames, region,
+                null, maxBytes, fetchItems);
+    }
+
     private QueryResult queryWithCapacity(String tableName, JsonNode keyConditions, JsonNode expressionAttrValues,
                                          String keyConditionExpression, String filterExpression, Integer limit,
                                          Boolean scanIndexForward, String indexName, JsonNode exclusiveStartKey,
                                          JsonNode exprAttrNames, String region, ReadCapacityOptions capacityOptions,
                                          int maxBytes) {
+        return queryWithCapacity(tableName, keyConditions, expressionAttrValues, keyConditionExpression,
+                filterExpression, limit, scanIndexForward, indexName, exclusiveStartKey, exprAttrNames, region,
+                capacityOptions, maxBytes, null);
+    }
+
+    private QueryResult queryWithCapacity(String tableName, JsonNode keyConditions, JsonNode expressionAttrValues,
+                                         String keyConditionExpression, String filterExpression, Integer limit,
+                                         Boolean scanIndexForward, String indexName, JsonNode exclusiveStartKey,
+                                         JsonNode exprAttrNames, String region, ReadCapacityOptions capacityOptions,
+                                         int maxBytes, Boolean requestedFetch) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
 
         DynamoDbAccessPath accessPath = DynamoDbAccessPath.resolve(table, indexName);
+        boolean fetchItems = requestedFetch != null ? requestedFetch : requiresLsiFetch(table, accessPath, capacityOptions);
         String partitionKeyValuePlaceholder = DynamoDbAccessPathValidator.validateQuery(
                 table, accessPath, keyConditions, keyConditionExpression, filterExpression,
                 null, exprAttrNames, expressionAttrValues);
@@ -1890,8 +1910,9 @@ public class DynamoDbService {
 
         ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
+            List<Long> fetchedBytes = fetchItems ? List.of(0L) : List.of();
             return new QueryResult(List.of(), 0, 0, null, List.of(),
-                    readUsage(table, region, 0, List.of(), accessPath, capacityOptions));
+                    readUsage(table, region, List.of(0L), accessPath, capacityOptions, fetchedBytes), 0, fetchedBytes);
         }
 
         List<JsonNode> results = new ArrayList<>();
@@ -1946,13 +1967,20 @@ public class DynamoDbService {
         JsonNode lastEvaluatedKey = null;
 
         // DynamoDB returns the item that takes the page to 1 MB and ends the page after it.
+        // With a fetch, it counts the index entries per storage page, which no client can see.
+        // Floci counts each entry with its row.
         int accSize = 0;
         long billedBytes = 0;
+        List<Long> fetchedBytes = new ArrayList<>();
         int included = -1;
         for (int i = 0; i < evaluatedItems.size(); i++) {
-            int sz = readItemSize(evaluatedItems.get(i), accessPath, table);
+            JsonNode read = evaluatedItems.get(i);
+            int sz = readItemSize(read, accessPath, table);
             accSize += sz;
-            billedBytes += billedReadSize(evaluatedItems.get(i), accessPath, table, sz);
+            billedBytes += billedReadSize(read, accessPath, table, sz);
+            if (fetchItems) {
+                accSize += addFetch(fetchedBytes, table, read);
+            }
             if ((limit != null && limit > 0 && i + 1 >= limit) || maxBytes <= accSize) {
                 included = i + 1;
                 break;
@@ -1970,8 +1998,11 @@ public class DynamoDbService {
             evaluatedItems = new ArrayList<>(evaluatedItems.subList(0, included));
         }
 
+        if (fetchItems && fetchedBytes.isEmpty()) {
+            fetchedBytes.add(0L);
+        }
         int scannedCount = evaluatedItems.size();
-        List<JsonNode> scannedItems = evaluatedItems;
+        List<JsonNode> scannedItems = new ArrayList<>(evaluatedItems);
 
         // Parse only when there is an item to evaluate: an expression is still only read when an item reaches it.
         if (filterExpression != null && !evaluatedItems.isEmpty()) {
@@ -1984,7 +2015,8 @@ public class DynamoDbService {
         LOG.tracev("Query on {0}: returned={1} scanned={2}",
                 canonicalTableName, evaluatedItems.size(), scannedCount);
         return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, scannedItems,
-                readUsage(table, region, billedBytes, scannedItems, accessPath, capacityOptions), accSize);
+                readUsage(table, region, List.of(billedBytes), accessPath, capacityOptions, fetchedBytes),
+                accSize, fetchedBytes);
     }
 
     // Order by the full (possibly composite) sort key, comparing each attribute in key-schema
@@ -2042,12 +2074,34 @@ public class DynamoDbService {
                             JsonNode scanFilter, Integer limit, JsonNode exclusiveStartKey,
                             String indexName, Integer segment, Integer totalSegments,
                             String conditionalOperator, String region, ReadCapacityOptions capacityOptions) {
+        return scanWithCapacity(tableName, filterExpression, expressionAttrNames, expressionAttrValues,
+                scanFilter, limit, exclusiveStartKey, indexName, segment, totalSegments, conditionalOperator,
+                region, capacityOptions, null);
+    }
+
+    ScanResult scan(String tableName, String filterExpression,
+                    JsonNode expressionAttrNames, JsonNode expressionAttrValues,
+                    JsonNode scanFilter, Integer limit, JsonNode exclusiveStartKey,
+                    String indexName, Integer segment, Integer totalSegments,
+                    String conditionalOperator, String region, boolean fetchItems) {
+        return scanWithCapacity(tableName, filterExpression, expressionAttrNames, expressionAttrValues,
+                scanFilter, limit, exclusiveStartKey, indexName, segment, totalSegments, conditionalOperator,
+                region, null, fetchItems);
+    }
+
+    private ScanResult scanWithCapacity(String tableName, String filterExpression,
+                                       JsonNode expressionAttrNames, JsonNode expressionAttrValues,
+                                       JsonNode scanFilter, Integer limit, JsonNode exclusiveStartKey,
+                                       String indexName, Integer segment, Integer totalSegments,
+                                       String conditionalOperator, String region, ReadCapacityOptions capacityOptions,
+                                       Boolean requestedFetch) {
         DynamoDbReservedWords.check(filterExpression, "FilterExpression");
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
 
         DynamoDbAccessPath accessPath = DynamoDbAccessPath.resolve(table, indexName);
+        boolean fetchItems = requestedFetch != null ? requestedFetch : requiresLsiFetch(table, accessPath, capacityOptions);
         int partitions = DynamoDbKeyHash.partitionCount(table);
         boolean segmented = segment != null && totalSegments != null && totalSegments > 1;
         int segmentIndex = segmented ? segment : 0;
@@ -2080,6 +2134,7 @@ public class DynamoDbService {
         int accSize = 0;
         List<JsonNode> results = new ArrayList<>();
         List<JsonNode> scannedItems = new ArrayList<>();
+        List<Long> fetchedBytes = new ArrayList<>();
         JsonNode lastEvaluatedKey = null;
         String stoppedHash = null;
         int firstPartition = DynamoDbKeyHash.rangeOf(startHash, partitions);
@@ -2090,9 +2145,10 @@ public class DynamoDbService {
         while (rows.hasNext()) {
             DynamoDbScanRows.Row row = rows.next();
             JsonNode item = row.item();
-            // Scan reads and filters only what the index holds, so non-projected attributes never match.
-            JsonNode filtered = indexItem(item, accessPath, table);
-            int sz = DynamoDbItemSize.calculateItemSize(filtered);
+            // Without a fetch, Scan reads and filters only what the index holds, so non-projected attributes never match.
+            JsonNode entry = indexItem(item, accessPath, table);
+            JsonNode filtered = fetchItems ? item : entry;
+            int sz = DynamoDbItemSize.calculateItemSize(entry);
             accSize += sz;
             while (currentPartitionEnd.compareTo(row.hash()) < 0) {
                 currentPartition++;
@@ -2102,6 +2158,9 @@ public class DynamoDbService {
                     billedReadSize(item, accessPath, table, sz), Long::sum);
             totalScanned++;
             scannedItems.add(item);
+            if (fetchItems) {
+                accSize += addFetch(fetchedBytes, table, item);
+            }
             if (filterExpression != null && filter == null) {
                 filter = ExpressionEvaluator.parse(filterExpression);
             }
@@ -2139,8 +2198,13 @@ public class DynamoDbService {
         int lastPartition = DynamoDbKeyHash.rangeOf(stoppedHash == null ? segmentEnd : stoppedHash, partitions);
         List<Long> readBytes = IntStream.rangeClosed(firstPartition, lastPartition)
                 .mapToObj(partition -> bytesByPartition.getOrDefault(partition, 0L)).toList();
+        if (fetchItems) {
+            IntStream.rangeClosed(firstPartition, lastPartition)
+                    .filter(partition -> !bytesByPartition.containsKey(partition))
+                    .forEach(partition -> fetchedBytes.add(0L));
+        }
         return new ScanResult(results, totalScanned, readBytes, lastEvaluatedKey, scannedItems,
-                readUsage(table, region, readBytes, scannedItems, accessPath, capacityOptions));
+                readUsage(table, region, readBytes, accessPath, capacityOptions, fetchedBytes), fetchedBytes);
     }
 
     // A read served by a KEYS_ONLY or INCLUDE index is sized on the projection the
@@ -2148,6 +2212,12 @@ public class DynamoDbService {
     // 2026-09-05): querying a 20KB item through a KEYS_ONLY GSI costs 0.5 units.
     private int readItemSize(JsonNode item, DynamoDbAccessPath accessPath, TableDefinition table) {
         return DynamoDbItemSize.calculateItemSize(indexItem(item, accessPath, table));
+    }
+
+    private static int addFetch(List<Long> fetchedBytes, TableDefinition table, JsonNode item) {
+        int size = DynamoDbItemSize.calculateItemSize(item);
+        fetchedBytes.add((long) DynamoDbItemSize.billedItemSize(table, item, size));
+        return size;
     }
 
     private static JsonNode indexItem(JsonNode item, DynamoDbAccessPath accessPath, TableDefinition table) {
@@ -5761,7 +5831,7 @@ public class DynamoDbService {
 
     private Collection<JsonNode> queryCandidates(ConcurrentSkipListMap<String, JsonNode> items,
                                                 DynamoDbAccessPath accessPath, JsonNode partitionKeyValue) {
-        if (accessPath.isIndex() || partitionKeyValue == null) {
+        if (accessPath.isGlobalSecondaryIndex() || partitionKeyValue == null) {
             return items.values();
         }
         String pkName = accessPath.partitionKeyName();
@@ -5949,7 +6019,12 @@ public class DynamoDbService {
 
     // Scan bills each partition before filters/projections; usage also records any LSI table fetches.
     public record ScanResult(List<JsonNode> items, int scannedCount, List<Long> readBytes, JsonNode lastEvaluatedKey,
-                             List<JsonNode> scannedItems, DynamoDbCapacityUsage usage) {
+                             List<JsonNode> scannedItems, DynamoDbCapacityUsage usage, List<Long> fetchedBytes) {
+        public ScanResult(List<JsonNode> items, int scannedCount, List<Long> readBytes, JsonNode lastEvaluatedKey,
+                          List<JsonNode> scannedItems, DynamoDbCapacityUsage usage) {
+            this(items, scannedCount, readBytes, lastEvaluatedKey, scannedItems, usage, List.of());
+        }
+
         public ScanResult(List<JsonNode> items, int scannedCount, List<Long> readBytes, JsonNode lastEvaluatedKey,
                           List<JsonNode> scannedItems) {
             this(items, scannedCount, readBytes, lastEvaluatedKey, scannedItems, null);
@@ -5960,7 +6035,13 @@ public class DynamoDbService {
         }
     }
     public record QueryResult(List<JsonNode> items, int scannedCount, long scannedBytes, JsonNode lastEvaluatedKey,
-                              List<JsonNode> scannedItems, DynamoDbCapacityUsage usage, int readSize) {
+                              List<JsonNode> scannedItems, DynamoDbCapacityUsage usage, int readSize,
+                              List<Long> fetchedBytes) {
+        public QueryResult(List<JsonNode> items, int scannedCount, long scannedBytes, JsonNode lastEvaluatedKey,
+                           List<JsonNode> scannedItems, DynamoDbCapacityUsage usage, int readSize) {
+            this(items, scannedCount, scannedBytes, lastEvaluatedKey, scannedItems, usage, readSize, List.of());
+        }
+
         public QueryResult(List<JsonNode> items, int scannedCount, long scannedBytes, JsonNode lastEvaluatedKey,
                             List<JsonNode> scannedItems) {
             this(items, scannedCount, scannedBytes, lastEvaluatedKey, scannedItems, null, 0);
@@ -5992,26 +6073,16 @@ public class DynamoDbService {
                 DynamoDbCapacityUsage.readUnits(bytes, consistentRead), 0, Map.of(), Map.of()));
     }
 
-    private DynamoDbCapacityUsage readUsage(TableDefinition table, String region, long bytes,
-                                            List<JsonNode> evaluatedItems, DynamoDbAccessPath accessPath,
-                                            ReadCapacityOptions options) {
-        return readUsage(table, region, List.of(bytes), evaluatedItems, accessPath, options);
-    }
-
     private DynamoDbCapacityUsage readUsage(TableDefinition table, String region, List<Long> reads,
-                                            List<JsonNode> evaluatedItems, DynamoDbAccessPath accessPath,
-                                            ReadCapacityOptions options) {
+                                            DynamoDbAccessPath accessPath, ReadCapacityOptions options,
+                                            List<Long> fetchedBytes) {
         if (options == null) {
             return null;
         }
         double units = reads.stream().mapToDouble(bytes ->
                 DynamoDbCapacityUsage.readUnits(bytes, options.consistentRead())).sum();
-        if (requiresLsiFetch(table, accessPath, options)) {
-            for (JsonNode item : evaluatedItems) {
-                units += DynamoDbCapacityUsage.readUnits(DynamoDbItemSize.billedItemSize(table, item),
-                        options.consistentRead());
-            }
-        }
+        units += fetchedBytes.stream().mapToDouble(bytes ->
+                DynamoDbCapacityUsage.readUnits(bytes, options.consistentRead())).sum();
         return accessPath.isGlobalSecondaryIndex()
                 ? capacityUsage(table, region, 0, 0, Map.of(accessPath.indexName(), units), Map.of())
                 : capacityUsage(table, region, units, 0, Map.of(), Map.of());
@@ -6019,22 +6090,9 @@ public class DynamoDbService {
 
     private static boolean requiresLsiFetch(TableDefinition table, DynamoDbAccessPath accessPath,
                                             ReadCapacityOptions options) {
-        if (options == null || accessPath.kind() != DynamoDbAccessPath.Kind.LOCAL_SECONDARY_INDEX
-                || "ALL".equals(accessPath.projectionType())) {
-            return false;
-        }
-        if ("ALL_ATTRIBUTES".equals(options.select())) {
-            return true;
-        }
-        Set<String> requested = new LinkedHashSet<>();
-        if (ProjectionEvaluator.hasProjection(options.projectionExpression())) {
-            requested.addAll(ProjectionEvaluator.topLevelAttributes(options.projectionExpression(), options.names()));
-        }
-        if (options.attributesToGet() != null) {
-            options.attributesToGet().forEach(attribute -> requested.add(JsonNodes.asText(attribute)));
-        }
-        requested.removeAll(accessPath.projectedAttributeNames(table));
-        return !requested.isEmpty();
+        return options != null && accessPath.fetchesFromTable(table, options.select(),
+                DynamoDbAccessPathValidator.requestedAttributes(options.projectionExpression(),
+                        options.attributesToGet(), options.names()));
     }
 
     record CapacitySnapshot(String accountId, String region, String tableName, String tableId,

@@ -296,6 +296,11 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return findTrailOrThrow(region, nameOrArn);
     }
 
+    /** GetTrail service entry point, retaining validated name and ARN lookups. */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        return getTrailDetails(region, trailNameOrArn);
+    }
+
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         List<EventSelector> normalized = selectors == null ? List.of() : List.copyOf(selectors);

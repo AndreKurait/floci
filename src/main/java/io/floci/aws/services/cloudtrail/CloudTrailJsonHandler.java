@@ -167,7 +167,7 @@ public class CloudTrailJsonHandler {
     }
 
     private Response getTrail(JsonNode req, String region) {
-        Trail trail = service.getTrailDetails(region, req.path("Name").asText(null));
+        Trail trail = service.describeTrail(region, JsonNodes.asText(req.path("Name"), null));
         ObjectNode resp = mapper.createObjectNode();
         resp.set("Trail", mapper.valueToTree(trail));
         return Response.ok(resp).build();
