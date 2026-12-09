@@ -1644,7 +1644,7 @@ public class StsQueryHandler {
         String accessKeyId = callerAccessKeyId();
         boolean accountRootKey = accessKeyId != null && accessKeyId.equals(callerAccountId);
         String callerArn = accountRootKey ? null : iamService.resolveCallerArn(accessKeyId).orElse(null);
-        if (!accountRootKey && (callerArn == null || !callerArn.endsWith(":root"))) {
+        if (!accountRootKey && (callerArn == null || !callerArn.endsWith(":" + IamResourceType.ROOT.prefix()))) {
             return null;
         }
         return AwsQueryResponse.error("AccessDenied", "Root user credentials cannot call sts:AssumeRoot."

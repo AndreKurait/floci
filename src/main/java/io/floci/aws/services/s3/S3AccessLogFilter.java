@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.XmlParser;
@@ -328,7 +329,7 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
         }
         return iamService.resolveCallerArns(accessKeyId)
                 .map(IamService.CallerArns::callerArn)
-                .map(arn -> arn.endsWith(":root") ? AwsCanonicalUserId.forAccount(AwsArnUtils.parse(arn).accountId())
+                .map(arn -> arn.endsWith(":" + IamResourceType.ROOT.prefix()) ? AwsCanonicalUserId.forAccount(AwsArnUtils.parse(arn).accountId())
                         : arn)
                 .orElse(null);
     }

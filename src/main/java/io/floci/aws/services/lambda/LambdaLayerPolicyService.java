@@ -43,7 +43,8 @@ public class LambdaLayerPolicyService {
     private static final int STATEMENT_ID_MAX_LENGTH = 100;
     private static final String ACTION_PATTERN = "lambda:GetLayerVersion";
     private static final int ACTION_MAX_LENGTH = 22;
-    private static final String PRINCIPAL_PATTERN = "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root";
+    private static final String PRINCIPAL_PATTERN = "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:"
+            + IamResourceType.ROOT.prefix();
     private static final String ORGANIZATION_ID_PATTERN = "o-[a-z0-9]{10,32}";
     private static final int ORGANIZATION_ID_MAX_LENGTH = 34;
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");

@@ -1240,7 +1240,7 @@ public class ResourceArnBuilder {
         // credentials is written against arn:aws:iam::*:root, so a privileged session calling
         // GetUser or ListAccessKeys has to name that resource rather than the wildcard.
         return accessKeyId.flatMap(key -> iamService.get().resolveCallerArn(key))
-                .filter(arn -> arn.endsWith(":root"))
+                .filter(arn -> arn.endsWith(":" + IamResourceType.ROOT.prefix()))
                 .map(List::of)
                 .orElse(List.of("*"));
     }
