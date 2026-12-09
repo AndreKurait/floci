@@ -18,12 +18,10 @@ import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
-import io.floci.aws.services.iot.IotResourceType;
 import io.floci.aws.services.msk.MskResourceType;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
-import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -388,9 +386,9 @@ public class MskStreamingViews {
             // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
             String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
             String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    IotResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
+                    MskResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
             String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    ResourceGroupsResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
+                    MskResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
             permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
             permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
             permissions.add(new Permission("kafka-cluster:ReadData", topicArn));

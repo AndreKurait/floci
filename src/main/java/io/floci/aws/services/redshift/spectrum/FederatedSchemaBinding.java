@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -45,7 +46,8 @@ public record FederatedSchemaBinding(String accountId, String clusterKey, String
     /** {@code arn:<partition>:secretsmanager:<region>:<account>:secret:<name>}, in any partition. */
     static boolean isSecretArn(String value) {
         return AwsArnUtils.resourceIfArnFor(value, "secretsmanager")
-                .filter(resource -> resource.startsWith("secret:") && resource.length() > "secret:".length())
+                .filter(resource -> resource.startsWith(SecretsManagerResourceType.SECRET.prefix())
+                        && resource.length() > SecretsManagerResourceType.SECRET.prefix().length())
                 .isPresent();
     }
 }

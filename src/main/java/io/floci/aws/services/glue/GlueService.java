@@ -166,7 +166,9 @@ public class GlueService {
     private static final String CATALOG_KEY = "catalog";
     /** The ARN resources below the catalog that AWS counts as Data Catalog resources. */
     private static final List<String> DATA_CATALOG_PREFIXES =
-            List.of("catalog/", "database/", "table/", "userDefinedFunction/", "connection/");
+            List.of(GlueResourceType.CATALOG.prefix(), GlueResourceType.DATABASE.prefix(),
+                    GlueResourceType.TABLE.prefix(), GlueResourceType.USER_DEFINED_FUNCTION.prefix(),
+                    GlueResourceType.CONNECTION.prefix());
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
