@@ -2,8 +2,8 @@ package io.floci.aws.services.apigateway;
 
 /** Resource or integration target prefixes owned by this service. */
 public enum AwsServiceIntegrationTargetType {
-    ACTION("action/"),
-    PATH("path/");
+    ACTION(ApiGatewayIntegrationResourceType.ACTION.prefix()),
+    PATH(ApiGatewayIntegrationResourceType.PATH.prefix());
 
     private final String prefix;
 

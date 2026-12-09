@@ -18046,7 +18046,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * it does not answer for.
      */
     public Optional<String> heldAccount(String region, String type, String id) {
-        if (!"vpc".equals(type) || !(vpcs instanceof AccountAwareStorageBackend<?> rawAccountAware)) {
+        if (!Ec2ResourceType.VPC.stem().equals(type) || !(vpcs instanceof AccountAwareStorageBackend<?> rawAccountAware)) {
             return Optional.empty();
         }
         @SuppressWarnings("unchecked")
@@ -21770,7 +21770,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .forEach(pcx -> held.put(pcx.getVpcPeeringConnectionId(), pcx));
             return held;
         }
-        if (!"network-interface".equals(type)) {
+        if (!Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return Map.of();
         }
         // The id filter rather than the id list: a filter leaves out what it does not match, where an id the store

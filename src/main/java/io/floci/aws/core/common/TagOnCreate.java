@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.services.appconfig.AppConfigResourceType;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.StsSessionTags;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -1041,7 +1042,7 @@ final class TagOnCreate {
                     createdType.resource("*")).toString());
         }
         if (set.resourceType() == null
-                || ("ec2:CreatePlacementGroup".equals(operation) && "placement-group".equals(set.resourceType()))) {
+                || ("ec2:CreatePlacementGroup".equals(operation) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(set.resourceType()))) {
             return resources;
         }
         String arn = TagOnCreateMembers.table().resourceArns()

@@ -277,7 +277,7 @@ public class BedrockAgentCoreControlService {
     }
 
     private static String tokenKey(String region, String clientToken) {
-        return region + " " + clientToken;
+        return region + "\0" + clientToken;
     }
 
     public PaginatedResult<AgentRuntime> listAgentRuntimes(Integer maxResults, String nextToken, String region) {
@@ -573,7 +573,7 @@ public class BedrockAgentCoreControlService {
             return Optional.empty();
         }
         String[] parts = resource.split("/", -1);
-        if (parts.length != 4 || !"runtime".equals(parts[0]) || !"runtime-endpoint".equals(parts[2])) {
+        if (parts.length != 4 || !BedrockAgentCoreResourceType.RUNTIME.kind().equals(parts[0]) || !BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.kind().equals(parts[2])) {
             return Optional.empty();
         }
         return findEndpoint(region, parts[1], endpoint -> parts[3].equals(endpoint.getName()));

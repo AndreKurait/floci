@@ -1,5 +1,6 @@
 package io.floci.aws.services.configservice;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -1174,22 +1175,22 @@ public class AwsConfigService {
     public Map<String, String> heldTags(String region, String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "config").orElse("");
         String[] parts = resource.split("/", -1);
-        String lockKey = switch (parts[0]) {
-            case "config-rule" -> {
+        String lockKey = switch (ArnResourcePrefix.forStem(AwsConfigResourceType.values(), parts[0])) {
+            case CONFIG_RULE -> {
                 Map<String, ConfigRule> rules = configRules.get(region);
                 yield rules == null ? null : rules.values().stream()
                         .filter(rule -> arn.equals(rule.configRuleArn()))
                         .map(rule -> ruleKey(region, rule.configRuleName()))
                         .findFirst().orElse(null);
             }
-            case "conformance-pack" -> {
+            case CONFORMANCE_PACK -> {
                 Map<String, ConformancePack> packs = conformancePacks.get(region);
                 String packName = parts.length > 1 ? parts[1] : "";
                 ConformancePack pack = packs == null ? null : packs.get(packName);
                 yield pack != null && arn.equals(pack.conformancePackArn())
                         ? conformancePackLockKey(region, packName) : null;
             }
-            case "aggregation-authorization" -> {
+            case AGGREGATION_AUTHORIZATION -> {
                 Map<String, AggregationAuthorization> authorizations = aggregationAuthorizations.get(region);
                 String authorizedAccountId = parts.length == 3 ? parts[1] : "";
                 String authorizedAwsRegion = parts.length == 3 ? parts[2] : "";
@@ -1198,18 +1199,18 @@ public class AwsConfigService {
                 yield authorization != null && arn.equals(authorization.aggregationAuthorizationArn())
                         ? authorizationLockKey(region, authorizedAccountId, authorizedAwsRegion) : null;
             }
-            case "configuration-recorder" -> {
+            case CONFIGURATION_RECORDER -> {
                 ConfigurationRecorder recorder = configurationRecorders.get(region);
                 yield recorder != null && arn.equals(recorder.arn()) ? recorderLockKey(region) : null;
             }
-            case "config-aggregator" -> {
+            case CONFIGURATION_AGGREGATOR -> {
                 Map<String, ConfigurationAggregator> aggregators = configurationAggregators.get(runtimeKey(region));
                 yield aggregators == null ? null : aggregators.values().stream()
                         .filter(a -> arn.equals(a.configurationAggregatorArn()))
                         .map(a -> aggregatorLockKey(region, a.configurationAggregatorName()))
                         .findFirst().orElse(null);
             }
-            default -> null;
+            case null, default -> null;
         };
         if (lockKey == null) {
             return Map.of();
@@ -1224,8 +1225,8 @@ public class AwsConfigService {
         String[] parts = resource.split("/", -1);
         String lockKey;
         BooleanSupplier exists;
-        switch (parts[0]) {
-            case "conformance-pack" -> {
+        switch (ArnResourcePrefix.forStem(AwsConfigResourceType.values(), parts[0])) {
+            case CONFORMANCE_PACK -> {
                 String packName = parts.length > 1 ? parts[1] : "";
                 lockKey = conformancePackLockKey(region, packName);
                 exists = () -> {
@@ -1233,7 +1234,7 @@ public class AwsConfigService {
                     return pack != null && arn.equals(pack.conformancePackArn());
                 };
             }
-            case "aggregation-authorization" -> {
+            case AGGREGATION_AUTHORIZATION -> {
                 String authorizedAccountId = parts.length == 3 ? parts[1] : "";
                 String authorizedAwsRegion = parts.length == 3 ? parts[2] : "";
                 lockKey = authorizationLockKey(region, authorizedAccountId, authorizedAwsRegion);
@@ -1243,7 +1244,7 @@ public class AwsConfigService {
                     return authorization != null && arn.equals(authorization.aggregationAuthorizationArn());
                 };
             }
-            case "config-aggregator" -> {
+            case CONFIGURATION_AGGREGATOR -> {
                 // An aggregator ARN carries its id, not its name, and the lock is keyed by name.
                 String aggregatorName = aggregatorsFor(region).values().stream()
                         .filter(a -> arn.equals(a.configurationAggregatorArn()))
@@ -1255,7 +1256,7 @@ public class AwsConfigService {
                     return a != null && arn.equals(a.configurationAggregatorArn());
                 };
             }
-            case "config-rule" -> {
+            case CONFIG_RULE -> {
                 // A rule ARN carries its id, not its name, and the rule lock is keyed by name.
                 String ruleName = rulesFor(region).values().stream()
                         .filter(rule -> arn.equals(rule.configRuleArn()))
@@ -1267,14 +1268,14 @@ public class AwsConfigService {
                     return rule != null && arn.equals(rule.configRuleArn());
                 };
             }
-            case "configuration-recorder" -> {
+            case CONFIGURATION_RECORDER -> {
                 lockKey = recorderLockKey(region);
                 exists = () -> {
                     ConfigurationRecorder recorder = configurationRecorders.get(region);
                     return recorder != null && arn.equals(recorder.arn());
                 };
             }
-            default -> {
+            case null, default -> {
                 return action.get();
             }
         }

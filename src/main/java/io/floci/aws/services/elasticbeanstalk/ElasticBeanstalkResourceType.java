@@ -5,7 +5,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** ARN resource prefixes owned by this resource category. */
 public enum ElasticBeanstalkResourceType implements ArnResourcePrefix {
     ENVIRONMENT("environment/"),
-    APPLICATION("application/");
+    APPLICATION("application/"),
+    APPLICATION_VERSION("applicationversion/");
 
     private final String prefix;
 

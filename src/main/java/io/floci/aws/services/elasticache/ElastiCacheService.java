@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
@@ -2558,27 +2559,27 @@ public class ElastiCacheService implements ResourceProvider {
         String account = parsed.accountId();
         String region = parsed.region();
         String id = resource[1];
-        return switch (resource[0]) {
-            case "user" -> heldTags(arn, () -> readInAccount(users, account, id), ElastiCacheUser::getArn,
+        return switch (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), resource[0])) {
+            case USER -> heldTags(arn, () -> readInAccount(users, account, id), ElastiCacheUser::getArn,
                     ElastiCacheUser::getTags, () -> userGroupLock);
-            case "usergroup" -> heldTags(arn, () -> readInAccount(userGroups, account, id.toLowerCase(Locale.ROOT)),
+            case USER_GROUP -> heldTags(arn, () -> readInAccount(userGroups, account, id.toLowerCase(Locale.ROOT)),
                     ElastiCacheUserGroup::getArn, ElastiCacheUserGroup::getTags, () -> userGroupLock);
-            case "replicationgroup" -> heldTags(arn, () -> readInAccount(groups, account, id), ReplicationGroup::getArn,
+            case REPLICATION_GROUP -> heldTags(arn, () -> readInAccount(groups, account, id), ReplicationGroup::getArn,
                     ReplicationGroup::getTags, () -> lockFor("rg:" + id));
-            case "cluster" -> heldTags(arn, () -> readInAccount(cacheClusters, account, id)
+            case CLUSTER -> heldTags(arn, () -> readInAccount(cacheClusters, account, id)
                             .or(() -> readInAccount(memcachedClusters, account, id))
                             .filter(cluster -> cluster.getServerlessCacheName() == null),
                     CacheCluster::getArn, CacheCluster::getTags, () -> lockFor("cc:" + id));
-            case "snapshot" -> heldTags(arn, () -> readInAccount(snapshots, account, id), ElastiCacheSnapshot::getArn,
+            case SNAPSHOT -> heldTags(arn, () -> readInAccount(snapshots, account, id), ElastiCacheSnapshot::getArn,
                     ElastiCacheSnapshot::getTags, () -> lockFor("snapshot:" + id));
-            case "subnetgroup" -> region.equals(regionResolver.getRegion())
+            case SUBNET_GROUP -> region.equals(regionResolver.getRegion())
                     ? heldTags(arn, () -> readInAccount(subnetGroups, account, id), group -> arn,
                             CacheSubnetGroup::getTags, () -> lockFor("sng:" + id))
                     : Map.of();
-            case "parametergroup" -> heldTags(arn,
+            case PARAMETER_GROUP -> heldTags(arn,
                     () -> readInAccount(parameterGroups, account, parameterGroupKey(region, id)), group -> arn,
                     CacheParameterGroup::getTags, () -> lockFor(parameterGroupKey(region, id)));
-            default -> Map.of();
+            case null, default -> Map.of();
         };
     }
 
@@ -2625,30 +2626,30 @@ public class ElastiCacheService implements ResourceProvider {
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags,
                                                   String region) {
         TagResourceRef ref = ElastiCacheTagResourceArn.parse(resourceArn, region, regionResolver);
-        return switch (ref.type()) {
-            case "user" -> updateUserTags(ref, tags);
-            case "usergroup" -> updateUserGroupTags(ref, tags);
-            case "replicationgroup" -> updateReplicationGroupTags(ref, tags);
-            case "cluster" -> updateCacheClusterTags(ref, tags);
-            case "subnetgroup" -> updateCacheSubnetGroupTags(ref, tags);
-            case "parametergroup" -> updateCacheParameterGroupTags(ref, tags);
-            case "snapshot" -> updateSnapshotTags(ref, tags, null);
-            default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
+        return switch (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), ref.type())) {
+            case USER -> updateUserTags(ref, tags);
+            case USER_GROUP -> updateUserGroupTags(ref, tags);
+            case REPLICATION_GROUP -> updateReplicationGroupTags(ref, tags);
+            case CLUSTER -> updateCacheClusterTags(ref, tags);
+            case SUBNET_GROUP -> updateCacheSubnetGroupTags(ref, tags);
+            case PARAMETER_GROUP -> updateCacheParameterGroupTags(ref, tags);
+            case SNAPSHOT -> updateSnapshotTags(ref, tags, null);
+            case null, default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
         };
     }
 
     public Map<String, String> removeTagsFromResource(String resourceArn, List<String> tagKeys,
                                                        String region) {
         TagResourceRef ref = ElastiCacheTagResourceArn.parse(resourceArn, region, regionResolver);
-        return switch (ref.type()) {
-            case "user" -> removeUserTags(ref, tagKeys);
-            case "usergroup" -> removeUserGroupTags(ref, tagKeys);
-            case "replicationgroup" -> removeReplicationGroupTags(ref, tagKeys);
-            case "cluster" -> removeCacheClusterTags(ref, tagKeys);
-            case "subnetgroup" -> removeCacheSubnetGroupTags(ref, tagKeys);
-            case "parametergroup" -> removeCacheParameterGroupTags(ref, tagKeys);
-            case "snapshot" -> updateSnapshotTags(ref, Map.of(), tagKeys);
-            default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
+        return switch (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), ref.type())) {
+            case USER -> removeUserTags(ref, tagKeys);
+            case USER_GROUP -> removeUserGroupTags(ref, tagKeys);
+            case REPLICATION_GROUP -> removeReplicationGroupTags(ref, tagKeys);
+            case CLUSTER -> removeCacheClusterTags(ref, tagKeys);
+            case SUBNET_GROUP -> removeCacheSubnetGroupTags(ref, tagKeys);
+            case PARAMETER_GROUP -> removeCacheParameterGroupTags(ref, tagKeys);
+            case SNAPSHOT -> updateSnapshotTags(ref, Map.of(), tagKeys);
+            case null, default -> throw ElastiCacheTagResourceArn.invalid(resourceArn);
         };
     }
 

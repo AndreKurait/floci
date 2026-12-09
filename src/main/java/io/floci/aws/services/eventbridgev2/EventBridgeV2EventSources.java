@@ -167,7 +167,7 @@ public class EventBridgeV2EventSources implements Resettable {
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();
         source.setName(name);
-        source.setArn(sourceArn(region, "webhook", name));
+        source.setArn(sourceArn(region, EventBridgeV2ResourceType.WEBHOOK_SOURCE, name));
         source.setEventBusArn(eventBusArn);
         source.setDescription(request.path("Description").stringValue(null));
         JsonNode echoed = WebhookEventsConfigurations.echo(webhook);
@@ -202,9 +202,9 @@ public class EventBridgeV2EventSources implements Resettable {
                         "ClientToken was used by a previous request with different parameters", 409));
     }
 
-    private String sourceArn(String region, String kind, String name) {
+    private String sourceArn(String region, EventBridgeV2ResourceType kind, String name) {
         return regionResolver.buildArn("events", region,
-                EventBridgeV2ResourceType.EVENT_SOURCE.prefix() + kind + "/" + name + "/" + EventBridgeV2Service.newId(random));
+                EventBridgeV2ResourceType.EVENT_SOURCE.prefix() + kind.prefix() + name + "/" + EventBridgeV2Service.newId(random));
     }
 
     private void checkPartnerSource(JsonNode partner, String region) {
@@ -246,7 +246,7 @@ public class EventBridgeV2EventSources implements Resettable {
         Instant now = clock.instant();
         EventSourceV2 source = new EventSourceV2();
         source.setName(name);
-        source.setArn(sourceArn(region, "aws.service", name));
+        source.setArn(sourceArn(region, EventBridgeV2ResourceType.AWS_SERVICE_SOURCE, name));
         source.setEventBusArn(eventBusArn);
         source.setDescription(request.path("Description").stringValue(null));
         source.setConfiguration(ServiceEventsConfigurations.echo(service));
@@ -826,7 +826,7 @@ public class EventBridgeV2EventSources implements Resettable {
      * denied, and any other source type as not found.
      */
     void revoke(String eventSourceArn, String region) {
-        boolean webhook = "webhook".equals(AwsArnUtils.parse(eventSourceArn).resource().split("/")[1]);
+        boolean webhook = EventBridgeV2ResourceType.WEBHOOK_SOURCE.stem().equals(AwsArnUtils.parse(eventSourceArn).resource().split("/")[1]);
         EventSourceV2 source = lookup(eventSourceArn, region)
                 .orElseThrow(() -> webhook ? accessDenied() : notFound(eventSourceArn));
         if (source.isRevoked()) {
