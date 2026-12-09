@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -600,9 +601,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
             "[0-9]{12}"
             + "|o-[a-z0-9]{10,32}"
             + "|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}"
-            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:" + OrganizationsResourceType.ORGANIZATION.prefix()
+            + "o-[a-z0-9]{10,32}"
             + "|arn:" + AwsArnUtils.PARTITION_REGEX
-            + ":organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
+            + ":organizations::[0-9]{12}:" + OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix()
+            + "o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
 
     /**
      * Rejects a value botocore does not list in the member's enum. Accepting one leaves the
