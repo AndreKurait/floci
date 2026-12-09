@@ -1,8 +1,8 @@
 {
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
-    "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-08",
+    "schemas": "--source-dir ../parallel-cfn/schemas",
+    "retrieved": "2026-11-25",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -519,7 +519,6 @@
         "MetadataOptions": "AWS::EC2::Instance/MetadataOptions",
         "InstanceId": "String",
         "CpuOptions": "AWS::EC2::Instance.CpuOptions",
-        "AvailabilityZoneId": "String",
         "AvailabilityZone": "String",
         "PrivateDnsNameOptions": "AWS::EC2::Instance/PrivateDnsNameOptions",
         "HostId": "String",
@@ -661,7 +660,6 @@
         "VolumeType": "String",
         "KmsKeyId": "String",
         "Encrypted": "Boolean",
-        "Throughput": "Integer",
         "Iops": "Integer",
         "VolumeSize": "Integer",
         "DeleteOnTermination": "Boolean"

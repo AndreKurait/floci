@@ -6,8 +6,7 @@
     "Subject",
     "CsrExtensions",
     "KeyStorageSecurityStandard",
-    "UsageMode",
-    "ServiceAffiliation"
+    "UsageMode"
   ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
@@ -216,8 +215,7 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
-    "AgentRuntimeName",
-    "CpuConfigurations"
+    "AgentRuntimeName"
   ],
   "AWS::BedrockAgentCore::RuntimeEndpoint": [
     "AgentRuntimeId",
@@ -384,7 +382,6 @@
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
-    "AvailabilityZoneId",
     "CpuOptions",
     "ElasticGpuSpecifications",
     "ElasticInferenceAccelerators",
