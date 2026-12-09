@@ -1,6 +1,5 @@
 package io.floci.aws.services.opensearch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -31,6 +30,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -118,6 +118,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         // First, so a restore still starting containers stops, and a start it overtakes removes its own.
         domainManager.markShuttingDown();
+        domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
             for (Domain domain : allDomains()) {
                 domainManager.stopDomain(domain);
@@ -378,7 +379,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         domain.setDomainId(accountId + "/" + domainName);
         domain.setAccountId(accountId);
         domain.setRegion(region);
-        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, "domain/" + domainName).toString());
+        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, OpenSearchResourceType.DOMAIN.prefix() + domainName).toString());
         domain.setEngineVersion(engineVersion != null ? engineVersion : DEFAULT_ENGINE_VERSION);
         domain.setAccessPolicies(accessPolicies);
         domain.setProcessing(false);
@@ -401,6 +402,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domain.setTags(tags);
         }
         applyDomainOptions(domain, options);
+        keepSecurityPluginSecrets(domain);
         applyCreateDefaults(domain);
 
         String creatingKey = accountId + "/" + storageKey(region, domainName);
@@ -460,6 +462,14 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return findDomain(regionResolver.getAccountId(), region, domainName);
     }
 
+    /**
+     * The endpoint a client reaches the domain at, as {@code host:port} or a URL: its SigV4 front's while it has one,
+     * otherwise its node's, or the one reported for a domain with no container.
+     */
+    public String clientEndpoint(Domain domain) {
+        return domainManager.clientEndpoint(domain);
+    }
+
     /** The domain an ARN names in the caller's account, empty when there is none. */
     public Optional<Domain> findDomainByArn(String arn) {
         try {
@@ -507,6 +517,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         applyClusterConfig(domain.getClusterConfig(), clusterConfig);
         applyEbsOptions(domain.getEbsOptions(), ebsOptions);
         applyDomainOptions(domain, options);
+        // The Security plugin's user database was written at the domain's first start; an update's password is
+        // dropped unused, like every password.
+        takeMasterUserPassword(domain);
 
         putDomain(domain);
         return domain;
@@ -594,6 +607,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domain;
     }
 
+    /** The certificates the caller's domains serve their custom endpoints with, for ACM's {@code InUseBy}. */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (Domain domain : domainStore.scan(k -> true)) {
+            DomainEndpointOptions endpoint = domain.getDomainEndpointOptions();
+            if (domain.isDeleted() || domain.getArn() == null || endpoint == null
+                    || !endpoint.isCustomEndpointEnabled()) {
+                continue;
+            }
+            String certificateArn = endpoint.getCustomEndpointCertificateArn();
+            if (certificateArn != null && !certificateArn.isBlank()) {
+                references.add(new CertificateReference(certificateArn, domain.getArn()));
+            }
+        }
+        return references;
+    }
+
     /**
      * Retries a delete the restore could not finish, Docker keeping the container: removed the same confirmed way, or
      * left {@code Deleted}, naming the container, for another delete or the next start. One retry runs at a time, under
@@ -665,10 +695,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
-        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("domain/")) {
+        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             return Map.of();
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         Map<String, String> tags = new LinkedHashMap<>();
         AccountAwareStorageBackend.readInAccount(domainStore, account, storageKey(parsed.region(), domainName))
                 .or(() -> AccountAwareStorageBackend.readInAccount(domainStore, account, domainName))
@@ -715,13 +745,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             throw domainNotFoundForArn(arn);
         }
-        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith("domain/")) {
+        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             throw domainNotFoundForArn(arn);
         }
         if (AwsArnUtils.isForeignAccount(parsed, regionResolver.getAccountId())) {
             throw domainNotFoundForArn(arn);
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         return domainStore.getForAccountMigratingLegacyKeys(
                         parsed.accountId(), storageKey(parsed.region(), domainName),
                         List.of(domainName), domain -> arn.equals(domain.getArn()))
@@ -813,6 +843,44 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("ValidationException",
                     "DomainEndpointOptions.CustomEndpoint is required when CustomEndpointEnabled=true.", 400);
         }
+    }
+
+    /**
+     * Keeps what the domain's Security plugin first starts from when fine-grained access control applies to it: the
+     * master, an internal user with its password's bcrypt hash or an IAM ARN, and the key the domain's SigV4 front
+     * signs its tokens with. The password itself is never kept.
+     */
+    private void keepSecurityPluginSecrets(Domain domain) {
+        String password = takeMasterUserPassword(domain);
+        if (!OpenSearchSecurityPlugin.requested(domain, config)) {
+            return;
+        }
+        AdvancedSecurityOptions.MasterUserOptions master = domain.getAdvancedSecurityOptions().getMasterUserOptions();
+        if (domain.getAdvancedSecurityOptions().isInternalUserDatabaseEnabled()) {
+            if (password == null || password.isEmpty()) {
+                // AWS models the password as optional, so the request stands; there is no user database to start
+                // from.
+                LOG.warnv("OpenSearch domain {0} enables fine-grained access control with an internal master user"
+                        + " but no master password, so it runs without the Security plugin", domain.getDomainName());
+                return;
+            }
+            domain.setSecurityPluginMasterUser(master.getMasterUserName());
+            domain.setMasterUserPasswordHash(OpenSearchSecurityPlugin.hashPassword(password));
+        } else {
+            domain.setSecurityPluginMasterArn(master.getMasterUserArn());
+        }
+        domain.setSecurityPluginSigningKey(OpenSearchSecurityPlugin.newSigningKey());
+    }
+
+    /** The master password a request gave, cleared from the domain's options, which are stored; null when none. */
+    private static String takeMasterUserPassword(Domain domain) {
+        AdvancedSecurityOptions options = domain.getAdvancedSecurityOptions();
+        if (options == null || options.getMasterUserOptions() == null) {
+            return null;
+        }
+        String password = options.getMasterUserOptions().getMasterUserPassword();
+        options.getMasterUserOptions().setMasterUserPassword(null);
+        return password;
     }
 
     /** Copy non-null fields from {@code options} onto {@code domain}. Null leaves the field untouched. */
@@ -995,20 +1063,4 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return Set.of(new SupportedResourceType("es:domain", "es", true));
     }
 
-    /** Reads live certificate references without acquiring this service's mutation lock. */
-    public List<CertificateReference> acmCertificateReferences() {
-        List<CertificateReference> references = new ArrayList<>();
-        for (Domain domain : domainStore.scan(k -> true)) {
-            DomainEndpointOptions endpoint = domain.getDomainEndpointOptions();
-            if (domain.isDeleted() || domain.getArn() == null || endpoint == null
-                    || !endpoint.isCustomEndpointEnabled()) {
-                continue;
-            }
-            String certificateArn = endpoint.getCustomEndpointCertificateArn();
-            if (certificateArn != null && !certificateArn.isBlank()) {
-                references.add(new CertificateReference(certificateArn, domain.getArn()));
-            }
-        }
-        return references;
-    }
 }
