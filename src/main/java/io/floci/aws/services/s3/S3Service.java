@@ -2302,7 +2302,7 @@ public class S3Service implements Resettable, ResourceProvider {
             }
         }
         String account = accessKeyId.matches("\\d{12}") ? accessKeyId : ownerId();
-        String rootArn = regionResolver.buildGlobalArn("iam", account, "root");
+        String rootArn = regionResolver.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix());
         CallerArns root = CallerArns.accountRoot(rootArn, account);
         return Optional.of(iamService == null ? root
                 : root.withOrganization(iamService.organizationContextOf(account).orElse(null)));

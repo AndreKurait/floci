@@ -454,7 +454,7 @@ public class Ec2PrivateLinkService {
         }
         if (arn != null && "iam".equals(arn.service()) && arn.accountId().matches("[0-9]{12}")) {
             String resource = arn.resource();
-            if ("root".equals(resource)) {
+            if (IamResourceType.ROOT.prefix().equals(resource)) {
                 return "Account";
             }
             for (IamResourceType kind : List.of(IamResourceType.ROLE, IamResourceType.USER)) {
