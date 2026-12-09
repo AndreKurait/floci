@@ -3096,7 +3096,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateVpcEndpoint(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         VpcEndpoint endpoint = service.createVpcEndpoint(
                 region,
                 p.getFirst("VpcId"),
@@ -3118,7 +3117,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyVpcEndpoint(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         service.modifyVpcEndpoint(
                 region,
                 p.getFirst("VpcEndpointId"),
