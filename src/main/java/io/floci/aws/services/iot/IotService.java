@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateMaterialException;
@@ -96,14 +97,15 @@ public class IotService {
 
     public static final String NON_EXCLUSIVE_THING = "NON_EXCLUSIVE_THING";
     private static final String EXCLUSIVE_THING = "EXCLUSIVE_THING";
-    /** The AWS IoT Core Developer Guide's "Maximum number of tags per resource". */
-    private static final int MAX_TAGS_PER_RESOURCE = 50;
 
     static final String DEFAULT_ENDPOINT_TYPE = "iot:Data-ATS";
 
     private static final Pattern THING_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9:_-]{1,128}");
     private static final Pattern THING_TYPE_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9:_-]+");
     private static final Pattern SHADOW_NAME_PATTERN = Pattern.compile("[$a-zA-Z0-9:_-]{1,64}");
+    private static final Pattern JOB_ID_PATTERN = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
+    private static final Set<String> TERMINAL_JOB_EXECUTION_STATES =
+            Set.of("SUCCEEDED", "FAILED", "TIMED_OUT", "REJECTED", "REMOVED", "CANCELED");
     /** The {@code FirehoseSeparator} shape of the IoT API model. */
     private static final Pattern FIREHOSE_SEPARATOR = Pattern.compile("([\\n\\t])|(\\r\\n)|(,)");
     public static final int MAX_POLICY_VERSIONS = 5;
@@ -117,6 +119,9 @@ public class IotService {
     private final Object shadowWriteLock = new Object();
     /** One lock for every UpdateThing and DeleteThing, so a merge, a version check and the write are one step. */
     private final Object thingWriteLock = new Object();
+    /** Serializes job creation, execution writes and deletion across their two stores. */
+    private final Object jobWriteLock = new Object();
+
     /** One lock for every thing group write, and for an indexing change that depends on which groups exist. */
     private final Object thingGroupWriteLock = new Object();
 
@@ -284,7 +289,7 @@ public class IotService {
         Instant now = Instant.now();
         Thing thing = new Thing();
         thing.setThingName(thingName);
-        thing.setThingArn(regionResolver.buildArn("iot", region, "thing/" + thingName));
+        thing.setThingArn(regionResolver.buildArn("iot", region, IotResourceType.THING.prefix() + thingName));
         thing.setThingId(UUID.randomUUID().toString());
         thing.setAttributes(attributes);
         thing.setThingTypeName(blankToNull(thingTypeName));
@@ -402,7 +407,7 @@ public class IotService {
         } else {
             issueFromCsr(certificate, certificateSigningRequest);
         }
-        certificate.setCertificateArn(regionResolver.buildArn("iot", region, "cert/" + certificate.getCertificateId()));
+        certificate.setCertificateArn(regionResolver.buildArn("iot", region, IotResourceType.CERTIFICATE.prefix() + certificate.getCertificateId()));
         certificate.setStatus(setAsActive ? "ACTIVE" : "INACTIVE");
         certificate.setCreationDate(Instant.now());
         certificateStore.put(certificateKey(region, certificate.getCertificateId()), withoutPrivateKey(certificate));
@@ -426,7 +431,7 @@ public class IotService {
             throw new AwsException("InternalFailureException", "Could not read device certificate: " + e.getMessage(), 500);
         }
         String key = certificateKey(region, certificate.getCertificateId());
-        certificate.setCertificateArn(regionResolver.buildArn("iot", region, "cert/" + certificate.getCertificateId()));
+        certificate.setCertificateArn(regionResolver.buildArn("iot", region, IotResourceType.CERTIFICATE.prefix() + certificate.getCertificateId()));
         certificate.setStatus(effectiveStatus);
         certificate.setCertificateMode("SNI_ONLY");
         certificate.setCreationDate(Instant.now());
@@ -603,7 +608,7 @@ public class IotService {
         if (clientId == null || clientId.isBlank() || !"ACTIVE".equals(certificate.getStatus()) || !isWithinValidity(certificate)) {
             return false;
         }
-        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(devicePolicies(device, clientId, sourceIp, domainName), "iot:Connect", IotResourceType.CLIENT.prefix() + clientId);
     }
 
     /**
@@ -612,7 +617,7 @@ public class IotService {
      * variables do not resolve.
      */
     public boolean isConnectAllowedBy(List<String> documents, String clientId, String sourceIp, String domainName) {
-        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), "iot:Connect", "client/" + clientId);
+        return isAllowed(authorizerPolicies(documents, clientId, sourceIp, domainName), "iot:Connect", IotResourceType.CLIENT.prefix() + clientId);
     }
 
     /**
@@ -728,14 +733,15 @@ public class IotService {
             return Map.of();
         }
         String id = resource.substring(slash + 1);
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "policy" -> AccountAwareStorageBackend.readInAccount(policyStore, account, policyKey(region, id))
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                IotResourceType.values(), resource.substring(0, slash))) {
+            case POLICY -> AccountAwareStorageBackend.readInAccount(policyStore, account, policyKey(region, id))
                     .filter(policy -> arn.equals(policy.getPolicyArn()))
                     .map(IotPolicy::getTags);
-            case "rule" -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
+            case RULE -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
                     .filter(rule -> arn.equals(rule.getRuleArn()))
                     .map(IotTopicRule::getTags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
@@ -774,7 +780,7 @@ public class IotService {
         }
         IotPolicy policy = new IotPolicy();
         policy.setPolicyName(policyName);
-        policy.setPolicyArn(regionResolver.buildArn("iot", region, "policy/" + policyName));
+        policy.setPolicyArn(regionResolver.buildArn("iot", region, IotResourceType.POLICY.prefix() + policyName));
         policy.setPolicyDocument(policyDocument);
         policy.setDefaultVersionId("1");
         policy.setCreationDate(Instant.now());
@@ -1189,7 +1195,7 @@ public class IotService {
      */
     private static boolean sameShadowValue(JsonNode desired, JsonNode reported) {
         if (desired.isNumber() && reported.isNumber() && !desired.isBigInteger() && !reported.isBigInteger()) {
-            return desired.doubleValue() == reported.doubleValue() && JsonNodes.longValue(desired) == JsonNodes.longValue(reported);
+            return JsonNodes.doubleValue(desired) == JsonNodes.doubleValue(reported) && JsonNodes.longValue(desired) == JsonNodes.longValue(reported);
         }
         return desired.equals(reported);
     }
@@ -1348,7 +1354,7 @@ public class IotService {
         }
         IotThingType type = new IotThingType();
         type.setThingTypeName(thingTypeName);
-        type.setThingTypeArn(regionResolver.buildArn("iot", region, "thingtype/" + thingTypeName));
+        type.setThingTypeArn(regionResolver.buildArn("iot", region, IotResourceType.THING_TYPE.resource(thingTypeName)));
         type.setThingTypeId(UUID.randomUUID().toString());
         updateThingTypeProperties(type, properties);
         type.setCreationDate(Instant.now());
@@ -1405,7 +1411,7 @@ public class IotService {
             }
             IotThingGroup group = new IotThingGroup();
             group.setThingGroupName(thingGroupName);
-            group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
+            group.setThingGroupArn(regionResolver.buildArn("iot", region, IotResourceType.THING_GROUP.resource(thingGroupName)));
             group.setThingGroupId(UUID.randomUUID().toString());
             group.setCreationDate(Instant.now());
             updateThingGroupProperties(group, properties);
@@ -1451,7 +1457,7 @@ public class IotService {
                 }
                 throw new AwsException("ResourceAlreadyExistsException", "Thing group already exists: " + thingGroupName, 409);
             }
-            group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
+            group.setThingGroupArn(regionResolver.buildArn("iot", region, IotResourceType.THING_GROUP.resource(thingGroupName)));
             group.setThingGroupId(UUID.randomUUID().toString());
             group.setCreationDate(Instant.now());
             thingGroupStore.put(key, group);
@@ -1601,59 +1607,127 @@ public class IotService {
     }
 
     public IotJob createJob(String jobId, JsonNode request, String region) {
-        startMqttIfEnabled();
-        if (jobStore.get(jobKey(region, jobId)).isPresent()) {
-            throw new AwsException("ResourceAlreadyExistsException", "Job already exists: " + jobId, 409);
-        }
-        JsonNode targetsNode = request.path("targets");
-        if (!targetsNode.isArray() || targetsNode.isEmpty()) {
-            throw new AwsException("InvalidRequestException", "targets is required", 400);
-        }
-
-        Instant now = Instant.now();
-        IotJob job = new IotJob();
-        job.setJobId(jobId);
-        job.setJobArn(regionResolver.buildArn("iot", region, "job/" + jobId));
-        job.setDocument(JsonNodes.asText(request.path("document"), null));
-        job.setDocumentSource(JsonNodes.asText(request.path("documentSource"), null));
-        job.setDescription(JsonNodes.asText(request.path("description"), null));
-        job.setJobTemplateArn(JsonNodes.asText(request.path("jobTemplateArn"), null));
-        job.setTargetSelection(JsonNodes.asText(request.path("targetSelection"), "SNAPSHOT"));
-        job.setCreatedAt(now);
-        job.setLastUpdatedAt(now);
-
-        List<String> targets = new ArrayList<>();
-        Set<String> thingNames = new TreeSet<>();
-        targetsNode.forEach(target -> {
-            String value = JsonNodes.asText(target);
-            if (value != null && !value.isBlank()) {
-                targets.add(value);
-                thingNames.addAll(thingNamesForJobTarget(value, region));
+        synchronized (jobWriteLock) {
+            startMqttIfEnabled();
+            if (findJob(jobId, region).isPresent()) {
+                throw new AwsException("ResourceAlreadyExistsException", "Job already exists: " + jobId, 409);
             }
-        });
-        if (thingNames.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException", "No job targets found", 404);
-        }
-        job.setTargets(targets);
-        jobStore.put(jobKey(region, jobId), job);
+            JsonNode targetsNode = request.path("targets");
+            if (!targetsNode.isArray() || targetsNode.isEmpty()) {
+                throw new AwsException("InvalidRequestException", "targets is required", 400);
+            }
 
-        for (String thingName : thingNames) {
-            Thing thing = describeThing(thingName, region);
-            IotJobExecution execution = new IotJobExecution();
-            execution.setJobId(jobId);
-            execution.setThingName(thingName);
-            execution.setThingArn(thing.getThingArn());
-            execution.setStatus("QUEUED");
-            execution.setQueuedAt(now);
-            execution.setLastUpdatedAt(now);
-            jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
+            Instant now = Instant.now();
+            IotJob job = new IotJob();
+            job.setJobId(jobId);
+            job.setJobArn(regionResolver.buildArn("iot", region, IotResourceType.JOB.prefix() + jobId));
+            job.setDocument(JsonNodes.asText(request.path("document"), null));
+            job.setDocumentSource(JsonNodes.asText(request.path("documentSource"), null));
+            job.setDescription(JsonNodes.asText(request.path("description"), null));
+            job.setJobTemplateArn(JsonNodes.asText(request.path("jobTemplateArn"), null));
+            job.setTargetSelection(JsonNodes.asText(request.path("targetSelection"), "SNAPSHOT"));
+            job.setCreatedAt(now);
+            job.setLastUpdatedAt(now);
+
+            List<String> targets = new ArrayList<>();
+            Set<String> thingNames = new TreeSet<>();
+            targetsNode.forEach(target -> {
+                String value = JsonNodes.asText(target);
+                if (value != null && !value.isBlank()) {
+                    targets.add(value);
+                    thingNames.addAll(thingNamesForJobTarget(value, region));
+                }
+            });
+            if (thingNames.isEmpty()) {
+                throw new AwsException("ResourceNotFoundException", "No job targets found", 404);
+            }
+            job.setTargets(targets);
+            jobStore.put(jobKey(region, jobId), job);
+
+            for (String thingName : thingNames) {
+                Thing thing = describeThing(thingName, region);
+                IotJobExecution execution = new IotJobExecution();
+                execution.setJobId(jobId);
+                execution.setThingName(thingName);
+                execution.setThingArn(thing.getThingArn());
+                execution.setStatus("QUEUED");
+                execution.setQueuedAt(now);
+                execution.setLastUpdatedAt(now);
+                jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
+            }
+            return job;
         }
-        return job;
     }
 
     public IotJob describeJob(String jobId, String region) {
-        return jobStore.get(jobKey(region, jobId))
+        return findJob(jobId, region)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Job not found: " + jobId, 404));
+    }
+
+    private Optional<IotJob> findJob(String jobId, String region) {
+        String key = jobKey(region, jobId);
+        if (jobStore instanceof AccountAwareStorageBackend<IotJob> aware) {
+            aware.migrateLegacyEntries(regionResolver.getDefaultAccountId(), key::equals,
+                    job -> key, job -> true);
+            return aware.getForAccount(aware.accountId(), key);
+        }
+        return jobStore.get(key);
+    }
+
+    private void migrateJobExecutions(String jobId, String region) {
+        if (jobExecutionStore instanceof AccountAwareStorageBackend<IotJobExecution> aware) {
+            String prefix = "job-execution:" + region + ":";
+            String suffix = ":" + jobId;
+            String defaultAccount = regionResolver.getDefaultAccountId();
+            for (AccountAwareStorageBackend.AccountEntry<IotJobExecution> entry : aware.scanAllAccountEntries(
+                    key -> key.startsWith(prefix) && key.endsWith(suffix))) {
+                if (defaultAccount.equals(entry.accountId())
+                        && matchesJobExecution(entry.key(), entry.value(), jobId, region)) {
+                    aware.getForAccountMigratingLegacyKeys(defaultAccount, entry.key(), List.of(),
+                            execution -> matchesJobExecution(entry.key(), execution, jobId, region), true);
+                }
+            }
+        }
+    }
+
+    private boolean matchesJobExecution(String key, IotJobExecution execution, String jobId, String region) {
+        return jobId.equals(execution.getJobId()) && execution.getThingName() != null
+                && key.equals(jobExecutionKey(region, execution.getThingName(), jobId));
+    }
+
+    private Optional<IotJobExecution> findJobExecution(String key) {
+        return jobExecutionStore instanceof AccountAwareStorageBackend<IotJobExecution> aware
+                ? aware.getForAccount(aware.accountId(), key) : jobExecutionStore.get(key);
+    }
+
+    private Map<String, IotJobExecution> executionsForJob(String jobId, String region) {
+        migrateJobExecutions(jobId, region);
+        String prefix = "job-execution:" + region + ":";
+        String suffix = ":" + jobId;
+        Map<String, IotJobExecution> executions = new LinkedHashMap<>();
+        for (String key : jobExecutionStore.keys()) {
+            if (key.startsWith(prefix) && key.endsWith(suffix)) {
+                findJobExecution(key).filter(execution -> matchesJobExecution(key, execution, jobId, region))
+                        .ifPresent(execution -> executions.put(key, execution));
+            }
+        }
+        return executions;
+    }
+
+    public void deleteJob(String jobId, boolean force, String region) {
+        if (jobId == null || !JOB_ID_PATTERN.matcher(jobId).matches()) {
+            throw new AwsException("InvalidRequestException", "Invalid job ID", 400);
+        }
+        synchronized (jobWriteLock) {
+            IotJob job = describeJob(jobId, region);
+            boolean terminal = "COMPLETED".equals(job.getStatus()) || "CANCELED".equals(job.getStatus());
+            if (!terminal && !(force && "IN_PROGRESS".equals(job.getStatus()))) {
+                throw new AwsException("InvalidStateTransitionException",
+                        "The job must be terminal, or IN_PROGRESS with force enabled, before deletion.", 409);
+            }
+            executionsForJob(jobId, region).keySet().forEach(jobExecutionStore::delete);
+            jobStore.delete(jobKey(region, jobId));
+        }
     }
 
     public Page<IotJob> listJobs(String region, Integer maxResults, String nextToken) {
@@ -1674,78 +1748,100 @@ public class IotService {
     public IotJobExecution describeJobExecution(String thingName, String jobId, String region) {
         describeThing(thingName, region);
         describeJob(jobId, region);
-        return jobExecutionStore.get(jobExecutionKey(region, thingName, jobId))
+        migrateJobExecutions(jobId, region);
+        String key = jobExecutionKey(region, thingName, jobId);
+        return findJobExecution(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Job execution not found: " + jobId, 404));
     }
 
     public IotJobExecution startNextPendingJobExecution(String thingName, Map<String, String> statusDetails, String region) {
-        IotJobExecution execution = listJobExecutionsForThing(thingName, region, null, null).items().stream()
-                .filter(item -> "QUEUED".equals(item.getStatus()) || "IN_PROGRESS".equals(item.getStatus()))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No pending job executions for thing: " + thingName, 404));
-        if ("QUEUED".equals(execution.getStatus())) {
-            execution.setStatus("IN_PROGRESS");
-            execution.setStartedAt(Instant.now());
-            execution.setVersionNumber(execution.getVersionNumber() + 1);
+        synchronized (jobWriteLock) {
+            IotJobExecution execution = listJobExecutionsForThing(thingName, region, null, null).items().stream()
+                    .filter(item -> "QUEUED".equals(item.getStatus()) || "IN_PROGRESS".equals(item.getStatus()))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No pending job executions for thing: " + thingName, 404));
+            if ("QUEUED".equals(execution.getStatus())) {
+                execution.setStatus("IN_PROGRESS");
+                execution.setStartedAt(Instant.now());
+                execution.setVersionNumber(execution.getVersionNumber() + 1);
+            }
+            if (statusDetails != null && !statusDetails.isEmpty()) {
+                execution.setStatusDetails(statusDetails);
+            }
+            execution.setLastUpdatedAt(Instant.now());
+            jobExecutionStore.put(jobExecutionKey(region, thingName, execution.getJobId()), execution);
+            return execution;
         }
-        if (statusDetails != null && !statusDetails.isEmpty()) {
-            execution.setStatusDetails(statusDetails);
-        }
-        execution.setLastUpdatedAt(Instant.now());
-        jobExecutionStore.put(jobExecutionKey(region, thingName, execution.getJobId()), execution);
-        return execution;
     }
 
     public IotJobExecution updateJobExecution(String thingName, String jobId, String status, Map<String, String> statusDetails,
                                              Long expectedVersion, String region) {
-        IotJobExecution execution = describeJobExecution(thingName, jobId, region);
-        validateJobExecutionStatus(status);
-        if (expectedVersion != null && execution.getVersionNumber() != expectedVersion) {
-            throw new AwsException("VersionConflictException", "Job execution version does not match expectedVersion", 409);
+        synchronized (jobWriteLock) {
+            IotJobExecution execution = describeJobExecution(thingName, jobId, region);
+            validateJobExecutionStatus(status);
+            if (expectedVersion != null && execution.getVersionNumber() != expectedVersion) {
+                throw new AwsException("VersionConflictException", "Job execution version does not match expectedVersion", 409);
+            }
+            if (TERMINAL_JOB_EXECUTION_STATES.contains(execution.getStatus())) {
+                throw new AwsException("InvalidStateTransitionException", "Job execution is already terminal", 409);
+            }
+            execution.setStatus(status);
+            if ("IN_PROGRESS".equals(status) && execution.getStartedAt() == null) {
+                execution.setStartedAt(Instant.now());
+            }
+            if (statusDetails != null) {
+                execution.setStatusDetails(statusDetails);
+            }
+            execution.setVersionNumber(execution.getVersionNumber() + 1);
+            execution.setLastUpdatedAt(Instant.now());
+            jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
+            completeSnapshotJob(jobId, region);
+            return execution;
         }
-        if (Set.of("SUCCEEDED", "FAILED", "TIMED_OUT", "REJECTED", "REMOVED", "CANCELED").contains(execution.getStatus())) {
-            throw new AwsException("InvalidStateTransitionException", "Job execution is already terminal", 409);
+    }
+
+    private void completeSnapshotJob(String jobId, String region) {
+        IotJob job = describeJob(jobId, region);
+        if (!"SNAPSHOT".equals(job.getTargetSelection()) || !"IN_PROGRESS".equals(job.getStatus())) {
+            return;
         }
-        execution.setStatus(status);
-        if ("IN_PROGRESS".equals(status) && execution.getStartedAt() == null) {
-            execution.setStartedAt(Instant.now());
+        Map<String, IotJobExecution> executions = executionsForJob(jobId, region);
+        if (!executions.isEmpty() && executions.values().stream()
+                .allMatch(execution -> TERMINAL_JOB_EXECUTION_STATES.contains(execution.getStatus()))) {
+            IotJob completed = new IotJob();
+            completed.setJobId(job.getJobId());
+            completed.setJobArn(job.getJobArn());
+            completed.setDocument(job.getDocument());
+            completed.setDocumentSource(job.getDocumentSource());
+            completed.setDescription(job.getDescription());
+            completed.setTargetSelection(job.getTargetSelection());
+            completed.setTargets(job.getTargets());
+            completed.setCreatedAt(job.getCreatedAt());
+            completed.setStatus("COMPLETED");
+            completed.setLastUpdatedAt(Instant.now());
+            jobStore.put(jobKey(region, jobId), completed);
         }
-        if (statusDetails != null) {
-            execution.setStatusDetails(statusDetails);
-        }
-        execution.setVersionNumber(execution.getVersionNumber() + 1);
-        execution.setLastUpdatedAt(Instant.now());
-        jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
-        return execution;
     }
 
     public IotTopicRule createTopicRule(String ruleName, JsonNode payload, String region) {
-        return createTopicRule(ruleName, payload, Map.of(), region);
-    }
-
-    /** A rule created with the tags its request gives it, no more than IoT keeps on a resource. */
-    public IotTopicRule createTopicRule(String ruleName, JsonNode payload, Map<String, String> tags, String region) {
-        if (tags.size() > MAX_TAGS_PER_RESOURCE) {
-            throw new AwsException("InvalidRequestException",
-                    "A resource can have at most " + MAX_TAGS_PER_RESOURCE + " tags, not " + tags.size() + ".", 400);
-        }
         if (topicRuleStore.get(topicRuleKey(region, ruleName)).isPresent()) {
             throw new AwsException("ResourceAlreadyExistsException", "Topic rule already exists: " + ruleName, 409);
         }
-        return buildAndStoreTopicRule(ruleName, payload, tags, region, Instant.now());
+        return buildAndStoreTopicRule(ruleName, payload, region, Instant.now());
     }
 
     public IotTopicRule replaceTopicRule(String ruleName, JsonNode payload, String region) {
         IotTopicRule existing = getTopicRule(ruleName, region);
-        return buildAndStoreTopicRule(ruleName, payload, existing.getTags(), region, existing.getCreatedAt());
+        IotTopicRule replacement = buildAndStoreTopicRule(ruleName, payload, region, existing.getCreatedAt());
+        replacement.setTags(existing.getTags());
+        topicRuleStore.put(topicRuleKey(region, ruleName), replacement);
+        return replacement;
     }
 
-    private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, Map<String, String> tags,
-                                                String region, Instant createdAt) {
+    private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, String region, Instant createdAt) {
         IotTopicRule rule = new IotTopicRule();
         rule.setRuleName(ruleName);
-        rule.setTags(tags);
-        rule.setRuleArn(regionResolver.buildArn("iot", region, "rule/" + ruleName));
+        rule.setRuleArn(regionResolver.buildArn("iot", region, IotResourceType.RULE.prefix() + ruleName));
         rule.setSql(JsonNodes.asText(payload.path("sql")));
         rule.setDescription(JsonNodes.asText(payload.path("description"), null));
         rule.setRuleDisabled(JsonNodes.asBoolean(payload.path("ruleDisabled"), false));
@@ -2455,8 +2551,8 @@ public class IotService {
     private TaggableResource taggableForArn(String resourceArn) {
         String resource = resourceFromArn(resourceArn);
         String region = regionFromArn(resourceArn);
-        if (resource.startsWith("thing/")) {
-            String thingName = resource.substring("thing/".length());
+        if (resource.startsWith(IotResourceType.THING.prefix())) {
+            String thingName = resource.substring(IotResourceType.THING.prefix().length());
             Thing thing = thingStore.get(thingKey(region, thingName))
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + resourceArn, 404));
             return new TaggableResource(thing.getTags(), tags -> {
@@ -2464,24 +2560,24 @@ public class IotService {
                 thingStore.put(thingKey(region, thingName), thing);
             });
         }
-        if (resource.startsWith("cert/")) {
-            String certificateId = resource.substring("cert/".length());
+        if (resource.startsWith(IotResourceType.CERTIFICATE.prefix())) {
+            String certificateId = resource.substring(IotResourceType.CERTIFICATE.prefix().length());
             IotCertificate certificate = describeCertificate(certificateId, region);
             return new TaggableResource(certificate.getTags(), tags -> {
                 certificate.setTags(tags);
                 certificateStore.put(certificateKey(region, certificateId), certificate);
             });
         }
-        if (resource.startsWith("policy/")) {
-            String policyName = resource.substring("policy/".length());
+        if (resource.startsWith(IotResourceType.POLICY.prefix())) {
+            String policyName = resource.substring(IotResourceType.POLICY.prefix().length());
             IotPolicy policy = getPolicy(policyName, region);
             return new TaggableResource(policy.getTags(), tags -> {
                 policy.setTags(tags);
                 policyStore.put(policyKey(region, policyName), policy);
             });
         }
-        if (resource.startsWith("rule/")) {
-            String ruleName = resource.substring("rule/".length());
+        if (resource.startsWith(IotResourceType.RULE.prefix())) {
+            String ruleName = resource.substring(IotResourceType.RULE.prefix().length());
             IotTopicRule rule = getTopicRule(ruleName, region);
             return new TaggableResource(rule.getTags(), tags -> {
                 rule.setTags(tags);
@@ -2507,13 +2603,13 @@ public class IotService {
 
     private Set<String> thingNamesForJobTarget(String target, String region) {
         String resource = AwsArnUtils.looksLikeArn(target) ? resourceFromArn(target) : target;
-        if (resource.startsWith("thing/")) {
-            String thingName = resource.substring("thing/".length());
+        if (resource.startsWith(IotResourceType.THING.prefix())) {
+            String thingName = resource.substring(IotResourceType.THING.prefix().length());
             describeThing(thingName, region);
             return Set.of(thingName);
         }
-        if (resource.startsWith("thinggroup/")) {
-            String thingGroupName = resource.substring("thinggroup/".length());
+        if (resource.startsWith(IotResourceType.THING_GROUP.prefix())) {
+            String thingGroupName = resource.substring(IotResourceType.THING_GROUP.prefix().length());
             return listThingsInThingGroup(thingGroupName, region);
         }
         throw new AwsException("ResourceNotFoundException", "Unsupported or missing job target: " + target, 404);
