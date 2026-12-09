@@ -1246,7 +1246,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 requestPartition(), region, accountId)) {
             Map<String, List<String>> context = new HashMap<>(check.context());
-            if (tagAction.startsWith("s3:")) {
+            if ("s3".equals(credentialScope) && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx)) {
                 context.putAll(S3SignatureConditions.request(ctx.getHeaderString("Authorization"),
                         ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters()));
             }
