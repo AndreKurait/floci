@@ -13,7 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.net.InetSocketAddress;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -78,13 +78,15 @@ class OpenSearchSecurityFrontsTest {
         assertEquals(ports[1], kept.getSecurityFrontPort(), "the endpoint Floci answered before it restarted");
         fronts.stop(kept);
 
-        try (ServerSocket taken = new ServerSocket()) {
-            taken.bind(new InetSocketAddress(ports[1]));
+        try (ServerSocket taken = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            int replacementPort = FreePorts.anyInterfacePort();
+            when(config.services().opensearch().fineGrainedAccessControl().proxyBasePort()).thenReturn(replacementPort);
+            when(config.services().opensearch().fineGrainedAccessControl().proxyMaxPort()).thenReturn(replacementPort);
             Domain moved = domain();
-            moved.setSecurityFrontPort(ports[1]);
+            moved.setSecurityFrontPort(taken.getLocalPort());
             fronts.start(moved);
-            assertEquals(ports[0], moved.getSecurityFrontPort());
-            assertEquals(Optional.of("localhost:" + ports[0]), fronts.endpoint(moved));
+            assertEquals(replacementPort, moved.getSecurityFrontPort());
+            assertEquals(Optional.of("localhost:" + replacementPort), fronts.endpoint(moved));
         }
     }
 
