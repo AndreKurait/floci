@@ -21098,6 +21098,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return effectiveIops;
     }
 
+    private static final Set<String> DESCRIBE_VOLUMES_FILTER_NAMES = Set.of(
+            "attachment.attach-time",
+            "attachment.delete-on-termination",
+            "attachment.device",
+            "attachment.instance-id",
+            "attachment.status",
+            "availability-zone",
+            "availability-zone-id",
+            "create-time",
+            "encrypted",
+            "fast-restored",
+            "multi-attach-enabled",
+            "operator.managed",
+            "operator.principal",
+            "size",
+            "snapshot-id",
+            "status",
+            "tag-key",
+            "tag-value",
+            "volume-id",
+            "volume-type");
+
+    /**
+     * DescribeVolumes answers InvalidParameterValue for a filter name AWS does not document, the way
+     * DescribeInstances does, rather than matching no volume and returning an empty list.
+     */
+    private static void validateDescribeVolumesFilters(List<Map.Entry<String, List<String>>> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return;
+        }
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VOLUMES_FILTER_NAMES);
+    }
+
     public List<Volume> describeVolumes(String region, List<String> volumeIds,
                                         Map<String, List<String>> filters) {
         return describeVolumes(region, volumeIds, filterList(filters));
@@ -21129,6 +21162,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     + " ) for parameter maxResults is invalid. Expecting a value greater than 5.", 400);
         }
         int offset = decodeToken(nextToken);
+        validateDescribeVolumesFilters(filters);
         if (volumeIds != null && !volumeIds.isEmpty()) {
             for (String id : volumeIds) {
                 if (volumes.get(key(region, id)).flatMap(v -> settleEndedHolders(region, v)).isEmpty()) {

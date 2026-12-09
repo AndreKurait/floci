@@ -174,7 +174,7 @@ final class VpcRoutingCommands {
                                         List<String> localIpv6Routes) {
         String source = VpcRouteSelection.ipv4(privateAddress);
         StringBuilder script = new StringBuilder("set -eu\n");
-        pruneEndpointRoutes(script, hops, deniedDestinations);
+        pruneManagedRoutes(script, hops, deniedDestinations);
         // A retained namespace can cache the retired MAC of a recreated next hop.
         List<String> nextHops = hops.stream()
                 .map(hop -> hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
@@ -266,12 +266,12 @@ final class VpcRoutingCommands {
         return script.append(nft(rules.toString())).toString();
     }
 
-    private static void pruneEndpointRoutes(StringBuilder script, List<Hop> hops, List<String> denied) {
+    private static void pruneManagedRoutes(StringBuilder script, List<Hop> hops, List<String> denied) {
         Set<String> desired = new LinkedHashSet<>();
         hops.forEach(hop -> desired.add(hop.destination()));
         denied.forEach(address -> desired.add(VpcRouteSelection.ipv4(address)));
         // ip route flush repeatedly dumps and deletes the entire set. Keep destinations that
-        // the replacements below will update, and remove stale routes under the endpoint guard.
+        // the replacements below will update, and remove stale routes under the namespace's guard.
         script.append("routes=$(ip -4 route show table main proto 186)\n")
                 .append("while read -r destination attributes; do\n")
                 .append("  [ -n \"$destination\" ] || continue\n");
@@ -516,8 +516,9 @@ final class VpcRoutingCommands {
         if (inside.equals(outside)) {
             throw new IllegalArgumentException("A NAT gateway requires separate private and public interfaces");
         }
-        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush default\nip -4 route flush proto 186\n")
-                .append("ip -4 address replace ").append(external).append("/32 dev lo\n");
+        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush default\n");
+        pruneManagedRoutes(script, destinations, List.of());
+        script.append("ip -4 address replace ").append(external).append("/32 dev lo\n");
         StringBuilder rules = new StringBuilder("flush chain inet floci_public_nat forwarding\n")
                 .append("flush chain inet floci_public_nat outgoing\n");
         for (Hop destination : destinations) {

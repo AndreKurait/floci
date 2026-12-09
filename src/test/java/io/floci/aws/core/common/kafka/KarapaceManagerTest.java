@@ -100,9 +100,13 @@ class KarapaceManagerTest {
     }
 
     private KarapaceManager newManager(PortAllocator allocator) {
+        return newManager(allocator, KarapaceManager.READY_TIMEOUT);
+    }
+
+    private KarapaceManager newManager(PortAllocator allocator, Duration readyTimeout) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
-                dockerHostResolver, KarapaceManager.READY_TIMEOUT,
+                dockerHostResolver, readyTimeout,
                 time::nanoTime, millis -> time.sleepAdvancing(Duration.ofMillis(millis)));
     }
 
@@ -195,9 +199,10 @@ class KarapaceManagerTest {
     }
 
     @Test
-    void ensureStartedRetriesAnUnavailableBridgeUntilItIsHealthy() throws Exception {
+    void ensureStartedAcceptsTheLastProbeBeforeTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
         AtomicInteger probes = new AtomicInteger();
-        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() == 1 ? 503 : 200);
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 4 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         ContainerInfo info = new ContainerInfo("container-1",
@@ -208,8 +213,8 @@ class KarapaceManagerTest {
         URI endpoint = manager.ensureStarted("broker:9092");
 
         assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
-        assertEquals(2, probes.get());
-        assertTrue(time.nanoTime() > start, "the bridge retried after a pause");
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(375).toNanos(), time.nanoTime() - start);
         verify(lifecycleManager).createAndStart(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
@@ -300,6 +305,28 @@ class KarapaceManagerTest {
                 "the wait gives up when the 30 s readiness timeout is up, not before and not after");
         verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
         verify(portAllocator).release(54321);
+    }
+
+    @Test
+    void ensureStartedStopsProbingAtTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 5 ? 503 : 200);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        long start = time.nanoTime();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker-1:9092"));
+
+        assertTrue(failure.getMessage().contains("did not become ready within 500ms"));
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(500).toNanos(), time.nanoTime() - start);
+        verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
+        verify(portAllocator).release(hostPort);
     }
 
     @Test
