@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.S3Listings.keys;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -109,11 +111,13 @@ class S3ServerAccessLogsIntegrationTest {
                         + "</PartitionedPrefix></TargetObjectKeyFormat>");
 
         given().body("x").put("/sal-part-source/k").then().statusCode(200);
-        accessLogs.deliver();
-
-        String key = only(keys("sal-part-target", "p/"));
-        assertTrue(key.matches("p/\\d{12}/us-east-1/sal-part-source/\\d{4}/\\d{2}/\\d{2}/"
-                + "\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9A-F]{16}"), key);
+        // Response-end capture can finish after the client receives the response.
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
+            accessLogs.deliver();
+            String key = only(keys("sal-part-target", "p/"));
+            assertTrue(key.matches("p/\\d{12}/us-east-1/sal-part-source/\\d{4}/\\d{2}/\\d{2}/"
+                    + "\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9A-F]{16}"), key);
+        });
     }
 
     @Test
