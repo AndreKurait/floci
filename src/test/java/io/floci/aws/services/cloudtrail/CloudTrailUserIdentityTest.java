@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,6 +10,9 @@ import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -136,6 +136,51 @@ class CloudTrailUserIdentityTest {
                 false, Map.of(), new IamService.CallerArns.SessionMfa(true, 12), null, ISSUED)));
         assertEquals("true", managementIdentity(SESSION_KEY).path("sessionContext").path("attributes")
                 .path("mfaAuthenticated").asText());
+    }
+
+    @Test
+    void anAccountIdCredentialRecordsTheRootIdentityAndAccountAlias() {
+        when(iam.getAccountAlias()).thenReturn(Optional.of("example-account"));
+        JsonNode identity = managementIdentity(ACCOUNT);
+        assertEquals("Root", identity.path("type").asText());
+        assertEquals(ACCOUNT, identity.path("principalId").asText());
+        assertEquals("example-account", identity.path("userName").asText());
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":root", identity.path("arn").asText());
+        assertTrue(identity.path("sessionContext").isMissingNode());
+    }
+
+    @Test
+    void aRoleSessionKeepsItsCarriedSourceIdentityAndWebIdentityProvider() {
+        when(iam.resolveCallerArns(SESSION_KEY)).thenReturn(Optional.of(new IamService.CallerArns(
+                SESSION_ARN, ROLE_ARN, IamService.CallerArns.TYPE_ASSUMED_ROLE, ROLE_ID + ":reader", null,
+                false, Map.of(), new IamService.CallerArns.SessionMfa(true, 12), null, ISSUED,
+                Map.of("aws:SourceIdentity", "source"))));
+        when(iam.findSessionOrigin(SESSION_KEY)).thenReturn(Optional.of(
+                new IamService.SessionOrigin(ROLE_ARN, ROLE_ID, "identity.example.com")));
+        JsonNode context = managementIdentity(SESSION_KEY).path("sessionContext");
+        assertEquals("source", context.path("sourceIdentity").asText());
+        assertEquals("identity.example.com", context.path("webIdFederationData").path("federatedProvider").asText());
+        assertEquals("true", context.path("attributes").path("mfaAuthenticated").asText());
+        assertEquals(ROLE_ARN, context.path("sessionIssuer").path("arn").asText());
+    }
+
+    @Test
+    void aFederatedCallerKeepsItsIssuerAndCarriedSourceIdentity() {
+        String callerArn = "arn:aws:sts::" + ACCOUNT + ":federated-user/federated";
+        String issuerArn = "arn:aws:iam::" + ACCOUNT + ":user/issuer";
+        when(iam.resolveCallerArns("federated-key")).thenReturn(Optional.of(new IamService.CallerArns(
+                callerArn, callerArn, IamService.CallerArns.TYPE_FEDERATED_USER, ACCOUNT + ":federated", null,
+                false, Map.of(), new IamService.CallerArns.SessionMfa(false, 0), null, ISSUED,
+                Map.of("aws:SourceIdentity", "source"))));
+        when(iam.findSessionOrigin("federated-key")).thenReturn(Optional.of(
+                new IamService.SessionOrigin(issuerArn, "issuer-id", null)));
+        JsonNode identity = managementIdentity("federated-key");
+        assertEquals("FederatedUser", identity.path("type").asText());
+        assertEquals("source", identity.path("sessionContext").path("sourceIdentity").asText());
+        JsonNode issuer = identity.path("sessionContext").path("sessionIssuer");
+        assertEquals("IAMUser", issuer.path("type").asText());
+        assertEquals(issuerArn, issuer.path("arn").asText());
+        assertEquals("issuer", issuer.path("userName").asText());
     }
 
     @Test

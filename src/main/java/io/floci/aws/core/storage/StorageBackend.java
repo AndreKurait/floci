@@ -1,5 +1,8 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.StorageBatch;
+
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -7,12 +10,16 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Generic storage abstraction for AWS emulator services.
+ * The fork's storage guarantees on top of floci-core's shared backend API.
+ *
+ * <p>The legacy mixed operation makes deletions win; the core batch operation makes puts win.
+ * Both enter the same atomic backend operation, with their respective overlap rule preserved.
  *
  * @param <K> the key type
  * @param <V> the value type
  */
-public interface StorageBackend<K, V> {
+// Qualified because the core contract and this compatibility extension share the same name.
+public interface StorageBackend<K, V> extends io.floci.core.storage.StorageBackend<K, V> {
 
     void put(K key, V value);
 
@@ -66,6 +73,20 @@ public interface StorageBackend<K, V> {
      */
     default void applyAtomically(Map<K, V> entries, Set<K> keys) {
         throw new UnsupportedOperationException("Mixed atomic batches are not supported by this backend");
+    }
+
+    /** Applies a core batch while retaining the legacy mixed operation's deletion rule. */
+    @Override
+    default void apply(StorageBatch<K, V> batch) {
+        Set<K> deletions = new LinkedHashSet<>(batch.deletes());
+        deletions.removeAll(batch.puts().keySet());
+        applyAtomically(batch.puts(), deletions);
+    }
+
+    /** A core checkpoint has the same checked durability boundary as the legacy flush. */
+    @Override
+    default void checkpoint() {
+        flushOrThrow();
     }
 
     /**

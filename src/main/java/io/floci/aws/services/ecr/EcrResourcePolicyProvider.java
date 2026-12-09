@@ -1,40 +1,54 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Evaluates repository API requests against the target registry's policy and owner, including
- * absent repositories, so an identity grant alone cannot authorize cross-account access.
+ * Supplies the policies ECR holds on a repository to IAM policy evaluation, owned by the account its ARN names: the
+ * repository's own policy and its registry's, which grants replication into the registry and pull through cache on the
+ * repositories its statements name. A call on another account's repository is judged by them beside the caller's own
+ * policies, as AWS judges it.
  */
 @ApplicationScoped
 public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
 
-    private final EcrService service;
+    private final EcrService ecr;
+    private final ObjectMapper objectMapper;
+
+    public EcrResourcePolicyProvider(EcrService ecr) {
+        this(ecr, JacksonConfig.jsonMapper());
+    }
 
     @Inject
-    public EcrResourcePolicyProvider(EcrService service) {
-        this.service = service;
+    public EcrResourcePolicyProvider(EcrService ecr, ObjectMapper objectMapper) {
+        this.ecr = ecr;
+        this.objectMapper = objectMapper;
     }
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String resourceArn) {
-        if (!AwsArnUtils.isArnFor(resourceArn, "ecr")) {
+        Optional<AwsArnUtils.Arn> parsed = ResourcePolicyProvider.regionalArn(resourceArn, "ecr");
+        if (parsed.isEmpty()
+                || !parsed.get().resource().startsWith(EcrResourceType.REPOSITORY.prefix())) {
             return List.of();
         }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!arn.accountId().matches("\\d{12}") || arn.region().isBlank()
-                || !arn.resource().startsWith(EcrResourceType.REPOSITORY.prefix())) {
-            return List.of();
+        List<ResourcePolicy> policies = new ArrayList<>(
+                ResourcePolicyProvider.attached(objectMapper, resourceArn,
+                        ecr.storedRepositoryPolicy(resourceArn).orElse(null)));
+        ecr.storedRegistryPolicy(parsed.get().accountId(), parsed.get().region())
+                .filter(policy -> !policy.isBlank())
+                .ifPresent(policy -> policies.add(new ResourcePolicy(policy, parsed.get().accountId())));
+        if (policies.isEmpty()) {
+            policies.add(new ResourcePolicy(null, parsed.get().accountId()));
         }
-        String name = arn.resource().substring(EcrResourceType.REPOSITORY.prefix().length());
-        String policy = service.registryRepository(name, arn.accountId(), arn.region())
-                .map(Repository::getRepositoryPolicyText).orElse(null);
-        return List.of(new ResourcePolicy(policy, arn.accountId()));
+        return policies;
     }
 }

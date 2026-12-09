@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -21,6 +20,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,7 +40,7 @@ import static org.mockito.Mockito.mock;
 class CloudWatchPercentileAlarmTest {
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "Example/Latency";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Instant START = Instant.parse("2026-01-01T12:00:00Z");
     private final InMemoryStorage<String, Alarm> alarms = new InMemoryStorage<>();
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
@@ -133,19 +135,19 @@ class CloudWatchPercentileAlarmTest {
         request.put("EvaluateLowSampleCountPercentile", "evaluate");
         json.handle("PutMetricAlarm", request, REGION);
         JsonNode result = jsonAlarm();
-        assertEquals("p90", result.path("ExtendedStatistic").asText());
-        assertEquals("evaluate", result.path("EvaluateLowSampleCountPercentile").asText());
+        assertEquals("p90", JsonNodes.asText(result.path("ExtendedStatistic")));
+        assertEquals("evaluate", JsonNodes.asText(result.path("EvaluateLowSampleCountPercentile")));
         assertFalse(result.has("Statistic"));
 
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        request.fields().forEachRemaining(field -> parameters.putSingle(field.getKey(), field.getValue().asText()));
+        request.properties().iterator().forEachRemaining(field -> parameters.putSingle(field.getKey(), JsonNodes.asText(field.getValue())));
         parameters.putSingle("ExtendedStatistic", "p50");
         query.handle("PutMetricAlarm", parameters, REGION);
         Document xml = XmlParser.parseDocument(
                 (String) query.handle("DescribeAlarms", new MultivaluedHashMap<>(), REGION).getEntity());
         assertEquals("p50", xml.getElementsByTagName("ExtendedStatistic").item(0).getTextContent());
         assertEquals(0, xml.getElementsByTagName("Statistic").getLength());
-        assertEquals("p50", jsonAlarm().path("ExtendedStatistic").asText());
+        assertEquals("p50", JsonNodes.asText(jsonAlarm().path("ExtendedStatistic")));
 
         MetricAlarm original = service.describeAlarms(List.of("latency"), null, REGION).getFirst();
         MetricAlarm loaded = MAPPER.readValue(MAPPER.writeValueAsBytes(original), MetricAlarm.class);
@@ -160,7 +162,7 @@ class CloudWatchPercentileAlarmTest {
                 .put("Period", 60).put("StartTime", START.getEpochSecond()).put("EndTime", START.plusSeconds(59).getEpochSecond());
         request.putArray("ExtendedStatistics").add("p90");
         JsonNode points = (JsonNode) json.handle("GetMetricStatistics", request, REGION).getEntity();
-        assertEquals(10, points.path("Datapoints").get(0).path("ExtendedStatistics").path("p90").asDouble());
+        assertEquals(10, JsonNodes.asDouble(points.path("Datapoints").get(0).path("ExtendedStatistics").path("p90"), 0.0));
         assertFalse(points.path("Datapoints").get(0).has("Maximum"));
 
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
@@ -190,18 +192,18 @@ class CloudWatchPercentileAlarmTest {
         assertThrows(AwsException.class, () -> json.handle("PutMetricAlarm", mixed, REGION));
         ObjectNode unsupported = alarmRequest().put("EvaluateLowSampleCountPercentile", "sometimes");
         assertThrows(AwsException.class, () -> json.handle("PutMetricAlarm", unsupported, REGION));
-        assertEquals("p90", jsonAlarm().path("ExtendedStatistic").asText());
+        assertEquals("p90", JsonNodes.asText(jsonAlarm().path("ExtendedStatistic")));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"evaluate", "ignore"})
     void bothProtocolsAcceptEachDocumentedLowSampleCountPolicy(String policy) {
         json.handle("PutMetricAlarm", alarmRequest().put("EvaluateLowSampleCountPercentile", policy), REGION);
-        assertEquals(policy, jsonAlarm().path("EvaluateLowSampleCountPercentile").asText());
+        assertEquals(policy, JsonNodes.asText(jsonAlarm().path("EvaluateLowSampleCountPercentile")));
 
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
         alarmRequest().put("AlarmName", "latency-query").put("EvaluateLowSampleCountPercentile", policy)
-                .fields().forEachRemaining(field -> parameters.putSingle(field.getKey(), field.getValue().asText()));
+                .properties().iterator().forEachRemaining(field -> parameters.putSingle(field.getKey(), JsonNodes.asText(field.getValue())));
         query.handle("PutMetricAlarm", parameters, REGION);
         assertEquals(policy, service.describeAlarms(List.of("latency-query"), null, REGION)
                 .getFirst().getEvaluateLowSampleCountPercentile());
@@ -214,7 +216,7 @@ class CloudWatchPercentileAlarmTest {
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> json.handle("PutMetricAlarm", request, REGION)).getErrorCode());
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        request.fields().forEachRemaining(field -> parameters.putSingle(field.getKey(), field.getValue().asText()));
+        request.properties().iterator().forEachRemaining(field -> parameters.putSingle(field.getKey(), JsonNodes.asText(field.getValue())));
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> query.handle("PutMetricAlarm", parameters, REGION)).getErrorCode());
         assertTrue(service.describeAlarms(List.of("latency"), null, REGION).isEmpty());

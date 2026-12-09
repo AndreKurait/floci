@@ -1,12 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -15,8 +11,14 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +32,7 @@ class ApiGatewayStackAccessLogTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String SNAPSHOT = "__FlociApiGatewayStageUpdateSnapshot";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final StageStore store = new StageStore();
     private final StackResource record = new StackResource();
     private ApiGatewayRestApiCfnProvisioner provisioner;
@@ -198,11 +200,11 @@ class ApiGatewayStackAccessLogTest {
         private boolean reject;
 
         @Override
-        public void putAllAtomically(Map<String, JsonNode> stages) {
+        public void apply(StorageBatch<String, JsonNode> batch) {
             if (reject) {
                 throw new IllegalStateException("stage store unavailable");
             }
-            super.putAllAtomically(stages);
+            super.apply(batch);
         }
     }
 }

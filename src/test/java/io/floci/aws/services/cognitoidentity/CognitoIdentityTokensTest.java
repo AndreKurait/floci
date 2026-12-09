@@ -1,9 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -16,6 +12,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -53,15 +54,15 @@ class CognitoIdentityTokensTest {
         String[] parts = token.split("\\.");
         JsonNode header = decode(parts[0]);
         JsonNode claims = decode(parts[1]);
-        assertEquals("RS512", header.path("alg").asText());
-        CognitoIdentityKey key = keys.get(header.path("kid").asText()).orElseThrow();
+        assertEquals("RS512", header.path("alg").asString());
+        CognitoIdentityKey key = keys.get(header.path("kid").asString()).orElseThrow();
         RSAPublicKey publicKey = publicKey(key);
         Signature signature = Signature.getInstance("SHA512withRSA");
         signature.initVerify(publicKey);
         signature.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.UTF_8));
         assertTrue(signature.verify(Base64.getUrlDecoder().decode(parts[2])));
-        assertEquals(POOL, claims.path("aud").asText());
-        assertEquals(IDENTITY, claims.path("sub").asText());
+        assertEquals(POOL, claims.path("aud").asString());
+        assertEquals(IDENTITY, claims.path("sub").asString());
         assertEquals(List.of("authenticated", "login.example.test"),
                 mapper.convertValue(claims.path("amr"), new TypeReference<List<String>>() {}));
         assertEquals(900, claims.path("exp").asLong() - claims.path("iat").asLong());
@@ -75,7 +76,7 @@ class CognitoIdentityTokensTest {
     void refusesUnsignedTamperedWrongAudienceExpiredAndUnknownKeyTokens() throws Exception {
         String token = tokens.mint(pool(), identity(false), 600);
         String[] parts = token.split("\\.");
-        CognitoIdentityKey key = keys.get(decode(parts[0]).path("kid").asText()).orElseThrow();
+        CognitoIdentityKey key = keys.get(decode(parts[0]).path("kid").asString()).orElseThrow();
         assertThrows(AwsException.class, () -> tokens.verify(parts[0] + "." + parts[1] + "."));
         ObjectNode changed = (ObjectNode) decode(parts[1]);
         changed.put("sub", "us-east-1:bbbbbbbb-1234-1234-1234-123456789012");
@@ -96,6 +97,29 @@ class CognitoIdentityTokensTest {
         assertThrows(AwsException.class, () -> tokens.verify(encode(header) + "." + parts[1] + "." + parts[2]));
         assertTrue(tokens.recognizes(tampered));
         assertFalse(tokens.recognizes("opaque-unrelated-token"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"sts.amazonaws.com\"]", "[\"sts.amazonaws.com\", \"client\"]",
+            "{\"client\":\"sts.amazonaws.com\"}", "null"})
+    void unrelatedOidcAudienceShapesDoNotBreakCognitoTokenRouting(String audience) throws Exception {
+        ObjectNode header = mapper.createObjectNode().put("kid", "oidc-key");
+        ObjectNode claims = mapper.createObjectNode().put("iss", "https://oidc.example.test").put("sub", "subject");
+        claims.set("aud", mapper.readTree(audience));
+
+        assertFalse(tokens.recognizes(encode(header) + "." + encode(claims) + ".signature"));
+    }
+
+    @Test
+    void cognitoLookingTokensWithArrayAudiencesStillRequireATrustedSigningKey() throws Exception {
+        ObjectNode header = mapper.createObjectNode().put("kid", "cognito-untrusted");
+        ObjectNode claims = mapper.createObjectNode().put("iss", "https://oidc.example.test").put("sub", "subject");
+        claims.putArray("aud").add("sts.amazonaws.com");
+        String token = encode(header) + "." + encode(claims) + ".signature";
+
+        assertTrue(tokens.recognizes(token));
+        AwsException error = assertThrows(AwsException.class, () -> tokens.verify(token));
+        assertEquals("InvalidIdentityToken", error.getErrorCode());
     }
 
     @Test

@@ -1,17 +1,17 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.AccessScope;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
@@ -22,9 +22,11 @@ import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -47,6 +49,8 @@ public class EksAccessEntryService {
     static final String AUTO_MODE_NODE_POLICY = "AmazonEKSAutoNodePolicy";
 
     private final StorageBackend<String, StoredEntry> entries;
+    /** Signs ListAccessPolicies tokens, so only a position this instance handed out is read back. */
+    private final SignedMarkers accessPolicyMarkers = new SignedMarkers();
     private final IamService iam;
     private final Clock clock;
 
@@ -78,6 +82,24 @@ public class EksAccessEntryService {
 
     @RegisterForReflection
     public record PolicyPage(List<AssociatedAccessPolicy> associatedAccessPolicies, String nextToken) {}
+
+    @RegisterForReflection
+    public record AvailablePolicyPage(List<AccessPolicy> accessPolicies, String nextToken) {}
+
+    /**
+     * The access policies EKS offers, each ARN in {@code partition}. The list belongs to no cluster or
+     * account, so a token is tied only to the partition. Tokens are signed, so one this instance did not
+     * issue, or issued for another partition, is refused rather than read as a position in the list.
+     */
+    public AvailablePolicyPage listAvailableAccessPolicies(String partition, Integer maxResults, String nextToken) {
+        List<AccessPolicy> policies = EksAccessPolicyCatalog.names().stream()
+                .map(name -> new AccessPolicy(accessPolicyArn(partition, name), name))
+                .toList();
+        PaginatedResult<AccessPolicy> page = Pagination.paginate(policies, AccessPolicy::name, pageSize(maxResults),
+                nextToken, accessPolicyMarkers, "access-policies:" + partition + "\n",
+                token -> invalid("Invalid nextToken"));
+        return new AvailablePolicyPage(page.items(), page.nextToken());
+    }
 
     public synchronized AssociatedAccessPolicy associate(Cluster cluster, String principal,
                                                          AssociateAccessPolicyRequest request) {
@@ -287,9 +309,7 @@ public class EksAccessEntryService {
         double now = EpochSeconds.fromMillis(clock.millis());
         AccessEntry entry = new AccessEntry(entryArn(cluster, arn, true), cluster.getName(), nodeRoleArn,
                 AUTO_MODE_NODE_TYPE, AUTO_MODE_NODE_USERNAME, List.of("system:nodes"), Map.of(), now, now);
-        String policy = new AwsArnUtils.Arn(AwsArnUtils.parse(cluster.getArn()).partition(), "eks", "",
-                "aws", // partition-literal: the AWS-managed account, "aws" in every partition
-                EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + AUTO_MODE_NODE_POLICY).toString();
+        String policy = accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), AUTO_MODE_NODE_POLICY);
         entries.put(key, new StoredEntry(entry, roleId.get(), null,
                 List.of(new AssociatedAccessPolicy(policy, new AccessScope("cluster", List.of()), now, now))));
     }
@@ -491,6 +511,13 @@ public class EksAccessEntryService {
             throw invalid("maxResults must be between 1 and 100");
         }
         return limit;
+    }
+
+    /** The ARN of the access policy {@code name} in {@code partition}. */
+    static String accessPolicyArn(String partition, String name) {
+        return new AwsArnUtils.Arn(partition, "eks", "",
+                "aws", // partition-literal: the AWS-managed account, "aws" in every partition
+                EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + name).toString();
     }
 
     private static void requireAccessPolicyArn(Cluster cluster, String policyArn) {

@@ -1,7 +1,7 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -10,6 +10,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -194,7 +195,7 @@ class KinesisResourcePolicyServiceTest {
         String arn = service.createStream("target", 2, "ON_DEMAND", 2048, REGION).getStreamArn();
         service.putRecord("target", new byte[]{1, 2, 3}, "key", REGION);
         service.addTagsToStream("target", Map.of("keep", "value"), REGION);
-        ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         KinesisStream old = streams.get(REGION + "::target").orElseThrow();
         String before = json.writeValueAsString(old);
         service.putResourcePolicy(arn, POLICY, REGION);

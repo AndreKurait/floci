@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PropertyChangesReplacementTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::Route53::HostedZone";
 
     private static PropertyChanges between(String prior, String current) throws Exception {
@@ -23,6 +24,21 @@ class PropertyChangesReplacementTest {
         assertTrue(between("{\"Name\":\"a.example.\",\"DelegationSetId\":\"N1\"}",
                 "{\"Name\":\"a.example.\"}").requiresReplacement());
         assertTrue(PropertyChanges.between(TYPE, true, MAPPER.readTree("{\"Name\":\"a.example.\"}"), null)
+                .requiresReplacement());
+    }
+
+    @Test
+    void aCertificateAuthorityServiceAffiliationChangeRequiresReplacement() throws Exception {
+        String type = "AWS::ACMPCA::CertificateAuthority";
+        String first = "{\"ServiceAffiliation\":{\"ServiceAffiliationCode\":\"IAM_WORKLOAD_IDENTITY\"}}";
+        String second = "{\"ServiceAffiliation\":{\"ServiceAffiliationCode\":\"OTHER_SERVICE\"}}";
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree("{}"), MAPPER.readTree(first))
+                .requiresReplacement());
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree(second))
+                .requiresReplacement());
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree("{}"))
+                .requiresReplacement());
+        assertFalse(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree(first))
                 .requiresReplacement());
     }
 

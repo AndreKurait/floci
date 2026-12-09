@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricDataResult;
@@ -15,6 +15,8 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.servicequotas.ServiceQuotasService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,13 +46,14 @@ class CloudWatchServiceQuotaTest {
 
     private final Instant bucket = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
     private final ServiceQuotasService serviceQuotas =
-            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT), new ObjectMapper(), config());
+            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT), JacksonConfig.jsonMapper(), config());
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), null, serviceQuotas);
 
     private static EmulatorConfig config() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(5);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
         return config;
     }
 
@@ -133,15 +136,15 @@ class CloudWatchServiceQuotaTest {
     @Test
     void theCatalogQuotaCarriesItsUsageMetric() {
         JsonNode quota = serviceQuotas.getServiceQuota("monitoring", "L-8BC498D4", REGION, ACCOUNT).path("Quota");
-        assertEquals("Rate of PutMetricData requests", quota.path("QuotaName").asText());
-        assertEquals(500.0, quota.path("Value").asDouble());
+        assertEquals("Rate of PutMetricData requests", JsonNodes.asText(quota.path("QuotaName")));
+        assertEquals(500.0, JsonNodes.asDouble(quota.path("Value"), 0.0));
         JsonNode metric = quota.path("UsageMetric");
-        assertEquals("AWS/Usage", metric.path("MetricNamespace").asText());
-        assertEquals("CallCount", metric.path("MetricName").asText());
+        assertEquals("AWS/Usage", JsonNodes.asText(metric.path("MetricNamespace")));
+        assertEquals("CallCount", JsonNodes.asText(metric.path("MetricName")));
         assertEquals(Map.of("Resource", "PutMetricData", "Service", "CloudWatch", "Type", "API"),
-                new ObjectMapper().convertValue(metric.path("MetricDimensions"), Map.class));
-        assertEquals("Sum", metric.path("MetricStatisticRecommendation").asText());
+                JacksonConfig.jsonMapper().convertValue(metric.path("MetricDimensions"), Map.class));
+        assertEquals("Sum", JsonNodes.asText(metric.path("MetricStatisticRecommendation")));
         assertTrue(serviceQuotas.listServiceQuotas("monitoring", null, null, null, null, REGION, ACCOUNT)
-                .path("Quotas").findValuesAsText("QuotaCode").contains("L-8BC498D4"));
+                .path("Quotas").findValuesAsString("QuotaCode").contains("L-8BC498D4"));
     }
 }

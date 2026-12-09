@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
@@ -11,6 +9,7 @@ import io.floci.aws.testing.LogsAuthorizationFixtures;
 import io.floci.aws.testing.LogsDeliveryFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -23,6 +22,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.util.List;
@@ -132,6 +132,8 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
+        // Authorization and execution share the native local-group resolver, which rejects foreign identities
+        // before IAM policy lookup. Neither an identity allow nor the local root bypass can borrow this group.
         response.statusCode(400).body(containsString("ResourceNotFoundException"));
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");

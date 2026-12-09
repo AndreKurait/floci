@@ -2,9 +2,14 @@ package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A VPC endpoint service (AWS PrivateLink, provider side): the configuration an account offers
@@ -31,10 +36,33 @@ public class VpcEndpointServiceConfiguration {
     /** The TXT record name and value the provider would publish to verify {@link #privateDnsName}. */
     private String privateDnsVerificationName;
     private String privateDnsVerificationValue;
+    @JsonDeserialize(using = VpcEndpointServicePermissionsDeserializer.class)
     private List<VpcEndpointServicePermission> allowedPrincipals = new ArrayList<>();
     private String clientToken;
+    private Instant creationTime;
 
     public VpcEndpointServiceConfiguration() {}
+
+    public VpcEndpointServiceConfiguration(String serviceId, boolean acceptanceRequired,
+                                            List<String> networkLoadBalancerArns,
+                                            List<String> gatewayLoadBalancerArns,
+                                            List<String> supportedIpAddressTypes, List<String> supportedRegions,
+                                            String privateDnsName, String privateDnsVerificationName,
+                                            String privateDnsVerificationValue, Map<String, String> allowedPrincipals,
+                                            String clientToken, Instant creationTime) {
+        this.serviceId = serviceId;
+        this.acceptanceRequired = acceptanceRequired;
+        this.networkLoadBalancerArns = new ArrayList<>(networkLoadBalancerArns);
+        this.gatewayLoadBalancerArns = new ArrayList<>(gatewayLoadBalancerArns);
+        this.supportedIpAddressTypes = new ArrayList<>(supportedIpAddressTypes);
+        this.supportedRegions = new ArrayList<>(supportedRegions);
+        this.privateDnsName = privateDnsName;
+        this.privateDnsVerificationName = privateDnsVerificationName;
+        this.privateDnsVerificationValue = privateDnsVerificationValue;
+        this.allowedPrincipals = VpcEndpointServicePermissionsDeserializer.fromMap(allowedPrincipals);
+        this.clientToken = clientToken;
+        this.creationTime = creationTime;
+    }
 
     public String getServiceId() { return serviceId; }
     public void setServiceId(String serviceId) { this.serviceId = serviceId; }
@@ -98,4 +126,27 @@ public class VpcEndpointServiceConfiguration {
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    public Instant getCreationTime() { return creationTime; }
+    public void setCreationTime(Instant creationTime) { this.creationTime = creationTime; }
+
+    public String serviceId() { return serviceId; }
+    public boolean acceptanceRequired() { return acceptanceRequired; }
+    public List<String> networkLoadBalancerArns() { return List.copyOf(networkLoadBalancerArns); }
+    public List<String> gatewayLoadBalancerArns() { return List.copyOf(gatewayLoadBalancerArns); }
+    public List<String> supportedIpAddressTypes() { return List.copyOf(supportedIpAddressTypes); }
+    public List<String> supportedRegions() { return List.copyOf(supportedRegions); }
+    public String privateDnsName() { return privateDnsName; }
+    public String privateDnsVerificationName() { return privateDnsVerificationName; }
+    public String privateDnsVerificationValue() { return privateDnsVerificationValue; }
+    public String clientToken() { return clientToken; }
+    public Instant creationTime() { return creationTime; }
+
+    public Map<String, String> allowedPrincipals() {
+        Map<String, String> result = new LinkedHashMap<>();
+        for (VpcEndpointServicePermission permission : allowedPrincipals) {
+            result.put(permission.getPrincipal(), permission.permissionId(serviceId));
+        }
+        return Collections.unmodifiableMap(result);
+    }
 }

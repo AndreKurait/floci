@@ -8,6 +8,7 @@ import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -32,6 +33,9 @@ class S3ServerAccessLoggingAuthSdkTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @Inject
+    S3AccessLogs accessLogs;
 
     @ParameterizedTest
     @ValueSource(ints = {403, 404})
@@ -91,6 +95,7 @@ class S3ServerAccessLoggingAuthSdkTest {
     private Owned owned(String caseName) {
         S3ServerAccessLoggingSdkTest fixture = new S3ServerAccessLoggingSdkTest();
         fixture.endpoint = endpoint;
+        fixture.accessLogs = accessLogs;
         return fixture.new Owned(caseName, AwsBasicCredentials.create("test", "test"));
     }
 

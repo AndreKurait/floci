@@ -1,9 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
@@ -19,15 +18,15 @@ import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
-import io.floci.aws.services.iot.IotResourceType;
 import io.floci.aws.services.msk.MskResourceType;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
-import io.floci.aws.services.resourcegroups.ResourceGroupsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -80,7 +79,7 @@ public class MskStreamingViews {
     private static final String EARLIEST = "earliest";
     private static final String TIMESTAMP_CREATE_TIME = "C";
     private static final String TIMESTAMP_UNKNOWN = "U";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS");
 
     private final MskViewRegistry registry;
@@ -387,9 +386,9 @@ public class MskStreamingViews {
             // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
             String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
             String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    IotResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
+                    MskResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
             String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    ResourceGroupsResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
+                    MskResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
             permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
             permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
             permissions.add(new Permission("kafka-cluster:ReadData", topicArn));

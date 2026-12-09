@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -68,7 +69,7 @@ class ServicePrincipalMembershipsTest {
     @Test
     void defaultConfigurationDoesNotCreateMemberships() {
         assertFalse(new ServicePrincipalMemberships().contains(SESSION, SERVICE));
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecision(evaluator, "Allow"));
         assertEquals(Decision.ALLOW, evaluator.evaluateServicePrincipal(
                 List.of(policy("Allow")), SERVICE, "execute-api:Invoke", "*", Map.of()));
@@ -101,7 +102,7 @@ class ServicePrincipalMembershipsTest {
 
     @Test
     void membershipDoesNotBypassIdentitySessionBoundaryOrScpPolicies() throws Exception {
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper(), load(FIXTURE));
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(FIXTURE));
         ResourcePolicyDecision resource = resourceDecision(evaluator, "Allow");
         assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, resource);
         for (ResourceAccountRelationship relationship : ResourceAccountRelationship.values()) {
@@ -127,7 +128,7 @@ class ServicePrincipalMembershipsTest {
 
     @Test
     void trustPoliciesMatchMembershipWithoutHidingCallerConditionsOrExplicitDenies() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AssumeRolePolicyEvaluator evaluator =
                 new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper, load(FIXTURE)));
         IamService.CallerArns caller = new IamService.CallerArns(SESSION, ROLE);

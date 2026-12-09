@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,7 +31,7 @@ import java.util.UUID;
 public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(SqsCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String POLICY_QUEUES = "__FlociQueuePolicyQueues";
     private static final String POLICY_SNAPSHOT = "__FlociQueuePolicySnapshot";
     /** The schema's mutable properties that map one to one onto a queue attribute of the same name. */
@@ -150,18 +152,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (rawSnapshot != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(rawSnapshot);
-                String queueUrl = snapshot.get("queueUrl").asText();
-                String region = snapshot.get("region").asText();
+                String queueUrl = JsonNodes.asText(snapshot.get("queueUrl"));
+                String region = JsonNodes.asText(snapshot.get("region"));
                 Map<String, String> restoreAttrs = new HashMap<>();
-                snapshot.path("attributes").fields().forEachRemaining(e -> restoreAttrs.put(e.getKey(), e.getValue().asText()));
+                snapshot.path("attributes").properties().iterator().forEachRemaining(e -> restoreAttrs.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 if (!restoreAttrs.isEmpty()) {
                     sqsService.setQueueAttributes(queueUrl, restoreAttrs, region);
                 }
                 Map<String, String> restoreTags = new HashMap<>();
-                snapshot.path("tags").fields().forEachRemaining(e -> restoreTags.put(e.getKey(), e.getValue().asText()));
+                snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 reconcileTags(queueUrl, restoreTags, region);
                 return true;
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not parse SQS update snapshot for {0}: {1}", resource.getLogicalId(), e.getMessage());
                 return false;
             }
@@ -328,7 +330,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             if (document == null || !document.isObject()) {
                 throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
         }
 
@@ -384,10 +386,10 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreQueuePolicies(StackResource resource, boolean deleting) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, POLICY_SNAPSHOT);
-        String region = snapshot.path("region").asText();
-        snapshot.path("policies").fields().forEachRemaining(entry -> {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        snapshot.path("policies").properties().iterator().forEachRemaining(entry -> {
             Runnable restore = () ->
-                    sqsService.setQueueAttributes(entry.getKey(), Map.of("Policy", entry.getValue().asText()), region);
+                    sqsService.setQueueAttributes(entry.getKey(), Map.of("Policy", JsonNodes.asText(entry.getValue())), region);
             if (deleting) {
                 CfnDeletes.safeDelete("queue policy rollback", entry.getKey(), restore,
                         "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");

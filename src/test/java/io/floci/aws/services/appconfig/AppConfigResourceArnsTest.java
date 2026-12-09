@@ -1,11 +1,11 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -17,6 +17,20 @@ import static org.mockito.Mockito.mock;
 
 class AppConfigResourceArnsTest {
     private static final String ACCOUNT = "111122223333";
+
+    @ParameterizedTest
+    @CsvSource({"1,1", "01,1", "+1,1", "-0,0", "2147483647,2147483647",
+            "2147483648,2147483648", "invalid,invalid"})
+    void deploymentPathsUseTheControllersIntegerValue(String pathNumber, String expectedNumber) {
+        Fixture fixture = fixture("us-east-1");
+        String prefix = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + fixture.application()
+                + "/environment/" + fixture.environment() + "/deployment/";
+        Map<String, String> variables = Map.of("ApplicationId", fixture.application(),
+                "EnvironmentId", fixture.environment(), "DeploymentNumber", pathNumber);
+
+        assertEquals(prefix + expectedNumber,
+                fixture.arns().findByVariables("deployment", variables, "us-east-1").orElseThrow());
+    }
 
     @ParameterizedTest
     @CsvSource({"us-east-1,aws", "cn-north-1,aws-cn", "us-gov-west-1,aws-us-gov"})

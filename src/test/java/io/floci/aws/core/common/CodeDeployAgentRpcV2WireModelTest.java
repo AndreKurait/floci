@@ -1,10 +1,10 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -12,8 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CodeDeployAgentRpcV2WireModelTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @ValueSource(strings = {"CodeDeployCommandService", "CodeDeployCommandService_v20141006"})
@@ -35,7 +35,7 @@ class CodeDeployAgentRpcV2WireModelTest {
                 """);
         JsonNode encoded = CBOR.readTree(codec.encodeResponse(service, "GetDeploymentSpecification", response));
         assertEquals(response, encoded);
-        assertTrue(encoded.at("/DeploymentSpecification/GenericEnvelope/Payload").isTextual());
+        assertTrue(encoded.at("/DeploymentSpecification/GenericEnvelope/Payload").isString());
         assertTrue(encoded.at("/HostCommand/Nonce").isIntegralNumber());
     }
 }

@@ -1,10 +1,8 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -30,6 +28,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -57,7 +58,7 @@ class IotJobDeletionServiceTest {
     private static final String REGION = "us-east-1";
     private static final String OTHER_REGION = "us-west-2";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @ValueSource(strings = {"SUCCEEDED", "FAILED", "REJECTED"})
@@ -458,7 +459,7 @@ class IotJobDeletionServiceTest {
                 new IotPublishEventRecorder(), mock(IotMqttBrokerService.class), mock(SqsService.class),
                 mock(SnsService.class), mock(S3Service.class), mock(KinesisService.class),
                 mock(DynamoDbFacade.class), mock(LambdaService.class), mock(FirehoseService.class),
-                mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER));
+                mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER), null);
         return new Fixture(service, things, jobs, executions);
     }
 

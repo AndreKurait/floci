@@ -163,7 +163,7 @@ class TlsConfigSourceContainerCaBundleTest {
         FlociCertificateAuthority otherPeer = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("other-peer"));
         FlociCertificateAuthority outbound = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("outbound"));
         CertificateGenerator.GeneratedCertificate peerLeaf = peer.issueServerCertificate(
-                "peer.test", List.of("peer.test"), KeyAlgorithm.RSA_2048, null);
+                "peer.test", List.of("peer.test"), KeyAlgorithm.RSA_2048.toCore(), null);
         Path extra = Files.writeString(tempDir.resolve("extra.pem"),
                 peer.caPem() + peerLeaf.privateKeyPem() + otherPeer.caPem());
         System.setProperty("floci.tls.enabled", "true");
@@ -197,12 +197,12 @@ class TlsConfigSourceContainerCaBundleTest {
         X509TrustManager trust = (X509TrustManager) factory.getTrustManagers()[0];
         trust.checkServerTrusted(new X509Certificate[]{Pem.parseCertificate(peerLeaf.certificatePem())}, "RSA");
         CertificateGenerator.GeneratedCertificate outboundLeaf = outbound.issueServerCertificate(
-                "outbound.test", List.of("outbound.test"), KeyAlgorithm.RSA_2048, null);
+                "outbound.test", List.of("outbound.test"), KeyAlgorithm.RSA_2048.toCore(), null);
         assertThrows(CertificateException.class, () -> trust.checkServerTrusted(
                 new X509Certificate[]{Pem.parseCertificate(outboundLeaf.certificatePem())}, "RSA"));
         FlociCertificateAuthority foreign = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("foreign"));
         CertificateGenerator.GeneratedCertificate foreignLeaf = foreign.issueServerCertificate(
-                "foreign.test", List.of("foreign.test"), KeyAlgorithm.RSA_2048, null);
+                "foreign.test", List.of("foreign.test"), KeyAlgorithm.RSA_2048.toCore(), null);
         assertThrows(CertificateException.class, () -> trust.checkServerTrusted(
                 new X509Certificate[]{Pem.parseCertificate(foreignLeaf.certificatePem())}, "RSA"));
     }

@@ -1,7 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
@@ -11,10 +9,13 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.VerifiedIamSession;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -47,7 +48,7 @@ public class SsmEc2RegistrationService {
     }
 
     public Map<String, String> register(JsonNode request, String region) {
-        SessionCredential verified = context.getVerifiedSession();
+        SessionCredential verified = VerifiedIamSession.from(context);
         if (verified == null || iam.ec2InstanceIdentitySession(verified.getAccessKeyId()).orElse(null) != verified) {
             throw denied();
         }
@@ -74,7 +75,7 @@ public class SsmEc2RegistrationService {
         String key = region + "::" + instanceId;
         synchronized (registrationLocks.lockFor(context.getAccountId() + "::" + key)) {
             if (iam.ec2InstanceIdentitySession(verified.getAccessKeyId()).orElse(null) != verified
-                    || context.getVerifiedSession() != verified) {
+                    || VerifiedIamSession.from(context) != verified) {
                 throw denied();
             }
             Registration current = registrations.get(key).orElse(null);

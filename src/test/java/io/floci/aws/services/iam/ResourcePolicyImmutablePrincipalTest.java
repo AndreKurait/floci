@@ -1,10 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,7 @@ class ResourcePolicyImmutablePrincipalTest {
     private static final String SESSION = "arn:aws:sts::111111111111:assumed-role/source/session";
     private static final String USER = "arn:aws:iam::111111111111:user/team/source";
     private static final String TARGET = "arn:aws:iam::222222222222:role/target";
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @Test
     void boundRoleMatchesItsIssuedIdentityAndNotASameArnReplacement() {

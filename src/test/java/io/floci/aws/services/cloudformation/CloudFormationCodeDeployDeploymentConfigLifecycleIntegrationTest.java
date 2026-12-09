@@ -32,24 +32,38 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
     void generatedNamesStayStableUntilReplacementAndRollbackRemovesOnlyTheReplacement(String region) {
         try (Fixture fixture = new Fixture("000000000000", region)) {
             DeploymentConfigInfo original = fixture.create(canary(25));
-            fixture.assertReplacementPreview(canary(50));
-            DeploymentConfigInfo unchanged = fixture.update(canary(25)
-                    .replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\""), false, "UPDATE_COMPLETE");
-            assertEquals(original.deploymentConfigName(), unchanged.deploymentConfigName());
-            assertEquals(original.deploymentConfigId(), unchanged.deploymentConfigId());
+            String quotedPercentage = canary(25).replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\"");
+            fixture.assertReplacementPreview(quotedPercentage);
+            DeploymentConfigInfo quoted = fixture.update(quotedPercentage, false, "UPDATE_COMPLETE");
+            assertNotEquals(original.deploymentConfigName(), quoted.deploymentConfigName());
+            assertNotEquals(original.deploymentConfigId(), quoted.deploymentConfigId());
+            assertEquals(25, quoted.trafficRoutingConfig().timeBasedCanary().canaryPercentage());
+            fixture.assertGone(original.deploymentConfigName());
 
             DeploymentConfigInfo replacement = fixture.update("""
                     {"ComputePlatform":"Lambda","TrafficRoutingConfig":{"Type":"TimeBasedLinear",
                      "TimeBasedLinear":{"LinearPercentage":50,"LinearInterval":2}}}
                     """, false, "UPDATE_COMPLETE");
-            assertNotEquals(original.deploymentConfigName(), replacement.deploymentConfigName());
+            assertNotEquals(quoted.deploymentConfigName(), replacement.deploymentConfigName());
             assertEquals(50, replacement.trafficRoutingConfig().timeBasedLinear().linearPercentage());
-            fixture.assertGone(original.deploymentConfigName());
+            fixture.assertGone(quoted.deploymentConfigName());
 
             DeploymentConfigInfo restored = fixture.update(canary(75), true, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(replacement.deploymentConfigName(), restored.deploymentConfigName());
             assertEquals(replacement.deploymentConfigId(), restored.deploymentConfigId());
             assertEquals(Set.of(restored.deploymentConfigName()), fixture.generatedConfigurations());
+        }
+    }
+
+    @Test
+    void unchangedConfigurationRollsBackWhenADependentResourceFails() {
+        try (Fixture fixture = new Fixture("000000000000", "us-east-1")) {
+            String originalSettings = canary(25);
+            DeploymentConfigInfo original = fixture.create(originalSettings);
+            DeploymentConfigInfo restored = fixture.update(originalSettings, true, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(original.deploymentConfigId(), restored.deploymentConfigId());
+            assertEquals(Set.of(original.deploymentConfigName()), fixture.generatedConfigurations());
         }
     }
 

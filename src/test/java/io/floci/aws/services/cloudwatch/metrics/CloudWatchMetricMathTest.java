@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -21,6 +20,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.w3c.dom.Document;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -32,7 +34,7 @@ import static org.mockito.Mockito.mock;
 class CloudWatchMetricMathTest {
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "Example/MetricMath";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final Instant bucket = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             new InMemoryStorage<>(), new InMemoryStorage<String, Alarm>(),
@@ -50,7 +52,7 @@ class CloudWatchMetricMathTest {
                 .put("StartTime", bucket.getEpochSecond()).put("EndTime", bucket.plusSeconds(60).getEpochSecond());
         request.set("MetricDataQueries", MAPPER.valueToTree(alarm("100*e/r").getMetrics()));
         JsonNode result = (JsonNode) json.handle("GetMetricData", request, REGION).getEntity();
-        assertEquals(25.0, result.path("MetricDataResults").get(0).path("Values").get(0).asDouble());
+        assertEquals(25.0, JsonNodes.asDouble(result.path("MetricDataResults").get(0).path("Values").get(0), 0.0));
         ((ObjectNode) request.path("MetricDataQueries").get(0)).put("Period", 300);
         assertThrows(AwsException.class, () -> json.handle("GetMetricData", request, REGION));
         ((ObjectNode) request.path("MetricDataQueries").get(0)).put("Period", 60);
@@ -145,7 +147,7 @@ class CloudWatchMetricMathTest {
         request.set("MetricDataQueries", MAPPER.valueToTree(alarm("e+r").getMetrics()));
         JsonNode result = (JsonNode) json.handle("GetMetricData", request, REGION).getEntity();
         assertEquals(1, result.path("MetricDataResults").get(0).path("Values").size());
-        assertEquals(25.0, result.path("MetricDataResults").get(0).path("Values").get(0).asDouble());
+        assertEquals(25.0, JsonNodes.asDouble(result.path("MetricDataResults").get(0).path("Values").get(0), 0.0));
     }
 
     @Test
@@ -191,8 +193,8 @@ class CloudWatchMetricMathTest {
         JsonNode values = ((JsonNode) json.handle("GetMetricData", request, REGION).getEntity())
                 .path("MetricDataResults").get(0).path("Values");
         assertEquals(4, values.size());
-        assertEquals(3.0, values.get(3).asDouble());
-        assertEquals(0.0, values.get(0).asDouble());
+        assertEquals(3.0, JsonNodes.asDouble(values.get(3), 0.0));
+        assertEquals(0.0, JsonNodes.asDouble(values.get(0), 0.0));
     }
 
     private void putQueue(String queue, String name, double value, Instant timestamp) {

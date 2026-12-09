@@ -1,13 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.WaitConditionSignals;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,12 +32,39 @@ public class WaitConditionHandleCfnProvisioner implements CfnResourceProvisioner
     private final S3Service s3;
     private final PreSignedUrlGenerator presigner;
     private final ContainerReachableEndpoint endpoint;
+    private final WaitConditionCfnProvisioner httpHandles;
+    private final boolean createHttpHandles;
 
     public WaitConditionHandleCfnProvisioner(S3Service s3, PreSignedUrlGenerator presigner,
                                             ContainerReachableEndpoint endpoint) {
+        this(s3, presigner, endpoint, null, false);
+    }
+
+    /** An HTTP handle adapter for callers that already own the shared wait provider. */
+    public WaitConditionHandleCfnProvisioner(WaitConditionCfnProvisioner httpHandles) {
+        this(null, null, null, httpHandles, true);
+    }
+
+    @Inject
+    public WaitConditionHandleCfnProvisioner(S3Service s3, PreSignedUrlGenerator presigner,
+                                            ContainerReachableEndpoint endpoint,
+                                            WaitConditionCfnProvisioner httpHandles, EmulatorConfig config) {
+        this(s3, presigner, endpoint, httpHandles,
+                "http".equals(config.services().cloudformation().waitConditionHandleTransport()));
+        String transport = config.services().cloudformation().waitConditionHandleTransport();
+        if (transport != null && !"s3".equals(transport) && !"http".equals(transport)) {
+            throw new IllegalArgumentException("CloudFormation wait-condition-handle-transport must be s3 or http");
+        }
+    }
+
+    private WaitConditionHandleCfnProvisioner(S3Service s3, PreSignedUrlGenerator presigner,
+                                             ContainerReachableEndpoint endpoint,
+                                             WaitConditionCfnProvisioner httpHandles, boolean createHttpHandles) {
         this.s3 = s3;
         this.presigner = presigner;
         this.endpoint = endpoint;
+        this.httpHandles = httpHandles;
+        this.createHttpHandles = createHttpHandles;
     }
 
     @Override
@@ -47,6 +77,13 @@ public class WaitConditionHandleCfnProvisioner implements CfnResourceProvisioner
         if (properties != null && !properties.isMissingNode() && !properties.isNull()
                 && (!properties.isObject() || !properties.isEmpty())) {
             throw new AwsException("ValidationError", "WaitConditionHandle does not support properties.", 400);
+        }
+        boolean httpHandle = WaitConditionSignals.tokenOf(resource.getPhysicalId()).isPresent()
+                || WaitConditionSignals.tokenOf(context.priorPhysicalId()).isPresent();
+        if (httpHandles != null && (httpHandle || createHttpHandles
+                && !resource.getAttributes().containsKey(BUCKET_ATTRIBUTE))) {
+            httpHandles.provision(resource, properties, context);
+            return;
         }
         if (context.isUpdate()) {
             resource.setPhysicalId(context.priorPhysicalId());
@@ -76,12 +113,15 @@ public class WaitConditionHandleCfnProvisioner implements CfnResourceProvisioner
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        // An existing handle has no mutable properties and retains its original URL and signals.
-        return true;
+        return httpHandles == null || httpHandles.rollbackUpdate(resource);
     }
 
     @Override
     public void delete(StackResource resource, String region) {
+        if (httpHandles != null && WaitConditionSignals.tokenOf(resource.getPhysicalId()).isPresent()) {
+            httpHandles.delete(resource, region);
+            return;
+        }
         String bucket = resource.getAttributes().get(BUCKET_ATTRIBUTE);
         String key = resource.getAttributes().get(KEY_ATTRIBUTE);
         if (bucket == null || key == null || !s3.isServiceOwnedBucket(bucket)) {
@@ -90,6 +130,13 @@ public class WaitConditionHandleCfnProvisioner implements CfnResourceProvisioner
         }
         CfnDeletes.safeDelete("Wait condition signal bucket", bucket,
                 () -> deleteSignalsAndBucket(bucket, key), "NoSuchBucket");
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        if (httpHandles != null) {
+            httpHandles.clearUpdate(resource);
+        }
     }
 
     private void deleteSignalsAndBucket(String bucket, String key) {

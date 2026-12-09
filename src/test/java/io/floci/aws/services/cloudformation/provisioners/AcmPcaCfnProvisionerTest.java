@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -16,7 +17,7 @@ import static org.mockito.Mockito.*;
 class AcmPcaCfnProvisionerTest {
 
     private static final String TYPE = "AWS::ACMPCA::CertificateAuthority";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final AcmPcaService service = mock(AcmPcaService.class);
     private final AcmPcaCfnProvisioner provisioner = new AcmPcaCfnProvisioner(service, config);

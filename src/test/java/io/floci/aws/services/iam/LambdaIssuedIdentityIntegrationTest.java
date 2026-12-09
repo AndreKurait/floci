@@ -1,9 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -21,6 +21,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -303,7 +304,7 @@ class LambdaIssuedIdentityIntegrationTest {
     private void container(boolean running, String start) throws Exception {
         InspectContainerCmd command = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd(CONTAINER)).thenReturn(command);
-        when(command.exec()).thenReturn(new ObjectMapper().readValue("{\"Id\":\"" + CONTAINER
+        when(command.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER
                 + "\",\"State\":{\"Running\":" + running + ",\"StartedAt\":\"" + start + "\"}}", InspectContainerResponse.class));
     }
 

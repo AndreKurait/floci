@@ -157,6 +157,18 @@ public final class SecurityGroupNftCompiler {
 
         List<AddressIdentity> identities(boolean includeAdditionalAddresses) {
             List<AddressIdentity> identities = identities();
+            if (includeAdditionalAddresses && literal(logicalAddress)
+                    && additionalTransportAddresses.contains(logicalAddress)) {
+                // On its native VPC interface a guest sends from its own VPC addresses. Guest IPv6 puts the ENI's
+                // IPv6 there too, so that address is its own transport, as its IPv4 VPC address already is. It never
+                // pairs with the IPv4 Docker transport.
+                for (String address : logicalIpv6Addresses) {
+                    AddressIdentity own = new AddressIdentity(address, address);
+                    if (literal(address) && !identities.contains(own)) {
+                        identities.add(own);
+                    }
+                }
+            }
             if (includeAdditionalAddresses) {
                 for (String address : additionalTransportAddresses) {
                     if (address.equals(logicalAddress) || logicalIpv6Addresses.contains(address)) {
@@ -580,14 +592,19 @@ public final class SecurityGroupNftCompiler {
 
     private static void appendTranslatedPublicApiPolicy(StringBuilder rules, Endpoint target,
                                                          Map<String, List<String>> prefixLists) {
-        String address = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
-        SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
-        for (int port : List.of(80, 443)) {
-            boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,
-                    destination, prefixLists);
-            rules.append("add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat")
-                    .append(" ct original ip daddr ").append(address).append(" ct original proto-dst ").append(port)
-                    .append(allowed ? " counter accept\n" : " counter drop\n");
+        // Gateway endpoint destinations are translated in the caller's namespace the same way.
+        for (String address : List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS,
+                EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS)) {
+            SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
+            for (int port : List.of(80, 443)) {
+                boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,
+                        destination, prefixLists);
+                rules.append("add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat")
+                        .append(" ct original ip daddr ").append(address).append(" ct original proto-dst ").append(port)
+                        .append(allowed ? " counter accept\n" : " counter drop\n");
+            }
         }
     }
 

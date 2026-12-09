@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -35,6 +34,8 @@ import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -72,7 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcementProfile.class)
 @Timeout(120)
 class CloudWatchLogsLogicalDestinationSdkTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SOURCE = "815670000011";
     private static final String RECIPIENT = "815670000012";
     private static final Region REGION = Region.US_EAST_1;
@@ -84,22 +85,22 @@ class CloudWatchLogsLogicalDestinationSdkTest {
             String arn = owned.destination("first");
             List<JsonNode> controls = owned.records();
             assertEquals(1, controls.size());
-            assertEquals("CONTROL_MESSAGE", controls.getFirst().path("messageType").asText());
-            assertEquals(RECIPIENT, controls.getFirst().path("owner").asText());
+            assertEquals("CONTROL_MESSAGE", controls.getFirst().path("messageType").asString());
+            assertEquals(RECIPIENT, controls.getFirst().path("owner").asString());
             owned.grant(arn, SOURCE);
             owned.subscribe(arn, "ERROR");
             owned.emit("INFO ignored", "ERROR delivered");
             List<JsonNode> records = owned.records();
             assertEquals(2, records.size());
             JsonNode data = records.get(1);
-            assertEquals("DATA_MESSAGE", data.path("messageType").asText());
-            assertEquals(SOURCE, data.path("owner").asText());
-            assertEquals(owned.group, data.path("logGroup").asText());
-            assertEquals("source", data.path("logStream").asText());
+            assertEquals("DATA_MESSAGE", data.path("messageType").asString());
+            assertEquals(SOURCE, data.path("owner").asString());
+            assertEquals(owned.group, data.path("logGroup").asString());
+            assertEquals("source", data.path("logStream").asString());
             assertEquals(List.of("filter"), MAPPER.convertValue(data.path("subscriptionFilters"), List.class));
             assertEquals(1, data.path("logEvents").size());
-            assertEquals("ERROR delivered", data.path("logEvents").get(0).path("message").asText());
-            assertFalse(data.path("logEvents").get(0).path("id").asText().isBlank());
+            assertEquals("ERROR delivered", data.path("logEvents").get(0).path("message").asString());
+            assertFalse(data.path("logEvents").get(0).path("id").asString().isBlank());
             assertTrue(data.path("logEvents").get(0).path("timestamp").asLong() > 0);
             missingStream(assertThrows(KinesisException.class, () -> owned.sourceKinesis.describeStream(
                     request -> request.streamName(owned.stream))));

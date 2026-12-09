@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +16,8 @@ import software.amazon.awssdk.services.cloudformation.model.CloudFormationExcept
 import software.amazon.awssdk.services.cloudformation.model.GetTemplateResponse;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationChangeSetTemplateIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final Region REGION = Region.US_EAST_1;
     private static final String SAM = """
@@ -132,7 +133,7 @@ class CloudFormationChangeSetTemplateIntegrationTest {
         GetTemplateResponse processed = cfn.getTemplate(request -> request.changeSetName(arn)
                 .templateStage("Processed"));
         JsonNode body = JSON.readTree(processed.templateBody());
-        assertEquals("AWS::ApiGateway::RestApi", body.path("Resources").path("Api").path("Type").asText());
+        assertEquals("AWS::ApiGateway::RestApi", body.path("Resources").path("Api").path("Type").asString());
         assertFalse(body.has("Transform"));
         assertEquals(Set.of("Original", "Processed"), Set.copyOf(processed.stagesAvailableAsStrings()));
     }
@@ -183,7 +184,7 @@ class CloudFormationChangeSetTemplateIntegrationTest {
                 .templateStage("Original")).templateBody());
         JsonNode processed = JSON.readTree(cfn.getTemplate(request -> request.changeSetName(arn)
                 .templateStage("Processed")).templateBody());
-        assertEquals("approved", processed.path("Resources").path("Parameter").path("Properties").path("Value").asText());
+        assertEquals("approved", processed.path("Resources").path("Parameter").path("Properties").path("Value").asString());
         s3.deleteObject(request -> request.bucket(bucket).key("properties.json"));
         assertEquals(processed, JSON.readTree(cfn.getTemplate(request -> request.changeSetName(arn)
                 .templateStage("Processed")).templateBody()));

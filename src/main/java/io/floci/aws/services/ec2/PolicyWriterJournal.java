@@ -1,12 +1,15 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,9 +32,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** One durable pending exec per exact helper; never infer that a missing record is clean. */
 class PolicyWriterJournal {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private static final int MAX_RECORD_BYTES = 8192;
     private static final Set<String> FIELDS = Set.of("version", "owner", "helperId", "state", "execId");
     private final EmulatorConfig config;
@@ -218,7 +221,7 @@ class PolicyWriterJournal {
                 } else {
                     throw new IllegalStateException("Invalid policy writer record state");
                 }
-            } catch (IOException failure) {
+            } catch (IOException | JacksonException failure) {
                 throw new IllegalStateException("Cannot read policy writer record for " + helperId, failure);
             }
         }
@@ -241,7 +244,7 @@ class PolicyWriterJournal {
                 Files.move(temporary, record, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 forceDirectory(directory);
                 pendingExecId = execId;
-            } catch (IOException failure) {
+            } catch (IOException | JacksonException failure) {
                 throw new IllegalStateException("Cannot persist policy writer record for " + helperId, failure);
             }
         }

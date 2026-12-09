@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
@@ -12,6 +10,10 @@ import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Map;
@@ -23,7 +25,7 @@ import java.util.function.LongSupplier;
 @ApplicationScoped
 public class LambdaAliasDeployment {
     static final String DEPLOYMENT_ATTR = "__FlociLambdaAliasDeployment";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
     private static final Duration TIMEOUT = Duration.ofHours(24);
 
@@ -75,7 +77,7 @@ public class LambdaAliasDeployment {
             if (value == null && !required) {
                 continue;
             }
-            if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            if (value == null || !value.isString() || JsonNodes.asText(value).isBlank()) {
                 throw invalid("CodeDeployLambdaAliasUpdate requires a nonempty string " + name + ".");
             }
         }
@@ -108,8 +110,8 @@ public class LambdaAliasDeployment {
         if (!hooks.isEmpty()) {
             content.set("Hooks", hooks);
         }
-        String deployment = service.createDeployment(region, policy.path("ApplicationName").asText(),
-                policy.path("DeploymentGroupName").asText(), null,
+        String deployment = service.createDeployment(region, JsonNodes.asText(policy.path("ApplicationName")),
+                JsonNodes.asText(policy.path("DeploymentGroupName")), null,
                 Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", content.toString())),
                 "CloudFormation alias update " + resource.getLogicalId());
         resource.getAttributes().put(DEPLOYMENT_ATTR, deployment);

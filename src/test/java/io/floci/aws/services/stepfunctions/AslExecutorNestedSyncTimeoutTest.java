@@ -1,8 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.ExecutionStatusSubscription;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -15,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.EnumSet;
@@ -72,7 +73,7 @@ class AslExecutorNestedSyncTimeoutTest {
     private static final Duration PARKED_TIMEOUT = Duration.ofSeconds(2);
     private static final long ENDED_TIMEOUT_SECONDS = 10;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private final TimelineWaits timeline = new TimelineWaits(time);
     private StepFunctionsService sfnService;
@@ -135,7 +136,7 @@ class AslExecutorNestedSyncTimeoutTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("States.Timeout", output.path("Error").asText());
+        assertEquals("States.Timeout", output.path("Error").asString());
         assertTrue(history.stream().anyMatch(event -> "TaskTimedOut".equals(event.getType())));
         verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
     }

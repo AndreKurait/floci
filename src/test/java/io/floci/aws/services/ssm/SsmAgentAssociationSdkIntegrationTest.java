@@ -1,6 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -23,6 +22,7 @@ import software.amazon.awssdk.services.ec2.model.TagSpecification;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.AssociationDescription;
 import software.amazon.awssdk.services.ssm.model.Target;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Instant;

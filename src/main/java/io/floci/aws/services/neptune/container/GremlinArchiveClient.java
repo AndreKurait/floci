@@ -1,8 +1,9 @@
 package io.floci.aws.services.neptune.container;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -19,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Executes the bounded GraphSON archive operations against an owned Gremlin backend. */
 public final class GremlinArchiveClient {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final byte[] MIME = "application/vnd.gremlin-v3.0+json".getBytes(StandardCharsets.UTF_8);
     private static final int MAX_RESPONSE_BYTES = 1_048_576;
     private static final int REQUEST_TIMEOUT_SECONDS = 120;
@@ -109,18 +110,18 @@ public final class GremlinArchiveClient {
         private void accept(byte[] bytes) {
             try {
                 JsonNode response = MAPPER.readTree(bytes);
-                if (!requestId.equals(response.path("requestId").asText())) {
+                if (!requestId.equals(response.path("requestId").asString())) {
                     throw new IllegalStateException("Gremlin archive response has a different request identifier");
                 }
                 int status = response.path("status").path("code").asInt();
                 JsonNode data = response.path("result").path("data");
-                if ("g:List".equals(data.path("@type").asText())) {
+                if ("g:List".equals(data.path("@type").asString())) {
                     data = data.path("@value");
                 }
                 if (status != 200 || !data.isArray() || data.size() != 1 || !data.get(0).isBoolean()
                         || !data.get(0).booleanValue()) {
                     throw new IllegalStateException("Gremlin archive did not complete: "
-                            + response.path("status").path("message").asText());
+                            + response.path("status").path("message").asString());
                 }
                 completed.complete(null);
             } catch (Exception exception) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -166,13 +167,14 @@ public class CloudFormationQueryHandler {
         String templateUrl = params.getFirst("TemplateURL");
         Map<String, String> parameters = extractParameters(params);
         List<String> capabilities = extractList(params, "Capabilities.member.");
+        List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack creation");
 
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
-                templateBody, templateUrl, parameters, capabilities, tags, region,
+                templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
                 params.getFirst("RoleARN"), terminationProtection, stackPolicy);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
@@ -213,6 +215,7 @@ public class CloudFormationQueryHandler {
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
+        List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update");
@@ -220,9 +223,10 @@ public class CloudFormationQueryHandler {
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, tags, region, params.getFirst("RoleARN"), stackPolicy)
+                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"), stackPolicy)
                 : cfnService.createChangeSetForUpdateStack(stackName, changeSetName,
-                        templateBody, templateUrl, parameters, capabilities, tags, region, params.getFirst("RoleARN"), stackPolicy);
+                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
+                        params.getFirst("RoleARN"), stackPolicy);
         // An update that submits what the stack already has is refused, and leaves no change set
         // behind, as UpdateStack does on AWS.
         if (CloudFormationService.NO_CHANGES_REASON.equals(cs.getStatusReason())) {
@@ -354,17 +358,18 @@ public class CloudFormationQueryHandler {
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
+        List<String> resourceTypes = resourceTypes(params);
         Map<String, String> tags = extractTags(params);
 
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
-                ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, tags, region, params.getFirst("RoleARN"),
+                ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
+                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"),
                         changeSetType, extractResourcesToImport(params))
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
-                        templateBody, templateUrl, parameters, capabilities, tags, region, params.getFirst("RoleARN"),
-                        extractResourcesToImport(params));
+                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
+                        params.getFirst("RoleARN"), extractResourcesToImport(params));
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -967,6 +972,14 @@ public class CloudFormationQueryHandler {
         boolean supplied = params.keySet().stream().anyMatch(name ->
                 "Tags".equals(name) || "Tags.member".equals(name) || name.startsWith("Tags.member."));
         return supplied ? result : null;
+    }
+
+    /**
+     * The resource types a create or update says it works with, {@code ResourceTypes}, read as every Query list is
+     * ({@link AwsQueryLists}), so the stack is held to the same list IAM's {@code cloudformation:ResourceTypes} reads.
+     */
+    private static List<String> resourceTypes(MultivaluedMap<String, String> params) {
+        return AwsQueryLists.values(params, "ResourceTypes", null);
     }
 
     private List<String> extractList(MultivaluedMap<String, String> params, String prefix) {

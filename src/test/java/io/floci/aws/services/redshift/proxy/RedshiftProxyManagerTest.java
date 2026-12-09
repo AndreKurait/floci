@@ -13,15 +13,14 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.time.Duration;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.testutil.FreePorts.assertPortAvailable;
+import static io.floci.aws.testutil.FreePorts.assertPortUnavailable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -352,32 +351,5 @@ class RedshiftProxyManagerTest {
 
     private static List<String> iamRoleArns(RedshiftAuthProxy proxy) {
         return proxy.roleConfiguration().iamRoleArns();
-    }
-
-
-    /** A stopped listener's port is released once its accept loop has left the socket. */
-    private static void assertPortAvailable(int port) {
-        await().atMost(Duration.ofMillis(500)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
-                .ignoreExceptionsInstanceOf(IOException.class)
-                .until(() -> {
-                    try (ServerSocket ignored = reusableSocket(port)) {
-                        return true;
-                    }
-                });
-    }
-
-    private static void assertPortUnavailable(int port) {
-        assertThrows(IOException.class, () -> {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                // active proxy owns this listener
-            }
-        });
-    }
-
-    private static ServerSocket reusableSocket(int port) throws IOException {
-        ServerSocket socket = new ServerSocket();
-        socket.setReuseAddress(true);
-        socket.bind(new InetSocketAddress(port));
-        return socket;
     }
 }

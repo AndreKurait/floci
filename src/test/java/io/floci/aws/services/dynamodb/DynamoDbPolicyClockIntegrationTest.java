@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.AlarmEvaluator;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.AwsTestClients;
@@ -34,6 +33,8 @@ import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex;
 import software.amazon.awssdk.services.dynamodb.model.ListTablesResponse;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -66,7 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(PolicyWorkloadClockProfile.class)
 @Timeout(45)
 class DynamoDbPolicyClockIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ExecutionAttribute<Integer> WIRE_ID =
             new ExecutionAttribute<>("floci-ddb-policy-clock-wire-id");
     private static final String INDEX = "focused";

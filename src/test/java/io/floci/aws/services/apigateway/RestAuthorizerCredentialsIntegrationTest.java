@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -14,6 +13,7 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.BadRequestException;
 import software.amazon.awssdk.services.apigateway.model.CreateAuthorizerResponse;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;

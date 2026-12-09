@@ -58,10 +58,6 @@ public final class AwsRequestSigner implements Filter {
         return new AwsRequestSigner(accessKeyId, secretKey, null, service, null, false, "us-east-1");
     }
 
-    public AwsRequestSigner withSessionToken(String token) {
-        return new AwsRequestSigner(accessKeyId, secretKey, token, service, signedAt, signContentType, region);
-    }
-
     /** Signs as of a fixed instant instead of now; used to trip the clock-skew window. */
     public AwsRequestSigner signedAt(Instant instant) {
         return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, instant, signContentType, region);
@@ -75,6 +71,11 @@ public final class AwsRequestSigner implements Filter {
     /** Also signs {@code content-type}, as the Java SDK and botocore do; for binary bodies only. */
     public AwsRequestSigner signingContentType() {
         return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, true, region);
+    }
+
+    /** Signs as a session's temporary key does, sending {@code token} as {@code X-Amz-Security-Token}. */
+    public AwsRequestSigner withSessionToken(String token) {
+        return new AwsRequestSigner(accessKeyId, secretKey, token, service, signedAt, signContentType, region);
     }
 
     public AwsRequestSigner inRegion(String signingRegion) {

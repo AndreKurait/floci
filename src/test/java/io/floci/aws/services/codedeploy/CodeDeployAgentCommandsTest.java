@@ -1,7 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,12 +48,12 @@ class CodeDeployAgentCommandsTest {
     }
 
     private CodeDeployAgentCommands mailbox(Duration pollWait, Duration redelivery) {
-        return new CodeDeployAgentCommands(new ObjectMapper(), signer(), pollWait, redelivery);
+        return new CodeDeployAgentCommands(JacksonConfig.jsonMapper(), signer(), pollWait, redelivery);
     }
 
     /** The production poll wait and redelivery interval, on the test's timeline. */
     private CodeDeployAgentCommands timelineMailbox() {
-        return new CodeDeployAgentCommands(new ObjectMapper(), signer(), POLL_WAIT, REDELIVERY, timer);
+        return new CodeDeployAgentCommands(JacksonConfig.jsonMapper(), signer(), POLL_WAIT, REDELIVERY, timer);
     }
 
     private static CodeDeploySpecificationSigner signer() {

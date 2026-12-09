@@ -1,6 +1,6 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.backup.model.FrameworkControl;
 import software.amazon.awssdk.services.backup.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -128,7 +129,7 @@ class BackupFrameworkIamIntegrationTest {
             statements.add(Map.of("Effect", "Deny", "Action", "backup:UpdateFramework", "Resource", deniedArn,
                     "Condition", Map.of("StringEquals", Map.of("aws:ResourceTag/env", "approved"))));
         }
-        return new ObjectMapper().writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements));
+        return JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements));
     }
 
     private static void assertDenied(Runnable request) {

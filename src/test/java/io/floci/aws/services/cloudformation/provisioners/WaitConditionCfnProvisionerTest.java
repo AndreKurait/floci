@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -16,6 +15,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -47,7 +48,7 @@ class WaitConditionCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String BUCKET = "floci-internal-cfn-wait-owned";
     private static final String HANDLE = "http://localhost:4566/" + BUCKET + "/signals?signature=owned";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final S3Service s3 = mock(S3Service.class);
     private final ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
     private final WaitConditionCfnProvisioner provisioner = new WaitConditionCfnProvisioner(s3, mapper, endpoint);

@@ -1,6 +1,5 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.HybridStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -197,6 +197,14 @@ class MemoryDbParameterGroupPersistenceServiceTest {
                 throw new IllegalStateException("injected deletion refusal");
             }
             super.deleteAllAtomically(keys);
+        }
+
+        @Override
+        public synchronized void applyAtomically(Map<String, MemoryDbParameterGroup> values, Set<String> keys) {
+            if (reject) {
+                throw new IllegalStateException("injected batch publication refusal");
+            }
+            super.applyAtomically(values, keys);
         }
     }
 }

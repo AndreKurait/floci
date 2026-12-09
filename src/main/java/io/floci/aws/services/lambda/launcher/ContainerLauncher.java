@@ -20,9 +20,9 @@ import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.DockerPlatforms;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -472,13 +472,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if (awsConfigPath.isEmpty()) {
             roleCredentials = executionRoleCredentials.forFunction(fn);
         }
+        boolean useEmbeddedDns = dockerFlags.dnsServers().isEmpty();
         if (vpcNetworkManager != null) {
             vpcNetwork = vpcNetworkManager.prepare(fn, containerName, hostAddress,
                     runtimeApiServer.getPort(), dockerFlags).orElse(null);
         }
         env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
                 awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
-                awsEnv.flociEndpointWithTls(dockerFlags.dnsServers().isEmpty()), roleCredentials, lambdaAccountId));
+                awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId));
         if (vpcNetwork != null && config.network().vpcRouting().enabled()
                 && config.network().vpcRouting().publicAwsApi()) {
             env.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
@@ -517,6 +518,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if ("Image".equals(fn.getPackageType())
                 || (isJavaRuntime(fn.getRuntime()) && !mountsRuntimeJavaTrustStore(dockerFlags, image))) {
             specBuilder.withJavaTrustStore();
+        }
+        // A managed runtime reads the CA bundle's variables, or the Java trust store above, so its SDK can name
+        // Floci over https as it names AWS, and the URLs it presigns are https too. A custom runtime or a
+        // container image may run a binary that reads neither, a native image say, so it keeps http.
+        if (!"Image".equals(fn.getPackageType()) && fn.getRuntime() != null && !isProvidedRuntime(fn.getRuntime())) {
+            awsEnv.httpsFlociEndpoint(useEmbeddedDns).ifPresent(specBuilder::withHttpsFlociEndpoint);
         }
 
         // Inject extra hosts entries into the container if present. Split on the FIRST

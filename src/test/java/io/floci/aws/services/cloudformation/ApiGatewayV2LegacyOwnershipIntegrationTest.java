@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -21,6 +18,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.NotFoundException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.file.Path;
@@ -217,7 +217,7 @@ class ApiGatewayV2LegacyOwnershipIntegrationTest {
                 OwnedApi owner = new OwnedApi(api); OwnedStack stack = new OwnedStack(cfn)) {
             ObjectNode template = (ObjectNode) mapper.readTree(template("Stage", owner.id, "initial"));
             ObjectNode resources = (ObjectNode) template.path("Resources");
-            ObjectNode other = resources.path("Child").deepCopy();
+            ObjectNode other = (ObjectNode) resources.path("Child").deepCopy();
             ((ObjectNode) other.path("Properties")).put("StageName", "other");
             resources.set("Other", other);
             String original = template.toString();

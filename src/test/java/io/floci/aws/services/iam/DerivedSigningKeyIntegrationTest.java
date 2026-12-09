@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -17,6 +17,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,7 +56,7 @@ class DerivedSigningKeyIntegrationTest {
     static final String CALLER = DerivedSigningKeyCallerAuthenticatorTest.CALLER;
     static final String SECRET = DerivedSigningKeyCallerAuthenticatorTest.SECRET;
     static final String SERVICE = "example-svc";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuuMMdd").withZone(ZoneOffset.UTC);
 
     /** Enables the endpoint with an owner-only secret file, plus the identity lookup and a wildcard CORS origin. */

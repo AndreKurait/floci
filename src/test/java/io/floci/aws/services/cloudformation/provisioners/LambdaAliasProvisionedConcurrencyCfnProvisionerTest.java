@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -13,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -28,7 +29,7 @@ import static org.mockito.Mockito.*;
 
 class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
     private static final String ARN = "arn:aws:lambda:us-east-1:000000000000:function:pc-function:live";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final LambdaService lambda = mock(LambdaService.class);
     private final ProvisionedConcurrencyPool pool = mock(ProvisionedConcurrencyPool.class);
     private final LambdaAliasDeployment deployments = mock(LambdaAliasDeployment.class);

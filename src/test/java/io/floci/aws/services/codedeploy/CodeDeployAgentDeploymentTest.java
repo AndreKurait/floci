@@ -1,7 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.autoscaling.AutoScalingService;
@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -74,10 +75,10 @@ class CodeDeployAgentDeploymentTest {
     void setUp() {
         CodeDeploySpecificationSigner signer = mock(CodeDeploySpecificationSigner.class);
         when(signer.sign(anyString())).thenAnswer(call -> call.getArgument(0));
-        commands = new CodeDeployAgentCommands(new ObjectMapper(), signer, Duration.ZERO, Duration.ZERO);
+        commands = new CodeDeployAgentCommands(JacksonConfig.jsonMapper(), signer, Duration.ZERO, Duration.ZERO);
         autoScaling = mock(AutoScalingService.class);
         traffic = new CodeDeployClassicTraffic(mock(ElbClassicService.class),
-                mock(ServiceRoleCallAuthorizer.class), new ObjectMapper());
+                mock(ServiceRoleCallAuthorizer.class), JacksonConfig.jsonMapper());
         runner = runner(Duration.ofSeconds(5), Duration.ofSeconds(5));
         group = new DeploymentGroup();
         group.setDeploymentGroupId("group-id");
@@ -265,7 +266,7 @@ class CodeDeployAgentDeploymentTest {
 
     private CodeDeployAgentDeployment timelineRunner() {
         return new CodeDeployAgentDeployment(commands, autoScaling, mock(Ec2Service.class),
-                new RegionResolver(REGION, ACCOUNT), new ObjectMapper(), traffic, START_DEADLINE, PHASE_LIMIT,
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), traffic, START_DEADLINE, PHASE_LIMIT,
                 new TimelineTimer(time), time.clock());
     }
 
@@ -646,7 +647,7 @@ class CodeDeployAgentDeploymentTest {
 
     private CodeDeployAgentDeployment runner(Duration start, Duration complete) {
         return new CodeDeployAgentDeployment(commands, autoScaling, mock(Ec2Service.class),
-                new RegionResolver(REGION, ACCOUNT), new ObjectMapper(), traffic, start, complete);
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), traffic, start, complete);
     }
 
     private CodeDeployAgentDeployment.Prepared prepare(String config) {
@@ -666,10 +667,10 @@ class CodeDeployAgentDeploymentTest {
         Map<?, ?> specification = (Map<?, ?>) commands.specification(ACCOUNT, REGION, "d-options", host(FIRST))
                 .get("DeploymentSpecification");
         Map<?, ?> envelope = (Map<?, ?>) specification.get("GenericEnvelope");
-        assertEquals("RETAIN", new ObjectMapper().readTree((String) envelope.get("Payload"))
-                .path("AgentActionOverrides").path("AgentOverrides").path("FileExistsBehavior").asText());
-        assertEquals(creator, new ObjectMapper().readTree((String) envelope.get("Payload"))
-                .path("DeploymentCreator").asText());
+        assertEquals("RETAIN", JacksonConfig.jsonMapper().readTree((String) envelope.get("Payload"))
+                .path("AgentActionOverrides").path("AgentOverrides").path("FileExistsBehavior").asString());
+        assertEquals(creator, JacksonConfig.jsonMapper().readTree((String) envelope.get("Payload"))
+                .path("DeploymentCreator").asString());
         commands.close(session);
     }
 

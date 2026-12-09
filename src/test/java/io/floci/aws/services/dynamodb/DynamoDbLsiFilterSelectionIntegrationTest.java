@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +27,8 @@ import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -58,7 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(45)
 class DynamoDbLsiFilterSelectionIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ExecutionAttribute<Integer> WIRE_ID =
             new ExecutionAttribute<>("floci-ddb-lsi-filter-selection-wire-id");
     private final String table = "lsi-filter-selection-" + UUID.randomUUID();
@@ -80,7 +81,11 @@ class DynamoDbLsiFilterSelectionIntegrationTest {
                                 Arguments.of("Query", "included", consistent, "count", "flag", 1))),
                 Stream.concat(
                         Stream.of("all", "projection", "legacy-all", "all-none", "projected", "count")
-                                .map(mode -> Arguments.of("Scan", "keys", consistent, mode, "flag", 0)),
+                                .map(mode -> Arguments.of("Scan", "keys", consistent, mode, "flag",
+                                        switch (mode) {
+                                            case "all", "projection", "legacy-all" -> 1;
+                                            default -> 0;
+                                        })),
                         Stream.of(Arguments.of("Scan", "included", consistent, "projected", "flag", 1),
                                 Arguments.of("Scan", "included", consistent, "count", "flag", 1),
                                 Arguments.of("Scan", "included", consistent, "projected", "hidden", 0)))));

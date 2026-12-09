@@ -1,9 +1,9 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -62,7 +63,7 @@ class ElbClassicFrontendRetirementTest {
                 .create(eq("elb"), eq("elb-classic-frontends.json"), any());
         manager = new ElbClassicFrontendManager(mock(EmulatorConfig.class), ec2,
                 firewall, mock(VpcNetworkManager.class),
-                mock(ContainerBuilder.class), lifecycle, new ObjectMapper(), mock(IamService.class),
+                mock(ContainerBuilder.class), lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                 mock(AcmService.class), routing, factory);
         Field field = ElbClassicFrontendManager.class.getDeclaredField("frontends");
         field.setAccessible(true);

@@ -1,11 +1,12 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.storage.InMemoryStorage;
 import org.awaitility.Awaitility;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ManagedSecretRotationServiceTest {
@@ -42,7 +44,7 @@ class ManagedSecretRotationServiceTest {
             String previous = original.getCurrentVersionId();
             String token = UUID.randomUUID().toString();
             service.rotateSecret(original.getArn(), token, null, rules(), true, REGION);
-            await(() -> service.describeSecret(original.getArn(), REGION).getLastRotatedDate() != null);
+            awaitPublishedRotation(service, original.getArn(), token);
             assertEquals(token, service.describeSecret(original.getArn(), REGION).getCurrentVersionId());
             assertEquals("new-password", service.getSecretValue(original.getArn(), null, null, REGION).getSecretString());
             assertEquals(previous, service.getSecretValue(original.getArn(), null, "AWSPREVIOUS", REGION).getVersionId());
@@ -51,7 +53,7 @@ class ManagedSecretRotationServiceTest {
             assertTrue(firstRelease.await(5, TimeUnit.SECONDS));
             String secondToken = UUID.randomUUID().toString();
             service.rotateSecret(original.getArn(), secondToken, null, null, true, REGION);
-            await(() -> secondToken.equals(service.describeSecret(original.getArn(), REGION).getCurrentVersionId()));
+            awaitPublishedRotation(service, original.getArn(), secondToken);
             assertEquals(token, service.getSecretValue(original.getArn(), null, "AWSPREVIOUS", REGION).getVersionId());
             service.rotateSecret(original.getArn(), token, null, null, true, REGION);
             assertEquals(secondToken, service.describeSecret(original.getArn(), REGION).getCurrentVersionId());
@@ -301,7 +303,7 @@ class ManagedSecretRotationServiceTest {
             assertThrows(AwsException.class, () -> service.deleteSecret(original.getArn(), null, true, REGION));
             service.cancelRotateSecret(original.getArn(), REGION);
             finish.countDown();
-            await(() -> service.describeSecret(original.getArn(), REGION).getLastRotatedDate() != null);
+            awaitPublishedRotation(service, original.getArn(), activeToken);
             assertFalse(service.describeSecret(original.getArn(), REGION).isRotationEnabled());
             assertNull(service.describeSecret(original.getArn(), REGION).getNextRotationDate());
         } finally {
@@ -335,13 +337,13 @@ class ManagedSecretRotationServiceTest {
             service.rotateSecret(original.getArn(), token, null, rules(), true, REGION);
             assertTrue(firstFailure.await(5, TimeUnit.SECONDS));
             assertTrue(firstRelease.await(5, TimeUnit.SECONDS));
-            await(() -> rollbacks.get() == 1);
+            awaitRotation("owner change to roll back").untilAsserted(() -> assertEquals(1, rollbacks.get()));
             assertTrue(service.describeSecret(original.getArn(), REGION).isRotationEnabled());
             assertEquals("old-password", service.getSecretValue(original.getArn(), null, null, REGION).getSecretString());
             assertNull(service.describeSecret(original.getArn(), REGION).getLastRotatedDate());
             assertEquals(1, rollbacks.get());
             service.rotateSecret(original.getArn(), token, null, null, true, REGION);
-            await(() -> service.describeSecret(original.getArn(), REGION).getLastRotatedDate() != null);
+            awaitPublishedRotation(service, original.getArn(), token);
             assertEquals(token, service.describeSecret(original.getArn(), REGION).getCurrentVersionId());
         } finally {
             service.shutdown();
@@ -349,7 +351,7 @@ class ManagedSecretRotationServiceTest {
     }
 
     @Test
-    void configureOnlyDoesNotChangePasswordAndSchedulerRotatesSupportedOwners() throws Exception {
+    void configureOnlyDoesNotChangePasswordAndSchedulerRotatesSupportedOwners() {
         AtomicInteger changes = new AtomicInteger();
         SecretsManagerService service = service(owner(rotation -> rotation.commit(() -> {
             changes.incrementAndGet();
@@ -361,7 +363,8 @@ class ManagedSecretRotationServiceTest {
             assertEquals(0, changes.get());
             assertNull(original.getLastRotatedDate());
             new SecretRotationScheduler(service).tick(Instant.now().plusSeconds(31L * 86400));
-            await(() -> service.describeSecret(original.getArn(), REGION).getLastRotatedDate() != null);
+            awaitRotation("scheduled rotation to update LastRotatedDate").untilAsserted(() ->
+                    assertNotNull(service.describeSecret(original.getArn(), REGION).getLastRotatedDate()));
             assertEquals(1, changes.get());
         } finally {
             service.shutdown();
@@ -370,7 +373,7 @@ class ManagedSecretRotationServiceTest {
 
     private static SecretsManagerService service(ManagedSecretRotator owner) {
         return new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), null, new ObjectMapper(), null, List.of(owner));
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), null, List.of(owner));
     }
 
     private static Secret create(SecretsManagerService service) {
@@ -414,5 +417,18 @@ class ManagedSecretRotationServiceTest {
     private static void await(BooleanSupplier condition) {
         Awaitility.await("rotation finished").atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(10)).until(condition::getAsBoolean);
+    }
+
+    private static void awaitPublishedRotation(SecretsManagerService service, String arn, String token) {
+        awaitRotation("managed rotation to publish " + token).untilAsserted(() -> {
+            Secret secret = service.describeSecret(arn, REGION);
+            assertEquals(token, secret.getCurrentVersionId());
+            assertNotNull(secret.getLastRotatedDate());
+        });
+    }
+
+    private static ConditionFactory awaitRotation(String condition) {
+        return Awaitility.await(condition).atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10));
     }
 }

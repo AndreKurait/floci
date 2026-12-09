@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -11,12 +9,15 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,7 +57,7 @@ class SecurityGroupFirewallRestartFenceTest extends SecurityGroupFirewallPeerFix
             String execId = invocation.getArgument(0);
             ExecStartCmd start = mock(ExecStartCmd.class);
             when(start.exec(any())).thenAnswer(call -> {
-                JsonNode record = new ObjectMapper().readTree(Files.readString(record(0)));
+                JsonNode record = JacksonConfig.jsonMapper().readTree(Files.readString(record(0)));
                 assertEquals("pending", record.get("state").textValue());
                 assertEquals(execId, record.get("execId").textValue());
                 assertEquals(helper(0), record.get("helperId").textValue());

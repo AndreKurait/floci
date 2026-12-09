@@ -51,6 +51,17 @@ public class SecretRotationScheduler {
                 }), Clock.systemUTC());
     }
 
+    SecretRotationScheduler(SecretsManagerService service, EmulatorConfig config, ScheduledExecutorService executor) {
+        this(service, config, executor, Clock.systemUTC());
+    }
+
+    SecretRotationScheduler(SecretsManagerService service, EmulatorConfig config, ScheduledExecutorService executor,
+                            Clock clock) {
+        this(service, config.services().secretsmanager().rotationTickSeconds(),
+                config.services().secretsmanager().enabled()
+                        && config.services().secretsmanager().scheduledRotationEnabled(), executor, clock);
+    }
+
     /** Test seam: a scheduler that never starts its thread, so {@link #tick} drives it directly. */
     SecretRotationScheduler(SecretsManagerService service) {
         this(service, 60, false, null, Clock.systemUTC());

@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Drives SWF timeout expiry from one background thread.
  *
- * <p>SWF timeouts are observable state changes — an activity that misses its
+ * <p>SWF timeouts are observable state changes: an activity that misses its
  * start-to-close timeout must produce an ActivityTaskTimedOut event and a fresh
  * decision task whether or not anyone is polling. A single sweep over open
  * executions on a fixed interval delivers that without one timer per task, and

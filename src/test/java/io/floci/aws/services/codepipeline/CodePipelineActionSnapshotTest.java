@@ -1,9 +1,10 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ class CodePipelineActionSnapshotTest {
 
     @Test
     void restoredExecutionPreservesStableTraversal() throws Exception {
-        CodePipelineExecution execution = new ObjectMapper().readValue(
+        CodePipelineExecution execution = JacksonConfig.jsonMapper().readValue(
                 "{\"actionExecutions\":[{\"status\":\"InProgress\"}]}", CodePipelineExecution.class);
         assertStableTraversal(execution);
     }

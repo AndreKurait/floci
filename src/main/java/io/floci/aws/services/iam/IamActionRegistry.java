@@ -323,11 +323,31 @@ public class IamActionRegistry {
                 && "updateOriginAccessControl".equals(resourceInfo.getResourceMethod().getName())) {
             return "cloudfront:UpdateOriginAccessControl";
         }
-        IamOperation iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
-        if (iamOperation == null || !credentialScope.equals(iamOperation.namespace())) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null
+                : IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, of a request JAX-RS matched to a route whose method or
+     * controller names the generated IAM operation it serves; null when neither does, or names another namespace.
+     */
+    public String matchedRouteOperation(String credentialScope, ResourceInfo resourceInfo) {
+        IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
+        return iamOperation == null ? null : iamOperation.namespace() + ":" + iamOperation.operation();
+    }
+
+    private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
+        if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
             return null;
         }
-        return IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation());
+        IamOperation iamOperation = resourceInfo.getResourceMethod() == null ? null
+                : resourceInfo.getResourceMethod().getAnnotation(IamOperation.class);
+        if (iamOperation == null) {
+            iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
+
+        }
+        return iamOperation == null || !credentialScope.equals(iamOperation.namespace()) ? null : iamOperation;
     }
 
     /**
@@ -432,6 +452,34 @@ public class IamActionRegistry {
     }
 
     /**
+     * How a request of the credential scope a documented model's route takes is refused: in the error its model's
+     * definition answers a 403 with, as AWS refuses a request to Glue's Iceberg REST endpoint. Empty for any other
+     * request, and for one whose model's block gives no refusal.
+     */
+    public static Optional<DocumentedAccessDenied> documentedAccessDenied(String credentialScope,
+                                                                          ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.documents(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).filter(IamRestRoutes.Match::documented)
+                .flatMap(match -> routes.documentedAccessDenied(match.model()));
+    }
+
+    /**
+     * The botocore operation whose vendored route a REST request of the credential scope matches, as
+     * {@link #resolveRoute} matches it, whether or not an action maps it: S3's {@code DeleteObjects}, which AWS checks
+     * as {@code s3:DeleteObject} on each object it names, maps none. Empty when the request matches no route.
+     */
+    public static Optional<String> routeOperation(String credentialScope, ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).map(IamRestRoutes.Match::operation);
+    }
+
+    /**
      * The vendored route of the credential scope a request's method, path and query match, as {@link #resolveRoute}
      * matches it.
      */
@@ -483,11 +531,13 @@ public class IamActionRegistry {
     /**
      * The vendored route a request of an operation matched: the member locations of a generated alternative route
      * ({@code located}; absent entries keep the operation's model locations) and the botocore model whose route it is
-     * ({@code model}), which tells apart the clients of an operation several serve, with that model's API version
-     * ({@code apiVersion}), which the rows of the generated table read for its API alone name.
+     * ({@code model}), which tells apart the clients of an operation several serve, with the API version of that model
+     * the route is of ({@code apiVersion}): its latest, or an older one an SDK built on it still sends, which the rows
+     * of the generated table read for its API alone name, and the key the generated tables give that API version under
+     * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one.
      */
-    public record RouteMembers(Map<String, String> located, String model, String apiVersion) {
-        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null);
+    public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey) {
+        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null);
     }
 
     /**
@@ -517,8 +567,7 @@ public class IamActionRegistry {
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .filter(match -> match.operation().equals(operation.substring(separator + 1)))
-                .map(match -> new RouteMembers(match.located(), match.model(),
-                        IamRestRoutes.vendored().apiVersion(match.model())))
+                .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey()))
                 .orElse(RouteMembers.NONE);
     }
 

@@ -1,11 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +18,9 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -55,7 +56,7 @@ class EventBridgeV2EventSourcesTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-11-20T12:00:00Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String STATIC_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Token\"}}";
     private static final String BASIC_AUTH = "{\"BasicHttpAuthConfiguration\":{}}";
@@ -414,7 +415,7 @@ class EventBridgeV2EventSourcesTest {
         EmulatorConfig config = mock(EmulatorConfig.class,
                 RETURNS_DEEP_STUBS);
         when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
         SecretsManagerService realSecrets = new SecretsManagerService(factory, config,
                 new RegionResolver(REGION, ACCOUNT), null, mapper, kms);
         AccountAwareStorageBackend<EventSourceV2> failing = spy(
@@ -892,7 +893,7 @@ class EventBridgeV2EventSourcesTest {
         verify(secrets).createSecret(any(), any(), any(), any(), kmsKeyId.capture(), any(), any(), any());
         assertEquals("alias/mine", kmsKeyId.getValue());
         assertEquals("alias/mine", source.getConfiguration().get("WebhookEventsConfiguration")
-                .get("KmsKeyIdentifier").textValue());
+                .get("KmsKeyIdentifier").stringValue());
     }
 
     @Test
@@ -1017,7 +1018,7 @@ class EventBridgeV2EventSourcesTest {
         keys.customerKey("alias/one");
         keys.customerKey("alias/two");
         EventSourceV2 source = service.createEventSource(withKey(create("hook", bus, STATIC_AUTH), previousKey), REGION);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().findAndAddModules().build();
         JsonNode before = mapper.valueToTree(secrets.describeSecret(source.getSecretArn(), REGION));
         IllegalStateException failure = new IllegalStateException("source persistence failed");
         doThrow(failure).when(sources).put(any(), any());
@@ -1044,7 +1045,7 @@ class EventBridgeV2EventSourcesTest {
         when(config.services().secretsmanager().defaultRecoveryWindowDays()).thenReturn(30);
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
         secrets = spy(new SecretsManagerService(factory, config, resolver, null,
-                new ObjectMapper().findAndRegisterModules(), kms));
+                JacksonConfig.jsonMapperBuilder().findAndAddModules().build(), kms));
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources, secrets, resolver, clock,
                 "http://floci.test:4566", certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
@@ -1091,7 +1092,7 @@ class EventBridgeV2EventSourcesTest {
         EventSourceV2 updated = service.updateEventSource(updateWithKey(source, ""), REGION);
 
         assertEquals("", updated.getConfiguration().get("WebhookEventsConfiguration").get("KmsKeyIdentifier")
-                .textValue());
+                .stringValue());
         verify(secrets).updateSecret(source.getSecretArn(), null, "", REGION);
         verify(kms, times(1)).describeKey(any(), any());
     }

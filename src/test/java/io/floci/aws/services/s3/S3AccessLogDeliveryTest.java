@@ -1,6 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -295,6 +297,71 @@ class S3AccessLogDeliveryTest {
                 factory.create("s3", "s3-objects.json", new TypeReference<Map<String, S3Object>>() { },
                         WriteProfile.APPEND_HEAVY),
                 directory.resolve("s3"), "memory".equals(mode));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"allowed", "disable", "repoint", "recreate-source", "recreate-target", "deny",
+            "missing-policy", "payer", "kms", "region", "lock"})
+    void bufferedDeliveryRechecksCapturedIncarnationsAndCurrentPolicy(String change) {
+        S3Service s3 = memory();
+        setup(s3);
+        S3AccessLogs.Log captured = s3.accessLog("source").orElseThrow();
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().s3().enabled()).thenReturn(true);
+        when(config.services().s3().serverAccessLogsEnabled()).thenReturn(true);
+        S3AccessLogs buffer = new S3AccessLogs(s3, config, Clock.fixed(DELIVERED, ZoneOffset.UTC), 1000, 1000);
+        buffer.record(captured, record("agent", 200, 3, 3L).inBucket(
+                AwsCanonicalUserId.forAccount(ACCOUNT), "source", "REST.GET.OBJECT", "key", null));
+        switch (change) {
+            case "allowed" -> { }
+            case "disable" -> s3.putBucketLogging("source", null);
+            case "repoint" -> s3.putBucketLogging("source", configuration("", "different/"));
+            case "recreate-source" -> {
+                s3.deleteBucket("source");
+                s3.createBucket("source", REGION);
+                s3.putBucketLogging("source", configuration("", "logs/"));
+            }
+            case "recreate-target" -> {
+                s3.deleteBucket("target");
+                s3.createBucket("target", REGION);
+                s3.putBucketPolicy("target", policy("source", ACCOUNT, false));
+            }
+            case "deny" -> s3.putBucketPolicy("target", policy("source", ACCOUNT, true));
+            case "missing-policy" -> s3.deleteBucketPolicy("target");
+            case "payer" -> s3.putBucketRequestPayment("target",
+                    "<RequestPaymentConfiguration><Payer>Requester</Payer></RequestPaymentConfiguration>");
+            case "kms" -> s3.putBucketEncryption("target",
+                    "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>"
+                            + "<SSEAlgorithm>aws:kms</SSEAlgorithm></ApplyServerSideEncryptionByDefault>"
+                            + "</Rule></ServerSideEncryptionConfiguration>");
+            case "region" -> captured.capturedTarget().destination().setRegion("us-west-2");
+            case "lock" -> captured.capturedTarget().destination().setObjectLockEnabled(true);
+            default -> throw new AssertionError(change);
+        }
+        buffer.deliver();
+        assertEquals("allowed".equals(change) ? 1 : 0, s3.listObjects("target", null, null, 100).size());
+    }
+
+    @Test
+    void bufferedRecordsKeepTheirPerRecordBoundAndCanDeliverALargerBatch() {
+        S3Service s3 = memory();
+        setup(s3);
+        S3AccessLogs.Log target = s3.accessLog("source").orElseThrow();
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().s3().enabled()).thenReturn(true);
+        when(config.services().s3().serverAccessLogsEnabled()).thenReturn(true);
+        S3AccessLogs buffer = new S3AccessLogs(s3, config, Clock.fixed(DELIVERED, ZoneOffset.UTC), 1000, 3);
+        buffer.record(target, record("x".repeat(20_000), 200, 3, 3L));
+        for (int i = 0; i < 3; i++) {
+            buffer.record(target, record("x".repeat(9_000), 200, 3, 3L).inBucket(
+                    AwsCanonicalUserId.forAccount(ACCOUNT), "source", "REST.GET.OBJECT", "key", null));
+        }
+        buffer.deliver();
+        assertEquals(1, s3.listObjects("target", null, null, 100).size());
+        S3Object written = s3.listObjects("target", null, null, 100).getFirst();
+        byte[] bytes = s3.getObject("target", written.getKey()).getData();
+        assertTrue(bytes.length > S3AccessLogRecord.MAX_RECORD_BYTES);
+        assertEquals(3, new String(bytes, StandardCharsets.UTF_8).lines().count());
     }
 
     private static void setup(S3Service s3) {

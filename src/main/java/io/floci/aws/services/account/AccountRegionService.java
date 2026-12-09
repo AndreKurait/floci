@@ -1,7 +1,5 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -16,6 +14,8 @@ import io.floci.aws.services.account.model.AccountRegion;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.util.ArrayList;

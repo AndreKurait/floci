@@ -1,9 +1,10 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -67,8 +68,9 @@ class EksAutoModeLoadBalancersTest {
 
     private final EksService eksService = mock(EksService.class);
     private final EksClusterManager clusterManager = mock(EksClusterManager.class);
+    private final Ec2Service ec2 = mock(Ec2Service.class);
     private final ElbV2Service elb = mock(ElbV2Service.class);
-    private final EksAutoModeLoadBalancers loadBalancers = new EksAutoModeLoadBalancers(eksService, clusterManager, elb,
+    private final EksAutoModeLoadBalancers loadBalancers = new EksAutoModeLoadBalancers(eksService, clusterManager, elb, ec2,
             mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     /** What the mocked ELBv2 holds, by ARN. */
     private final List<LoadBalancer> lbs = new ArrayList<>();
@@ -78,7 +80,7 @@ class EksAutoModeLoadBalancersTest {
     @Test
     void onlyLoadBalancerServicesOfTheAutoModeClassWithATcpNodePortGetOne() throws Exception {
         List<EksAutoModeLoadBalancers.NlbService> services =
-                EksAutoModeLoadBalancers.nlbServices(new ObjectMapper().readTree(SERVICES), false);
+                EksAutoModeLoadBalancers.nlbServices(JacksonConfig.jsonMapper().readTree(SERVICES), false);
 
         // UDP gets no listener, as Floci's load balancers serve TCP and HTTP only; a Service with no TCP NodePort
         // (only UDP, or allocateLoadBalancerNodePorts false) gets no load balancer.
@@ -103,7 +105,7 @@ class EksAutoModeLoadBalancersTest {
                 ]}""";
 
         List<EksAutoModeLoadBalancers.NlbService> services =
-                EksAutoModeLoadBalancers.nlbServices(new ObjectMapper().readTree(classes), classless);
+                EksAutoModeLoadBalancers.nlbServices(JacksonConfig.jsonMapper().readTree(classes), classless);
 
         assertEquals(List.of(expected.split(" ")),
                 services.stream().map(EksAutoModeLoadBalancers.NlbService::stack).toList());
@@ -111,7 +113,7 @@ class EksAutoModeLoadBalancersTest {
 
     @Test
     void aServiceWithoutASchemeAnnotationGetsAnInternalLoadBalancer() throws Exception {
-        List<EksAutoModeLoadBalancers.NlbService> services = EksAutoModeLoadBalancers.nlbServices(new ObjectMapper()
+        List<EksAutoModeLoadBalancers.NlbService> services = EksAutoModeLoadBalancers.nlbServices(JacksonConfig.jsonMapper()
                 .readTree(SERVICES.replace(EksAutoModeLoadBalancers.SCHEME_ANNOTATION, "example.com/other")), false);
 
         assertEquals("internal", services.getFirst().scheme());

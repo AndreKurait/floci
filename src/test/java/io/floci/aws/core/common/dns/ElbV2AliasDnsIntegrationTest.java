@@ -31,6 +31,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.common.dns.DnsTestQuery.alias;
+import static io.floci.aws.core.common.dns.DnsTestQuery.change;
+import static io.floci.aws.core.common.dns.DnsTestQuery.query;
+import static io.floci.aws.core.common.dns.DnsTestQuery.rcode;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -205,6 +209,7 @@ class ElbV2AliasDnsIntegrationTest {
     private static int rcode(byte[] answer) {
         return ByteBuffer.wrap(answer).getShort(2) & 15;
     }
+
 
     private static void assertValidTarget(byte[] answer, int type, String listenerAddress) {
         ByteBuffer packet = ByteBuffer.wrap(answer);

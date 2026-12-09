@@ -17,7 +17,6 @@ import software.amazon.awssdk.services.ssm.model.DescribeInstanceInformationResp
 import software.amazon.awssdk.services.ssm.model.InstanceInformation;
 import software.amazon.awssdk.services.ssm.model.InstanceInformationFilter;
 import software.amazon.awssdk.services.ssm.model.InstanceInformationStringFilter;
-import software.amazon.awssdk.services.ssm.model.InvalidFilterKeyException;
 import software.amazon.awssdk.services.ssm.model.InvalidInstanceIdException;
 import software.amazon.awssdk.services.ssm.model.InvalidInstanceInformationFilterValueException;
 import software.amazon.awssdk.services.ssm.model.InvalidNextTokenException;
@@ -128,22 +127,30 @@ class SsmManagedNodeDiscoveryIntegrationTest {
     }
 
     @Test
-    void invalidAndUnimplementedFiltersDoNotReturnUnfilteredSuccess() {
+    void invalidFiltersAreRejectedAndUnavailableAttributesSelectNoNodes() {
         try (Cloud cloud = new Cloud("us-east-1")) {
-            assertThrows(InvalidFilterKeyException.class, () -> cloud.ssm.describeInstanceInformation(request ->
+            cloud.node("Linux", "3.3.5700.0");
+            SsmException unknown = assertThrows(SsmException.class, () -> cloud.ssm.describeInstanceInformation(request ->
                     request.filters(filter("Typo", "value"))));
-            assertThrows(InvalidFilterKeyException.class, () -> cloud.ssm.describeInstanceInformation(request ->
+            assertEquals("ValidationException", unknown.awsErrorDetails().errorCode());
+            assertTrue(unknown.awsErrorDetails().errorMessage().contains("Typo filter Key is invalid."));
+            SsmException mixed = assertThrows(SsmException.class, () -> cloud.ssm.describeInstanceInformation(request ->
                     request.filters(filter("PingStatus", "Online")).instanceInformationFilterList(
                             InstanceInformationFilter.builder().key("PingStatus").valueSet("Online").build())));
+            assertEquals("ValidationException", mixed.awsErrorDetails().errorCode());
+            assertTrue(mixed.awsErrorDetails().errorMessage().contains("Cannot use both legacy and new filter"));
             for (InstanceInformationStringFilter invalid : List.of(filter("PingStatus", "online"),
-                    filter("PlatformTypes", "Other"), filter("ResourceType", "Any"), filter("InstanceIds"),
-                    filter("AgentVersion", ""))) {
+                    filter("PlatformTypes", "Other"), filter("ResourceType", "Any"), filter("AgentVersion", ""))) {
                 assertThrows(InvalidInstanceInformationFilterValueException.class, () ->
                         cloud.ssm.describeInstanceInformation(request -> request.filters(invalid)));
             }
-            SsmException unsupported = assertThrows(SsmException.class, () ->
-                    cloud.ssm.describeInstanceInformation(request -> request.filters(filter("tag:Purpose", "test"))));
-            assertEquals("UnsupportedOperation", unsupported.awsErrorDetails().errorCode());
+            SsmException empty = assertThrows(SsmException.class, () -> cloud.ssm.describeInstanceInformation(request ->
+                    request.filters(filter("InstanceIds"))));
+            assertEquals("ValidationException", empty.awsErrorDetails().errorCode());
+            for (String key : List.of("IamRole", "tag:Purpose")) {
+                assertTrue(cloud.ssm.describeInstanceInformation(request -> request.filters(filter(key, "test")))
+                        .instanceInformationList().isEmpty(), key);
+            }
             for (int invalid : new int[]{0, 4, 51}) {
                 SsmException error = assertThrows(SsmException.class, () ->
                         cloud.ssm.describeInstanceInformation(request -> request.maxResults(invalid)));

@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -27,6 +26,7 @@ import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityRespon
 import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.PolicyDescriptorType;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.security.KeyFactory;

@@ -1,6 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -9,9 +8,24 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.autoscaling.model.*;
+import io.floci.aws.services.autoscaling.model.AsgInstance;
+import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
+import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
+import io.floci.aws.services.autoscaling.model.InstanceRefresh;
+import io.floci.aws.services.autoscaling.model.InstanceRefreshReplacement;
+import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchLifecycleAction;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
+import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScheduledAction;
+import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.Instance;
@@ -23,18 +37,32 @@ import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.*;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -352,7 +380,8 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        AutoScalingResourceType.LAUNCH_CONFIGURATION.prefix() + name).toString());
+                        AutoScalingResourceType.LAUNCH_CONFIGURATION.resource(
+                                UUID.randomUUID() + ":launchConfigurationName/" + name)).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -546,7 +575,8 @@ public class AutoScalingService implements PassedRoleLookup {
         asg.setAutoScalingGroupName(name);
         asg.setMetricsIncarnation(UUID.randomUUID().toString());
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                AutoScalingResourceType.AUTO_SCALING_GROUP.prefix() + name).toString());
+                AutoScalingResourceType.AUTO_SCALING_GROUP.resource(
+                        UUID.randomUUID() + ":autoScalingGroupName/" + name)).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
@@ -1892,6 +1922,20 @@ public class AutoScalingService implements PassedRoleLookup {
         return requireGroup(region, name).getTargetGroupARNs();
     }
 
+    // The group's load balancer names. A missing group describes as empty, as it did before paging was checked.
+    public List<String> describeLoadBalancers(String region, String name, Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
+        return describeAutoScalingGroups(region, List.of(name)).stream().findFirst()
+                .map(AutoScalingGroup::getLoadBalancerNames).orElse(List.of());
+    }
+
+    // These two calls take no real page, so a NextToken is refused unless MaxRecords came with it.
+    private static void requireMaxRecordsForNextToken(Integer maxRecords, String nextToken) {
+        if (nextToken != null && maxRecords == null) {
+            throw new AwsException("ValidationError", "Cannot specify NextToken without MaxRecords", 400);
+        }
+    }
+
     public void attachLoadBalancers(String region, String name, List<String> lbNames) {
         changeAttachments(region, name, asg -> {
             for (String lb : lbNames) {
@@ -1935,6 +1979,12 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType) {
+        return describeTrafficSources(region, name, trafficSourceType, null, null);
+    }
+
+    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType,
+                                                      Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
         Map<String, String> all = requireGroup(region, name).getTrafficSourceTypeByIdentifier();
         if (trafficSourceType == null || trafficSourceType.isBlank()) {
             return all;

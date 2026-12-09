@@ -1,7 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -17,6 +16,8 @@ import software.amazon.awssdk.services.appconfigdata.AppConfigDataClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -32,12 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 @TestProfile(AppConfigS3AccountIntegrationTest.CrossAccountS3Profile.class)
 class AppConfigS3AccountIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @CsvSource({"us-east-1,false", "us-east-1,true", "cn-north-1,false", "cn-north-1,true"})
     void crossAccountRetrievalRequiresTheBucketPolicyAndKeepsTheApplicationOwner(String regionName, boolean objectArn)
-            throws JsonProcessingException {
+            throws JacksonException {
         Region region = Region.of(regionName);
         String name = "appconfig-s3-" + UUID.randomUUID();
         String key = "settings.json";

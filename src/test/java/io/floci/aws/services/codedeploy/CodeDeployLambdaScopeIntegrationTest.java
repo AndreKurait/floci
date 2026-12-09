@@ -1,7 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -14,6 +12,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -85,8 +85,8 @@ class CodeDeployLambdaScopeIntegrationTest {
                     observations.add(invocation.getArgument(1) + ":" + regions.getAccountId()
                             + ":" + regions.getRegion() + ":" + regions.getPartition());
                     JsonNode payload = mapper.readTree((byte[]) invocation.getArgument(2));
-                    service.putLifecycleEventHookExecutionStatus(payload.path("DeploymentId").asText(),
-                            payload.path("LifecycleEventHookExecutionId").asText(), "Succeeded");
+                    service.putLifecycleEventHookExecutionStatus(payload.path("DeploymentId").asString(),
+                            payload.path("LifecycleEventHookExecutionId").asString(), "Succeeded");
                     return new InvokeResult(200, null, new byte[0], null, "hook");
                 });
         when(lambda.updateAlias(eq(region), eq("function"), eq("live"), eq("2"), eq(null), eq(Map.of())))

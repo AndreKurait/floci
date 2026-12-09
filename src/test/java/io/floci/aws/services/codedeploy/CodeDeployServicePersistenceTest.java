@@ -1,15 +1,13 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
@@ -18,8 +16,11 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.ssm.SsmCommandService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -220,7 +221,7 @@ class CodeDeployServicePersistenceTest {
         } finally {
             reloadedStorage.shutdownAll();
         }
-        assertEquals(0, new ObjectMapper().readTree(
+        assertEquals(0, JacksonConfig.jsonMapper().readTree(
                 directory.resolve("codedeploy-agent-successes.json").toFile()).size());
     }
 
@@ -268,7 +269,7 @@ class CodeDeployServicePersistenceTest {
     }
 
     private void assertGroupFields(CodeDeployService service, Map<String, Object> original, boolean clear) {
-        Map<String, Object> actual = new ObjectMapper().convertValue(
+        Map<String, Object> actual = JacksonConfig.jsonMapper().convertValue(
                 service.getDeploymentGroup(REGION, "fields-app", "group"), new TypeReference<>() {});
         for (String name : original.keySet()) {
             assertEquals(clear ? null : original.get(name), actual.get(name), name);
@@ -282,7 +283,7 @@ class CodeDeployServicePersistenceTest {
     private static CodeDeployService serviceWithStorage(StorageFactory storage, CodeDeployAgentDeployment agent) {
         CodeDeployService service = new CodeDeployService(
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
-                mock(SsmCommandService.class), mock(Ec2Service.class), new ObjectMapper(),
+                mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, "000000000000"), storage, agent,
                 CodeDeployTestRoles.allowAll());
         service.initializeStorage();
@@ -302,7 +303,7 @@ class CodeDeployServicePersistenceTest {
         CodeDeployAgentDeployment agent = mock(CodeDeployAgentDeployment.class);
         CodeDeploySpecificationSigner signer = mock(CodeDeploySpecificationSigner.class);
         when(signer.sign(anyString())).thenAnswer(call -> call.getArgument(0));
-        CodeDeployAgentCommands mailbox = new CodeDeployAgentCommands(new ObjectMapper(), signer,
+        CodeDeployAgentCommands mailbox = new CodeDeployAgentCommands(JacksonConfig.jsonMapper(), signer,
                 Duration.ZERO, Duration.ZERO);
         when(agent.prepare(eq(REGION), any(DeploymentGroup.class), anyString(), anyMap(), anyString()))
                 .thenAnswer(call -> new CodeDeployAgentDeployment.Prepared("000000000000", REGION,

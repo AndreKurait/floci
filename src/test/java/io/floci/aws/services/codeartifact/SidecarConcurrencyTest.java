@@ -20,6 +20,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,6 +64,28 @@ class SidecarConcurrencyTest {
         assertThat(completionOrder, equalTo(List.of(10, 9, 8, 7, 6, 5, 4, 3)));
     }
 
+
+    @Test
+    void mapBoundedPreservesInputOrderWhenFirstItemWaitsForLaterItems() {
+        List<Integer> items = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        CountDownLatch laterItems = new CountDownLatch(items.size() - 1);
+        List<String> result = SidecarConcurrency.mapBounded(new Object(), items, item -> {
+            String version = "v" + item;
+            if (item == 1) {
+                try {
+                    assertTrue(laterItems.await(5, TimeUnit.SECONDS), "later items did not finish mapping");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("interrupted while waiting for later items", e);
+                }
+            } else {
+                laterItems.countDown();
+            }
+            return version;
+        });
+        assertThat(result, equalTo(List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10")));
+    }
+
     @Test
     void mapBoundedNeverRunsMoreThanTheConcurrencyCapAtOnce() throws Exception {
         Object key = new Object();
@@ -93,6 +116,8 @@ class SidecarConcurrencyTest {
 
         hold.release(itemCount);
         assertTrue(allDone.await(10, TimeUnit.SECONDS), "mapBounded did not finish in time");
+        assertTrue(maxObserved.get() <= 8, "expected at most 8 concurrent items, saw " + maxObserved.get());
+        assertTrue(maxObserved.get() > 1, "expected real parallelism, saw " + maxObserved.get());
         assertEquals(8, maxObserved.get(), "the cap held while the queued items ran");
     }
 
@@ -129,6 +154,8 @@ class SidecarConcurrencyTest {
         callA.join(10_000);
         callB.join(10_000);
         assertFalse(callA.isAlive() || callB.isAlive(), "the calls did not finish in time");
+        assertThat("two simultaneous calls sharing one sidecar key must not exceed the shared cap in aggregate",
+                maxObserved.get(), lessThanOrEqualTo(8));
         assertEquals(8, maxObserved.get(),
                 "two simultaneous calls sharing one sidecar key must not exceed the shared cap in aggregate");
     }

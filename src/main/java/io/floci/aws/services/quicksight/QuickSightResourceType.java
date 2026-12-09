@@ -8,6 +8,7 @@ public enum QuickSightResourceType implements ArnResourcePrefix {
     DATA_SET("dataset/"),
     DATA_SOURCE("datasource/"),
     USER("user/"),
+    NAMESPACE("namespace/"),
     GROUP("group/"),
     INGESTION("ingestion/");
 

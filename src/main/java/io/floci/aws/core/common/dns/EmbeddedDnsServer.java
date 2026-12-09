@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
@@ -50,6 +52,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.SequencedSet;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -72,6 +75,10 @@ import java.util.regex.Pattern;
  * When floci.dns.spoof-aws-endpoints is enabled, every AWS partition suffix and all of its
  * subdomains resolve to Floci as well. With public AWS API routing enabled, known VPC
  * clients receive the managed public destination, so their native routes still govern access.
+ *
+ * A {@link DnsSuffixSource} adds further suffixes that resolve to Floci's IP with all of their
+ * subdomains, which is how real provider endpoint names are intercepted (transparent endpoint
+ * injection), so clients built with explicit real endpoints land on the emulator.
  *
  * Also answers for any name a {@link DnsRecordSource} owns, which is how a service that holds
  * a private DNS zone (Cloud Map) gets real records rather than only API responses.
@@ -145,6 +152,7 @@ public class EmbeddedDnsServer {
     private final Iterable<DnsRecordSource> recordSources;
     private final Iterable<DnsForwardingRuleSource> forwardingRuleSources;
     private final Iterable<DnsClientVpcSource> clientVpcSources;
+    private final Iterable<DnsSuffixSource> suffixSources;
 
     private boolean publicAwsApi;
     private List<String> publicApiHosts = List.of();
@@ -164,22 +172,6 @@ public class EmbeddedDnsServer {
         return address.isPresent() ? address.get() : InetAddress.getLocalHost().getHostAddress();
     }
 
-    /**
-     * The certificate generator cannot read application.yml, so DNS spoofing without AWS SANs on
-     * the certificate only happens when the flag and TLS are on but the flag is not visible to it.
-     */
-    static boolean shouldWarnSpoofInvisibleToTls(boolean spoofConfigured, boolean tlsEnabled,
-                                                 boolean spoofVisibleToTls) {
-        return spoofConfigured && tlsEnabled && !spoofVisibleToTls;
-    }
-
-    EmbeddedDnsServer(List<String> suffixes, boolean spoofAwsEndpoints) {
-        this(suffixes, List.of());
-        if (spoofAwsEndpoints) {
-            this.suffixes.addAll(TlsConfigSource.awsEndpointSuffixes());
-        }
-    }
-
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources) {
         this(suffixes, recordSources, List.of(), List.of());
     }
@@ -193,6 +185,7 @@ public class EmbeddedDnsServer {
         this.recordSources = recordSources;
         this.forwardingRuleSources = forwardingRuleSources;
         this.clientVpcSources = clientVpcSources;
+        this.suffixSources = List.of();
     }
 
     EmbeddedDnsServer(List<String> suffixes, Iterable<DnsRecordSource> recordSources,
@@ -225,9 +218,19 @@ public class EmbeddedDnsServer {
                              Instance<DnsRecordSource> recordSources,
                              Instance<DnsForwardingRuleSource> forwardingRuleSources,
                              Instance<DnsClientVpcSource> clientVpcSources,
+                             Instance<DnsSuffixSource> suffixSources,
                              CurrentContainerNetworkResolver networkResolver, DockerBridgeAddress dockerBridge) {
         this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
-                networkResolver, dockerBridge, DNS_PORT);
+                networkResolver, dockerBridge, suffixSources, DNS_PORT);
+    }
+
+    public EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
+                             Instance<DnsRecordSource> recordSources,
+                             Instance<DnsForwardingRuleSource> forwardingRuleSources,
+                             Instance<DnsClientVpcSource> clientVpcSources,
+                             CurrentContainerNetworkResolver networkResolver, DockerBridgeAddress dockerBridge) {
+        this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
+                networkResolver, dockerBridge, List.of(), DNS_PORT);
     }
 
     public EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
@@ -236,7 +239,7 @@ public class EmbeddedDnsServer {
                              Instance<DnsClientVpcSource> clientVpcSources,
                              CurrentContainerNetworkResolver networkResolver) {
         this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
-                networkResolver, new DockerBridgeAddress(), DNS_PORT);
+                networkResolver, new DockerBridgeAddress(), List.of(), DNS_PORT);
     }
 
     EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
@@ -245,7 +248,7 @@ public class EmbeddedDnsServer {
                       Iterable<DnsClientVpcSource> clientVpcSources,
                       CurrentContainerNetworkResolver networkResolver, int port) {
         this(config, containerDetector, vertx, recordSources, forwardingRuleSources, clientVpcSources,
-                networkResolver, null, port);
+                networkResolver, null, List.of(), port);
     }
 
     private EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
@@ -253,7 +256,8 @@ public class EmbeddedDnsServer {
                                Iterable<DnsForwardingRuleSource> forwardingRuleSources,
                                Iterable<DnsClientVpcSource> clientVpcSources,
                                CurrentContainerNetworkResolver networkResolver, DockerBridgeAddress dockerBridge,
-                               int port) {
+                               Iterable<DnsSuffixSource> suffixSources, int port) {
+        this.suffixSources = suffixSources;
         this.listenerVertx = vertx;
         this.recordSources = recordSources;
         this.forwardingRuleSources = forwardingRuleSources;
@@ -343,14 +347,21 @@ public class EmbeddedDnsServer {
 
     /**
      * The suffixes Floci resolves to itself: the built-in ones, {@code floci.hostname}, the extra suffixes
-     * and, with {@code floci.dns.spoof-aws-endpoints}, every AWS endpoint suffix.
+     * and whatever each {@link DnsSuffixSource} contributes, in that order.
      */
     public static SequencedSet<String> emulatorSuffixes(EmulatorConfig config) {
+        return emulatorSuffixes(config, List.of());
+    }
+
+    public static SequencedSet<String> emulatorSuffixes(EmulatorConfig config, Iterable<DnsSuffixSource> sources) {
         SequencedSet<String> suffixes = new LinkedHashSet<>(BUILTIN_SUFFIXES);
         config.hostname().ifPresent(suffixes::add);
         LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(suffixes::addAll);
         if (config.dns().spoofAwsEndpoints()) {
             suffixes.addAll(TlsConfigSource.awsEndpointSuffixes());
+        }
+        for (DnsSuffixSource source : sources) {
+            suffixes.addAll(source.suffixes());
         }
         return suffixes;
     }
@@ -358,7 +369,7 @@ public class EmbeddedDnsServer {
     private void prepare(EmulatorConfig config) {
         upstreamDnsServers = composeUpstreams(readResolvConfNameservers(), config.dns().containerFallbackServers());
 
-        suffixes.addAll(emulatorSuffixes(config));
+        suffixes.addAll(emulatorSuffixes(config, suffixSources));
         if (config.dns().spoofAwsEndpoints()) {
             publicAwsApi = config.network().vpcRouting().enabled()
                     && config.network().vpcRouting().publicAwsApi();
@@ -626,6 +637,100 @@ public class EmbeddedDnsServer {
         return getServerIp();
     }
 
+    /**
+     * A same-region S3 or DynamoDB name answers its Gateway endpoint destination when an endpoint for that
+     * service serves the caller's subnet, and the routed public API address otherwise.
+     */
+    private String routedApiAddress(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        String service = gatewayEndpointService(name, origin.region());
+        if (service != null) {
+            for (DnsClientVpcSource source : clientVpcSources) {
+                try {
+                    if (source.gatewayEndpointServices(clientAddress).contains(service)) {
+                        return "s3".equals(service) ? EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS
+                                : EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
+                    }
+                } catch (RuntimeException failure) {
+                    LOG.debugv("Gateway endpoint lookup failed for {0}: {1}", name, failure.getMessage());
+                    break;
+                }
+            }
+        }
+        // Private DNS of an Interface endpoint applies VPC-wide, as on AWS.
+        for (DnsClientVpcSource source : clientVpcSources) {
+            try {
+                if (isInterfaceEndpointName(name, source.interfaceEndpointNames(clientAddress))) {
+                    return EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS;
+                }
+            } catch (RuntimeException failure) {
+                LOG.debugv("Interface endpoint lookup failed for {0}: {1}", name, failure.getMessage());
+                break;
+            }
+        }
+        return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+    }
+
+    /** {@code name} is one of {@code privateNames}, or under a {@code *.}-prefixed one by at least one label. */
+    static boolean isInterfaceEndpointName(String name, Set<String> privateNames) {
+        if (name == null || privateNames.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        for (String privateName : privateNames) {
+            if (privateName.startsWith("*.") ? lower.endsWith(privateName.substring(1)) : lower.equals(privateName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code s3} or {@code dynamodb} for a name AWS serves through that service's Gateway endpoint in
+     * {@code region}, or null. S3 Control, website and FIPS names and DynamoDB Streams are not among them.
+     */
+    static String gatewayEndpointService(String name, String region) {
+        if (name == null || region == null) {
+            return null;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        for (String suffix : TlsConfigSource.awsEndpointSuffixes()) {
+            if (!lower.endsWith("." + suffix)) {
+                continue;
+            }
+            List<String> labels = List.of(lower.substring(0, lower.length() - suffix.length() - 1).split("\\.", -1));
+            int last = labels.size() - 1;
+            if (labels.equals(List.of("dynamodb", region))) {
+                return "dynamodb";
+            }
+            if (last >= 1 && region.equals(labels.get(last))) {
+                String service = labels.get(last - 1);
+                if ("dualstack".equals(service) && last >= 2) {
+                    service = labels.get(last - 2);
+                }
+                if ("s3".equals(service) || "s3-accesspoint".equals(service)) {
+                    return "s3";
+                }
+            }
+            // The legacy dash-region form.
+            if (("s3-" + region).equals(labels.get(last))) {
+                return "s3";
+            }
+        }
+        // The global name (s3.amazonaws.com and its buckets), which is the endpoint of the region it signs for.
+        Optional<AwsPartition.GlobalEndpoint> global = AwsPartitions.forRegionOrCommercial(region).globalEndpoint("s3");
+        if (global.isPresent() && region.equals(global.get().signingRegion())
+                && DomainNames.isWithin(lower, global.get().hostname())) {
+            return "s3";
+        }
+        return null;
+    }
+
     private static boolean isAwsEndpointName(String name) {
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         return TlsConfigSource.awsEndpointSuffixes().stream().anyMatch(suffix -> DomainNames.isWithin(lower, suffix));
@@ -842,7 +947,7 @@ public class EmbeddedDnsServer {
     }
 
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type, boolean standardQuery) {
-        ClientOrigin clientOrigin = originForClient(clientAddress);
+        ClientVpcs.Origin clientOrigin = originForClient(clientAddress);
         if (clientOrigin.conflicting()) {
             return QueryPlan.answering(DnsAnswer.refused());
         }
@@ -866,7 +971,7 @@ public class EmbeddedDnsServer {
         boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean authoritative = hasAuthoritativeSuffix(name);
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
-                routedApi ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : myIp, type);
+                routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
             // Spoofing stands in for public resolution. A private zone associated with the querying
             // VPC answers ahead of public resolution on AWS, including for an AWS endpoint name (how a
@@ -999,40 +1104,8 @@ public class EmbeddedDnsServer {
         return Optional.ofNullable(best);
     }
 
-    private record ClientOrigin(DnsClientVpcSource.ClientVpc vpc, boolean conflicting) {
-    }
-
-    private ClientOrigin originForClient(String clientAddress) {
-        if (clientVpcSources == null || clientAddress == null || clientAddress.isBlank()) {
-            return new ClientOrigin(null, false);
-        }
-        DnsClientVpcSource.ClientVpc result = null;
-        for (DnsClientVpcSource source : clientVpcSources) {
-            try {
-                Optional<DnsClientVpcSource.ClientVpc> clientVpc =
-                        source.vpcForClient(clientAddress.trim());
-                if (clientVpc != null && clientVpc.isPresent() && isUsableOrigin(clientVpc.orElseThrow())) {
-                    DnsClientVpcSource.ClientVpc found = clientVpc.orElseThrow();
-                    if (result != null && !result.equals(found)) {
-                        return new ClientOrigin(null, true);
-                    }
-                    result = found;
-                }
-            } catch (Exception e) {
-                LOG.debugv("DNS client VPC source {0} failed for {1}: {2}",
-                        source.getClass().getSimpleName(), clientAddress, e.getMessage());
-            }
-        }
-        return new ClientOrigin(result, false);
-    }
-
-    private static boolean isUsableOrigin(DnsClientVpcSource.ClientVpc clientVpc) {
-        return isPresent(clientVpc.accountId()) && isPresent(clientVpc.region())
-                && isPresent(clientVpc.vpcId());
-    }
-
-    private static boolean isPresent(String value) {
-        return value != null && !value.isBlank();
+    private ClientVpcs.Origin originForClient(String clientAddress) {
+        return ClientVpcs.origin(clientVpcSources, clientAddress);
     }
 
     /**
@@ -1586,5 +1659,26 @@ public class EmbeddedDnsServer {
         }
         int end = pos + 1 + 4;
         return end <= query.length ? end : -1;
+    }
+
+    static boolean shouldWarnSpoofInvisibleToTls(boolean spoofConfigured, boolean tlsEnabled,
+                                                 boolean spoofVisibleToTls) {
+        return spoofConfigured && tlsEnabled && !spoofVisibleToTls;
+    }
+
+    EmbeddedDnsServer(List<String> suffixes, boolean spoofAwsEndpoints) {
+        this(suffixes, List.of());
+        if (spoofAwsEndpoints) {
+            this.suffixes.addAll(TlsConfigSource.awsEndpointSuffixes());
+        }
+    }
+
+    private static boolean isUsableOrigin(DnsClientVpcSource.ClientVpc clientVpc) {
+        return isPresent(clientVpc.accountId()) && isPresent(clientVpc.region())
+                && isPresent(clientVpc.vpcId());
+    }
+
+    private static boolean isPresent(String value) {
+        return value != null && !value.isBlank();
     }
 }

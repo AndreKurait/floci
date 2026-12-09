@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -22,7 +23,7 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
     private static final String OWNER = "FlociInsightRuleOwner";
     private static final String TAG_KEYS = "FlociInsightRuleTagKeys";
     private static final String SNAPSHOT = "FlociInsightRuleSnapshot";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final CloudWatchInsightRulesService service;
 
     public CloudWatchInsightRuleCfnProvisioner(CloudWatchInsightRulesService service) {
@@ -89,13 +90,13 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
             }
             Set<String> result = new TreeSet<>();
             for (JsonNode key : parsed) {
-                if (!key.isTextual()) {
+                if (!key.isString()) {
                     throw new IllegalStateException("Invalid insight rule tag ownership");
                 }
                 result.add(key.textValue());
             }
             return result;
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read insight rule tag ownership", error);
         }
     }
@@ -130,12 +131,12 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
             JsonNode snapshot = MAPPER.readTree(raw);
             InsightRule previous = snapshot.path("previous").isNull() ? null
                     : MAPPER.treeToValue(snapshot.path("previous"), InsightRule.class);
-            service.restoreOwned(snapshot.path("name").asText(), previous, snapshot.path("owner").asText(),
-                    snapshot.path("region").asText());
+            service.restoreOwned(snapshot.path("name").asString(), previous, snapshot.path("owner").asString(),
+                    snapshot.path("region").asString());
             resource.getAttributes().clear();
             snapshot.path("attributes").properties().forEach(entry ->
                     resource.getAttributes().put(entry.getKey(), entry.getValue().textValue()));
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read insight rule rollback snapshot", error);
         }
         return true;

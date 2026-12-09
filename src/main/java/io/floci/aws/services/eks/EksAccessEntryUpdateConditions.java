@@ -1,12 +1,12 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -41,15 +41,15 @@ public class EksAccessEntryUpdateConditions {
         JsonNode body = arnBuilder.readJsonBody(context);
         if (body != null && body.isObject()) {
             JsonNode username = body.get("username");
-            if (username != null && username.isTextual()) {
-                conditions.put("eks:username", List.of(username.textValue()));
+            if (username != null && username.isString()) {
+                conditions.put("eks:username", List.of(username.stringValue()));
             }
             JsonNode groups = body.get("kubernetesGroups");
             if (groups != null && groups.isArray()) {
                 List<String> values = new ArrayList<>();
                 for (JsonNode group : groups) {
-                    if (group.isTextual()) {
-                        values.add(group.textValue());
+                    if (group.isString()) {
+                        values.add(group.stringValue());
                     }
                 }
                 conditions.put("eks:kubernetesGroups", List.copyOf(values));

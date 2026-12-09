@@ -1,6 +1,5 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -17,6 +16,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.VerifiedIamSession;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -25,6 +25,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -274,7 +275,7 @@ public class EcrRegistryAuthorization {
         if (storedExpiry != null && storedExpiry.isBefore(expiry)) {
             expiry = storedExpiry;
         }
-        SessionCredential session = request.getVerifiedSession();
+        SessionCredential session = VerifiedIamSession.from(request);
         if (session != null && session.getExpiration() != null && session.getExpiration().isBefore(expiry)) {
             expiry = session.getExpiration();
         }

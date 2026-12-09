@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.model.SessionCredential;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -56,7 +57,7 @@ class StsSourceIdentityTest {
         assertFalse(context.containsKey("aws:SourceIdentity"));
         SessionCredential session = new SessionCredential();
         session.setSourceIdentity("original");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertEquals("original", mapper.readValue(mapper.writeValueAsBytes(session), SessionCredential.class)
                 .getSourceIdentity());
     }

@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -14,6 +12,9 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -242,7 +243,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             // LambdaService#updateAlias while null keeps what is there.
             alias = lambdaService.updateAlias(ctx.region(), functionName, aliasName,
                     functionVersion, description, routingConfig != null ? routingConfig : Map.of());
-            if (description == null && ctx.droppedProperties(props).contains("Description")) {
+            if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
                 alias = lambdaService.replaceAliasDescription(ctx.region(), functionName, aliasName, null);
             }
         }
@@ -343,8 +344,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         if (snapshot == null) {
             return;
         }
-        String region = snapshot.path("region").asText();
-        String account = snapshot.path("account").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String account = JsonNodes.asText(snapshot.path("account"));
         LambdaAlias prior = MAPPER.convertValue(snapshot.get("alias"), LambdaAlias.class);
         Consumer<StackEvent> rollbackProgress = event -> {
             event.setResourceStatus("UPDATE_ROLLBACK_IN_PROGRESS");

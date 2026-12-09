@@ -1,8 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -12,7 +9,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
@@ -24,12 +20,16 @@ import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -89,7 +89,12 @@ public class BackupService {
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                          ObjectMapper objectMapper, SnsService snsService) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC(),
+        this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC());
+    }
+
+    BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                  ObjectMapper objectMapper, SnsService snsService, Clock clock) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, clock,
                 Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread t = new Thread(r, "backup-job-scheduler");
                     t.setDaemon(true);
@@ -410,7 +415,7 @@ public class BackupService {
                 throw new AwsException("InvalidParameterValueException",
                         "Policy must be a JSON object", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterValueException",
                     "Policy is not a valid JSON document: " + e.getOriginalMessage(), 400);
         }
@@ -1112,6 +1117,24 @@ public class BackupService {
         synchronized (lockFor(planLockKey(planId))) {
             return new HashMap<>(getBackupPlan(planId).getTags());
         }
+    }
+
+    /**
+     * The access policy Backup holds on the vault {@code arn} names, read in the account and Region the ARN names,
+     * whichever account asks; empty for another ARN, a vault Backup does not hold, or one with no policy.
+     */
+    public Optional<String> storedAccessPolicy(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "backup")
+                .filter(resource -> resource.startsWith(BackupResourceType.BACKUP_VAULT.prefix()))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    String region = parsed.region();
+                    return AccountAwareStorageBackend.readInAccount(vaultStore, parsed.accountId(),
+                                    vaultKey(region, resource.substring(BackupResourceType.BACKUP_VAULT.prefix().length())))
+                            .filter(vault -> arn.equals(vault.getBackupVaultArn()))
+                            .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
+                                    parsed.accountId(), subResourceKey(region, vault)));
+                });
     }
 
     /** The vault {@code arn} names, when it is of the request's Region. */

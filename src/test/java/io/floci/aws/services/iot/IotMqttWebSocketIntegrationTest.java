@@ -194,12 +194,11 @@ public class IotMqttWebSocketIntegrationTest {
     @Test
     void clientDisconnectFreesTheBrokerSession() throws Exception {
         String clientId = "ws-leaving-" + System.nanoTime();
-        WsClient client = WsClient.connect(ws(SIGNED_MQTT), clientId, null, null);
-        assertTrue(broker.getConnection(clientId).isPresent());
-
-        client.close();
-
-        awaitSessionGone(clientId);
+        try (WsClient client = WsClient.connect(ws(SIGNED_MQTT), clientId, null, null)) {
+            assertTrue(client.isConnected());
+            assertTrue(broker.getConnection(clientId).isPresent());
+        }
+        awaitSessionsClosed(List.of(clientId));
         assertTrue(broker.getConnection(clientId).isEmpty(), "the broker session is gone once the WebSocket closes");
     }
 
@@ -342,9 +341,7 @@ public class IotMqttWebSocketIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
-        await("every broker session to end").atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(20))
-                .until(() -> clientIds.stream().noneMatch(clientId -> broker.getConnection(clientId).isPresent()));
+        awaitSessionsClosed(clientIds);
         for (String clientId : clientIds) {
             assertTrue(broker.getConnection(clientId).isEmpty(), clientId + " still has a broker session");
         }
@@ -364,6 +361,19 @@ public class IotMqttWebSocketIntegrationTest {
         assertTrue(client.isConnected());
         client.disconnect();
         client.close();
+    }
+
+    private void awaitSessionsClosed(List<String> clientIds) {
+        await("MQTT sessions to close after WebSocket disconnect")
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(20))
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> {
+                    List<String> connected = clientIds.stream()
+                            .filter(clientId -> broker.getConnection(clientId).isPresent())
+                            .toList();
+                    assertEquals(List.of(), connected, "broker sessions still connected");
+                });
     }
 
     private String ws(String pathAndQuery) {

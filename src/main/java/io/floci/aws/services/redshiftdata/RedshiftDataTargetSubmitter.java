@@ -1,11 +1,8 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.redshift.RedshiftResourceType;
@@ -13,6 +10,10 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -90,11 +91,12 @@ public class RedshiftDataTargetSubmitter {
             request.put("WithEvent", statement.withEvent());
         }
 
+        // Whoever signed the request that set the delivery off is not who the call runs as.
         if (batch) {
-            RequestScopes.callAs(account, region,
+            RequestScopes.callAsService(account, region,
                     () -> redshiftDataService.batchExecuteStatement(request, region, roleArn));
         } else {
-            RequestScopes.callAs(account, region,
+            RequestScopes.callAsService(account, region,
                     () -> redshiftDataService.executeStatement(request, region, roleArn));
         }
         LOG.debugv("Submitted SQL to Redshift Data API: {0}", targetArn);
@@ -111,7 +113,7 @@ public class RedshiftDataTargetSubmitter {
         // cluster the role has to be allowed on.
         String statementTarget = request.has("ClusterIdentifier")
                 ? AwsArnUtils.Arn.of("redshift", region, account,
-                        RedshiftResourceType.CLUSTER.prefix() + request.path("ClusterIdentifier").asText()).toString()
+                        RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;
         List<Permission> permissions = permissions(
                 batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement",
@@ -132,7 +134,7 @@ public class RedshiftDataTargetSubmitter {
         List<Permission> permissions = new ArrayList<>();
         permissions.add(new Permission(action, target));
         // The Data API ignores a blank value, so it picks the credentials the same way.
-        String secret = request.path("SecretArn").asText("");
+        String secret = JsonNodes.asText(request.path("SecretArn"), "");
         if (!secret.isBlank()) {
             // A secret named without its ARN has no resource to authorize against, and the Data API
             // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
@@ -141,15 +143,15 @@ public class RedshiftDataTargetSubmitter {
             }
         } else if (request.has("WorkgroupName")) {
             permissions.add(new Permission("redshift-serverless:GetCredentials", target));
-        } else if (request.has("ClusterIdentifier") && !request.path("DbUser").asText("").isBlank()) {
-            String cluster = request.path("ClusterIdentifier").asText();
+        } else if (request.has("ClusterIdentifier") && !JsonNodes.asText(request.path("DbUser"), "").isBlank()) {
+            String cluster = JsonNodes.asText(request.path("ClusterIdentifier"));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + request.path("DbUser").asText())
+                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + JsonNodes.asText(request.path("DbUser")))
                             .toString()));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
-                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + request.path("Database").asText()).toString()));
+                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + JsonNodes.asText(request.path("Database"))).toString()));
         }
         return permissions;
     }

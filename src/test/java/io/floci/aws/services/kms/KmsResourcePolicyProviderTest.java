@@ -1,7 +1,6 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +11,8 @@ import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -28,7 +29,7 @@ class KmsResourcePolicyProviderTest {
     private static final String ARN = "arn:aws:kms:" + REGION + ":" + OWNER + ":key/" + KEY_ID;
     private final InMemoryStorage<String, KmsKey> keys = new InMemoryStorage<>();
     private final InMemoryStorage<String, KmsGrant> grants = new InMemoryStorage<>();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RequestContext request = mock(RequestContext.class);
     private final KmsService service = new KmsService(
             new AccountAwareStorageBackend<>(keys, null, OWNER),
@@ -71,13 +72,13 @@ class KmsResourcePolicyProviderTest {
         assertTrue(policies.stream().allMatch(ResourcePolicy::grantRequired));
         assertTrue(policies.stream().allMatch(policy -> OWNER.equals(policy.ownerAccountId())));
         JsonNode statement = mapper.readTree(policies.get(1).policyDocument()).path("Statement").get(0);
-        assertEquals("arn:aws:iam::" + CALLER + ":role/reader", statement.path("Principal").path("AWS").asText());
+        assertEquals("arn:aws:iam::" + CALLER + ":role/reader", statement.path("Principal").path("AWS").asString());
         assertEquals(List.of("kms:Decrypt", "kms:GenerateDataKey"),
                 mapper.convertValue(statement.path("Action"), List.class));
         assertEquals("blue", statement.path("Condition").path("StringEquals")
-                .path(KmsGrantConditions.encryptionContextKey("Team")).asText());
+                .path(KmsGrantConditions.encryptionContextKey("Team")).asString());
         assertEquals("Team", statement.path("Condition").path("ForAllValues:StringEqualsIgnoreCase")
-                .path("kms:EncryptionContextKeys").get(0).asText());
+                .path("kms:EncryptionContextKeys").get(0).asString());
         assertEquals(keyNames, keys.keys());
         assertEquals(grantNames, grants.keys());
         verifyNoInteractions(request);
@@ -91,14 +92,14 @@ class KmsResourcePolicyProviderTest {
         grants.put(REGION + "::grant", grant("grant", Map.of("EncryptionContextEquals", Map.of(), "SourceArn", source)));
         JsonNode symmetric = mapper.readTree(provider.getResourcePolicies("kms", ARN).get(1).policyDocument())
                 .path("Statement").get(0).path("Condition");
-        assertEquals("true", symmetric.path("Null").path("kms:EncryptionContextKeys").asText());
-        assertEquals(source, symmetric.path("StringEquals").path("aws:SourceArn").asText());
+        assertEquals("true", symmetric.path("Null").path("kms:EncryptionContextKeys").asString());
+        assertEquals(source, symmetric.path("StringEquals").path("aws:SourceArn").asString());
 
         key.setKeySpec(KmsKeySpec.RSA_2048);
         JsonNode asymmetric = mapper.readTree(provider.getResourcePolicies("kms", ARN).get(1).policyDocument())
                 .path("Statement").get(0).path("Condition");
         assertFalse(asymmetric.has("Null"));
-        assertEquals(source, asymmetric.path("StringEquals").path("aws:SourceArn").asText());
+        assertEquals(source, asymmetric.path("StringEquals").path("aws:SourceArn").asString());
     }
 
     @Test

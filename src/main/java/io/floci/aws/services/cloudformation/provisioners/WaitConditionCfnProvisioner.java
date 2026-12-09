@@ -1,56 +1,103 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.CloudFormationResourceType;
+import io.floci.aws.services.cloudformation.WaitConditionSignals;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.math.BigInteger;
-import java.net.URI;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.LongSupplier;
 
-/** Consumes real, versioned S3 signals written to a CloudFormation wait handle. */
+/**
+ * Provisions {@code AWS::CloudFormation::WaitConditionHandle} and {@code AWS::CloudFormation::WaitCondition}.
+ *
+ * <p>A handle's physical id, and so its {@code Ref}, is the URL a signal is PUT to. AWS presigns an Amazon S3 URL;
+ * Floci serves the URL itself, under the base URL a container it launches reaches it by, as a custom resource's
+ * {@code ResponseURL} is, so the user data of an EC2 instance can signal it; see {@link WaitConditionSignals}.
+ *
+ * <p>A wait condition with a {@code Handle} holds the stack until the handle has {@code Count} success signals, a
+ * failure signal, or {@code Timeout} seconds pass (User Guide, "Create wait conditions in a CloudFormation
+ * template"). It fails with the reason AWS reports, and {@code Fn::GetAtt Data} is the JSON object of the counted
+ * signals' UniqueId and Data. Its physical id, which is what {@code Ref} returns, is the handle's identity, the stack's
+ * ARN and the handle's logical id, as AWS reports it.
+ *
+ * <p>A wait condition without a {@code Handle} is the form a {@code CreationPolicy} governs, which waits for
+ * {@code SignalResource} calls. The stack executor owns that collector and waits after this provisioner returns.
+ *
+ * <p>An update that gives either resource a new physical id keeps the one it had, so a later resource's failure rolls
+ * it back; see {@link #rollbackUpdate}.
+ */
 @ApplicationScoped
 public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
-    private static final Logger LOG = Logger.getLogger(WaitConditionCfnProvisioner.class);
-    private static final String TYPE = "AWS::CloudFormation::WaitCondition";
-    private static final String SETTINGS = "__FlociWaitConditionSettings";
-    private static final Set<String> PROPERTIES = Set.of("Count", "Handle", "Timeout");
-    private static final String BUCKET_PREFIX = S3Service.INTERNAL_BUCKET_PREFIX + "cfn-wait-";
 
-    private final S3Service s3;
-    private final ObjectMapper mapper;
-    private final ContainerReachableEndpoint endpoint;
-    private final LongSupplier nanoTime;
-    private final Sleeper sleeper;
+    private static final Logger LOG = Logger.getLogger(WaitConditionCfnProvisioner.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String SNAPSHOT_ATTR = CfnRollback.WAIT_CONDITION_UPDATE_SNAPSHOT_ATTR;
+
+    public static final String HANDLE_TYPE = "AWS::CloudFormation::WaitConditionHandle";
+    public static final String WAIT_CONDITION_TYPE = "AWS::CloudFormation::WaitCondition";
+
+    /** The longest Timeout AWS accepts: "The maximum time that you can specify is 43200 seconds (12 hours)." */
+    static final long MAX_TIMEOUT_SECONDS = 43_200;
+
+    public static final String NO_SIGNALS_REASON = "CreationPolicy signals are handled by CloudFormation SignalResource.";
+
+    private final WaitConditionSignals signals;
+    private final ContainerReachableEndpoint reachableEndpoint;
+    private final ObjectMapper objectMapper;
+    private final S3WaitCondition s3Wait;
+    private final boolean requireS3Handle;
 
     @Inject
+    public WaitConditionCfnProvisioner(S3Service s3, ObjectMapper objectMapper,
+                                       ContainerReachableEndpoint endpoint, WaitConditionSignals signals) {
+        this(signals, endpoint, objectMapper, new S3WaitCondition(s3, objectMapper, endpoint,
+                System::nanoTime, Thread::sleep, signals), false);
+    }
+
     public WaitConditionCfnProvisioner(S3Service s3, ObjectMapper mapper, ContainerReachableEndpoint endpoint) {
         this(s3, mapper, endpoint, System::nanoTime, Thread::sleep);
     }
 
     WaitConditionCfnProvisioner(S3Service s3, ObjectMapper mapper, ContainerReachableEndpoint endpoint,
                                 LongSupplier nanoTime, Sleeper sleeper) {
-        this.s3 = s3;
-        this.mapper = mapper;
-        this.endpoint = endpoint;
-        this.nanoTime = nanoTime;
-        this.sleeper = sleeper;
+        this(new WaitConditionSignals(), s3, mapper, endpoint, nanoTime, sleeper);
+    }
+
+    WaitConditionCfnProvisioner(WaitConditionSignals signals, S3Service s3, ObjectMapper mapper,
+                                ContainerReachableEndpoint endpoint, LongSupplier nanoTime, Sleeper sleeper) {
+        this(signals, endpoint, mapper, new S3WaitCondition(s3, mapper, endpoint,
+                nanoTime, sleeper::sleep, signals), true);
+    }
+
+    public WaitConditionCfnProvisioner(WaitConditionSignals signals, ContainerReachableEndpoint endpoint,
+                                       ObjectMapper mapper) {
+        this(signals, endpoint, mapper, null, false);
+    }
+
+    private WaitConditionCfnProvisioner(WaitConditionSignals signals, ContainerReachableEndpoint endpoint,
+                                        ObjectMapper mapper, S3WaitCondition s3Wait, boolean requireS3Handle) {
+        this.signals = signals;
+        this.reachableEndpoint = endpoint;
+        this.objectMapper = mapper;
+        this.s3Wait = s3Wait;
+        this.requireS3Handle = requireS3Handle;
     }
 
     @FunctionalInterface
@@ -60,158 +107,182 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(TYPE);
+        return Set.of(WAIT_CONDITION_TYPE);
     }
 
     @Override
-    public void provision(StackResource resource, JsonNode properties, ProvisionContext context) {
-        if (properties == null || !properties.isObject()) {
-            throw invalid("WaitCondition requires Handle and Timeout properties.");
-        }
-        properties.fieldNames().forEachRemaining(name -> {
-            if (!PROPERTIES.contains(name)) {
-                throw invalid("WaitCondition does not support property " + name + ".");
-            }
-        });
-        Integer suppliedCount = context.resolveOptionalInt(properties, "Count");
-        int count = suppliedCount == null ? 1 : suppliedCount;
-        Integer timeout = context.resolveOptionalInt(properties, "Timeout");
-        if (count < 0 || timeout == null || timeout < 1 || timeout > 43200) {
-            throw invalid("WaitCondition Count must be nonnegative and Timeout must be from 1 to 43200 seconds.");
-        }
-        String handle = context.resolveOptional(properties, "Handle");
-        String settings = mapper.valueToTree(List.of(count, timeout, handle == null ? "" : handle)).toString();
-        if (context.isUpdate()) {
-            if (!settings.equals(resource.getAttributes().get(SETTINGS))) {
-                throw invalid("WaitCondition properties cannot be updated; create a new logical resource and handle.");
-            }
-            resource.setPhysicalId(context.priorPhysicalId());
-            resource.getAttributes().put("Id", context.priorPhysicalId());
+    public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        String handle = ctx.resolveOptional(properties, "Handle");
+        if (s3Wait != null && !HANDLE_TYPE.equals(resource.getResourceType())
+                && (requireS3Handle || handle != null && !handle.isBlank()
+                && WaitConditionSignals.tokenOf(handle).isEmpty())) {
+            s3Wait.provision(resource, properties, ctx);
             return;
         }
-        String bucket = signalBucket(handle, context);
-        resource.setPhysicalId(context.generatePhysicalName(resource.getLogicalId(), 128, false));
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        if (HANDLE_TYPE.equals(resource.getResourceType())) {
+            provisionHandle(resource, ctx);
+        } else {
+            provisionWaitCondition(resource, properties, ctx);
+        }
+    }
+
+    // A handle has no properties, so an update leaves it as it is: "Updates aren't supported for this resource." One
+    // whose id is no handle URL, the stub an older Floci gave it, gets one.
+    private void provisionHandle(StackResource resource, ProvisionContext ctx) {
+        if (WaitConditionSignals.tokenOf(resource.getPhysicalId()).isEmpty()) {
+            if (ctx.isUpdate()) {
+                snapshotBeforeUpdate(resource);
+            }
+            String token = signals.createHandle(ctx.accountId(), stackArn(ctx) + "/" + resource.getLogicalId());
+            resource.setPhysicalId(reachableEndpoint.customResourceResponseBaseUrl() + WaitConditionSignals.PATH + token);
+        }
         resource.getAttributes().put("Id", resource.getPhysicalId());
-        resource.getAttributes().put(SETTINGS, settings);
-        Map<String, String> data = awaitSignals(bucket, count, timeout);
-        // CloudFormation GetAtt returns this attribute as a JSON string.
-        resource.getAttributes().put("Data", mapper.valueToTree(data).toString());
     }
 
-    private String signalBucket(String handle, ProvisionContext context) {
-        if (handle == null || handle.isBlank()) {
-            throw invalid("WaitCondition requires a Handle; CreationPolicy resource signals are not supported.");
+    private void provisionWaitCondition(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        String handleUrl = blankToNull(ctx.resolveOptional(properties, "Handle"));
+        if (handleUrl == null) {
+            if (!AwsArnUtils.isArn(resource.getPhysicalId())) {
+                if (ctx.isUpdate()) {
+                    snapshotBeforeUpdate(resource);
+                }
+                resource.setPhysicalId(stackArn(ctx) + "/" + resource.getLogicalId());
+            }
+            resource.getAttributes().put("Id", resource.getPhysicalId());
+            resource.setStatusReason(NO_SIGNALS_REASON);
+            return;
         }
-        URI uri;
+        // Each property reads "Updates aren't supported": an update waits again only on a new handle, which is
+        // what AWS asks for each time a resource with a wait condition is updated (WaitConditionHandle, Template
+        // Reference), and keeps the Data of the signals that completed it otherwise.
+        if (ctx.isUpdate() && handleUrl.equals(priorHandle(ctx))) {
+            return;
+        }
+        int count = count(properties, ctx);
+        Duration timeout = timeout(properties, ctx);
+        Optional<String> token = WaitConditionSignals.tokenOf(handleUrl);
+        Optional<String> knownId = token.flatMap(value -> signals.handleIdForAccountRegion(
+                value, ctx.accountId(), ctx.region()));
+        String physicalId = knownId.orElseGet(() -> stackArn(ctx) + "/" + resource.getLogicalId());
+        if (knownId.isEmpty()) {
+            token = Optional.empty();
+        }
+        WaitConditionSignals.Outcome outcome = signals.await(token.orElse(null), count, timeout,
+                Objects.requireNonNullElse(ctx.engine().stackId(), ""));
+        if (outcome.result() != WaitConditionSignals.Outcome.Result.SUCCESS) {
+            LOG.infov("Wait condition {0} in stack {1} failed: {2}", resource.getLogicalId(), ctx.stackName(),
+                    outcome.reason());
+            throw new AwsException("WaitConditionFailed", outcome.reason(), 400);
+        }
+        if (ctx.isUpdate()) {
+            snapshotBeforeUpdate(resource);
+        }
+        resource.setPhysicalId(physicalId);
+        resource.getAttributes().put("Id", physicalId);
         try {
-            uri = URI.create(handle);
-        } catch (IllegalArgumentException failure) {
-            throw invalid("WaitCondition Handle must be a local CloudFormation wait handle.");
+            resource.getAttributes().put("Data", objectMapper.writeValueAsString(outcome.data()));
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not write the signal data of " + resource.getLogicalId(), e);
         }
-        URI reachable = URI.create(endpoint.baseUrl(false));
-        String path = uri.getRawPath();
-        if (!reachable.getScheme().equals(uri.getScheme())
-                || !reachable.getRawAuthority().equals(uri.getRawAuthority())
-                || uri.getRawQuery() == null || uri.getRawFragment() != null
-                || path == null || !path.startsWith("/" + BUCKET_PREFIX) || !path.endsWith("/signals")) {
-            throw invalid("WaitCondition Handle must be a local CloudFormation wait handle.");
-        }
-        String bucket = path.substring(1, path.length() - "/signals".length());
-        if (bucket.contains("/") || !s3.isServiceOwnedBucket(bucket)
-                || !context.accountId().equals(s3.getBucketOwnerAccountId(bucket))
-                || !context.region().equals(s3.getBucketRegion(bucket))) {
-            throw invalid("WaitCondition Handle must belong to this account and Region.");
-        }
-        return bucket;
     }
 
-    private Map<String, String> awaitSignals(String bucket, int count, int timeout) {
-        Map<String, String> data = new LinkedHashMap<>();
-        Set<String> observed = new HashSet<>();
-        long deadline = nanoTime.getAsLong() + Duration.ofSeconds(timeout).toNanos();
-        while (data.size() < count) {
-            if (nanoTime.getAsLong() >= deadline) {
-                throw timedOut(timeout, count, data.size());
-            }
-            for (S3Object version : signalVersions(bucket)) {
-                if (version.isDeleteMarker() || !observed.add(version.getVersionId())) {
-                    continue;
-                }
-                JsonNode signal;
-                try {
-                    signal = mapper.readTree(s3.getObject(bucket, "signals", version.getVersionId()).getData());
-                } catch (IOException failure) {
-                    LOG.debugv("Ignoring malformed wait-condition signal version {0}", version.getVersionId());
-                    continue;
-                }
-                if (!validSignal(signal)) {
-                    LOG.debugv("Ignoring invalid wait-condition signal version {0}", version.getVersionId());
-                    continue;
-                }
-                String id = signal.get("UniqueId").textValue();
-                if (data.containsKey(id)) {
-                    continue;
-                }
-                if ("FAILURE".equals(signal.get("Status").textValue())) {
-                    throw invalid("WaitCondition received FAILURE for " + id
-                            + ": " + signal.get("Reason").textValue());
-                }
-                data.put(id, signal.get("Data").textValue());
-                if (data.size() >= count) {
-                    return data;
-                }
-            }
-            long remaining = deadline - nanoTime.getAsLong();
-            if (remaining <= 0) {
-                throw timedOut(timeout, count, data.size());
-            }
-            try {
-                sleeper.sleep(Duration.ofNanos(Math.min(remaining, Duration.ofMillis(50).toNanos())));
-            } catch (InterruptedException failure) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting for CloudFormation signals", failure);
-            }
+    // The physical id and the attributes this provisioner sets, as the resource had them before the update changes them.
+    private static void snapshotBeforeUpdate(StackResource resource) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("physicalId", resource.getPhysicalId());
+        snapshot.put("Id", resource.getAttributes().get("Id"));
+        snapshot.put("Data", resource.getAttributes().get("Data"));
+        resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private static String priorHandle(ProvisionContext ctx) {
+        JsonNode prior = ctx.priorProperties();
+        if (prior == null || !prior.has("Handle")) {
+            return null;
         }
-        return data;
+        return blankToNull(ctx.priorEngine().resolve(prior.get("Handle")));
     }
 
-    private List<S3Object> signalVersions(String bucket) {
-        List<S3Object> versions = new ArrayList<>();
-        S3Service.ListVersionsResult page;
-        String keyMarker = null;
-        String versionMarker = null;
-        do {
-            page = s3.listObjectVersions(bucket, "signals", null, 1000, keyMarker, versionMarker);
-            page.versions().stream().filter(object -> "signals".equals(object.getKey())).forEach(versions::add);
-            keyMarker = page.nextKeyMarker();
-            versionMarker = page.nextVersionIdMarker();
-        } while (page.isTruncated());
-        // The persisted S3 sequencer orders writes even within one timestamp millisecond.
-        versions.sort(Comparator.comparing(object -> object.getEventSequencer() == null
-                ? BigInteger.ZERO : new BigInteger(object.getEventSequencer(), 16)));
-        return versions;
+    // "If not specified, the default value is 1."
+    private static int count(JsonNode properties, ProvisionContext ctx) {
+        Integer count = ctx.resolveOptionalInt(properties, "Count");
+        if (count == null) {
+            return 1;
+        }
+        if (count < 1) {
+            throw new AwsException("ValidationError", "Count must be at least 1.", 400);
+        }
+        return count;
     }
 
-    private static boolean validSignal(JsonNode signal) {
-        return signal != null && signal.isObject()
-                && List.of("Status", "UniqueId", "Data", "Reason").stream()
-                .allMatch(name -> signal.has(name) && signal.get(name).isTextual())
-                && !signal.get("UniqueId").textValue().isEmpty()
-                && Set.of("SUCCESS", "FAILURE").contains(signal.get("Status").textValue());
+    // A whole number of seconds, written as a string or a number, up to 12 hours.
+    private static Duration timeout(JsonNode properties, ProvisionContext ctx) {
+        String value = blankToNull(ctx.resolveOptional(properties, "Timeout"));
+        long seconds;
+        try {
+            seconds = value == null ? -1 : Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            seconds = -1;
+        }
+        if (seconds < 0 || seconds > MAX_TIMEOUT_SECONDS) {
+            throw new AwsException("ValidationError",
+                    "Timeout must be a number of seconds from 0 to " + MAX_TIMEOUT_SECONDS + ".", 400);
+        }
+        return Duration.ofSeconds(seconds);
+    }
+
+    private static String stackArn(ProvisionContext ctx) {
+        String stackId = ctx.engine().stackId();
+        if (AwsArnUtils.isArn(stackId)) {
+            return stackId;
+        }
+        return AwsArnUtils.Arn.of("cloudformation", ctx.region(), ctx.accountId(),
+                CloudFormationResourceType.STACK.resource(Objects.requireNonNullElse(ctx.stackName(), "") + "/" + UUID.randomUUID())).toString();
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     @Override
+    public void delete(StackResource resource, String region) {
+        if (HANDLE_TYPE.equals(resource.getResourceType())) {
+            WaitConditionSignals.tokenOf(resource.getPhysicalId()).ifPresent(signals::removeHandle);
+        }
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    /**
+     * Puts back the physical id, {@code Id} and {@code Data} the snapshot holds: a wait condition the update moved to
+     * a new handle names the old one again, with the data of the signals that completed it, and a handle the update
+     * gave a URL in place of an older Floci's stub id gets the stub id back and its new handle is forgotten. Without a
+     * snapshot the update changed neither, so there is nothing to undo.
+     */
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
-        // Changed properties fail before mutation; unchanged properties retain their result.
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return true;
+        }
+        if (HANDLE_TYPE.equals(resource.getResourceType())) {
+            WaitConditionSignals.tokenOf(resource.getPhysicalId()).ifPresent(signals::removeHandle);
+        }
+        resource.setPhysicalId(CfnRollback.snapshotText(snapshot, "physicalId"));
+        for (String attribute : List.of("Id", "Data")) {
+            String value = CfnRollback.snapshotText(snapshot, attribute);
+            if (value == null) {
+                resource.getAttributes().remove(attribute);
+            } else {
+                resource.getAttributes().put(attribute, value);
+            }
+        }
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException("ValidationError", message, 400);
-    }
-
-    private static AwsException timedOut(int timeout, int required, int observed) {
-        return invalid("WaitCondition timed out after " + timeout + " seconds: received "
-                + observed + " of " + required + " required unique success signals.");
     }
 }

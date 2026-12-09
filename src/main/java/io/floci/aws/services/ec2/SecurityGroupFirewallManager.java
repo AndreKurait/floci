@@ -5,12 +5,16 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
+import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.dns.DnsAnswer;
@@ -28,6 +32,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.core.docker.LabelAliases;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -37,6 +42,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -180,6 +186,28 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
             return Optional.empty();
         }
         return Optional.of(type == 1 ? DnsAnswer.records(List.of(connection.address()), 5) : DnsAnswer.noData());
+    }
+
+    @Override
+    public Set<String> gatewayEndpointServices(String clientAddress) {
+        DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);
+        ProtectedEndpoint current = origin == null ? null : endpoints.get(origin.eniId());
+        if (current == null || current.dnsOrigin() != origin || vpcRouting == null || vpcRouting.isUnsatisfied()) {
+            return Set.of();
+        }
+        ClientVpc vpc = origin.vpc();
+        return vpcRouting.get().gatewayEndpointServices(vpc.accountId(), vpc.region(), vpc.vpcId(), origin.eniId());
+    }
+
+    @Override
+    public Set<String> interfaceEndpointNames(String clientAddress) {
+        DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);
+        ProtectedEndpoint current = origin == null ? null : endpoints.get(origin.eniId());
+        if (current == null || current.dnsOrigin() != origin || vpcRouting == null || vpcRouting.isUnsatisfied()) {
+            return Set.of();
+        }
+        ClientVpc vpc = origin.vpc();
+        return vpcRouting.get().interfaceEndpointNames(vpc.accountId(), vpc.region(), vpc.vpcId());
     }
 
     void startDnsOriginObserver(@Observes StartupEvent event) {
@@ -483,7 +511,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         }
         try {
             String owner = ContainerStorageHelper.ownerIdentity(config);
-            ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+            LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
             List<Container> survivors = aliases.listByLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"),
                             filter -> dockerClient.listContainersCmd().withShowAll(true)
                                     .withLabelFilter(filter).exec(),
@@ -816,6 +844,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 } else {
                     endpoints.put(endpoint.eniId(), previous);
                 }
+                if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
+                    // Registration may have reserved a public address before route reconciliation failed.
+                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>()).add(helperId);
+                }
             }
             try {
                 quarantine(helperId);
@@ -833,7 +865,8 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
      */
     void admit(String eniId, boolean awaitPeers) {
         ProtectedEndpoint target = endpoints.get(eniId);
-        install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(), false);
+        install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(),
+                publicInstanceAddresses(), false);
         Arrival arrival = currentArrival;
         currentArrival = null;
         arrived(arrival);
@@ -1310,6 +1343,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         converge(true);
     }
 
+    private int policyWriteConcurrency() {
+        return config.network().securityGroupEnforcement().policyWriteConcurrency();
+    }
+
     private void retireStoppedHelpers() {
         List<Map.Entry<String, ProtectedEndpoint>> snapshot = new ArrayList<>(endpoints.entrySet());
         Map<String, Boolean> running = new ConcurrentHashMap<>();
@@ -1328,7 +1365,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 });
             }
         }
-        PolicyApplyBatch.run(inspections);
+        PolicyApplyBatch.run(inspections, policyWriteConcurrency());
         List<String> helpers = new ArrayList<>();
         for (Map.Entry<String, ProtectedEndpoint> entry : snapshot) {
             if (!running.get(entry.getValue().helperId()) && endpoints.get(entry.getKey()) == entry.getValue()) {
@@ -1392,6 +1429,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         List<SelfAddress> self = selfAddresses();
         for (int round = 0; round < 3; round++) {
             List<SecurityGroupNftCompiler.Endpoint> peers = peerEndpoints();
+            // Read once per round, as the peers are: VPC routing holds its monitor across Docker I/O, so a
+            // read per target made one pass wait behind each routing reconciliation in turn, with this
+            // monitor held.
+            Set<String> publicInstances = publicInstanceAddresses();
             List<ProtectedEndpoint> order = new ArrayList<>(endpoints.values());
             order.sort(Comparator.comparing(target -> target.endpoint().eniId()));
             // Freeze the partition before any install can teach a peer another identity.
@@ -1407,11 +1448,12 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
             boolean changed = false;
             for (ProtectedEndpoint target : unknown) {
                 // Withdraw old accepts before any peer learns a changed identity.
-                changed |= install(target, peers, vpcResolvers, origins, self, force && round == 0);
+                changed |= install(target, peers, vpcResolvers, origins, self, publicInstances,
+                        force && round == 0);
             }
             List<Installation> plans = new ArrayList<>();
             for (ProtectedEndpoint target : stable) {
-                plans.add(plan(target, peers, vpcResolvers, origins, self, force && round == 0));
+                plans.add(plan(target, peers, vpcResolvers, origins, self, publicInstances, force && round == 0));
             }
             Map<String, List<Installation>> byHelper = new LinkedHashMap<>();
             for (Installation plan : plans) {
@@ -1426,7 +1468,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                 for (Installation plan : batch) {
                     apply(plan.state().helperId(), plan.state().rules());
                 }
-            }).toList());
+            }).toList(), policyWriteConcurrency());
             for (Installation plan : plans) {
                 applied.put(plan.eniId(), plan.state());
                 retiredDevices.remove(plan.eniId());
@@ -1452,8 +1494,8 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
     /** Installs {@code target}'s policy toward the peers that enforce its identity; true when Docker ran. */
     private boolean install(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
                             List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
-                            List<SelfAddress> self, boolean force) {
-        Installation plan = plan(target, peers, vpcResolvers, origins, self, force);
+                            List<SelfAddress> self, Set<String> publicInstances, boolean force) {
+        Installation plan = plan(target, peers, vpcResolvers, origins, self, publicInstances, force);
         if (plan.changed()) {
             applied.remove(plan.eniId());
             apply(plan.state().helperId(), plan.state().rules());
@@ -1465,7 +1507,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
 
     private Installation plan(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
                               List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
-                              List<SelfAddress> self, boolean force) {
+                              List<SelfAddress> self, Set<String> publicInstances, boolean force) {
         String eniId = target.endpoint().eniId();
         Set<String> admitted = endpoints.values().stream()
                 .filter(peer -> peer != target && knows(peer, target))
@@ -1478,9 +1520,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         List<AttachedPolicy> held = attachedOf(eniId);
         StringBuilder compiled = new StringBuilder(SecurityGroupNftCompiler.compile(target.endpoint(), peers,
                 target.prefixLists(), vpcResolvers, isolatedAddressSpaces(), peer -> admittedPeers.contains(peer.eniId()),
-                origins, emulatorAddresses(target.endpoint(), self),
-                vpcRouting == null || vpcRouting.isUnsatisfied()
-                        ? Set.of() : vpcRouting.get().publicInstanceAddresses(),
+                origins, emulatorAddresses(target.endpoint(), self), publicInstances,
                 held.stream().map(AttachedPolicy::device).toList()));
         for (AttachedPolicy policy : held) {
             compiled.append(SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), peers,
@@ -1992,6 +2032,26 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
                                   SecurityGroupNftCompiler.AttachedDevice device,
                                   Map<String, List<String>> prefixLists) {}
 
+    /**
+     * Starts again the protected helper {@code helperId}, stopped by a Docker or host restart, with its default-deny
+     * table, before any workload of its namespace runs: a restarted container gets a new network namespace, without
+     * the table {@link #createNamespace} applied. {@link #register} then loads its policy, as at launch.
+     *
+     * @return the helper's addresses
+     */
+    public Namespace restartNamespace(String helperId) {
+        if (!enabled()) {
+            throw new IllegalStateException("Security-group enforcement is disabled");
+        }
+        dockerClient.startContainerCmd(helperId).exec();
+        Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(helperId).exec()
+                .getNetworkSettings().getNetworks();
+        String ip = firstAddress(networks, ContainerNetwork::getIpAddress)
+                .orElseThrow(() -> new IllegalStateException("Namespace helper has no Docker IP"));
+        apply(helperId, SecurityGroupNftCompiler.initialRuleset());
+        return new Namespace(helperId, ip, firstAddress(networks, ContainerNetwork::getGlobalIPv6Address).orElse(null));
+    }
+
     public Namespace createSharedNamespace(String service, String resourceId, String accountId, String region,
                                            Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                            Map<String, String> extraLabels, String hostIp, List<String> linkLocalIps) {
@@ -2091,6 +2151,93 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource {
         }
     }
 
+    /**
+     * Runs {@code script} ({@code sh -c}) in the network namespace of {@code containerId}, from a container of the
+     * helper image that joins that namespace with {@code CAP_NET_ADMIN} and is removed afterwards. It needs nothing
+     * from the container's own image, and works whether security groups are enforced or not: {@code containerId} is
+     * then a firewall helper or the workload itself.
+     *
+     * @return the script's exit code and output; a script that didn't finish within {@code timeoutSeconds} is
+     *     reported as timed out, and its container removed
+     */
+    public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
+        ensureHelperImage();
+        HostConfig hostConfig = HostConfig.newHostConfig().withNetworkMode("container:" + containerId).withCapAdd(Capability.NET_ADMIN);
+        String runnerId = dockerClient.createContainerCmd(config.network().securityGroupEnforcement().helperImage()).withHostConfig(hostConfig).withLabels(runnerLabels()).withEntrypoint("sh", "-c").withCmd(script).exec().getId();
+        try {
+            dockerClient.startContainerCmd(runnerId).exec();
+            Integer status;
+            WaitContainerResultCallback wait = dockerClient.waitContainerCmd(runnerId).exec(new WaitContainerResultCallback());
+            try {
+                status = wait.awaitStatusCode(timeoutSeconds, TimeUnit.SECONDS);
+            } catch (DockerClientException e) {
+                return new ContainerExec.Result(-1, output(runnerId), "", true);
+            } finally {
+                try {
+                    wait.close();
+                } catch (IOException e) {
+                    LOG.debugv("Could not close the wait for runner {0}: {1}", runnerId, e.getMessage());
+                }
+            }
+            return new ContainerExec.Result(status == null ? -1 : status, output(runnerId), "", false);
+        } finally {
+            removeRunner(runnerId);
+        }
+    }
+
+    /**
+     * Removes a {@link #runInNamespace} container, which is routine, unlike the stale ones lifecycle cleanup reports.
+     */
+    private void removeRunner(String runnerId) {
+        try {
+            dockerClient.removeContainerCmd(runnerId).withForce(true).exec();
+        } catch (NotFoundException ignored) {
+            // Already gone.
+        } catch (Exception e) {
+            LOG.warnv("Could not remove network namespace runner {0}: {1}", runnerId, e.getMessage());
+        }
+    }
+
+    /**
+     * A runner's labels: this deployment's, so one left by a Floci that died mid-run can be told from another's.
+     */
+    private Map<String, String> runnerLabels() {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        return labels;
+    }
+
+    /**
+     * Both streams of the container {@code containerId}, as it wrote them.
+     */
+    private String output(String containerId) {
+        StringBuilder output = new StringBuilder();
+        try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<Frame>() {
+
+            @Override
+            public void onNext(Frame frame) {
+                output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+            }
+        }) {
+            dockerClient.logContainerCmd(containerId).withStdOut(true).withStdErr(true).exec(callback).awaitCompletion(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            output.append("(output unavailable: ").append(e.getMessage()).append(')');
+        }
+        return output.toString();
+    }
+
+    /**
+     * The network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local one, for
+     * another container that works on network namespaces, as a VPC peering router does.
+     */
+    public String networkHelperImage() {
+        ensureHelperImage();
+        return config.network().securityGroupEnforcement().helperImage();
+    }
+
+    /** The address on any attached Docker network that {@code pick} gives, the first one set. */
     static Optional<String> firstAddress(Map<String, ContainerNetwork> networks,
                                          Function<ContainerNetwork, String> pick) {
         return networks == null ? Optional.empty() : networks.values().stream().map(pick)

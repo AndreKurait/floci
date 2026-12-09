@@ -22,7 +22,7 @@ import jakarta.ws.rs.core.UriInfo;
  * <p>Shared between {@link SharedTagsController} (mounted at {@code /tags}) and
  * {@link V1TagsController} (mounted at {@code /v1/tags}).
  */
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @RegisterForReflection(fields = false)
 public abstract class AbstractTagsController {
 

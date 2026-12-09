@@ -267,7 +267,7 @@ class Ec2VpcEndpointServiceSdkIntegrationTest {
             iam.createUser(r -> r.userName(userName));
             AccessKey key = iam.createAccessKey(r -> r.userName(userName)).accessKey();
             ServiceConfiguration service = provider.ec2.createVpcEndpointServiceConfiguration(r -> r
-                    .networkLoadBalancerArns(provider.nlbArn)).serviceConfiguration();
+                    .networkLoadBalancerArns(provider.nlbArn).acceptanceRequired(false)).serviceConfiguration();
             String userArn = "arn:aws:iam::" + CONSUMER + ":user/" + userName;
             provider.ec2.modifyVpcEndpointServicePermissions(r -> r.serviceId(service.serviceId())
                     .addAllowedPrincipals(userArn));

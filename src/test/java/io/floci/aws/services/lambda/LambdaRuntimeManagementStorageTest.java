@@ -1,8 +1,7 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -15,6 +14,8 @@ import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -40,7 +41,7 @@ import static org.mockito.Mockito.mock;
 
 class LambdaRuntimeManagementStorageTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, LambdaFunction>> FUNCTIONS = new TypeReference<>() {};
     private static final TypeReference<Map<String, LambdaRuntimeManagementConfig>> SETTINGS = new TypeReference<>() {};
     @TempDir
@@ -364,6 +365,17 @@ class LambdaRuntimeManagementStorageTest {
                 throw new IllegalStateException("injected setting delete failure");
             }
             super.deleteAllAtomically(keys);
+        }
+
+        @Override
+        public void applyAtomically(Map<String, LambdaRuntimeManagementConfig> entries, Set<String> keys) {
+            if (failPut && !entries.isEmpty()) {
+                throw new IllegalStateException("injected setting write failure");
+            }
+            if (failDelete && !keys.isEmpty()) {
+                throw new IllegalStateException("injected setting delete failure");
+            }
+            super.applyAtomically(entries, keys);
         }
     }
 }

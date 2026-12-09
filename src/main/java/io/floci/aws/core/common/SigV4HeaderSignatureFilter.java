@@ -13,6 +13,7 @@ import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
 import io.floci.aws.services.apigateway.ApiGatewayUserRequestController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestController;
+import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.DerivedSigningKeyController;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestBodyReader;
@@ -82,7 +83,12 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  * through {@code S3HeaderSignatureFilter}, one for the API Gateway execute controllers through
  * {@code ExecuteApiSigV4Authorizer}, which decides per method whether IAM auth applies at all, and
  * one for {@code AppSyncExecutionController} (GraphQL) through AppSync's {@code IamAuthValidator},
- * which answers in the {@code UnauthorizedException} envelope AppSync clients parse.
+ * which answers in the {@code UnauthorizedException} envelope AppSync clients parse. The query
+ * signature of a viewer request a distribution serves ({@code CloudFrontServingController}) is not
+ * checked here: CloudFront verifies no SigV4 signature, and passes on to the origin only the query
+ * string and headers the matched behavior's policies forward, so S3 verifies a presigned URL against
+ * its own host. A viewer {@code Authorization} header is still verified here, because the in-process
+ * S3 origin's OAC {@code no-override} reads take their principal from it.
  * Everything else is verified here, S3 Control included, whatever service its scope names.
  *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
@@ -193,6 +199,9 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         String authorization = ctx.getHeaderString("Authorization");
+        if (resource == CloudFrontServingController.class && isBlank(authorization)) {
+            return;
+        }
         MultivaluedMap<String, String> query = ctx.getUriInfo().getQueryParameters();
         boolean presigned = isBlank(authorization) && query.containsKey("X-Amz-Credential");
         SigV4AuthorizationHeader signed;
@@ -556,7 +565,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         String contentType = requestContentType(ctx);
         if (isCbor(ctx, contentType)) {
             ctx.abortWith(CborErrorResponses.of(new AwsException(jsonCode, message, status),
-                    CborErrorResponses.mediaTypeFor(contentType)));
+                    CborErrorResponses.mediaTypeFor(contentType), ProtocolClaim.serviceOf(ctx)));
             return;
         }
         if (isFormEncoded(ResteasyRequests.mediaType(ctx))

@@ -1,8 +1,8 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
@@ -24,6 +24,7 @@ import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -72,7 +73,7 @@ class ElbClassicRuntimeReconciliationTest {
         doReturn(AccountAwareStorageBackend.inMemory(ACCOUNT)).when(factory)
                 .create(eq("elb"), eq("elb-classic-frontends.json"), any());
         manager = new ElbClassicFrontendManager(config, ec2, firewall, networks,
-                mock(ContainerBuilder.class), lifecycle, new ObjectMapper(), mock(IamService.class),
+                mock(ContainerBuilder.class), lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                 mock(AcmService.class), mock(VpcRoutingManager.class), factory);
         manager.initialize();
         Field worker = ElbClassicFrontendManager.class.getDeclaredField("drainWorker");

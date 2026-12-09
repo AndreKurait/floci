@@ -1,6 +1,6 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.appconfig.model.CreateDeploymentStrategyR
 import software.amazon.awssdk.services.appconfig.model.ListApplicationsResponse;
 import software.amazon.awssdk.services.appconfig.model.ListDeploymentStrategiesResponse;
 import software.amazon.awssdk.services.sts.StsClient;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -287,7 +288,7 @@ class AppConfigTagOnCreateIntegrationTest {
 
     private SignedIamUsers.User user(List<Map<String, Object>> statements) throws Exception {
         return SignedIamUsers.createUser(endpoint, "schema-iam-", "validate",
-                new ObjectMapper().writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements)));
+                JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements)));
     }
 
     private void assertCaller(SignedIamUsers.User user, Region region) {

@@ -52,6 +52,39 @@ The bridge forwards HTTP and TLS bytes to Floci's container-reachable API
 listener. The client keeps its AWS hostname, protocol and certificate verification.
 Use the ordinary TLS configuration and install Floci's CA for HTTPS.
 
+### Gateway endpoints
+
+An `available` Gateway endpoint for `com.amazonaws.<region>.s3` or `.dynamodb` serves the
+subnets whose effective route table (the explicit association, else the main table) it lists.
+For a known VPC client in such a subnet, same-region S3 names (virtual-hosted, path-style,
+dual-stack, access point and the legacy `s3-<region>` and global forms) resolve to `192.0.2.3`,
+and `dynamodb.<region>` to `192.0.2.4`. Every other name, and every other subnet, keeps
+`192.0.2.1`. The caller's namespace translates ports 80 and 443 of the admitted address to the
+public API bridge's backend (the configured upstream, or Floci's listener) and sends it over its own
+Docker transport from that transport's address. The backend must be a member of that bridge;
+otherwise the destination stays dropped. No NAT or internet gateway is involved, and the rest of
+the public API stays unreachable from an isolated subnet. Security groups judge the translated
+traffic by its original destination. Creating, modifying or deleting a Gateway endpoint, and route
+table association changes, reconcile the routes; a revoked destination is dropped again, and a
+client that cached the old answer keeps timing out until the 60-second TTL expires. Endpoint policies
+and the `aws:SourceVpce` condition key are not applied, and a security-group rule that names the
+service's managed prefix list does not match these addresses.
+
+### Interface endpoints with private DNS
+
+An `available` Interface endpoint to an AWS service in the caller's region, with
+`PrivateDnsEnabled`, serves every client in its VPC, as private DNS does on AWS. For a known VPC
+client, the private DNS name the endpoint lists in `DnsEntries` (for example
+`inspector-scan.<region>.amazonaws.com`, or every name below `*.dkr.ecr.<region>.amazonaws.com`)
+resolves to `192.0.2.5`, one address for every such endpoint: the Host header or TLS SNI selects
+the service, as on `192.0.2.1`. That address is admitted, translated and judged by security groups
+exactly like a Gateway endpoint destination, from any subnet of the VPC. Names of services without
+such an endpoint keep `192.0.2.1`, and a Gateway endpoint keeps its own names. Creating, modifying
+(including `PrivateDnsEnabled`) and deleting the endpoint reconcile the routes; a failed lookup keeps
+`192.0.2.1`. Endpoint-specific `vpce-*` names, endpoint services (`vpce-svc-*`, which have no private
+name and whose traffic is not modelled), the endpoint's subnets and security groups, and its policy
+are not applied: the destination is the public API backend, not the endpoint's interfaces.
+
 ### Owned HTTPS listeners through the public bridge
 
 `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_NATIVE_HTTPS=true` sends the bridge's

@@ -25,11 +25,15 @@ import software.amazon.awssdk.services.sqs.model.SqsException;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -58,6 +62,110 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void queueUrlLookupRequiresTheOwnersArnAndHonorsExplicitDeny() {
+        SqsTestQueue queue = queue();
+        queue.addPermission("url-scoped", OTHER, "GetQueueUrl");
+        String ownerOnly = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        ownerRequest(user(OTHER, ownerOnly), queue).statusCode(200).body(containsString(queue.url()));
+        String callerOnly = ownerOnly.replace(OWNER, OTHER);
+        ownerRequest(user(OTHER, callerOnly), queue).statusCode(403);
+        String denied = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"sqs:GetQueueUrl","Resource":"*"},
+                 {"Effect":"Deny","Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        ownerRequest(user(OTHER, denied), queue).statusCode(403);
+    }
+
+    @Test
+    void anEmptyOwnerUsesTheCallersQueueAndStillEnforcesItsPolicy() {
+        SqsTestQueue queue = queue();
+        String scoped = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        String allowed = user(OWNER, scoped);
+        String denied = user(OWNER, scoped.replace("\"Allow\"", "\"Deny\""));
+        ownerRequest(allowed, queue, "").statusCode(200).body(containsString(queue.url()));
+        jsonOwnerRequest(allowed, queueName(queue), "").statusCode(200).body("QueueUrl", is(queue.url()));
+        ownerRequest(denied, queue, "").statusCode(403);
+        jsonOwnerRequest(denied, queueName(queue), "").statusCode(400).body("__type", is("AccessDeniedException"));
+    }
+
+    @Test
+    void aMalformedOwnerNeverFallsBackToAnExistingCallersQueue() {
+        SqsTestQueue queue = queue();
+        String allowed = user(OWNER, READ_ONLY);
+        ownerRequest(allowed, queue, "not-an-account").statusCode(400)
+                .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
+        jsonOwnerRequest(allowed, queueName(queue), "not-an-account").statusCode(400)
+                .body("__type", is("QueueDoesNotExist"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aQueueNameCannotRedirectTheAuthorizedOwner(boolean json) {
+        SqsTestQueue queue = queue();
+        queue.setPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*",
+                 "Action":"sqs:GetQueueUrl","Resource":"*"}]}
+                """);
+        String denied = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"sqs:GetQueueUrl","Resource":"*"},
+                 {"Effect":"Deny","Action":"sqs:GetQueueUrl","Resource":"%s"}]}
+                """.formatted(queue.arn());
+        String caller = user(OTHER, READ_ONLY);
+        String name = OWNER + "/" + queueName(queue);
+        if (json) {
+            jsonOwnerRequest(caller, name, OTHER).statusCode(400).body("__type", is("QueueDoesNotExist"));
+        } else {
+            given().port(baseUri.getPort()).header("Authorization", auth(caller, "sqs"))
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "GetQueueUrl").formParam("Version", "2012-11-05")
+                    .formParam("QueueName", name).formParam("QueueOwnerAWSAccountId", OTHER)
+                    .post("/").then().statusCode(400)
+                    .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
+        }
+        ownerRequest(user(OTHER, READ_ONLY), queue).statusCode(200).body(containsString(queue.url()));
+        ownerRequest(user(OTHER, denied), queue).statusCode(403);
+    }
+
+    @Test
+    void aStructuredOwnerDoesNotMeanTheCallersAccount() {
+        SqsTestQueue queue = queue();
+        String caller = user(OWNER, READ_ONLY);
+        for (Object owner : List.of(Map.of(), List.of(), true, 451)) {
+            jsonOwnerRequest(caller, queueName(queue), owner).statusCode(400)
+                    .body("__type", is("com.amazon.coral.service#SerializationException"));
+        }
+        jsonOwnerRequest(caller, queueName(queue), 451).statusCode(400)
+                .body("Message", is("NUMBER_VALUE cannot be converted to String"));
+        jsonOwnerRequest(caller, queueName(queue), Map.of()).statusCode(400)
+                .body("Message", is("Start of structure or map found where not expected"));
+        jsonOwnerRequest(caller, queueName(queue), "").statusCode(200).body("QueueUrl", is(queue.url()));
+        jsonOwnerRequest(caller, queueName(queue), null).statusCode(200).body("QueueUrl", is(queue.url()));
+    }
+
+    @Test
+    void aNonStringQueueNameUsesTheSameDeserializerAsTheOwner() {
+        SqsTestQueue queue = queue();
+        String caller = user(OWNER, READ_ONLY);
+        for (Object name : List.of(Map.of(), List.of(), true, 451)) {
+            jsonOwnerRequest(caller, name, OWNER).statusCode(400)
+                    .body("__type", is("com.amazon.coral.service#SerializationException"));
+        }
+        jsonOwnerRequest(caller, 451, OWNER).statusCode(400)
+                .body("Message", is("NUMBER_VALUE cannot be converted to String"));
+        jsonOwnerRequest(caller, Map.of(), OWNER).statusCode(400)
+                .body("Message", is("Start of structure or map found where not expected"));
+        jsonOwnerRequest(caller, queueName(queue), OWNER).statusCode(200).body("QueueUrl", is(queue.url()));
     }
 
     @Test
@@ -235,10 +343,24 @@ class SqsQueuePolicyEnforcementIntegrationTest {
     }
 
     private ValidatableResponse ownerRequest(String accessKey, SqsTestQueue queue) {
+        return ownerRequest(accessKey, queue, OWNER);
+    }
+
+    private ValidatableResponse ownerRequest(String accessKey, SqsTestQueue queue, String owner) {
         return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "GetQueueUrl").formParam("Version", "2012-11-05")
-                .formParam("QueueName", queueName(queue)).formParam("QueueOwnerAWSAccountId", OWNER)
+                .formParam("QueueName", queueName(queue)).formParam("QueueOwnerAWSAccountId", owner)
+                .post("/").then();
+    }
+
+    private ValidatableResponse jsonOwnerRequest(String accessKey, Object name, Object owner) {
+        Map<String, Object> request = new HashMap<>();
+        request.put("QueueName", name);
+        request.put("QueueOwnerAWSAccountId", owner);
+        return given().port(baseUri.getPort()).header("Authorization", auth(accessKey, "sqs"))
+                .header("X-Amz-Target", "AmazonSQS.GetQueueUrl").contentType("application/x-amz-json-1.0")
+                .body(request)
                 .post("/").then();
     }
 

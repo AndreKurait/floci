@@ -1,20 +1,20 @@
 package io.floci.aws.services.s3tables;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -95,7 +95,7 @@ class S3TablesMetricsPersistenceUpstreamTest {
 
     private static void assertDisabledSnapshot(Path snapshot, String name, String arn) throws IOException {
         JsonNode stored = StorageJson.mapper().readTree(snapshot.toFile()).path(ACCOUNT + "/" + REGION + "::" + name);
-        assertEquals(arn, stored.path("arn").asText());
+        assertEquals(arn, stored.path("arn").asString());
         assertFalse(stored.has("metricsConfigurationEnabled"));
     }
 

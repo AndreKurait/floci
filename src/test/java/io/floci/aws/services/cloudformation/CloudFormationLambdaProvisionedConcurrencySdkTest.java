@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Timeout;
@@ -29,6 +27,10 @@ import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetProvisionedConcurrencyConfigResponse;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -55,7 +57,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 @Timeout(720)
 class CloudFormationLambdaProvisionedConcurrencySdkTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "815670000041";
     private static final Set<String> TERMINAL = Set.of("CREATE_COMPLETE", "CREATE_FAILED",
             "ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE",
@@ -240,8 +242,8 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
             }
             try {
                 return MAPPER.writeValueAsString(template);
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
         }
 
@@ -291,12 +293,12 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
             assertNull(response.functionError());
             try {
                 JsonNode result = MAPPER.readTree(response.payload().asUtf8String());
-                assertEquals("provisioned-concurrency", result.path("initialization").asText());
+                assertEquals("provisioned-concurrency", result.path("initialization").asString());
                 assertEquals(value, result.path("value").asInt());
-                assertEquals(aliasVersion(), result.path("version").asText());
+                assertEquals(aliasVersion(), result.path("version").asString());
                 assertEquals(aliasVersion(), response.executedVersion());
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
         }
 
@@ -333,12 +335,12 @@ class CloudFormationLambdaProvisionedConcurrencySdkTest {
             try {
                 ObjectNode template = (ObjectNode) MAPPER.readTree(processed);
                 JsonNode alias = template.path("Resources").path(sam ? "FunctionAliasLive" : "Alias");
-                assertEquals("AWS::Lambda::Alias", alias.path("Type").asText());
+                assertEquals("AWS::Lambda::Alias", alias.path("Type").asString());
                 assertFalse(alias.path("Properties").has("ProvisionedConcurrencyConfig"));
                 ((ObjectNode) alias.path("Properties")).put("Description", description);
                 return MAPPER.writeValueAsString(template);
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+            } catch (JacksonException failure) {
+                throw new UncheckedIOException(new IOException(failure));
             }
         }
 

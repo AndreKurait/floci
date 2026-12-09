@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -67,11 +68,7 @@ class ContainerReachableEndpointTest {
     void explicitDnsUsesTheSelectedWorkloadNetworkInsteadOfAnAmbiguousDockerHostname() {
         ContainerDetector detector = mock(ContainerDetector.class);
         CurrentContainerNetworkResolver networks = mock(CurrentContainerNetworkResolver.class);
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.lambda()).thenReturn(lambda);
-        when(lambda.dockerHostOverride()).thenReturn(Optional.of("multi-homed-floci"));
+        when(config.effectiveDockerHostOverride()).thenReturn(Optional.of("multi-homed-floci"));
         when(detector.isRunningInContainer()).thenReturn(true);
         when(networks.resolveContainerIp()).thenReturn(Optional.of("172.29.71.2"));
         DockerHostResolver resolver = new DockerHostResolver(config, detector, networks);
@@ -199,7 +196,7 @@ class ContainerReachableEndpointTest {
     @Test
     void customResourceResponseUrlStaysHttpForAnIpTheCertificateDoesNotName() {
         // The container-IP fallback when the embedded DNS server cannot start, or an IP set as
-        // docker-host-override: the leaf does not name it, so a handler verifying the certificate
+        // docker.host-override: the leaf does not name it, so a handler verifying the certificate
         // would refuse https where http works.
         when(tls.enabled()).thenReturn(true);
         when(config.port()).thenReturn(4566);
@@ -234,6 +231,14 @@ class ContainerReachableEndpointTest {
 
         assertEquals(Optional.empty(), endpoint(4510).httpsBaseUrl(true));
         assertEquals(Optional.empty(), endpoint(4510).httpsBaseUrl(false));
+    }
+
+    @Test
+    void httpsBaseUrlIsEmptyWithTlsOff() {
+        when(tls.enabled()).thenReturn(false);
+
+        assertEquals(Optional.empty(), endpoint(4566).httpsBaseUrl(true));
+        verifyNoInteractions(tlsCertificates);
     }
 
     @Test

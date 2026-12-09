@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -100,7 +101,7 @@ class CloudWatchMetricPublicationStorageFaultTest {
                     new AccountAwareStorageBackend<>(actual, null, ACCOUNT), new InMemoryStorage<>(),
                     new RegionResolver(REGION, ACCOUNT), true);
             MetricDatum template = MetricDatum.of("Value", "Count", 0, List.of(), 120);
-            service.putMetricData("App", MetricValues.fromJson(new ObjectMapper().readTree(
+            service.putMetricData("App", MetricValues.fromJson(JacksonConfig.jsonMapper().readTree(
                     "{\"Values\":[3,7],\"Counts\":[2,1]}"), template), REGION);
             service.putMetricData("App", List.of(MetricDatum.of("Value", "Count", 11, List.of(), 120)), REGION);
             before = repeatedStatistics(service);

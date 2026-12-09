@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WebIdentitySourceTrustTest {
     private static final String PROVIDER = "arn:aws-us-gov:iam::111111111111:oidc-provider/issuer.example";
-    private final WebIdentityTrustPolicyEvaluator evaluator = new WebIdentityTrustPolicyEvaluator(new ObjectMapper());
+    private final WebIdentityTrustPolicyEvaluator evaluator = new WebIdentityTrustPolicyEvaluator(JacksonConfig.jsonMapper());
     private final Map<String, List<String>> claims = Map.of("sts:SourceIdentity", List.of("Person_A"));
 
     @Test

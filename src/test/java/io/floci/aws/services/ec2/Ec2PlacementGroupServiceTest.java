@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -351,6 +351,12 @@ class Ec2PlacementGroupServiceTest {
         @Override
         public void deleteAllAtomically(Set<String> keys) {
             super.deleteAllAtomically(keys);
+            writes.incrementAndGet();
+        }
+
+        @Override
+        public void applyAtomically(Map<String, Ec2PlacementGroup> entries, Set<String> keys) {
+            super.applyAtomically(entries, keys);
             writes.incrementAndGet();
         }
     }

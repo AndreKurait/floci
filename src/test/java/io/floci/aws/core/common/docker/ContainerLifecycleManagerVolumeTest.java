@@ -23,7 +23,6 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.BeforeEach;

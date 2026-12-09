@@ -1,8 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -18,6 +16,9 @@ import software.amazon.awssdk.services.apigateway.model.GetDocumentationVersions
 import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
 import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
 import java.util.List;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class ApiGatewayDocumentationVersionSdkIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
     private static final String OLD_API = "{\"description\":\"Old API\",\"info\":{\"description\":\"Old API\"},"
             + "\"nested\":{\"quoted\":\"line\\n\\\"quoted\\\"\",\"count\":2},"
             + "\"precise\":1.234567890123456789,\"enabled\":true,\"nullable\":null}";
@@ -101,12 +102,12 @@ class ApiGatewayDocumentationVersionSdkIntegrationTest {
                         .parameters(Map.of("extensions", "documentation"))).body().asByteArray();
                 JsonNode document = JSON.readTree(exported);
                 assertEquals("swagger".equals(dialect) ? "2.0" : "3.0.1",
-                        document.path("swagger".equals(dialect) ? "swagger" : "openapi").asText());
+                        document.path("swagger".equals(dialect) ? "swagger" : "openapi").asString());
                 JsonNode extension = document.path("x-amazon-apigateway-documentation");
-                assertEquals("published", extension.path("version").asText());
+                assertEquals("published", extension.path("version").asString());
                 assertEquals(expectedParts(), partSet(extension.path("documentationParts")));
-                assertEquals("Old API", document.path("info").path("description").asText());
-                assertEquals("Old method", document.path("paths").path("/").path("get").path("description").asText());
+                assertEquals("Old API", document.path("info").path("description").asString());
+                assertEquals("Old method", document.path("paths").path("/").path("get").path("description").asString());
                 client.importDocumentationParts(r -> r.restApiId(sibling).mode("overwrite").failOnWarnings(true)
                         .body(SdkBytes.fromByteArray(exported)));
                 Set<JsonNode> imported = new HashSet<>();
@@ -123,8 +124,8 @@ class ApiGatewayDocumentationVersionSdkIntegrationTest {
                     }
                 });
                 assertEquals(expectedParts(), imported);
-                assertEquals("Live API", properties(client, api, apiPart).path("description").asText());
-                assertEquals("Live method", properties(client, api, methodPart).path("description").asText());
+                assertEquals("Live API", properties(client, api, apiPart).path("description").asString());
+                assertEquals("Live method", properties(client, api, methodPart).path("description").asString());
                 client.deleteStage(r -> r.restApiId(api).stageName("published"));
                 assertThrows(NotFoundException.class, () -> client.getStage(r -> r.restApiId(api).stageName("published")));
                 client.deleteDocumentationVersion(r -> r.restApiId(api).documentationVersion("published"));
@@ -173,12 +174,12 @@ class ApiGatewayDocumentationVersionSdkIntegrationTest {
                 assertEquals("v1", client.createStage(r -> r.restApiId(api).stageName("live").deploymentId(deployment)
                         .documentationVersion("v1").variables(Map.of("preserved", "yes"))).documentationVersion());
                 JsonNode first = export(client, api, "live");
-                assertEquals("Old API", first.path("info").path("description").asText());
-                assertEquals("v1", first.path("x-amazon-apigateway-documentation").path("version").asText());
+                assertEquals("Old API", first.path("info").path("description").asString());
+                assertEquals("v1", first.path("x-amazon-apigateway-documentation").path("version").asString());
                 assertEquals("v2", client.updateStage(r -> r.restApiId(api).stageName("live")
                         .patchOperations(replace("/documentationVersion", "v2"))).documentationVersion());
                 assertEquals(Map.of("preserved", "yes"), client.getStage(r -> r.restApiId(api).stageName("live")).variables());
-                assertEquals("Second snapshot", export(client, api, "live").path("info").path("description").asText());
+                assertEquals("Second snapshot", export(client, api, "live").path("info").path("description").asString());
                 client.deleteStage(r -> r.restApiId(api).stageName("live"));
                 assertNull(client.createStage(r -> r.restApiId(api).stageName("live").deploymentId(deployment))
                         .documentationVersion());
@@ -203,7 +204,7 @@ class ApiGatewayDocumentationVersionSdkIntegrationTest {
                 String deployment = deployment(client, api);
                 client.createStage(r -> r.restApiId(api).stageName("live").deploymentId(deployment).documentationVersion("v1"));
                 JsonNode exported = export(client, api, "live");
-                assertEquals("Old API", exported.path("info").path("description").asText());
+                assertEquals("Old API", exported.path("info").path("description").asString());
                 assertEquals(1, exported.path("x-amazon-apigateway-documentation").path("documentationParts").size());
                 assertEquals(JSON.readTree(OLD_API), exported.path("x-amazon-apigateway-documentation")
                         .path("documentationParts").get(0).path("properties"));

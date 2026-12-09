@@ -1,8 +1,7 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +13,8 @@ import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -84,7 +85,7 @@ class KinesisResourcePolicyPersistenceServiceTest {
         service.putResourcePolicy(arn, POLICY, REGION);
         service.putRecord("target", new byte[]{9}, "key", REGION);
         KinesisStream old = scoped.getForAccount(ACCOUNT, REGION + "::target").orElseThrow();
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String before = mapper.writeValueAsString(old);
         byte[] committed = Files.readAllBytes(snapshot);
         Files.delete(snapshot);

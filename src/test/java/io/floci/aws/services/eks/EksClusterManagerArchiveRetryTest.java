@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
@@ -9,6 +8,7 @@ import com.github.dockerjava.core.command.CopyArchiveToContainerCmdImpl;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -33,6 +33,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -155,7 +156,7 @@ class EksClusterManagerArchiveRetryTest {
         FlociCertificateAuthority local = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("local"));
         FlociCertificateAuthority configured = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("configured"));
         CertificateGenerator.GeneratedCertificate leaf = configured.issueServerCertificate("localhost",
-                List.of("localhost"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost"), KeyAlgorithm.RSA_2048.toCore(), null);
         Path chain = Files.writeString(tempDir.resolve("chain.pem"),
                 leaf.certificatePem() + leaf.privateKeyPem() + configured.caPem());
         when(tls.certPath()).thenReturn(Optional.of(chain.toString()));
@@ -172,7 +173,7 @@ class EksClusterManagerArchiveRetryTest {
         X509TrustManager trust = trustManager(actual);
         assertDoesNotThrow(() -> trust.checkServerTrusted(serverChain, "RSA"));
         CertificateGenerator.GeneratedCertificate localLeaf = local.issueServerCertificate("localhost",
-                List.of("localhost"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost"), KeyAlgorithm.RSA_2048.toCore(), null);
         X509Certificate[] localChain = {Pem.parseCertificate(localLeaf.certificatePem()), local.certificate()};
         assertDoesNotThrow(() -> trust.checkServerTrusted(localChain, "RSA"));
         X509TrustManager oldTrust = trustManager(local.caPem());
@@ -188,7 +189,7 @@ class EksClusterManagerArchiveRetryTest {
         FlociCertificateAuthority configured = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("configured"));
         when(tls.certPath()).thenReturn(Optional.of(configured.certificatePath().toString()));
         when(tls.keyPath()).thenReturn(Optional.of(tempDir.resolve("server.key").toString()));
-        Container survivor = new ObjectMapper().readValue("""
+        Container survivor = JacksonConfig.jsonMapper().readValue("""
                 {"Id":"container-1","Labels":{"io.floci.eks.node-capacity":"m5.large:unbounded"}}
                 """, Container.class);
         when(lifecycleManager.findByName("floci-aws-eks-demo")).thenReturn(Optional.of(survivor));

@@ -1,13 +1,10 @@
 package io.floci.aws.services.swf;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.swf.SwfService.Decision;
 import io.floci.aws.services.swf.SwfService.ExecutionFilter;
@@ -20,9 +17,11 @@ import io.floci.aws.services.swf.model.SwfHistoryEvent;
 import io.floci.aws.services.swf.model.SwfWorkflowExecution;
 import io.floci.aws.services.swf.model.SwfWorkflowType;
 import io.floci.aws.testing.LockWaits;
-import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,10 +30,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -79,7 +80,7 @@ class SwfServiceTest {
     /** Upper bound for {@link #pollFor}; generous so a loaded CI runner cannot starve it. */
     private static final Duration POLL_TIMEOUT = Duration.ofSeconds(10);
 
-    private MutableClock clock;
+    private ManualClock clock;
     private SwfService service;
     private List<String> lambdaInvocations;
     private LambdaInvocationResult lambdaResponse;
@@ -88,7 +89,8 @@ class SwfServiceTest {
 
     @BeforeEach
     void setUp() {
-        clock = new MutableClock();
+        // A fractional start makes loss of subsecond precision visible at the deadline.
+        clock = new ManualClock(Instant.parse("2026-01-01T00:00:00.250Z"));
         lambdaInvocations = new ArrayList<>();
         lambdaResponse = new LambdaInvocationResult("{\"ok\":true}", null);
         lambdaFailure = null;
@@ -2026,6 +2028,8 @@ class SwfServiceTest {
                 if (workflowId.equals(task.getWorkflowId())) {
                     return task;
                 }
+                // Requeue the sibling behind decisions already waiting on the shared task list.
+                clock.advance(Duration.ofMillis(1));
                 service.signalWorkflowExecution(REGION, DOMAIN, task.getWorkflowId(),
                         task.getRunId(), "test-poller-handoff", null);
                 service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(), null);

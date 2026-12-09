@@ -324,11 +324,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
     @Test
     void legacyImdsRelayMigratesOfflineAndLeavesWildcardHttpPortAvailable() throws Exception {
         Assumptions.assumeTrue(firewall.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
 
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String eniId = "eni-imds-" + suffix;
@@ -459,11 +455,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
     @Test
     void deniedLogicalCidrBlocksManagedPeerThenRuleUpdatePermitsIt() throws Exception {
         Assumptions.assumeTrue(firewall.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
 
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String targetEni = "eni-target-" + suffix;

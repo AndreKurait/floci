@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -14,6 +13,8 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.LoggingEnabled;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Locale;
@@ -136,7 +137,7 @@ class CloudFormationS3LoggingIntegrationTest {
     }
 
     private static ObjectNode template(String prefix, String format) {
-        ObjectNode template = new ObjectMapper().createObjectNode();
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode();
         ObjectNode resources = template.putObject("Resources");
         resources.putObject("Logs").put("Type", "AWS::S3::Bucket");
         ObjectNode bucket = resources.putObject("Bucket").put("Type", "AWS::S3::Bucket");

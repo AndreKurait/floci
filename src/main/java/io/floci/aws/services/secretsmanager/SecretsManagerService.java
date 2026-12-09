@@ -1,11 +1,9 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -13,7 +11,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -25,11 +22,15 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -164,7 +165,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays) {
         this(store, defaultRecoveryWindowDays, new RegionResolver("us-east-1", "000000000000"), null, // partition-literal: test-shaped constructor default
-                new ObjectMapper(), null);
+                JacksonConfig.jsonMapper(), null);
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
@@ -491,7 +492,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (current.getOwningService() == null) {
                 throw new IllegalArgumentException("A managed secret must have an owning service");
             }
-            Secret snapshot = objectMapper.copy().findAndRegisterModules().convertValue(current, Secret.class);
+            Secret snapshot = objectMapper.rebuild().findAndAddModules().build().convertValue(current, Secret.class);
             try {
                 updateSecret(secretId, null, kmsKeyId, region);
                 storeOwner.run();
@@ -622,6 +623,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             tags.put(tag.key(), tag.value() == null ? "" : tag.value());
         }
         return tags;
+    }
+
+    /**
+     * The resource policy of the secret stored under the full ARN {@code arn}, in the account and Region it names,
+     * whichever account asks, read as {@link #storedTags} reads its tags; empty when there is none, or the secret has
+     * no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        AwsArnUtils.Arn parsed = parseOrNull(arn);
+        String name = secretNameOrNull(parsed);
+        int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
+        if (named < 1 || name.charAt(named) != '-') {
+            return Optional.empty();
+        }
+        return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
+                .filter(candidate -> arn.equals(candidate.getArn()))
+                .map(Secret::getResourcePolicy);
     }
 
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */

@@ -1,12 +1,13 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,7 +77,7 @@ class ClassicSslPoliciesTest {
         original.setPolicies(Map.of("named", policy));
         original.setListenerPolicies(Map.of(443, List.of("named")));
         input.put("Protocol-TLSv1", "true");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ClassicLoadBalancer restored = mapper.readValue(mapper.writeValueAsBytes(original), ClassicLoadBalancer.class);
 
         assertEquals(original.getPolicies(), restored.getPolicies());

@@ -1,14 +1,12 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -16,15 +14,21 @@ import io.floci.aws.services.iot.model.IotDomainConfiguration.ClientCertificateC
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateConfig;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateSummary;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.TlsConfig;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -149,7 +153,7 @@ public class IotDomainConfigurationService {
         String authenticationType = enumValue(body, "authenticationType", AUTHENTICATION_TYPES, null);
         String applicationProtocol = enumValue(body, "applicationProtocol", APPLICATION_PROTOCOLS, null);
         AuthorizerConfig authorizerConfig = parseAuthorizerConfig(body.path("authorizerConfig"));
-        boolean removeAuthorizerConfig = body.path("removeAuthorizerConfig").asBoolean(false);
+        boolean removeAuthorizerConfig = JsonNodes.asBoolean(body.path("removeAuthorizerConfig"), false);
         TlsConfig tlsConfig = present(body.path("tlsConfig")) ? parseTlsConfig(body.path("tlsConfig")) : null;
         ServerCertificateConfig serverCertificateConfig = present(body.path("serverCertificateConfig"))
                 ? parseServerCertificateConfig(body.path("serverCertificateConfig")) : null;
@@ -408,10 +412,10 @@ public class IotDomainConfigurationService {
             return null;
         }
         JsonNode value = node.get(field);
-        if (value.isContainerNode()) {
+        if (value.isContainer()) {
             throw invalid(field + " must be a string");
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /** A boolean, or the strings "true" and "false" a CloudFormation template may carry instead. */
@@ -423,8 +427,8 @@ public class IotDomainConfigurationService {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value.isTextual() && ("true".equalsIgnoreCase(value.asText()) || "false".equalsIgnoreCase(value.asText()))) {
-            return Boolean.parseBoolean(value.asText());
+        if (value.isString() && ("true".equalsIgnoreCase(JsonNodes.asText(value)) || "false".equalsIgnoreCase(JsonNodes.asText(value)))) {
+            return Boolean.parseBoolean(JsonNodes.asText(value));
         }
         throw invalid(field + " must be a boolean");
     }
@@ -439,11 +443,11 @@ public class IotDomainConfigurationService {
             throw invalid(field + " must be a list");
         }
         for (JsonNode item : list) {
-            if (item.isContainerNode()) {
+            if (item.isContainer()) {
                 throw invalid(field + " must be a list of strings");
             }
-            if (!item.isNull() && !item.asText().isBlank()) {
-                values.add(item.asText());
+            if (!item.isNull() && !JsonNodes.asText(item).isBlank()) {
+                values.add(JsonNodes.asText(item));
             }
         }
         return values;
@@ -451,6 +455,40 @@ public class IotDomainConfigurationService {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidRequestException", message, 400);
+    }
+
+    /**
+     * The ARN of the caller's domain configuration of the name in the Region, its minted suffix included, read in place;
+     * empty when there is none. IAM checks a request naming a configuration by its name alone on it.
+     */
+    Optional<String> findArn(String name, String region) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, regionResolver.getAccountId(), key(region, name))
+                .map(IotDomainConfiguration::getDomainConfigurationArn);
+    }
+
+    /**
+     * The tags IoT keeps on the domain configuration an ARN names, its minted suffix included, read in place in the
+     * ARN's account and Region, which IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does
+     * not hold.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(IotResourceType.DOMAIN_CONFIGURATION.prefix())) {
+            return Map.of();
+        }
+        String rest = parsed.resource().substring(IotResourceType.DOMAIN_CONFIGURATION.prefix().length());
+        int slash = rest.indexOf('/');
+        String name = slash < 0 ? rest : rest.substring(0, slash);
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))
+                .filter(configuration -> arn.equals(configuration.getDomainConfigurationArn()))
+                .<Map<String, String>>map(configuration -> new LinkedHashMap<>(configuration.getTags()))
+                .orElse(Map.of());
     }
 
     private static String key(String region, String name) {

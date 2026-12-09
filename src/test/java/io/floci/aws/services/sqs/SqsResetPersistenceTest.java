@@ -1,6 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -17,6 +16,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
@@ -49,13 +49,14 @@ class SqsResetPersistenceTest {
     void aPreResetWriteCannotReplaceTheNewPersistedIncarnation(boolean accountAware, boolean replacement)
             throws Exception {
         Path file = directory.resolve("messages.json");
-        PersistentStorage<String, List<Message>> disk = spy(new PersistentStorage<>(file, MESSAGE_TYPE));
         ParkingStore<List<Message>> gate = new ParkingStore<>();
-        doAnswer(call -> {
-            gate.put(call.getArgument(0), call.getArgument(1));
-            call.callRealMethod();
-            return null;
-        }).when(disk).put(anyString(), anyList());
+        PersistentStorage<String, List<Message>> disk = new PersistentStorage<>(file, MESSAGE_TYPE) {
+            @Override
+            public void put(String key, List<Message> value) {
+                gate.put(key, value);
+                super.put(key, value);
+            }
+        };
         StorageBackend<String, List<Message>> messages = accountAware
                 ? new AccountAwareStorageBackend<>(disk, null, ACCOUNT) : disk;
         InMemoryStorage<String, Queue> metadata = new InMemoryStorage<>();

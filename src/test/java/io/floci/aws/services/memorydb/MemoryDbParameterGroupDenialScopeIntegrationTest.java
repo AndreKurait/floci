@@ -1,6 +1,6 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -28,6 +28,7 @@ import software.amazon.awssdk.services.memorydb.model.DescribeParametersResponse
 import software.amazon.awssdk.services.memorydb.model.Parameter;
 import software.amazon.awssdk.services.memorydb.model.ParameterGroup;
 import software.amazon.awssdk.services.memorydb.model.ParameterGroupNotFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class MemoryDbParameterGroupDenialScopeIntegrationTest {
     private static final AwsCredentials ROOT = AwsBasicCredentials.create("test", "test");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final List<String> ownedNames = new ArrayList<>();
 
     @TestHTTPResource

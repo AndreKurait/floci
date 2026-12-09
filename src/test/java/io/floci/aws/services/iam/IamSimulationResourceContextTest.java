@@ -1,10 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -15,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,8 +34,8 @@ class IamSimulationResourceContextTest {
             """;
     private final IamService service = mock(IamService.class);
     private final IamQueryHandler handler = new IamQueryHandler(service,
-            new IamPolicyEvaluator(new ObjectMapper()), null, null, null, null, null, null, null,
-            new RequestContext(), null, mock(IamCloudTrailEvents.class));
+            new IamPolicyEvaluator(JacksonConfig.jsonMapper()), null, null, null, null, null, null, null,
+            new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"aws:ResourceArn", "aws:ARN"})

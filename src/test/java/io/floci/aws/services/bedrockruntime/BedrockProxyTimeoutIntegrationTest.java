@@ -13,8 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -49,14 +49,18 @@ class BedrockProxyTimeoutIntegrationTest {
         held = new CountDownLatch(1);
         CountDownLatch release = held;
         backend.createContext("/v1/chat/completions", exchange -> {
-            // Never answers: the request ends when the proxy's timeout does, and the handler
-            // when the test is over.
-            try {
-                release.await();
+            try (exchange) {
+                if (release.await(2, TimeUnit.SECONDS)) {
+                    return;
+                }
+                // A missed proxy deadline still gets the successful backend response.
+                byte[] response = "{}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
-            exchange.close();
         });
         backend.start();
     }

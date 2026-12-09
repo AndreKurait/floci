@@ -1,9 +1,8 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -17,14 +16,20 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.StorageTestBackends;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,6 +38,10 @@ import static org.mockito.Mockito.*;
 class ElbClassicStartupCleanupTest {
     @TempDir
     Path directory;
+    @TempDir
+    Path recoveryDirectory;
+    private final List<StorageFactory> persistentStorageFactories = new ArrayList<>();
+    private Path currentPersistentDirectory;
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private Supplier<StorageFactory> factories;
     private AccountAwareStorageBackend<ElbClassicFrontendManager.Ownership> store;
@@ -44,6 +53,11 @@ class ElbClassicStartupCleanupTest {
     private final ClassicLoadBalancer loadBalancer = new ClassicLoadBalancer();
     private final IllegalStateException startupFailure = new IllegalStateException("Namespace startup failed");
     private final IllegalStateException cleanupFailure = new IllegalStateException("Interface removal failed");
+
+    @AfterEach
+    void closeFactories() {
+        persistentStorageFactories.forEach(StorageFactory::shutdownAll);
+    }
 
     ElbClassicStartupCleanupTest() {
         when(config.defaultAccountId()).thenReturn("111111111111");
@@ -61,7 +75,7 @@ class ElbClassicStartupCleanupTest {
         doReturn(store).when(factory).create(eq("elb"), eq("elb-classic-frontends.json"), any());
         factories = () -> factory;
         newManager = () -> new ElbClassicFrontendManager(config, ec2, firewall, networks,
-                mock(ContainerBuilder.class), lifecycle, new ObjectMapper(), mock(IamService.class),
+                mock(ContainerBuilder.class), lifecycle, JacksonConfig.jsonMapper(), mock(IamService.class),
                 mock(AcmService.class), mock(VpcRoutingManager.class), factories.get());
         manager = newManager.get();
         loadBalancer.setAccountId("111111111111");
@@ -230,10 +244,18 @@ class ElbClassicStartupCleanupTest {
     }
 
     private void persistentFactories() {
-        when(config.storage().persistentPath()).thenReturn(directory.toString());
         ServiceConfigAccess services = mock(ServiceConfigAccess.class);
         when(services.storageMode("elb")).thenReturn("persistent");
-        factories = () -> new StorageFactory(config, services);
+        factories = () -> {
+            // Each replacement reads committed files without flushing the previous factory.
+            currentPersistentDirectory = currentPersistentDirectory == null ? directory
+                    : StorageTestBackends.copySnapshot(currentPersistentDirectory,
+                            recoveryDirectory.resolve(UUID.randomUUID().toString()));
+            when(config.storage().persistentPath()).thenReturn(currentPersistentDirectory.toString());
+            StorageFactory factory = new StorageFactory(config, services);
+            persistentStorageFactories.add(factory);
+            return factory;
+        };
     }
 
     private AccountAwareStorageBackend<ElbClassicFrontendManager.Ownership> persistedOwnership() {

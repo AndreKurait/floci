@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -35,7 +36,7 @@ class WebSocketAuthorizerPermissionTest {
     private static final String SOURCE = "arn:aws:execute-api:us-east-1:" + OWNER + ":api/authorizers/auth";
     private static final String TARGET = "arn:aws:lambda:us-west-2:444455556666:function:auth:live";
     private static final String ROLE = "arn:aws:iam::" + OWNER + ":role/authorizer";
-    private final ObjectMapper mapper = spy(new ObjectMapper());
+    private final ObjectMapper mapper = spy(JacksonConfig.jsonMapper());
     private final Authorizer authorizer = new Authorizer();
     private final LambdaService lambda = mock(LambdaService.class);
     private final ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);

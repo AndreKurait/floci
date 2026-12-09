@@ -1,8 +1,6 @@
 package io.floci.aws.services.amazonmq;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amazonmq.model.ConfigurationState;
@@ -29,6 +27,9 @@ import software.amazon.awssdk.services.mq.model.EngineType;
 import software.amazon.awssdk.services.mq.model.MqException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -58,7 +59,7 @@ class AmazonMqConfigurationIamIntegrationTest {
     private static final String PREFIX = "arn:aws:mq:us-east-1:000000000000:configuration:";
     private static final String CONFIG_ACTIONS = "[\"mq:DescribeConfiguration\",\"mq:UpdateConfiguration\","
             + "\"mq:DeleteConfiguration\",\"mq:DescribeConfigurationRevision\",\"mq:ListConfigurationRevisions\"]";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     @Inject
     StorageFactory storageFactory;
     @Inject
@@ -147,14 +148,14 @@ class AmazonMqConfigurationIamIntegrationTest {
             policy(user, allow("mq:CreateConfiguration", "*") + "," + allow("mq:CreateTags", exactArn));
             HttpResponse<String> accepted = presigned(user, body);
             JsonNode receipt = JSON.readTree(accepted.body());
-            if (accepted.statusCode() == 200 && receipt.path("id").isTextual() && receipt.path("arn").isTextual()) {
-                owned.add(new Owned(receipt.path("id").asText(), receipt.path("arn").asText(), name,
+            if (accepted.statusCode() == 200 && receipt.path("id").isString() && receipt.path("arn").isString()) {
+                owned.add(new Owned(receipt.path("id").asString(), receipt.path("arn").asString(), name,
                         Map.of("owner", marker)));
             }
             assertEquals(200, accepted.statusCode(), accepted.body());
-            assertEquals(exactArn, receipt.path("arn").asText());
+            assertEquals(exactArn, receipt.path("arn").asString());
             assertEquals(Map.of("owner", marker), root.describeConfiguration(request -> request
-                    .configurationId(receipt.path("id").asText())).tags());
+                    .configurationId(receipt.path("id").asString())).tags());
         }
     }
 
@@ -323,8 +324,8 @@ class AmazonMqConfigurationIamIntegrationTest {
             for (String path : paths) {
                 HttpResponse<String> accepted = signedGet(user, "mq", path);
                 assertEquals(200, accepted.statusCode(), path + ": " + accepted.body());
-                assertEquals(a.id(), JSON.readTree(accepted.body()).path("id").asText());
-                assertEquals(a.arn(), JSON.readTree(accepted.body()).path("arn").asText());
+                assertEquals(a.id(), JSON.readTree(accepted.body()).path("id").asString());
+                assertEquals(a.arn(), JSON.readTree(accepted.body()).path("arn").asString());
             }
             policy(user, allow("mq:ListConfigurations", "*"));
             for (String path : paths) {

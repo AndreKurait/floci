@@ -1,8 +1,7 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -12,6 +11,8 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,7 +44,7 @@ class KinesisRegistrationOwnershipServiceTest {
         raw.put(key, legacy);
         raw.flush();
         byte[] before = Files.readAllBytes(file);
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String serialized = mapper.writeValueAsString(legacy);
         AccountAwareStorageBackend<KinesisStream> streams = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         InMemoryStorage<String, KinesisConsumer> consumers = new InMemoryStorage<>();

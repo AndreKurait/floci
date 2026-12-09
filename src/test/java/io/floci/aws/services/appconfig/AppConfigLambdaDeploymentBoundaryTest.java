@@ -1,8 +1,7 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.appconfig.model.Deployment;
@@ -16,6 +15,8 @@ import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -204,7 +205,9 @@ class AppConfigLambdaDeploymentBoundaryTest {
         state.put("activeVersion", activeVersion);
         state.put("activeContent", activeVersion == null ? null : service.getHostedConfigurationVersion(
                 app, profile, Integer.parseInt(activeVersion)));
-        return new ObjectMapper().valueToTree(state);
+        // Materialize binary content as wire JSON rather than identity-based embedded byte arrays.
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        return mapper.readTree(mapper.writeValueAsBytes(state));
     }
 
     private void awaitDrained() throws InterruptedException {

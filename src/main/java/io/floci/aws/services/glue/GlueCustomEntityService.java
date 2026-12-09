@@ -1,9 +1,5 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -16,6 +12,10 @@ import io.floci.aws.services.glue.model.CustomEntityType;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -157,7 +157,7 @@ public class GlueCustomEntityService {
         String scope;
         try {
             scope = mapper.writeValueAsString(List.of(account, region, new TreeMap<>(filter)));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode a custom-pattern listing scope.", e);
         }
         PaginatedResult<CustomEntityType> page = Pagination.slice(
@@ -285,10 +285,10 @@ public class GlueCustomEntityService {
     }
 
     private static String string(JsonNode value, String member, int minimum, int maximum) {
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw invalid(member + " must be a string.");
         }
-        String text = value.textValue();
+        String text = value.stringValue(null);
         int length = text.codePointCount(0, text.length());
         if (length < minimum || length > maximum) {
             throw invalid(member + " must contain between " + minimum + " and " + maximum + " characters.");

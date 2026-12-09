@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +26,7 @@ class ApiGatewayDocumentationSnapshotTest {
         Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(unrelated);
         Files.setPosixFilePermissions(unrelated, Set.of());
         try {
-            assertTrue(ApiGatewayDocumentationVersionTagIamIntegrationTest.persistedRecords(directory).isEmpty());
+            assertTrue(ApiGatewayDocumentationFixtures.persistedRecords(directory).isEmpty());
         } finally {
             Files.setPosixFilePermissions(unrelated, permissions);
         }
@@ -41,16 +41,16 @@ class ApiGatewayDocumentationSnapshotTest {
         Files.writeString(directory.resolve("apigateway-stages-snapshot.json"), "snapshot");
         Files.writeString(directory.resolve("apigateway-restapis.json.tmp"), "pending");
         Files.writeString(directory.resolve("iam-users.json"), "unrelated");
-        Map<String, JsonNode> before = ApiGatewayDocumentationVersionTagIamIntegrationTest.persistedRecords(directory);
+        Map<String, JsonNode> before = ApiGatewayDocumentationFixtures.persistedRecords(directory);
         assertEquals(Set.of("file:apigateway-restapis.json", "file:apigateway-stages.wal",
                 "file:apigateway-stages-snapshot.json"), before.keySet());
         assertEquals(Base64.getEncoder().encodeToString(original), before.get("file:apigateway-restapis.json").asText());
         Files.writeString(directory.resolve("iam-users.json"), "changed");
         Files.delete(directory.resolve("apigateway-restapis.json.tmp"));
-        assertEquals(before, ApiGatewayDocumentationVersionTagIamIntegrationTest.persistedRecords(directory));
+        assertEquals(before, ApiGatewayDocumentationFixtures.persistedRecords(directory));
         Files.writeString(json, "changed");
-        assertNotEquals(before, ApiGatewayDocumentationVersionTagIamIntegrationTest.persistedRecords(directory));
+        assertNotEquals(before, ApiGatewayDocumentationFixtures.persistedRecords(directory));
         Files.delete(json);
-        assertEquals(2, ApiGatewayDocumentationVersionTagIamIntegrationTest.persistedRecords(directory).size());
+        assertEquals(2, ApiGatewayDocumentationFixtures.persistedRecords(directory).size());
     }
 }

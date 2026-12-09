@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.util.List;
@@ -48,7 +49,7 @@ class WebSocketRouteIamTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iam = mock(IamService.class);
@@ -71,6 +72,15 @@ class WebSocketRouteIamTest {
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
         controller = new WebSocketHandler(null, null, null, null, null, null,
                 new RegionResolver("us-east-1", OWNER), config, mapper, null, null, callers, Clock.systemUTC());
+    }
+
+    @Test
+    void upstreamConstructorRefusesIamWithoutAnAuthorizer() {
+        WebSocketHandler legacy = new WebSocketHandler(null, null, null, null, null, null,
+                new RegionResolver("us-east-1", OWNER), config, JacksonConfig.jsonMapper(), null);
+        assertFalse(legacy.permitsConnect(route, verified, "us-east-1", "api", "prod", "127.0.0.1", false));
+        route.setAuthorizationType("NONE");
+        assertTrue(legacy.permitsConnect(route, verified, "us-east-1", "api", "prod", "127.0.0.1", false));
     }
 
     @ParameterizedTest

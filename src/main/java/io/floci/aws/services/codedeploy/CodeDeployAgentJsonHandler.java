@@ -1,6 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -8,10 +7,12 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.VerifiedIamSession;
 import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 
@@ -65,7 +66,7 @@ public class CodeDeployAgentJsonHandler {
         if (!instanceAuthentication || !config.services().iam().enforcementEnabled()) {
             return null;
         }
-        SessionCredential verified = context.getVerifiedSession();
+        SessionCredential verified = VerifiedIamSession.from(context);
         if (verified == null || iam.ec2InstanceProfileSession(context.getAccessKeyId())
                 .filter(current -> current == verified).isEmpty()
                 || !AwsArnUtils.isArn(verified.getEc2InstanceArn())) {
@@ -104,7 +105,7 @@ public class CodeDeployAgentJsonHandler {
 
     private static String required(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.textValue().isBlank()) {
             throw new AwsException("ValidationException", field + " must be a nonempty string", 400);
         }
         return value.textValue();

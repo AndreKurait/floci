@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -26,6 +25,8 @@ import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.UUID;
@@ -412,10 +413,10 @@ class ApiGatewayPassRoleIntegrationTest {
             registerImportedApis(f);
             f.policy("apigateway.amazonaws.com");
             String spec = importDocument(f, f.role, "get", "3.0.1");
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode document = (ObjectNode) mapper.readTree(spec);
             ObjectNode paths = (ObjectNode) document.get("paths");
-            ObjectNode rejected = (ObjectNode) paths.get("/imported").deepCopy();
+            ObjectNode rejected =(ObjectNode)  (ObjectNode) paths.get("/imported").deepCopy();
             rejected.withObject("/get/x-amazon-apigateway-integration").put("credentials", f.role + "other");
             paths.set("/rejected", rejected);
             String multiple = mapper.writeValueAsString(document);
@@ -529,10 +530,10 @@ class ApiGatewayPassRoleIntegrationTest {
             registerImportedApis(f);
             f.policy("apigateway.amazonaws.com");
             String spec = authorizerDocument(f, f.role, "token", false);
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode document = (ObjectNode) mapper.readTree(spec);
             ObjectNode schemes = (ObjectNode) document.get("components").get("securitySchemes");
-            ObjectNode rejected = schemes.get("guard").deepCopy();
+            ObjectNode rejected = (ObjectNode) schemes.get("guard").deepCopy();
             ((ObjectNode) rejected.get("x-amazon-apigateway-authorizer"))
                     .put("authorizerCredentials", f.role + "other");
             schemes.set("rejected", rejected);
@@ -648,7 +649,7 @@ class ApiGatewayPassRoleIntegrationTest {
         try (Fixture f = new Fixture()) {
             registerHttpImports(f);
             f.policy("apigateway.amazonaws.com");
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode document = (ObjectNode) mapper.readTree(importDocument(f, f.role, "get", "3.0.1"));
             ObjectNode other = (ObjectNode) mapper.readTree(authorizerDocument(f, f.role + "other", "request", false));
             document.set("components", other.get("components"));

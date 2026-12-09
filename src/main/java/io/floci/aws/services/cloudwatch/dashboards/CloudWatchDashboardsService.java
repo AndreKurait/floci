@@ -1,26 +1,26 @@
 package io.floci.aws.services.cloudwatch.dashboards;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -70,8 +70,9 @@ public class CloudWatchDashboardsService {
             Comparator.<Map.Entry<String, Dashboard>>comparingLong(entry -> entry.getValue().getLastModified())
                     .thenComparing(Map.Entry::getKey, Comparator.reverseOrder());
 
-    private static final ObjectReader JSON = new ObjectMapper()
+    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build()
             .readerFor(JsonNode.class);
 
     private final StorageBackend<String, Dashboard> dashboardStore;
@@ -222,7 +223,7 @@ public class CloudWatchDashboardsService {
         JsonNode parsed;
         try {
             parsed = JSON.readValue(dashboardBody);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidBody();
         }
         if (parsed == null || !parsed.isObject()) {

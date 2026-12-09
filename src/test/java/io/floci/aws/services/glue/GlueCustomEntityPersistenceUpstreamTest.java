@@ -1,14 +1,15 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.StorageTestBackends;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -42,6 +44,9 @@ class GlueCustomEntityPersistenceUpstreamTest {
 
     @TempDir
     Path directory;
+
+    @TempDir
+    Path recoveryDirectory;
 
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
@@ -135,8 +140,9 @@ class GlueCustomEntityPersistenceUpstreamTest {
             } finally {
                 Files.delete(blocked);
             }
-            // Read the disk state before the original service flushes on shutdown.
-            try (Stores reloaded = open("persistent")) {
+            // Copy committed files before the original service flushes on shutdown.
+            try (Stores reloaded = open(Map.of("floci.storage.mode", "persistent"),
+                    StorageTestBackends.copySnapshot(directory, recoveryDirectory))) {
                 assertPriorState(reloaded, deleting);
             }
         }
@@ -163,9 +169,13 @@ class GlueCustomEntityPersistenceUpstreamTest {
     }
 
     private Stores open(Map<String, String> storageModes) {
+        return open(storageModes, directory);
+    }
+
+    private Stores open(Map<String, String> storageModes, Path storageDirectory) {
         Map<String, String> settings = new HashMap<>(storageModes);
         settings.put("floci.default-account-id", ACCOUNT);
-        settings.put("floci.storage.persistent-path", directory.toString());
+        settings.put("floci.storage.persistent-path", storageDirectory.toString());
         EmulatorConfig config = new SmallRyeConfigBuilder()
                 .withSources(new PropertiesConfigSource(settings, "storage test", 300))
                 .withMapping(EmulatorConfig.class)
@@ -174,7 +184,7 @@ class GlueCustomEntityPersistenceUpstreamTest {
         StorageFactory storage = new StorageFactory(config, services);
         ResourceGroupsTaggingService tagging = usingStorage(storage);
         GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
-                new ObjectMapper(), tagging);
+                JacksonConfig.jsonMapper(), tagging);
         return new Stores(storage, entities, tagging);
     }
 

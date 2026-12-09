@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -23,6 +21,9 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
 import software.amazon.awssdk.services.sfn.model.StartSyncExecutionResponse;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -41,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class StepFunctionsComputeIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "771661200003";
     private static final String OTHER_ACCOUNT = "771661200004";
     private static final String ACTIONS = """
@@ -67,11 +68,11 @@ class StepFunctionsComputeIntegrationTest {
                         "TagSpecifications", List.of(Map.of("ResourceType", "instance", "Tags",
                                 List.of(Map.of("Key", "lowerCase", "Value", cloud.name)))));
                 JsonNode launched = cloud.task("ec2", "runInstances", request);
-                String instance = launched.path("Instances").path(0).path("InstanceId").asText();
+                String instance = launched.path("Instances").path(0).path("InstanceId").asString();
                 cloud.instances.add(instance);
-                assertEquals(ACCOUNT, launched.path("OwnerId").asText());
+                assertEquals(ACCOUNT, launched.path("OwnerId").asString());
                 assertEquals(instance, cloud.task("ec2", "runInstances", request)
-                        .path("Instances").path(0).path("InstanceId").asText());
+                        .path("Instances").path(0).path("InstanceId").asString());
                 assertEquals(instance, cloud.ec2.describeInstances(r -> r.instanceIds(instance))
                         .reservations().getFirst().instances().getFirst().instanceId());
                 JsonNode selected = cloud.task("ec2", "describeInstances", Map.of("Filters",
@@ -79,11 +80,11 @@ class StepFunctionsComputeIntegrationTest {
                         .path("Reservations");
                 assertEquals(1, selected.size());
                 JsonNode observed = selected.path(0).path("Instances").path(0);
-                assertEquals(instance, observed.path("InstanceId").asText());
+                assertEquals(instance, observed.path("InstanceId").asString());
                 assertTrue(observed.path("State").path("Code").isIntegralNumber());
-                assertEquals("required", observed.path("MetadataOptions").path("HttpTokens").asText());
+                assertEquals("required", observed.path("MetadataOptions").path("HttpTokens").asString());
                 JsonNode ended = cloud.task("ec2", "terminateInstances", Map.of("InstanceIds", List.of(instance)));
-                assertEquals(instance, ended.path("TerminatingInstances").path(0).path("InstanceId").asText());
+                assertEquals(instance, ended.path("TerminatingInstances").path(0).path("InstanceId").asString());
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("terminated",
                         cloud.ec2.describeInstances(r -> r.instanceIds(instance))
                                 .reservations().getFirst().instances().getFirst().state().nameAsString()));
@@ -102,27 +103,27 @@ class StepFunctionsComputeIntegrationTest {
             JsonNode ready = cloud.task("ssm", "describeInstanceInformation", Map.of("Filters",
                     List.of(Map.of("Key", "InstanceIds", "Values", List.of(instance)))));
             assertEquals(1, ready.path("InstanceInformationList").size());
-            assertEquals(instance, ready.path("InstanceInformationList").path(0).path("InstanceId").asText());
-            assertTrue(ready.path("InstanceInformationList").path(0).path("LastPingDateTime").isTextual());
+            assertEquals(instance, ready.path("InstanceInformationList").path(0).path("InstanceId").asString());
+            assertTrue(ready.path("InstanceInformationList").path(0).path("LastPingDateTime").isString());
             JsonNode command = cloud.task("ssm", "sendCommand", Map.of("InstanceIds", List.of(instance),
                     "DocumentName", "AWS-RunShellScript", "Parameters", Map.of("commands", List.of("echo opaque")),
                     "TimeoutSeconds", 60)).path("Command");
-            String id = command.path("CommandId").asText();
+            String id = command.path("CommandId").asString();
             assertFalse(id.isBlank());
             try {
-                assertEquals("echo opaque", command.path("Parameters").path("commands").path(0).asText());
-                assertTrue(command.path("RequestedDateTime").isTextual());
+                assertEquals("echo opaque", command.path("Parameters").path("commands").path(0).asString());
+                assertTrue(command.path("RequestedDateTime").isString());
                 assertEquals(1, command.path("TargetCount").asInt());
-                assertFalse("Success".equals(command.path("Status").asText()));
+                assertFalse("Success".equals(command.path("Status").asString()));
                 assertEquals(id, cloud.ssm.listCommands(r -> r.commandId(id)).commands().getFirst().commandId());
                 assertEquals(id, cloud.task("ssm", "listCommands", Map.of("CommandId", id))
-                        .path("Commands").path(0).path("CommandId").asText());
+                        .path("Commands").path(0).path("CommandId").asString());
                 assertEquals(instance, cloud.task("ssm", "listCommandInvocations", Map.of("CommandId", id,
-                        "Details", true)).path("CommandInvocations").path(0).path("InstanceId").asText());
+                        "Details", true)).path("CommandInvocations").path(0).path("InstanceId").asString());
                 JsonNode pending = cloud.task("ssm", "getCommandInvocation",
                         Map.of("CommandId", id, "InstanceId", instance));
                 assertTrue(pending.path("ResponseCode").isIntegralNumber());
-                assertFalse("Success".equals(pending.path("Status").asText()));
+                assertFalse("Success".equals(pending.path("Status").asString()));
                 assertTrue(cloud.task("ssm", "cancelCommand",
                         Map.of("CommandId", id, "InstanceIds", List.of(instance))).isEmpty());
                 assertEquals("Cancelled", cloud.ssm.getCommandInvocation(r -> r.commandId(id).instanceId(instance))
@@ -138,8 +139,8 @@ class StepFunctionsComputeIntegrationTest {
         try (Cloud cloud = new Cloud(ACCOUNT, "us-east-1", "aws")) {
             cloud.iam.deleteRolePolicy(request -> request.roleName(cloud.name).policyName("tasks"));
             JsonNode denied = cloud.task("ec2", "describeInstances", Map.of());
-            assertEquals("Ec2.Ec2Exception", denied.path("Error").asText());
-            assertTrue(denied.path("Cause").asText().contains("UnauthorizedOperation"), denied.toString());
+            assertEquals("Ec2.Ec2Exception", denied.path("Error").asString());
+            assertTrue(denied.path("Cause").asString().contains("UnauthorizedOperation"), denied.toString());
             cloud.iam.putRolePolicy(request -> request.roleName(cloud.name).policyName("tasks").policyDocument(ACTIONS));
             assertTrue(cloud.task("ec2", "describeInstances", Map.of()).path("Reservations").isArray());
             cloud.iam.updateAssumeRolePolicy(request -> request.roleName(cloud.name).policyDocument("""
@@ -147,7 +148,7 @@ class StepFunctionsComputeIntegrationTest {
                     "Action":"sts:AssumeRole"}]}
                     """));
             assertEquals("States.Permissions", cloud.task("ssm", "describeInstanceInformation", Map.of())
-                    .path("Error").asText());
+                    .path("Error").asString());
         }
     }
 
@@ -165,15 +166,15 @@ class StepFunctionsComputeIntegrationTest {
             try {
                 JsonNode result = owner.task("ec2", "describeInstances", Map.of("InstanceIds", List.of(instance)),
                         other.role);
-                assertEquals(OTHER_ACCOUNT, result.path("Reservations").path(0).path("OwnerId").asText());
+                assertEquals(OTHER_ACCOUNT, result.path("Reservations").path(0).path("OwnerId").asString());
                 JsonNode refused = owner.task("ec2", "describeInstances", Map.of("InstanceIds", List.of(instance)));
-                assertEquals("Ec2.Ec2Exception", refused.path("Error").asText());
-                assertTrue(refused.path("Cause").asText().contains("InvalidInstanceID.NotFound"));
+                assertEquals("Ec2.Ec2Exception", refused.path("Error").asString());
+                assertTrue(refused.path("Cause").asString().contains("InvalidInstanceID.NotFound"));
                 owner.iam.putRolePolicy(request -> request.roleName(owner.name).policyName("assume")
                         .policyDocument("{\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"sts:AssumeRole\","
                                 + "\"Resource\":\"*\"}]}"));
                 assertEquals("States.Permissions", owner.task("ec2", "describeInstances",
-                        Map.of("InstanceIds", List.of(instance)), other.role).path("Error").asText());
+                        Map.of("InstanceIds", List.of(instance)), other.role).path("Error").asString());
             } finally {
                 owner.iam.deleteRolePolicy(request -> request.roleName(owner.name).policyName("assume"));
             }
@@ -185,7 +186,7 @@ class StepFunctionsComputeIntegrationTest {
         try (Cloud cloud = new Cloud(ACCOUNT, "eu-west-2", "aws")) {
             JsonNode failure = cloud.task("ssm", "getCommandInvocation", Map.of("CommandId", UUID.randomUUID().toString(),
                     "InstanceId", "i-0123456789abcdef0"));
-            assertEquals("Ssm.InvocationDoesNotExistException", failure.path("Error").asText());
+            assertEquals("Ssm.InvocationDoesNotExistException", failure.path("Error").asString());
         }
     }
 
@@ -217,14 +218,14 @@ class StepFunctionsComputeIntegrationTest {
                 cloud.trustSource(arn, ACCOUNT);
                 JsonNode accepted = cloud.execute(selected, type);
                 assertTrue(accepted.path("response").path("Reservations").isArray(), accepted.toString());
-                assertEquals(arn, accepted.path("machine").asText());
+                assertEquals(arn, accepted.path("machine").asString());
                 assertEquals(version, cloud.sfn.describeStateMachine(request -> request.stateMachineArn(version))
                         .stateMachineArn());
 
                 cloud.trustSource(arn + "-other", ACCOUNT);
-                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asText());
+                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asString());
                 cloud.trustSource(arn, OTHER_ACCOUNT);
-                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asText());
+                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asString());
                 cloud.trustSource(arn, ACCOUNT);
                 assertTrue(cloud.execute(selected, type).path("response").path("Reservations").isArray());
             } finally {

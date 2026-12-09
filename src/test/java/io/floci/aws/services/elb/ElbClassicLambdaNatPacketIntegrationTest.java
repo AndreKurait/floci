@@ -1,7 +1,6 @@
 package io.floci.aws.services.elb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.quarkus.test.junit.QuarkusTest;
@@ -21,6 +20,8 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -154,29 +155,29 @@ class ElbClassicLambdaNatPacketIntegrationTest extends ElbClassicPublicNatPacket
         Map<String, String> request = Map.of("address", address, "certificate", certificate.certificatePem());
 
         JsonNode connected = invoke(lambda, name, request);
-        assertEquals("connected", connected.path("status").asText(), connected.toString());
-        assertTrue(connected.path("body").asText().trim().endsWith(" 1 " + publicIp), connected.toString());
+        assertEquals("connected", connected.path("status").asString(), connected.toString());
+        assertTrue(connected.path("body").asString().trim().endsWith(" 1 " + publicIp), connected.toString());
         assertEquals(server.backendAddress(), localInstance(backend).getPrivateIpAddress());
-        verifyConnectedAddresses(connected.path("sourceAddress").asText(), server.backendAddress());
+        verifyConnectedAddresses(connected.path("sourceAddress").asString(), server.backendAddress());
         assertTrue(callerAccount.describeNetworkInterfaces(query -> query.filters(filter ->
                 filter.name("group-id").values(callerGroup))).networkInterfaces().stream()
-                .anyMatch(eni -> eni.privateIpAddress().equals(connected.path("sourceAddress").asText())));
+                .anyMatch(eni -> eni.privateIpAddress().equals(connected.path("sourceAddress").asString())));
 
         ec2.revokeSecurityGroupIngress(query -> query.groupId(frontendGroup).ipPermissions(publicCaller));
         ec2.authorizeSecurityGroupIngress(query -> query.groupId(backendGroup).ipPermissions(publicCaller));
         JsonNode blocked = invoke(lambda, name, request);
-        assertEquals("timeout", blocked.path("status").asText(), blocked.toString());
+        assertEquals("timeout", blocked.path("status").asString(), blocked.toString());
         assertTrue(blocked.path("elapsedMillis").asLong() >= 1700, blocked.toString());
         assertEquals("1", exec(backendGuest, "cat", "/tmp/request-count").stdout().trim());
         ec2.authorizeSecurityGroupIngress(query -> query.groupId(frontendGroup).ipPermissions(publicCaller));
-        assertTrue(invoke(lambda, name, request).path("body").asText().trim().endsWith(" 2 " + publicIp));
+        assertTrue(invoke(lambda, name, request).path("body").asString().trim().endsWith(" 2 " + publicIp));
 
         callerAccount.deleteRoute(query -> query.routeTableId(callerRoutes).destinationCidrBlock("0.0.0.0/0"));
-        assertEquals("timeout", invoke(lambda, name, request).path("status").asText());
+        assertEquals("timeout", invoke(lambda, name, request).path("status").asString());
         assertEquals("2", exec(backendGuest, "cat", "/tmp/request-count").stdout().trim());
         callerAccount.createRoute(query -> query.routeTableId(callerRoutes).destinationCidrBlock("0.0.0.0/0")
                 .natGatewayId(nat.natGatewayId()));
-        assertTrue(invoke(lambda, name, request).path("body").asText().trim().endsWith(" 3 " + publicIp));
+        assertTrue(invoke(lambda, name, request).path("body").asString().trim().endsWith(" 3 " + publicIp));
         lambda.deleteFunction(query -> query.functionName(name));
         cleanup.remove(deleteFunction);
         await().atMost(Duration.ofSeconds(30)).until(() -> callerAccount.describeNetworkInterfaces(query ->
@@ -184,7 +185,7 @@ class ElbClassicLambdaNatPacketIntegrationTest extends ElbClassicPublicNatPacket
     }
 
     private JsonNode invoke(LambdaClient lambda, String name, Map<String, String> payload) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         SdkBytes requestPayload = SdkBytes.fromByteArray(mapper.writeValueAsBytes(payload));
         InvokeResponse response = lambda.invoke(request -> request.functionName(name)
                 .payload(requestPayload));

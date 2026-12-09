@@ -1,12 +1,17 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -196,13 +201,108 @@ class RegionScopedStorageTest {
         assertEquals(Set.of("111111111111/us-west-2/app", "111111111111/older", "oldest"), raw.keys());
     }
 
+    /**
+     * A put batch in the default Region drops a key's regionless copy, so over a store of the default account it is a
+     * batch of puts and deletes. When the backend rejects that, as a WAL does, the entry stored before accounts must
+     * still be where it was: preparing the batch reads it in place instead of moving it into the account.
+     */
+    @Test
+    void aRejectedBatchMovesNoEntryStoredBeforeAccounts() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, String> batch) {
+                if (!batch.puts().isEmpty() && !batch.deletes().isEmpty()) {
+                    throw new UnsupportedOperationException("puts and deletes together");
+                }
+                super.apply(batch);
+            }
+        };
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        raw.put("oldest", "before-accounts");
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> east.apply(StorageBatch.puts(Map.of("oldest", "new"))));
+
+        assertEquals(Set.of("oldest"), raw.keys());
+        assertEquals(Optional.of("before-accounts"), raw.get("oldest"));
+    }
+
+    /**
+     * A batch in the default Region replaces or deletes a key's entry stored before accounts under its raw key, in
+     * the same batch, so the old value cannot come back once the key is deleted.
+     */
+    @Test
+    void aBatchDropsTheEntryStoredBeforeAccountsSoItCannotComeBack() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        raw.put("oldest", "before-accounts");
+        raw.put("older", "before-accounts-too");
+
+        east.apply(StorageBatch.puts(Map.of("oldest", "new")));
+        east.apply(StorageBatch.deletes(Set.of("older")));
+
+        assertEquals(Set.of("000000000000/us-east-1/oldest"), raw.keys());
+        assertEquals(Optional.of("new"), east.get("oldest"));
+        east.delete("oldest");
+        assertEquals(Optional.empty(), east.get("oldest"));
+        assertEquals(Optional.empty(), east.get("older"));
+        assertEquals(Set.of(), raw.keys());
+    }
+
+    /**
+     * Deleting a key in the default Region also deletes the default account's entry stored before accounts under its
+     * raw key, so the next read cannot migrate it back; other Regions and other accounts leave it alone.
+     */
+    @Test
+    void aDeleteInTheDefaultRegionDropsTheEntryStoredBeforeAccounts() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        RegionScopedStorage<String> west = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-west-2"));
+        raw.put("oldest", "before-accounts");
+
+        west.delete("oldest");
+        assertEquals(Set.of("oldest"), raw.keys(), "another Region does not own the regionless entry");
+
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> context = mock(Instance.class);
+        when(context.get()).thenReturn(request);
+        RegionScopedStorage<String> otherAccount = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, context, "000000000000"), regions("us-east-1"));
+        otherAccount.delete("oldest");
+        assertEquals(Set.of("oldest"), raw.keys(), "another account does not own the entry stored before accounts");
+
+        east.delete("oldest");
+        assertEquals(Set.of(), raw.keys());
+        assertEquals(Optional.empty(), east.get("oldest"));
+    }
+
+    private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
+        return new RegionScopedStorage<>(factory, regions(region), "appconfig", "records.json",
+                new TypeReference<>() {});
+    }
+
+    /** A resolver whose request is in {@code region}, {@code us-east-1} being the default Region. */
+    private static RegionResolver regions(String region) {
+        RegionResolver regions = mock(RegionResolver.class);
+        when(regions.getDefaultRegion()).thenReturn("us-east-1");
+        when(regions.getRegion()).thenReturn(region);
+        return regions;
+    }
+
+
     @ParameterizedTest
-    @ValueSource(strings = {"memory", "persistent", "hybrid", "wal"})
+    @ValueSource(strings = { "memory", "persistent", "hybrid", "wal" })
     void atomicBatchesKeepRegionalKeysAndShadowLegacyValues(String mode) {
         StorageFactory factory = StorageFactories.open(directory, mode, "000000000000");
         try {
-            StorageBackend<String, String> raw = factory.create(
-                    "appconfig", "records.json", new TypeReference<>() {});
+            StorageBackend<String, String> raw = factory.create("appconfig", "records.json", new TypeReference<>() {
+            });
             raw.put("existing", "legacy");
             RegionScopedStorage<String> east = store(factory, "us-east-1");
             RegionScopedStorage<String> west = store(factory, "us-west-2");
@@ -213,11 +313,7 @@ class RegionScopedStorageTest {
             assertEquals(Optional.of("west"), west.get("existing"));
             assertEquals(Optional.of("east-nested"), east.get("us-west-2/nested"));
             assertEquals(Optional.empty(), west.get("nested"));
-            assertEquals(Set.of(
-                    new RegionScopedStorage.RegionEntry<>("us-east-1", "existing", "east"),
-                    new RegionScopedStorage.RegionEntry<>("us-east-1", "us-west-2/nested", "east-nested"),
-                    new RegionScopedStorage.RegionEntry<>("us-west-2", "existing", "west")),
-                    Set.copyOf(east.scanEveryRegion()));
+            assertEquals(Set.of(new RegionScopedStorage.RegionEntry<>("us-east-1", "existing", "east"), new RegionScopedStorage.RegionEntry<>("us-east-1", "us-west-2/nested", "east-nested"), new RegionScopedStorage.RegionEntry<>("us-west-2", "existing", "west")), Set.copyOf(east.scanEveryRegion()));
             east.delete("existing");
             assertEquals(Optional.empty(), east.get("existing"));
             assertEquals(Optional.empty(), raw.get("existing"));
@@ -243,18 +339,4 @@ class RegionScopedStorageTest {
         verify(raw, never()).put(any(), any());
         verify(raw, never()).delete(any());
     }
-
-    private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
-        return new RegionScopedStorage<>(factory, regions(region), "appconfig", "records.json",
-                new TypeReference<>() {});
-    }
-
-    /** A resolver whose request is in {@code region}, {@code us-east-1} being the default Region. */
-    private static RegionResolver regions(String region) {
-        RegionResolver regions = mock(RegionResolver.class);
-        when(regions.getDefaultRegion()).thenReturn("us-east-1");
-        when(regions.getRegion()).thenReturn(region);
-        return regions;
-    }
-
 }

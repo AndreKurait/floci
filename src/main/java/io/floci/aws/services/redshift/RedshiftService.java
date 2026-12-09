@@ -1,13 +1,12 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,7 +15,6 @@ import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -48,12 +46,15 @@ import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.storage.StorageJson;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -358,7 +359,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
                     RedshiftCredentialBroker credentialBroker) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, null, new ObjectMapper(), null);
+                credentialBroker, null, JacksonConfig.jsonMapper(), null);
     }
 
     /**
@@ -4013,6 +4014,16 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
                                                                 List<String> definitions, Map<String, String> tags) {
+        return createSnapshotSchedule(scheduleIdentifier, description, definitions, tags, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, returns the schedule the call would create after every check it makes, and
+     * stores nothing, as AWS answers a dry run (measured in us-east-1).
+     */
+    public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
+                                                                List<String> definitions, Map<String, String> tags,
+                                                                boolean dryRun) {
         String id = (scheduleIdentifier == null || scheduleIdentifier.isBlank())
                 ? UUID.randomUUID().toString().replace("-", "")
                 : scheduleIdentifier;
@@ -4028,6 +4039,9 @@ public class RedshiftService implements ManagedSecretRotator {
         schedule.setUpdatedAt(Instant.now());
         if (tags != null && !tags.isEmpty()) {
             schedule.setTags(new LinkedHashMap<>(tags));
+        }
+        if (dryRun) {
+            return schedule;
         }
         snapshotSchedules.put(regionalKey(id), schedule);
         snapshotSchedules.flush();

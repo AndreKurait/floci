@@ -1,17 +1,19 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlConnection;
 import io.netty.util.NetUtil;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -40,8 +42,7 @@ public class Ec2NativePeerDependencies {
     }
 
     public Ec2NativePeerDependencies(String value) {
-        ObjectMapper mapper = JsonMapper.builder(JsonFactory.builder()
-                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
         TreeMap<String, ControlConnection> parsed = new TreeMap<>();
         try {
@@ -52,7 +53,7 @@ public class Ec2NativePeerDependencies {
             for (JsonNode item : root) {
                 if (!item.isObject() || item.size() != FIELDS.size()
                         || !item.has("hostname") || !item.has("address") || !item.has("port")
-                        || !item.get("hostname").isTextual() || !item.get("address").isTextual()
+                        || !item.get("hostname").isString() || !item.get("address").isString()
                         || !item.get("port").isIntegralNumber() || !item.get("port").canConvertToInt()) {
                     throw new IllegalArgumentException("EC2 native peers require only hostname, address and integer port");
                 }
@@ -75,7 +76,7 @@ public class Ec2NativePeerDependencies {
             });
             byte[] encoded = mapper.writeValueAsString(canonical).getBytes(StandardCharsets.US_ASCII);
             sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(encoded));
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("Invalid EC2 native peer dependency JSON", failure);
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("The JVM cannot hash its native peer policy", failure);

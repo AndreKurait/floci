@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_shapes.py",
-    "botocore": "botocore 1.44.17 (installed package)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -180,6 +180,7 @@
     "UpdateDelegationRequest": "UpdateDelegationRequestRequest",
     "UpdateGroup": "UpdateGroupRequest",
     "UpdateLoginProfile": "UpdateLoginProfileRequest",
+    "UpdateOpenIDConnectProvider": "UpdateOpenIDConnectProviderRequest",
     "UpdateOpenIDConnectProviderThumbprint": "UpdateOpenIDConnectProviderThumbprintRequest",
     "UpdateRole": "UpdateRoleRequest",
     "UpdateRoleDescription": "UpdateRoleDescriptionRequest",
@@ -2261,6 +2262,19 @@
         "PasswordResetRequired": "booleanObjectType",
         "MaxSigninSessionDuration": "maxSigninSessionDurationType",
         "ResetMaxSigninSessionDuration": "booleanObjectType"
+      }
+    },
+    "UpdateOpenIDConnectProviderRequest": {
+      "type": "structure",
+      "required": [
+        "OpenIDConnectProviderArn"
+      ],
+      "members": {
+        "OpenIDConnectProviderArn": "arnType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
+        "RemoveContextProvider": "booleanType",
+        "RemoveIdentityCenterInstance": "booleanType"
       }
     },
     "UpdateOpenIDConnectProviderThumbprintRequest": {

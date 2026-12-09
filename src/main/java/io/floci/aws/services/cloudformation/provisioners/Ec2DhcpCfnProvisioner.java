@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.DhcpConfiguration;
 import io.floci.aws.services.ec2.model.DhcpOptions;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,7 +22,7 @@ import java.util.Set;
 /** Creates real EC2 DHCP options and keeps their VPC associations through replacement and rollback. */
 @ApplicationScoped
 public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PRIOR_ATTR = "__FlociEc2DhcpPrior";
 
     private final Ec2Service ec2;
@@ -181,19 +182,19 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(encoded);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Unreadable DHCP rollback snapshot", failure);
         }
-        String region = snapshot.path("region").asText();
-        if ("tags".equals(snapshot.path("kind").asText())) {
+        String region = snapshot.path("region").asString();
+        if ("tags".equals(snapshot.path("kind").asString())) {
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
-            Ec2Tags.reconcile(ec2, region, snapshot.path("id").asText(), tags);
-        } else if ("association".equals(snapshot.path("kind").asText())) {
-            String vpc = snapshot.path("vpc").asText();
-            String previous = snapshot.path("previous").asText();
+            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
+            Ec2Tags.reconcile(ec2, region, snapshot.path("id").asString(), tags);
+        } else if ("association".equals(snapshot.path("kind").asString())) {
+            String vpc = snapshot.path("vpc").asString();
+            String previous = snapshot.path("previous").asString();
             boolean restored = ec2.associateDhcpOptionsIfCurrent(region, previous, vpc,
-                    snapshot.path("expected").asText());
+                    snapshot.path("expected").asString());
             if (!restored && !previous.equals(ec2.requireVpc(region, vpc).getDhcpOptionsId())) {
                 throw new IllegalStateException("The DHCP association changed before rollback for " + vpc);
             }

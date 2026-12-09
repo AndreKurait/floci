@@ -1,8 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -14,6 +13,8 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -33,7 +34,7 @@ class CodeDeployGroupPublicationTest {
     void setUp() {
         service = new CodeDeployService(mock(LambdaService.class), mock(EcsService.class),
                 mock(ElbV2Service.class), mock(SsmCommandService.class), mock(Ec2Service.class),
-                new ObjectMapper(), new RegionResolver(REGION, "000000000000"), storage,
+                JacksonConfig.jsonMapper(), new RegionResolver(REGION, "000000000000"), storage,
                 mock(CodeDeployAgentDeployment.class), hooks, CodeDeployTestRoles.allowAll());
         service.initializeStorage();
         service.createApplication(REGION, "app", "Server", null);

@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -33,7 +34,7 @@ class IssuedSessionVerifierTest {
     private static final String KEY = "ASIAABCDEFGHIJKLMNOP";
     private static final String SECOND_KEY = "ASIAQRSTUVWXYZABCDEF";
     private static final Instant NOW = Instant.parse("2026-10-08T12:00:00Z");
-    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper json = JacksonConfig.jsonMapper();
     private InMemoryStorage<String, SessionCredential> sessions;
     private InMemoryStorage<String, IamRole> roles;
     private IamService iam;

@@ -171,7 +171,7 @@ class ElbV2TlsCohortTest {
             SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(request.localAddress()).thenReturn(localAddress);
             HttpServerResponse response = mock(HttpServerResponse.class);
-            when(request.host()).thenReturn(alias);
+            when(request.getHeader("Host")).thenReturn(alias);
             when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
@@ -185,7 +185,7 @@ class ElbV2TlsCohortTest {
             SocketAddress survivingLocalAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(survivingRequest.localAddress()).thenReturn(survivingLocalAddress);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
-            when(survivingRequest.host()).thenReturn(alias);
+            when(survivingRequest.getHeader("Host")).thenReturn(alias);
             when(survivingRequest.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));
             when(survivingRequest.response()).thenReturn(survivingResponse);
             when(survivingResponse.setStatusCode(anyInt())).thenReturn(survivingResponse);

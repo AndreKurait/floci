@@ -1,9 +1,8 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -19,6 +18,8 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -39,7 +40,7 @@ import java.util.function.LongSupplier;
 @ApplicationScoped
 public class AppConfigLambdaValidator implements Resettable {
     private static final Logger LOG = Logger.getLogger(AppConfigLambdaValidator.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Duration VALIDATION_BUDGET = Duration.ofSeconds(15);
     private static final int MAX_PENDING = 32;
 
@@ -92,7 +93,7 @@ public class AppConfigLambdaValidator implements Resettable {
                     "configurationVersion", Integer.toString(version.getVersionNumber()),
                     "content", Base64.getEncoder().encodeToString(version.getContent()),
                     "uri", "hosted"));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalid("The Lambda validator event could not be encoded.");
         }
         Job job = new Job(functionArn, sourceArn, sourceAccount, sourceRegion, payload, deadline);

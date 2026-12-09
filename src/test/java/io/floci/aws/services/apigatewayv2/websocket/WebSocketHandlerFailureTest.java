@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.Failure;
@@ -24,7 +23,11 @@ import io.vertx.core.http.ServerWebSocket;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -53,7 +56,7 @@ class WebSocketHandlerFailureTest {
     private final HttpServerRequest request = mock(HttpServerRequest.class);
     private final HttpServerResponse response = mock(HttpServerResponse.class);
     private final ServerWebSocket socket = mock(ServerWebSocket.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<Callable<Object>> tasks = new ArrayList<>();
     private final List<Promise<Object>> completions = new ArrayList<>();
     private final Integration integration = new Integration();
@@ -158,6 +161,38 @@ class WebSocketHandlerFailureTest {
         assertFalse(json.path("requestId").asText().isBlank());
         assertCause(records, "Integration invocation failed for route {0} on connection {1}: {2}",
                 failure, "$default", "connection", failure.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"500,Invalid permissions on Lambda function", "200,Unhandled"})
+    void modeledInvocationFailureSendsAnOpaqueErrorFrame(int status, String functionError) throws Exception {
+        route("$default");
+        when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), anyString(), same(integration),
+                nullable(String.class), anyMap(), anyMap(), anyMap(), isNull()))
+                .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(status, "private details", functionError));
+        List<LogRecord> records = LogCapture.capture(WebSocketHandler.class, () -> {
+            message();
+            completeTask();
+        });
+        ArgumentCaptor<String> frame = ArgumentCaptor.forClass(String.class);
+        verify(socket).writeTextMessage(frame.capture());
+        JsonNode json = mapper.readTree(frame.getValue());
+        assertEquals("Internal server error", json.path("message").asText());
+        assertEquals("connection", json.path("connectionId").asText());
+        assertFalse(json.path("requestId").asText().isBlank());
+        assertFalse(frame.getValue().contains("private details"));
+        assertNoFailureWarning(records);
+    }
+
+    @Test
+    void explicitlyMappedFunctionErrorKeepsItsRouteResponseBody() {
+        route("$default").setRouteResponseSelectionExpression("$default");
+        when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), anyString(), same(integration),
+                nullable(String.class), anyMap(), anyMap(), anyMap(), isNull()))
+                .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(200, "{\"body\":\"mapped\"}", "Handled"));
+        message();
+        completeTask();
+        verify(socket).writeTextMessage("mapped");
     }
 
     @Test

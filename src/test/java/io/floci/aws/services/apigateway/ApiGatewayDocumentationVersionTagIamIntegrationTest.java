@@ -1,11 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.testing.AwsTestClients;
@@ -13,6 +10,8 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.core.storage.ScopedStorageBackend;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -27,9 +26,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.ApiGatewayException;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -47,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class ApiGatewayDocumentationVersionTagIamIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String FOREIGN = "271828182845";
 
@@ -195,23 +197,14 @@ class ApiGatewayDocumentationVersionTagIamIntegrationTest {
     }
 
     static Map<String, JsonNode> persistedRecords(Path directory) throws IOException {
-        Map<String, JsonNode> result = new TreeMap<>();
-        try (DirectoryStream<Path> paths = Files.newDirectoryStream(directory, "apigateway-*")) {
-            for (Path path : paths) {
-                if (!path.getFileName().toString().endsWith(".tmp") && Files.isRegularFile(path)) {
-                    result.put("file:" + directory.relativize(path), JSON.valueToTree(
-                            Base64.getEncoder().encodeToString(Files.readAllBytes(path))));
-                }
-            }
-        }
-        return result;
+        return ApiGatewayDocumentationFixtures.persistedRecords(directory);
     }
 
     private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> store) throws Exception {
-        Field field = AccountAwareStorageBackend.class.getDeclaredField("delegate");
-        field.setAccessible(true);
+        Method method = ScopedStorageBackend.class.getDeclaredMethod("delegate");
+        method.setAccessible(true);
         @SuppressWarnings("unchecked")
-        StorageBackend<String, T> backend = (StorageBackend<String, T>) field.get(store);
+        StorageBackend<String, T> backend = (StorageBackend<String, T>) method.invoke(store);
         return backend;
     }
 

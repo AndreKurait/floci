@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +13,7 @@ import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
@@ -29,10 +29,13 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,6 +62,8 @@ class RestIntegrationCallerTest {
     private ResourcePolicyProvider provider;
     private ServiceCallAuthorizer direct;
     private ApiGatewayExecuteController controller;
+    private ApiGatewayIntegrationAuthorizer integrationAuthorizer;
+    private ServiceRoleCallAuthorizer roles;
     private HttpHeaders headers;
     private UriInfo uri;
 
@@ -77,7 +82,7 @@ class RestIntegrationCallerTest {
         when(scpInstance.isResolvable()).thenReturn(true);
         when(scpInstance.get()).thenReturn(scps);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);
+        roles = mock(ServiceRoleCallAuthorizer.class);
         direct = mock(ServiceCallAuthorizer.class);
         ApiGatewayService gateway = mock(ApiGatewayService.class);
         when(gateway.getRestApi("us-east-1", "api")).thenReturn(new RestApi());
@@ -112,9 +117,46 @@ class RestIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
+        AwsServiceRouter serviceRouter = mock(AwsServiceRouter.class, CALLS_REAL_METHODS);
+        integrationAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
-                new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
-                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles, callers, null);
+                new RegionResolver("us-east-1", OWNER), mapper, null, serviceRouter, null, null, null,
+                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles, callers, null, null, Clock.systemUTC(), integrationAuthorizer);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS,false", "AWS,true", "AWS_PROXY,false", "AWS_PROXY,true"})
+    void upstreamGateDenialStopsBothLambdaIntegrationModes(String type, boolean registeredSessions) {
+        doReturn(registeredSessions).when(integrationAuthorizer).evaluatesRegisteredRoleSessions();
+        integration.setType(type);
+        integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                + FUNCTION + "/invocations");
+        doReturn(false).when(integrationAuthorizer).mayCall(any(), any(), any(), any(), any(), any());
+        doReturn(false).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
+                any(), any(), any(), any(), any(), any());
+
+        assertEquals(500, invoke());
+        verify(lambda, never()).invokeTarget(anyString(), anyString(), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS", "AWS_PROXY"})
+    void foreignCallerSentinelCannotReuseAnExecutionRoleDecision(String type) {
+        integration.setType(type);
+        integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                + FUNCTION + "/invocations");
+        String credentials = "arn:aws-cn:iam::*:user/*";
+        integration.setCredentials(credentials);
+        doReturn(true).when(integrationAuthorizer).evaluatesRegisteredRoleSessions();
+        doReturn(true).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
+                any(), any(), any(), any(), any(), any());
+        when(roles.authorizeWithoutSourceContext("apigateway", credentials, "lambda:InvokeFunction", FUNCTION,
+                OWNER, "aws")).thenReturn(Decision.DENY);
+
+        assertEquals(500, invoke());
+        verify(roles).authorizeWithoutSourceContext("apigateway", credentials, "lambda:InvokeFunction", FUNCTION,
+                OWNER, "aws");
+        verify(lambda, never()).invokeTarget(anyString(), anyString(), any(), any());
     }
 
     @ParameterizedTest
@@ -142,6 +184,41 @@ class RestIntegrationCallerTest {
             case "partition" -> integration.setUri(FUNCTION.replace("arn:aws:", "arn:aws-cn:"));
             default -> throw new AssertionError(cause);
         }
+        assertEquals(500, invoke());
+        verifyNoInteractions(lambda, direct);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS,ALLOW,200", "AWS,DENY,500", "AWS_PROXY,ALLOW,200", "AWS_PROXY,DENY,500"})
+    void unsignedNoneRouteUsesOnlyTheBackendServicePolicy(String type, Decision policy, int expectedStatus) {
+        integration.setType(type);
+        integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                + FUNCTION + "/invocations");
+        when(signature.authorize(anyString(), any(), any(), any(), any()))
+                .thenReturn(new ExecuteApiSigV4Authorizer.Result(
+                        ExecuteApiSigV4Authorizer.Failure.MISSING, "unsigned", null));
+        when(direct.authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(FUNCTION), anyString(), eq(OWNER)))
+                .thenReturn(policy);
+
+        assertEquals(expectedStatus, invoke());
+        verify(direct).authorize("apigateway", "lambda:InvokeFunction", FUNCTION,
+                "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/POST/", OWNER);
+        if (policy == Decision.DENY) {
+            verifyNoInteractions(lambda);
+        } else {
+            verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), any());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MALFORMED", "UNKNOWN_KEY", "INVALID_TOKEN", "EXPIRED", "MISMATCH"})
+    void anInvalidSignatureCannotFallBackToTheBackendServicePolicy(String failure) {
+        when(signature.authorize(anyString(), any(), any(), any(), any()))
+                .thenReturn(new ExecuteApiSigV4Authorizer.Result(
+                        ExecuteApiSigV4Authorizer.Failure.valueOf(failure), "invalid", null));
+        when(direct.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Decision.ALLOW);
+
         assertEquals(500, invoke());
         verifyNoInteractions(lambda, direct);
     }

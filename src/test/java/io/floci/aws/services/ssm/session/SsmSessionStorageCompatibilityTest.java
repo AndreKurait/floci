@@ -1,9 +1,9 @@
 package io.floci.aws.services.ssm.session;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionState;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 
@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SsmSessionStorageCompatibilityTest {
-    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void readsPreviouslyPersistedGatewayState() throws Exception {

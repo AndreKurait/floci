@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.appconfig.AppConfigAlarmMonitor;
 import io.floci.aws.services.appconfig.AppConfigS3Source;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -17,8 +15,12 @@ import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.StorageBackend;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -47,12 +49,22 @@ class CloudFormationAppConfigLifecycleTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private InMemoryStorageFactory storage;
     private AppConfigService appConfig;
     private CloudFormationService cfn;
     private int changeSets;
+
+    @AfterEach
+    void close() {
+        if (cfn != null) {
+            cfn.stop();
+        }
+        if (storage != null) {
+            storage.shutdownAll();
+        }
+    }
 
     @BeforeEach
     void setUp() {

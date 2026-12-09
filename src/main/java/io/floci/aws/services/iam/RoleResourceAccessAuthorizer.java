@@ -40,16 +40,13 @@ public class RoleResourceAccessAuthorizer {
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> resourcePolicies;
-    private final Instance<ScpProvider> scpProvider;
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
-                                        Instance<ResourcePolicyProvider> resourcePolicies,
-                                        Instance<ScpProvider> scpProvider) {
+                                        Instance<ResourcePolicyProvider> resourcePolicies) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.resourcePolicies = resourcePolicies;
-        this.scpProvider = scpProvider;
     }
 
     /**
@@ -76,8 +73,7 @@ public class RoleResourceAccessAuthorizer {
 
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), action, resourceArn);
-        String ownerAccount = policies.isEmpty()
-                ? (resource == null ? null : resource.accountId()) : policies.getFirst().ownerAccountId();
+        String ownerAccount = ResourcePolicyProviders.ownerAccount(policies, resourceArn);
         List<String> documents = policies.stream()
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())
@@ -116,7 +112,7 @@ public class RoleResourceAccessAuthorizer {
     }
 
     public List<List<String>> scpLevels(String accountId) {
-        return scpProvider.isResolvable() ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        return iamService.effectiveScpLevels(accountId);
     }
 
     /**

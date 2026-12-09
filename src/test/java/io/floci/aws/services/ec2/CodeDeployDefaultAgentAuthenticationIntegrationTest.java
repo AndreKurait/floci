@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
@@ -31,6 +29,8 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.net.URI;
@@ -83,12 +83,12 @@ class CodeDeployDefaultAgentAuthenticationIntegrationTest {
         HttpResponse<String> poll = call(agent, "PollHostCommand", Map.of("HostIdentifier", agent.host()));
         assertStatus(200, poll);
         assertEquals(work.identifier(), mapper.readTree(poll.body())
-                .path("HostCommand").path("HostCommandIdentifier").asText());
+                .path("HostCommand").path("HostCommandIdentifier").asString());
         HttpResponse<String> specification = call(agent, "GetDeploymentSpecification",
                 Map.of("HostIdentifier", agent.host(), "DeploymentExecutionId", work.deployment()));
         assertStatus(200, specification);
         assertEquals("PKCS7/JSON", mapper.readTree(specification.body())
-                .path("DeploymentSpecification").path("GenericEnvelope").path("Format").asText());
+                .path("DeploymentSpecification").path("GenericEnvelope").path("Format").asString());
         assertStatus(200, call(agent, "PutHostCommandAcknowledgement",
                 Map.of("HostCommandIdentifier", work.identifier())));
         assertStatus(200, call(agent, "PostHostCommandUpdate",
@@ -276,8 +276,8 @@ class CodeDeployDefaultAgentAuthenticationIntegrationTest {
         HttpResponse<String> response = metadata.get(path, token.body());
         assertEquals(200, response.statusCode());
         JsonNode document = mapper.readTree(response.body());
-        return AwsSessionCredentials.create(document.path("AccessKeyId").asText(),
-                document.path("SecretAccessKey").asText(), document.path("Token").asText());
+        return AwsSessionCredentials.create(document.path("AccessKeyId").asString(),
+                document.path("SecretAccessKey").asString(), document.path("Token").asString());
     }
 
     private void allow(Agent agent, String action) {

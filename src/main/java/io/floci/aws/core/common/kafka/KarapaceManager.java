@@ -77,10 +77,9 @@ public class KarapaceManager implements ContainerTeardown {
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver) {
         this(containerBuilder, lifecycleManager, containerDetector, config, portAllocator, dockerHostResolver,
-                READY_TIMEOUT);
+                READY_TIMEOUT, System::nanoTime, Thread::sleep);
     }
 
-    /** Test-only: overrides the readiness timeout so a failure case does not wait the full default. */
     KarapaceManager(ContainerBuilder containerBuilder,
                     ContainerLifecycleManager lifecycleManager,
                     ContainerDetector containerDetector,
@@ -235,13 +234,14 @@ public class KarapaceManager implements ContainerTeardown {
     }
 
     private void waitUntilReady(URI restBaseUri) {
-        long deadline = nanoTime.getAsLong() + readyTimeout.toNanos();
-        while (nanoTime.getAsLong() < deadline) {
+        long start = nanoTime.getAsLong();
+        Duration interval = Duration.ofMillis(Math.min(200, Math.max(1, readyTimeout.toMillis() / 4)));
+        while (nanoTime.getAsLong() - start < readyTimeout.toNanos()) {
             if (isReady(restBaseUri)) {
                 return;
             }
             try {
-                sleeper.sleepMillis(Math.min(200, Math.max(1, readyTimeout.toMillis() / 4)));
+                sleeper.sleepMillis(interval.toMillis());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for Karapace to become ready at " + restBaseUri, e);

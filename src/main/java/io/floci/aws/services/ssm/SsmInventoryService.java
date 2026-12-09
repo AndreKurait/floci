@@ -1,10 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,6 +10,11 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -83,7 +83,7 @@ public class SsmInventoryService implements Resettable {
                         "Context is not supported for inventory type " + type + ".", 400);
             }
             ObjectNode previous = items.has(type) ? (ObjectNode) items.get(type) : null;
-            ObjectNode replacement = input.deepCopy();
+            ObjectNode replacement = ((ObjectNode) input).deepCopy();
             boolean unchanged = previous != null && input.hasNonNull("ContentHash")
                     && input.get("ContentHash").equals(previous.get("ContentHash"))
                     && version.equals(previous.path("SchemaVersion").asText());

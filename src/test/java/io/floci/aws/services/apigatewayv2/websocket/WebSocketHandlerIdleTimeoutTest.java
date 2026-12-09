@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.testing.TestTime;
 import io.vertx.core.Handler;
@@ -9,6 +9,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.ServerWebSocket;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Method;
 import java.time.Duration;
@@ -60,7 +61,7 @@ class WebSocketHandlerIdleTimeoutTest {
         });
         when(vertx.cancelTimer(TIMER_ID)).thenAnswer(invocation -> timer.cancel(false));
         handler = new WebSocketHandler(null, connections, null, null, null, null,
-                mock(RegionResolver.class), mock(EmulatorConfig.class), new ObjectMapper(), vertx, null, null,
+                mock(RegionResolver.class), mock(EmulatorConfig.class), JacksonConfig.jsonMapper(), vertx, null, null,
                 time.clock());
         long connectedAt = time.clock().millis();
         connections.register(CONNECTION, new ConnectionInfo(CONNECTION, "api", "prod", "us-east-1",
