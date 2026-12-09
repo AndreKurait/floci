@@ -19,7 +19,6 @@ import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentConfig;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.codedeploy.model.OnPremisesInstance;
-import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ecs.EcsResourceType;
@@ -1219,7 +1218,7 @@ public class CodeDeployService {
         OnPremisesInstance inst = new OnPremisesInstance();
         inst.setInstanceName(instanceName);
         inst.setInstanceArn(AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(),
-                Ec2ResourceType.INSTANCE.prefix() + instanceName).toString());
+                CodeDeployResourceType.INSTANCE.resource(instanceName)).toString());
         inst.setIamSessionArn(iamSessionArn);
         inst.setIamUserArn(iamUserArn);
         inst.setRegisterTime(EpochSeconds.fromInstant(clock.instant()));

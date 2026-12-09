@@ -43,7 +43,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     private static final Pattern SCP_TARGET_ID = Pattern.compile("^(?:ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}|\\d{12})$");
     private static final Pattern SSM_INSTANCE_ID = Pattern.compile("^(?:i-(?:\\w{8}|\\w{17})|[a-zA-Z](?:[\\w-]{0,61}\\w)?)$");
     private static final Pattern AWS_REGION = Pattern.compile("^\\w{2,4}-\\w+(?:-\\w+)?-\\d$");
-    private static final Pattern BUDGET_NAME = Pattern.compile("^(?![^:\\\\]*/action/|(?i).*<script>.*</script>.*)[^:\\\\]+$");
+    private static final Pattern BUDGET_NAME = Pattern.compile("^(?![^:\\\\]*" + BudgetsResourceType.ACTION.prefix() + "|(?i).*<script>.*</script>.*)[^:\\\\]+$");
     private static final Set<String> BUDGET_TYPES = Set.of("USAGE", "COST", "RI_UTILIZATION", "RI_COVERAGE",
             "SAVINGS_PLANS_UTILIZATION", "SAVINGS_PLANS_COVERAGE");
     private static final Set<String> TIME_UNITS = Set.of("DAILY", "MONTHLY", "QUARTERLY", "ANNUALLY", "CUSTOM");

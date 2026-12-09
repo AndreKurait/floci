@@ -131,7 +131,7 @@ public class GraphqlSidecarManager {
 
         ContainerSpec spec = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDynamicPort(GRAPHQL_PORT)
+                .withLoopbackPortBinding(GRAPHQL_PORT, 0)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
                 // The sidecar calls Floci back for every field that has a resolver, so it needs a
