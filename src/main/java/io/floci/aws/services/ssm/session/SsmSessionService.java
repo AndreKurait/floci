@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm.session;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -222,7 +223,7 @@ public class SsmSessionService implements Resettable {
                     }
                     return arn;
                 })
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
     }
 
     private static String sessionId(String ownerArn) {

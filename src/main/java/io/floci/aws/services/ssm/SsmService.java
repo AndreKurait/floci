@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -2363,7 +2364,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         requireKnownSetting(settingId);
         ServiceSetting setting = new ServiceSetting(settingId, settingValue,
                 settingArn(settingId, region), "Customized",
-                regionResolver.buildGlobalArn("iam", "root"));
+                regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         serviceSettingStore.put(settingKey(region, settingId), setting);
     }
 

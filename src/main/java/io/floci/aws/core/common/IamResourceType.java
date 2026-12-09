@@ -13,17 +13,24 @@ public enum IamResourceType implements ArnResourcePrefix {
     MFA("mfa"),
     OIDC_PROVIDER("oidc-provider"),
     SAML_PROVIDER("saml-provider"),
-    DELEGATION_REQUEST("delegation-request");
+    DELEGATION_REQUEST("delegation-request"),
+    ROOT("root", "");
 
     private final String typeName;
+    private final String separator;
 
     IamResourceType(String typeName) {
+        this(typeName, "/");
+    }
+
+    IamResourceType(String typeName, String separator) {
         this.typeName = typeName;
+        this.separator = separator;
     }
 
     @Override
     public String prefix() {
-        return typeName + "/";
+        return typeName + separator;
     }
 
     /** A path is already normalized by IAM's request handling and includes its leading slash. */

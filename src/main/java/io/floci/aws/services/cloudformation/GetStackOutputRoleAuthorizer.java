@@ -103,7 +103,7 @@ public class GetStackOutputRoleAuthorizer {
                 && requestContext.isSignatureVerifiedFor(accessKey);
         if (caller == null) {
             caller = CallerArns.accountRoot(
-                    AwsArnUtils.Arn.global(partition, "iam", accountId, "root").toString(), accountId);
+                    AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROOT.prefix()).toString(), accountId);
         }
         if (policies == null) {
             policies = CallerContext.of(accessKey == null || accountId.equals(accessKey)

@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -1198,7 +1199,7 @@ public class BedrockService implements ResourceProvider {
         if (statements.isEmpty()) {
             throw invalidResourcePolicy("resourcePolicy has no Statement.");
         }
-        String accountRoot = regionResolver.buildGlobalArn("iam", "root");
+        String accountRoot = regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
         for (JsonNode statement : statements) {
             if (!"Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 throw invalidResourcePolicy("Every statement must have Effect Allow.");

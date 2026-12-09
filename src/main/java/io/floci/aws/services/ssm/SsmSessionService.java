@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -584,12 +585,12 @@ public class SsmSessionService implements Resettable {
 
     private String callerArn(String account) {
         String accessKey = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iam.resolveCallerArn(accessKey).orElseGet(() -> regions.buildGlobalArn("iam", account, "root"));
+        return iam.resolveCallerArn(accessKey).orElseGet(() -> regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix()));
     }
 
     /** {@code prefix-random-suffix}; the prefix is the caller's name as Session Manager forms session IDs. */
     private static String sessionId(String callerArn) {
-        String resource = AwsArnUtils.isArn(callerArn) ? AwsArnUtils.parse(callerArn).resource() : "root";
+        String resource = AwsArnUtils.isArn(callerArn) ? AwsArnUtils.parse(callerArn).resource() : IamResourceType.ROOT.prefix();
         String prefix = resource.substring(resource.lastIndexOf('/') + 1).replaceAll("[^A-Za-z0-9+=,.@_-]", "");
         if (prefix.isEmpty()) {
             prefix = "root";

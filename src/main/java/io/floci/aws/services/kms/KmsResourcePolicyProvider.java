@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -71,7 +72,7 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
             Map<String, Object> statement = Map.of(
                     "Sid", "FlociManagedKeyGrantOverride",
                     "Effect", "Allow",
-                    "Principal", Map.of("AWS", AwsArnUtils.Arn.global(arn.partition(), "iam", arn.accountId(), "root").toString()),
+                    "Principal", Map.of("AWS", AwsArnUtils.Arn.global(arn.partition(), "iam", arn.accountId(), IamResourceType.ROOT.prefix()).toString()),
                     "Action", "kms:CreateGrant",
                     "Resource", resource);
             String policy = mapper.valueToTree(Map.of("Version", "2012-10-17", "Statement", List.of(statement))).toString();

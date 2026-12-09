@@ -14430,7 +14430,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         launchTemplate.setLaunchTemplateName(name);
         launchTemplate.setCreateTime(clock.instant());
         launchTemplate.setCreatedBy(
-                AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", callerAccountId(), "root").toString());
+                AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", callerAccountId(), IamResourceType.ROOT.prefix()).toString());
         launchTemplate.setRegion(region);
         launchTemplate.setData(new LaunchTemplateData(data != null ? data : new LaunchTemplateData()));
         if (launchTemplateTags != null && !launchTemplateTags.isEmpty()) {

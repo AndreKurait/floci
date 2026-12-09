@@ -1701,7 +1701,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      */
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
         String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, "root")
+                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, IamResourceType.ROOT.prefix())
                 + "\"},\"Action\":\"sts:AssumeRole\"}]}";
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
@@ -1811,7 +1811,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (!"iam".equals(arn.service())) {
             return Optional.empty();
         }
-        if ("root".equals(resource)) {
+        if (IamResourceType.ROOT.prefix().equals(resource)) {
             return Optional.of(principalArn);
         }
         String name = resource.substring(resource.lastIndexOf('/') + 1);
@@ -6678,7 +6678,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             session.setIssuerArn(issuingUser.get().getArn());
             session.setIssuerUserId(issuingUser.get().getUserId());
         } else if (issuingAccessKeyId == null || !holdsKey(issuingAccessKeyId)) {
-            session.setIssuerArn(regionResolver.buildGlobalArn("iam", originAccountId, "root"));
+            session.setIssuerArn(regionResolver.buildGlobalArn("iam", originAccountId, IamResourceType.ROOT.prefix()));
         }
         return session;
     }
@@ -6948,7 +6948,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                                                String secretAccessKey, String sessionToken) {
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, null, null, null, accountId);
-        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
         storeWorkloadSession(accountId, session);
         LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
     }
@@ -7191,7 +7191,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private static boolean issuedByRoot(SessionCredential session) {
         String issuerArn = session.getIssuerArn();
-        return issuerArn != null && "root".equals(AwsArnUtils.parse(issuerArn).resource());
+        return issuerArn != null && IamResourceType.ROOT.prefix().equals(AwsArnUtils.parse(issuerArn).resource());
     }
 
     /** The IAM user whose key minted the session, while it is still that user rather than a same-named one. */
@@ -7428,7 +7428,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** Whether an ARN names an account root, the one principal whose resource is a bare word. */
     private static boolean isAccountRootArn(String arn) {
-        return arn != null && "root".equals(AwsArnUtils.parse(arn).resource());
+        return arn != null && IamResourceType.ROOT.prefix().equals(AwsArnUtils.parse(arn).resource());
     }
 
     /**
@@ -9172,7 +9172,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     private String rootAccountReportRow() {
-        String arn = regionResolver.buildGlobalArn("iam", "root");
+        String arn = regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
         return String.join(",",
                 "<root_account>", arn, "N/A",
                 "FALSE", "N/A", "N/A", "not_supported",

@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -61,7 +62,7 @@ public class ServicePrincipalMemberships {
         if (!("iam".equals(caller.service()) || "sts".equals(caller.service())) || !caller.region().isEmpty()) {
             return false;
         }
-        String account = AwsArnUtils.Arn.global(caller.partition(), "iam", caller.accountId(), "root").toString();
+        String account = AwsArnUtils.Arn.global(caller.partition(), "iam", caller.accountId(), IamResourceType.ROOT.prefix()).toString();
         return memberships.getOrDefault(account, Set.of()).contains(servicePrincipal);
     }
 
@@ -100,7 +101,7 @@ public class ServicePrincipalMemberships {
         AwsArnUtils.Arn account = AwsArnUtils.parse(value);
         if (!AwsPartitions.ids().contains(account.partition()) || !"iam".equals(account.service())
                 || !account.region().isEmpty() || !account.accountId().matches("\\d{12}")
-                || !"root".equals(account.resource())) {
+                || !IamResourceType.ROOT.prefix().equals(account.resource())) {
             throw new IllegalArgumentException("Service-principal membership keys must be account-root ARNs");
         }
     }

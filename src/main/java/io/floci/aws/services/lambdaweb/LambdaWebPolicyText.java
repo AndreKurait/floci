@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -72,7 +73,7 @@ final class LambdaWebPolicyText {
                     for (String value : texts(type.getValue())) {
                         boolean account = "AWS".equals(type.getKey())
                                 && LambdaWebPolicyPrincipals.ACCOUNT_ID.matcher(value).matches();
-                        distinct.add(account ? AwsArnUtils.Arn.global(partition, "iam", value, "root").toString() : value);
+                        distinct.add(account ? AwsArnUtils.Arn.global(partition, "iam", value, IamResourceType.ROOT.prefix()).toString() : value);
                     }
                     type.setValue(written(mapper, List.copyOf(distinct)));
                 }

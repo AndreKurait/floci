@@ -9,7 +9,9 @@ public enum AppConfigResourceType {
     CONFIGURATION_PROFILE(APPLICATION, "/configurationprofile/"),
     CONFIGURATION(ENVIRONMENT, "/configuration/"),
     DEPLOYMENT(ENVIRONMENT, "/deployment/"),
-    DEPLOYMENT_STRATEGY(ArnResourcePath.root("deploymentstrategy/"));
+    DEPLOYMENT_STRATEGY(ArnResourcePath.root("deploymentstrategy/")),
+    EXTENSION(ArnResourcePath.root("extension/")),
+    EXTENSION_ASSOCIATION(ArnResourcePath.root("extensionassociation/"));
 
     private final ArnResourcePath path;
     private final String kind;
@@ -32,6 +34,15 @@ public enum AppConfigResourceType {
 
     public String kind() {
         return kind;
+    }
+
+    public static AppConfigResourceType forKind(String kind) {
+        for (AppConfigResourceType type : values()) {
+            if (kind.equals(type.kind)) {
+                return type;
+            }
+        }
+        return null;
     }
 
     public String resource(String... identifiers) {

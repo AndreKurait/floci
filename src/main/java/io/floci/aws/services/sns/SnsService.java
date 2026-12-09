@@ -1071,7 +1071,7 @@ public class SnsService implements Resettable, ResourceProvider {
         statement.put("Sid", label);
         statement.put("Effect", "Allow");
         putOneOrMany(statement.putObject("Principal"), "AWS", accountIds.stream()
-                .map(accountId -> AwsArnUtils.Arn.global(partition, "iam", accountId, "root").toString())
+                .map(accountId -> AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROOT.prefix()).toString())
                 .toList());
         putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
         statement.put("Resource", topicArn);

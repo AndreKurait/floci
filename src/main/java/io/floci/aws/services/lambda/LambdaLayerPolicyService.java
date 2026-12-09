@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
@@ -220,7 +221,7 @@ public class LambdaLayerPolicyService {
     private Object principal(String principal, String region) {
         if (ACCOUNT_ID.matcher(principal).matches()) {
             String partition = regionResolver.partitionForRegion(region);
-            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString());
+            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, IamResourceType.ROOT.prefix()).toString());
         }
         return "*".equals(principal) ? principal : Map.of("AWS", principal);
     }

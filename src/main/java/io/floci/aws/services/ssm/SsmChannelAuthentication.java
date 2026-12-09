@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
@@ -99,7 +100,7 @@ public class SsmChannelAuthentication {
                 LOG.debugv(invalid, "Could not verify an SSM control-channel signature");
                 throw denied("The request signature could not be verified.");
             }
-            String arn = localTest ? regions.buildGlobalArn("iam", account, "root")
+            String arn = localTest ? regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix())
                     : iam.resolveCallerArn(scope.accessKeyId())
                             .orElseThrow(() -> denied("Invalid signing identity."));
             return new Caller(account, scope.region(), scope.accessKeyId(), arn, sourceIp, secureTransport);

@@ -1198,7 +1198,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
         if (accessKeyId == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
-                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, accessKeyId == null ? "" : accessKeyId);
+                    regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId, accessKeyId == null ? "" : accessKeyId);
             identity.put("userName", "root");
             return identity;
         }
@@ -1317,7 +1317,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * the userName field contains your account alias"; without one there is no {@code userName}.
      */
     private ObjectNode rootIdentity(ObjectNode identity, String accountId, String accessKeyId) {
-        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, "root"),
+        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 accountId, accessKeyId);
         accountAlias(accountId).ifPresent(alias -> identity.put("userName", alias));
         return identity;
@@ -1339,7 +1339,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return null;
         }
         String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
-        boolean root = "root".equals(AwsArnUtils.parse(origin.issuerArn()).resource());
+        boolean root = IamResourceType.ROOT.prefix().equals(AwsArnUtils.parse(origin.issuerArn()).resource());
         ObjectNode issuer = mapper.createObjectNode();
         issuer.put("type", root ? "Root" : "IAMUser");
         if (origin.issuerId() != null) {

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -2467,7 +2468,7 @@ public class SqsService implements Resettable, ResourceProvider {
             ObjectNode principal = statement.putObject("Principal");
             ArrayNode awsArns = principal.putArray("AWS");
             for (String accountId : awsAccountIds) {
-                awsArns.add(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId, "root").toString());
+                awsArns.add(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId, IamResourceType.ROOT.prefix()).toString());
             }
             ArrayNode actions = statement.putArray("Action");
             for (String action : actionNames) {

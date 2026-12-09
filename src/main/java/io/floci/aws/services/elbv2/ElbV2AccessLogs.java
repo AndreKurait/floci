@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -260,7 +261,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
         if (legacyAccount.isEmpty()) {
             return false;
         }
-        String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), "root")
+        String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), IamResourceType.ROOT.prefix())
                 .toString();
         return authorizer.authorizeAccount(principal, "s3:PutObject", objectArn, log.loadBalancerArn(),
                 log.accountId()) == Decision.ALLOW;

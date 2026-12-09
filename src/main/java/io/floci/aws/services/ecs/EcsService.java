@@ -1131,7 +1131,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setIpcMode(request.getIpcMode());
         td.setUnparsed(request.getUnparsed());
         td.setRegisteredAt(clock.instant());
-        td.setRegisteredBy(regionResolver.buildArn("iam", region, "root"));
+        td.setRegisteredBy(regionResolver.buildArn("iam", region, IamResourceType.ROOT.prefix()));
 
         td.setCompatibilities(deriveCompatibilities(request, fargate));
         td.setRequiresAttributes(deriveRequiresAttributes(request));
@@ -4294,7 +4294,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private String rootPrincipalArn() {
-        return regionResolver.buildGlobalArn("iam", "root");
+        return regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
     }
 
     private static void requireAccountSettingName(String name) {

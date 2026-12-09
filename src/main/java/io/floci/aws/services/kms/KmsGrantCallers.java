@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -38,7 +39,7 @@ public class KmsGrantCallers {
         RequestContext context = requestContext.get();
         String account = context.getAccountId();
         String partition = context.getPartition() == null ? "aws" : context.getPartition();
-        String root = AwsArnUtils.Arn.global(partition, "iam", account, "root").toString();
+        String root = AwsArnUtils.Arn.global(partition, "iam", account, IamResourceType.ROOT.prefix()).toString();
         Set<String> principals = new LinkedHashSet<>();
         Optional<CallerArns> arns = iamService.isResolvable()
                 ? iamService.get().resolveCallerArns(context.getAccessKeyId()) : Optional.empty();
