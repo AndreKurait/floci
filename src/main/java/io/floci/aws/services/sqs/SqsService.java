@@ -1013,7 +1013,9 @@ public class SqsService implements Resettable, ResourceProvider {
      */
     public String getQueueUrl(String queueName, String region, String ownerAccountId) {
         boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
-        if (named && !ownerAccountId.matches("\\d{12}")) {
+        if (queueName == null || queueName.length() > 80
+                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+                || named && !ownerAccountId.matches("\\d{12}")) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
         }
