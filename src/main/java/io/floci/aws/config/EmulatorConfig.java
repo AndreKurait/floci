@@ -167,6 +167,14 @@ public interface EmulatorConfig {
     interface VpcRoutingConfig {
         String PUBLIC_AWS_API_ADDRESS = "192.0.2.1";
         String PUBLIC_ALB_HTTPS_ADDRESS = "192.0.2.2";
+        /** S3 and DynamoDB names, for a subnet whose route table a gateway endpoint for that service lists. */
+        String GATEWAY_S3_ADDRESS = "192.0.2.3";
+        String GATEWAY_DYNAMODB_ADDRESS = "192.0.2.4";
+        /**
+         * The private DNS name of an Interface endpoint with private DNS, for every client in its VPC. One
+         * address serves every service: the Host header or TLS SNI selects it, as on the public API address.
+         */
+        String INTERFACE_ENDPOINT_ADDRESS = "192.0.2.5";
 
         @WithDefault("false")
         boolean enabled();
@@ -198,6 +206,16 @@ public interface EmulatorConfig {
 
         @WithDefault("floci/network-helper:local")
         String helperImage();
+
+        /**
+         * How many protected helpers receive a security-group policy write, or a liveness inspection, at
+         * once in one policy pass. Every policy names every managed peer, so each registration or
+         * retirement of a protected endpoint rewrites every helper's policy; a larger value shortens that
+         * pass, during which security-group, load balancer and Auto Scaling calls wait, at the cost of more
+         * concurrent Docker requests. Values below 1 mean the default.
+         */
+        @WithDefault("4")
+        int policyWriteConcurrency();
     }
 
     interface ProtocolsConfig {
@@ -994,6 +1012,7 @@ public interface EmulatorConfig {
         IdentityStoreServiceConfig identitystore();
         BudgetsServiceConfig budgets();
         Inspector2ServiceConfig inspector2();
+        InspectorScanServiceConfig inspectorScan();
         SecurityHubServiceConfig securityhub();
         DetectiveServiceConfig detective();
         ServiceQuotasServiceConfig servicequotas();
@@ -1183,6 +1202,11 @@ public interface EmulatorConfig {
     }
 
     interface Inspector2ServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface InspectorScanServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
