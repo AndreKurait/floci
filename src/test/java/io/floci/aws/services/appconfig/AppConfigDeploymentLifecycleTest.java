@@ -361,6 +361,35 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("ROLLED_BACK", service.getDeployment(scope.app(), scope.env(), deployment.getDeploymentNumber()).getState());
     }
 
+    @ParameterizedTest
+    @CsvSource({"true,120", "false,60"})
+    void environmentSnapshotsRetainRestoredConfigurationInEitherDeploymentOrder(boolean newestFirst, long seconds) {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(START);
+        AppConfigAlarmMonitor alarms = mock(AppConfigAlarmMonitor.class);
+        AppConfigService service = new AppConfigService(factory(),
+                new RegionResolver("us-east-1", "000000000000"), clock, alarms,
+                mock(AppConfigS3Source.class));
+        Scope scope = scope(service);
+        Environment environment = service.getEnvironment(scope.app(), scope.env());
+        Deployment older = deploy(service, scope, "1", scope.bake());
+        when(clock.instant()).thenReturn(START.plusSeconds(30));
+        Deployment newer = deploy(service, scope, "2", scope.bake());
+        List<Deployment> snapshots = newestFirst ? List.of(newer, older) : List.of(older, newer);
+        when(clock.instant()).thenReturn(START.plusSeconds(seconds));
+        when(alarms.rollbackCause(null)).thenReturn("monitor is ALARM");
+
+        Environment response = service.withState(environment, snapshots);
+
+        assertEquals("RolledBack", response.getState());
+        assertEquals("1", service.getActiveVersion(scope.env(), scope.profile()));
+        assertEquals("COMPLETE", service.getDeployment(
+                scope.app(), scope.env(), older.getDeploymentNumber()).getState());
+        assertEquals("ROLLED_BACK", service.getDeployment(
+                scope.app(), scope.env(), newer.getDeploymentNumber()).getState());
+        assertEquals("RolledBack", environmentState(service, scope));
+    }
+
     @Test
     void environmentStateFollowsItsLatestDeployment() {
         StorageFactory first = factory();

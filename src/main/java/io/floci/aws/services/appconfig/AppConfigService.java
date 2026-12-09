@@ -283,7 +283,7 @@ public class AppConfigService implements Resettable {
      * {@code RolledBack}...) even though its API model lists the values in upper case, as the
      * deployment states are.
      */
-    private Environment withState(Environment env, List<Deployment> deployments) {
+    Environment withState(Environment env, List<Deployment> deployments) {
         List<Deployment> current = deployments.stream().map(this::environmentDeployment).toList();
         String state = READY_FOR_DEPLOYMENT;
         if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
@@ -306,12 +306,15 @@ public class AppConfigService implements Resettable {
     }
 
     private Deployment environmentDeployment(Deployment deployment) {
+        String key = deployment.getApplicationId() + "::" + deployment.getEnvironmentId()
+                + "::" + deployment.getDeploymentNumber();
+        Deployment current = deploymentStore.get(key).orElse(deployment);
         try {
-            return refreshDeployment(deployment);
+            return refreshDeployment(current);
         } catch (AwsException failure) {
             LOG.debugv(failure, "Retaining deployment {0} state for environment response: {1}",
                     deployment.getDeploymentNumber(), failure.getMessage());
-            return deployment;
+            return deploymentStore.get(key).orElse(current);
         }
     }
 

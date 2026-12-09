@@ -70,8 +70,9 @@ class EksAccessEntryUpdateStorageTest {
         }
     }
 
-    @Test
-    void realPersistentTargetRefusalDoesNotPublishEitherChangedField() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void realPersistentTargetRefusalDoesNotPublishEitherChangedField(boolean replacingIdentity) throws Exception {
         Path snapshot = directory.resolve("entries.json");
         Path backup = directory.resolve("previous.json");
         PersistentStorage<String, EksAccessEntryService.StoredEntry> backend = new PersistentStorage<>(snapshot, TYPE);
@@ -84,8 +85,9 @@ class EksAccessEntryUpdateStorageTest {
         Path blocker = snapshot.resolve("owned-blocker");
         Files.writeString(blocker, "prevent atomic rename over a nonempty directory");
         try {
-            assertThrows(UncheckedIOException.class, () -> fixture.service().update(ACCOUNT, fixture.cluster(), PRINCIPAL,
-                    new UpdateAccessEntryRequest("not-published", List.of("not-published"), null)));
+            UpdateAccessEntryRequest request =
+                    new UpdateAccessEntryRequest("not-published", List.of("not-published"), null);
+            assertThrows(UncheckedIOException.class, () -> update(fixture, request, replacingIdentity));
             assertSame(before, fixture.service().describe(fixture.cluster(), PRINCIPAL));
             assertArrayEquals(previous, Files.readAllBytes(backup));
             PersistentStorage<String, EksAccessEntryService.StoredEntry> recovered = new PersistentStorage<>(backup, TYPE);
@@ -97,11 +99,17 @@ class EksAccessEntryUpdateStorageTest {
             Files.delete(snapshot);
             Files.move(backup, snapshot);
         }
-        AccessEntry after = fixture.service().update(ACCOUNT, fixture.cluster(), PRINCIPAL,
-                new UpdateAccessEntryRequest("published", List.of("published"), null));
+        AccessEntry after = update(fixture,
+                new UpdateAccessEntryRequest("published", List.of("published"), null), replacingIdentity);
         PersistentStorage<String, EksAccessEntryService.StoredEntry> reopened = new PersistentStorage<>(snapshot, TYPE);
         reopened.load();
         assertEquals(after, new EksAccessEntryService(reopened, fixture.iam()).describe(fixture.cluster(), PRINCIPAL));
+    }
+
+    private static AccessEntry update(Fixture fixture, UpdateAccessEntryRequest request, boolean replacingIdentity) {
+        return replacingIdentity
+                ? fixture.service().updateReplacingIdentity(ACCOUNT, fixture.cluster(), PRINCIPAL, request)
+                : fixture.service().update(ACCOUNT, fixture.cluster(), PRINCIPAL, request);
     }
 
     private StorageBackend<String, EksAccessEntryService.StoredEntry> backend(String mode) {

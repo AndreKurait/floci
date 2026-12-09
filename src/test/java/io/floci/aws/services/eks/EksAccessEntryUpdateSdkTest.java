@@ -40,20 +40,24 @@ class EksAccessEntryUpdateSdkTest {
 
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-cn,cn-north-1", "aws-us-gov,us-gov-west-1"})
-    void nativeSdkPartialUpdatesPreserveTheCompleteEntryAndAssociation(String partition, String region) {
+    void nativeSdkUpdatesResetOmittedMembersAndPreserveEntryIdentityAndAssociation(String partition, String region) {
         try (Fixture fixture = new Fixture(endpoint, region)) {
             AccessEntry before = fixture.createEntry(fixture.principal, "STANDARD");
+            assertEquals("original", before.username());
+            String defaultUsername = "arn:" + partition + ":sts::" + ACCOUNT + ":assumed-role/"
+                    + fixture.principal.substring(fixture.principal.lastIndexOf('/') + 1) + "/{{SessionName}}";
             AccessEntry sibling = fixture.createEntry(fixture.siblingPrincipal, "STANDARD");
             String policy = "arn:" + partition + ":eks::aws:cluster-access-policy/AmazonEKSViewPolicy";
             fixture.eks.associateAccessPolicy(request -> request.clusterName(fixture.name).principalArn(fixture.principal)
                     .policyArn(policy).accessScope(scope -> scope.type("namespace").namespaces("owned")));
             AccessEntry groups = fixture.eks.updateAccessEntry(request -> request.clusterName(fixture.name)
                     .principalArn(fixture.principal).kubernetesGroups("readers", "writers")).accessEntry();
-            assertEquals(before.username(), groups.username());
+            assertEquals(defaultUsername, groups.username());
             assertEquals(List.of("readers", "writers"), groups.kubernetesGroups());
             AccessEntry username = fixture.eks.updateAccessEntry(request -> request.clusterName(fixture.name)
                     .principalArn(fixture.principal).username("updated:{{SessionNameRaw}}")).accessEntry();
-            assertEquals(groups.kubernetesGroups(), username.kubernetesGroups());
+            assertEquals("updated:{{SessionNameRaw}}", username.username());
+            assertTrue(username.kubernetesGroups().isEmpty());
             AccessEntry both = fixture.eks.updateAccessEntry(request -> request.clusterName(fixture.name)
                     .principalArn(fixture.principal).username("release").kubernetesGroups("release-group")).accessEntry();
             assertEquals("release", both.username());
@@ -61,11 +65,14 @@ class EksAccessEntryUpdateSdkTest {
             AccessEntry cleared = fixture.eks.updateAccessEntry(request -> request.clusterName(fixture.name)
                     .principalArn(fixture.principal).kubernetesGroups(List.of())).accessEntry();
             assertTrue(cleared.kubernetesGroups().isEmpty());
+            assertEquals(defaultUsername, cleared.username());
             AccessEntry omitted = fixture.eks.updateAccessEntry(request -> request.clusterName(fixture.name)
                     .principalArn(fixture.principal)).accessEntry();
             assertEquals(cleared.username(), omitted.username());
             assertEquals(cleared.kubernetesGroups(), omitted.kubernetesGroups());
-            assertIdentity(before, omitted);
+            for (AccessEntry updated : List.of(groups, username, both, cleared, omitted)) {
+                assertIdentity(before, updated);
+            }
             assertNotNull(omitted.modifiedAt());
             assertFalse(omitted.modifiedAt().isBefore(before.modifiedAt()));
             assertEquals(omitted, fixture.read(fixture.principal));

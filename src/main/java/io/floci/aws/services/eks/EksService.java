@@ -2140,7 +2140,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
             Cluster cluster = accessEntryUpdateCluster(name, true)
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
-            return accessEntries.update(regionResolver.getAccountId(), cluster, principal, request);
+            return accessEntries.updateReplacingIdentity(regionResolver.getAccountId(), cluster, principal, request);
         }
     }
 
