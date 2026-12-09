@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduled
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTarget;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScheduledAction;
 import software.amazon.awssdk.services.applicationautoscaling.model.ValidationException;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -74,6 +75,34 @@ class ApplicationAutoScalingIntegrationTest {
 
     private static RequestSpecification cloudwatchCall(String action) {
         return given().header("X-Amz-Target", CLOUDWATCH_TARGET + action).contentType(CLOUDWATCH_JSON_CONTENT_TYPE);
+    }
+
+    private static final class ScalingTable implements AutoCloseable {
+        private final DynamoDbClient client = AwsTestClients.create(DynamoDbClient.builder(),
+                "000000000000", Region.US_EAST_1);
+        private final String name;
+
+        private ScalingTable(String name) {
+            this.name = name;
+            try {
+                client.createTable(b -> b.tableName(name)
+                        .attributeDefinitions(a -> a.attributeName("id").attributeType("S"))
+                        .keySchema(k -> k.attributeName("id").keyType("HASH"))
+                        .provisionedThroughput(t -> t.readCapacityUnits(1L).writeCapacityUnits(1L)));
+            } catch (RuntimeException failure) {
+                client.close();
+                throw failure;
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                client.deleteTable(b -> b.tableName(name));
+            } finally {
+                client.close();
+            }
+        }
     }
 
     @Test
@@ -799,7 +828,8 @@ class ApplicationAutoScalingIntegrationTest {
         String write = "dynamodb:table:WriteCapacityUnits";
         Instant start = Instant.parse("2099-01-01T00:00:00Z");
         Instant end = Instant.parse("2099-02-01T00:00:00Z");
-        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+        try (ScalingTable table = new ScalingTable("scheduled-dynamodb");
+             ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
                 "000000000000", Region.US_EAST_1)) {
             client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                     .scalableDimension(read).minCapacity(1).maxCapacity(10));
@@ -924,7 +954,8 @@ class ApplicationAutoScalingIntegrationTest {
     void scheduledActionsPageFiftyAtATime() {
         String resource = "table/scheduled-paging";
         String dimension = "dynamodb:table:ReadCapacityUnits";
-        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+        try (ScalingTable table = new ScalingTable("scheduled-paging");
+             ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
                 "000000000000", Region.US_EAST_1)) {
             client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                     .scalableDimension(dimension).minCapacity(1).maxCapacity(10));

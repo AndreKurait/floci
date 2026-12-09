@@ -290,6 +290,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                                    SuspendedState suspended, Map<String, String> tags, String region) {
         String key = targetKey(region, namespace, resourceId, dimension);
         ScalableTarget existing = targets.get(key).map(ScalableTarget::new).orElse(null);
+        if (existing != null && suspended != null
+                && suspended.isScheduledScalingSuspended()
+                != existing.getSuspendedState().isScheduledScalingSuspended()) {
+            runTargetScheduledActions(namespace, resourceId, dimension, region, Instant.now());
+            existing = targets.get(key).map(ScalableTarget::new).orElseThrow();
+        }
         if (existing == null && (min == null || max == null)) {
             throw new AwsException("ValidationException",
                     "Min and max capacity are required when registering a new scalable target.", 400);
@@ -411,9 +417,6 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                        Instant now) {
         validateTriple(namespace, resourceId, dimension);
         validatePutActionName(name);
-        if (DynamoDbRegistrationTarget.supports(namespace, dimension)) {
-            throw new AwsException("ValidationException", "Scheduled actions do not support DynamoDB throughput.", 400);
-        }
         if (schedule != null) {
             validateScheduleSyntax(schedule);
         }
@@ -461,9 +464,9 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 if (schedule != null) {
                     action.setSchedule(schedule);
                 }
-                // Only at() on ECS and Lambda fires; other schedules and dimensions are stored and described, never
-                // executed. Add cron/rate evaluation and per-dimension CapacityAdjusters to dispatch them.
-                Instant deadline = ("ecs".equals(namespace) || "lambda".equals(namespace))
+                // Only at() on executable dimensions fires; other schedules remain stored and described.
+                Instant deadline = ("ecs".equals(namespace) || "lambda".equals(namespace)
+                        || DynamoDbRegistrationTarget.supports(namespace, dimension))
                         && action.getSchedule().startsWith("at(")
                         ? parseAt(action.getSchedule(), action.getTimezone()) : null;
                 action.setDeadline(deadline);
@@ -785,14 +788,19 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             }
             target.setMinCapacity(min);
             target.setMaxCapacity(max);
-            targets.putAllAtomically(Map.of(targetKey(region, target.getServiceNamespace(), target.getResourceId(),
-                    target.getScalableDimension()), target));
-            CapacityAdjuster adjuster = scheduledCapacityAdjuster(
-                    target.getServiceNamespace(), target.getScalableDimension());
-            int current = adjuster.getCurrentCapacity(target.getResourceId(), region);
-            int desired = Math.max(min, Math.min(max, current));
-            if (desired != current) {
-                adjuster.setCapacity(target.getResourceId(), desired, region);
+            String targetId = targetKey(region, target.getServiceNamespace(), target.getResourceId(),
+                    target.getScalableDimension());
+            if (DynamoDbRegistrationTarget.supports(target.getServiceNamespace(), target.getScalableDimension())) {
+                publishRegistration(targetId, target, region);
+            } else {
+                targets.putAllAtomically(Map.of(targetId, target));
+                CapacityAdjuster adjuster = scheduledCapacityAdjuster(
+                        target.getServiceNamespace(), target.getScalableDimension());
+                int current = adjuster.getCurrentCapacity(target.getResourceId(), region);
+                int desired = Math.max(min, Math.min(max, current));
+                if (desired != current) {
+                    adjuster.setCapacity(target.getResourceId(), desired, region);
+                }
             }
             description = "Setting capacity bounds to " + min + " and " + max;
             action.setState(State.SUCCEEDED);

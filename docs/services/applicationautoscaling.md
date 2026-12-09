@@ -19,7 +19,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 | `RegisterScalableTarget` | Registers or updates a scalable target and returns its ARN |
 | `DescribeScalableTargets` | Lists scalable targets in a namespace, optionally filtered |
 | `DeregisterScalableTarget` | Deregisters a target and deletes its policies and alarms |
-| `PutScheduledAction` | Creates or updates a scheduled action on any registered target; only ECS `at()` actions execute |
+| `PutScheduledAction` | Creates or updates a scheduled action; executes one-off `at()` actions for ECS, Lambda and native DynamoDB targets |
 | `DescribeScheduledActions` | Lists scheduled actions with filters and pagination |
 | `DeleteScheduledAction` | Deletes a scheduled action and cancels its pending occurrence |
 | `PutScalingPolicy` | Creates or updates a scaling policy and its CloudWatch alarms |
@@ -99,8 +99,8 @@ separate `dynamodb:UpdateTable` grant.
 
 A successful capacity change retains the table or index's prior warm throughput
 peak. See [DynamoDB warm throughput](dynamodb.md#warm-throughput).
-DynamoDB scaling-policy execution, utilization metric publication, and scheduled
-capacity changes are not implemented by this registration path.
+Registration itself does not run policies or scheduled actions. Their native
+execution paths are described below.
 
 ## CloudWatch alarms
 
@@ -269,17 +269,21 @@ metric; omitted cooldowns and `DisableScaleIn` reset to absent. Explicit zero
 cooldowns and `false` remain present. Read and write utilization targets must be
 between 10 and 90 inclusive. Unsupported policy types, customized metrics, missing
 required inputs and mismatched predefined metrics are refused before mutation.
-Scheduled DynamoDB throughput scaling is refused by this path.
+Scheduled DynamoDB bounds use the native resource validation and atomic throughput
+and target publication used by registration, as described below.
 
 Native managed alarms use the policy ARN directly in their action and description.
 AWS appends a stable `:createdBy/` identifier to those references; that opaque
 identifier is not reproduced here. Alarm definitions are not an exact AWS wire copy.
 
-## Scheduled scaling (ECS and Lambda)
+## Scheduled scaling (ECS, Lambda and DynamoDB)
 
-`PutScheduledAction` stores `at()`, `rate()` and `cron()` schedules and IANA timezones.
+`PutScheduledAction` stores `at()`, `rate()` and `cron()` schedules, IANA timezones,
+and `StartTime`/`EndTime` for any registered target.
 Only one-off `at(yyyy-MM-ddTHH:mm:ss)` actions execute, for
-`ecs:service:DesiredCount` and `lambda:function:ProvisionedConcurrency`. Lambda resource IDs
+`ecs:service:DesiredCount`, `lambda:function:ProvisionedConcurrency`, and the four
+[native DynamoDB capacity dimensions](#dynamodb-capacity-at-registration). Other stored
+schedules and dimensions do not execute. Lambda resource IDs
 use `function:<name>:<alias-or-version>`; `$LATEST` is not supported. A new action requires a schedule and a nonempty
 `ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
 preserves omitted whole fields except `StartTime` and `EndTime`: omitting either clears it.
@@ -295,6 +299,13 @@ Every successful occurrence records a `Successful` scaling activity, including u
 bounds. Failed attempts record a `Failed` activity with the error message.
 A conflicting effective range fails without changing the target.
 
+For DynamoDB, the native registration critical section validates and publishes the
+target bounds and selected capacity together. Rejected resources, billing modes,
+bounds or target publication leave the prior target bounds and capacity unchanged.
+Account, Region, table/index activity, unchanged dimensions, and warm-throughput
+behavior follow the registration rules above. Inactive tables do not gain a later
+capacity retry.
+
 Completed actions remain visible. An explicit future schedule rearms an action while
 preserving its ARN and creation time. A capacity-only update does not rearm it.
 Deleting an action cancels it. Deregistering a target removes its actions.
@@ -310,7 +321,7 @@ This cutoff approximates AWS timing. It does not model an AWS scheduling grace p
 
 Pending future actions survive restart in persistent, hybrid, and WAL modes. On startup,
 overdue pending actions are skipped. Claimed and terminal occurrences are never replayed.
-Execution claims are stored before effects. If the capacity adapter fails after bounds are stored, the new
+Execution claims are stored before effects. If an ECS or Lambda capacity adapter fails after bounds are stored, the new
 bounds remain and that occurrence fails without retry. Stores do not share a transaction,
 so execution has no exactly-once guarantee across crashes. Hybrid durability depends on
 flush. The scheduler drains before lifecycle storage flush and reset.
@@ -320,46 +331,6 @@ Scheduled action ARNs use the `autoscaling` service and this resource path:
 
 See the public [Lambda integration contract](https://docs.aws.amazon.com/autoscaling/application/userguide/services-that-can-integrate-lambda.html)
 and [PutScheduledAction API](https://docs.aws.amazon.com/autoscaling/application/APIReference/API_PutScheduledAction.html).
-
-## Scheduled scaling
-
-`PutScheduledAction` validates and stores `at()`, `rate()` and `cron()` schedules, an IANA
-`Timezone`, and `StartTime`/`EndTime` for any registered target. Only `at(yyyy-MM-ddTHH:mm:ss)`
-actions on `ecs:service:DesiredCount` execute; other stored actions are described but never fire.
-
-A new action requires a schedule and a nonempty
-`ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
-preserves omitted whole fields. Supplying `ScalableTargetAction` replaces its configured
-bounds, so a minimum-only update removes any previously configured maximum.
-
-When due, an action changes its configured bounds and preserves the target's other bound.
-Desired count is clamped into the resulting range. An in-range count stays unchanged.
-Every successful occurrence records a `Successful` scaling activity, including unchanged
-bounds. Failed attempts record a `Failed` activity with the error message.
-A conflicting effective range fails without changing the target.
-
-Completed actions remain visible. An explicit future schedule rearms an action while
-preserving its ARN and creation time. A capacity-only update does not rearm it.
-Deleting an action cancels it. Deregistering a target removes its actions.
-`ScheduledScalingSuspended` skips due occurrences independently of dynamic suspension
-and cooldowns. Resuming does not replay missed actions.
-
-The worker runs every `floci.services.applicationautoscaling.scheduled-action-interval-seconds`
-seconds, default `1`. The environment variable is
-`FLOCI_SERVICES_APPLICATIONAUTOSCALING_SCHEDULED_ACTION_INTERVAL_SECONDS`.
-Past schedules are accepted and retained inactive. Floci compares the deadline with the
-current whole second: the current second is eligible, earlier seconds are inactive.
-This cutoff approximates AWS timing. It does not model an AWS scheduling grace period.
-
-Pending future actions survive restart in persistent, hybrid, and WAL modes. On startup,
-overdue pending actions are skipped. Claimed and terminal occurrences are never replayed.
-Execution claims are stored before effects. If ECS fails after bounds are stored, the new
-bounds remain and that occurrence fails without retry. Stores do not share a transaction,
-so execution has no exactly-once guarantee across crashes. Hybrid durability depends on
-flush. The scheduler drains before lifecycle storage flush and reset.
-
-Scheduled action ARNs use the `autoscaling` service and this resource path:
-`scheduledAction:<uuid>:resource/ecs/service/<cluster>/<service>:scheduledActionName/<name>`.
 
 ## Service-linked roles
 
@@ -380,7 +351,10 @@ arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling
 - The loop consumes CloudWatch metric data; it does not synthesize Lambda utilization
   from invocations. Tests or applications must publish the metric to exercise target
   tracking.
-- Scheduled scaling supports one-off UTC schedules for ECS desired count, Lambda provisioned concurrency and EMR instance counts. `Timezone` accepts `UTC` or omission. Recurring schedules, other timezones, `StartTime`, and `EndTime` return `ValidationException`.
+- Scheduled execution supports one-off `at()` actions for ECS desired count, Lambda
+  provisioned concurrency and the four native DynamoDB capacity dimensions. Recurring
+  schedules, IANA timezones and time windows are validated and stored; recurring
+  schedules and other dimensions have no scheduled capacity executor.
 - `PredictiveScalingPolicyConfiguration` is accepted only insofar as `PolicyType` is
   validated; the configuration block is not stored.
 - **The evaluation range's exact width is an approximation.** Alarm evaluation follows
