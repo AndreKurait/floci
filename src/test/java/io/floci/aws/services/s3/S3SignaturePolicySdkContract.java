@@ -153,6 +153,35 @@ abstract class S3SignaturePolicySdkContract {
                 .contents().stream().map(S3Object::key).toList());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void taggedWritesCarrySignatureFactsToTheDependentTaggingCheck(boolean presigned) throws Exception {
+        denySignature("s3:PutObjectTagging", "StringNotEquals");
+        if (presigned) {
+            HttpResponse<String> response = presignedPut("tagged data", "kind=inventory");
+            assertEquals(200, response.statusCode(), response.body());
+        } else {
+            s3.putObject(request -> request.bucket(bucket).key("report.json").tagging("kind=inventory"),
+                    RequestBody.fromString("tagged data"));
+        }
+        assertEquals("inventory", s3.getObjectTagging(
+                request -> request.bucket(bucket).key("report.json")).tagSet().getFirst().value());
+
+        denySignature("s3:PutObjectTagging", "StringEquals");
+        if (presigned) {
+            HttpResponse<String> response = presignedPut("must not replace", "kind=denied");
+            assertEquals(403, response.statusCode(), response.body());
+            assertTrue(response.body().contains("<Code>AccessDenied</Code>"), response.body());
+        } else {
+            denied(() -> s3.putObject(request -> request.bucket(bucket).key("report.json").tagging("kind=denied"),
+                    RequestBody.fromString("must not replace")));
+        }
+        assertEquals("tagged data", s3.getObjectAsBytes(
+                request -> request.bucket(bucket).key("report.json")).asUtf8String());
+        assertEquals("inventory", s3.getObjectTagging(
+                request -> request.bucket(bucket).key("report.json")).tagSet().getFirst().value());
+    }
+
     @Test
     void matchingSignatureDenyOnTheMultipartCopySourceIsEnforced() {
         s3.putObject(request -> request.bucket(bucket).key("source"), RequestBody.fromString("private data"));
@@ -208,9 +237,13 @@ abstract class S3SignaturePolicySdkContract {
     }
 
     private HttpResponse<String> presignedPut(String content) throws Exception {
+        return presignedPut(content, null);
+    }
+
+    private HttpResponse<String> presignedPut(String content, String tagging) throws Exception {
         PresignedPutObjectRequest signed = presigner.presignPutObject(request -> request
                 .signatureDuration(Duration.ofMinutes(5))
-                .putObjectRequest(object -> object.bucket(bucket).key("report.json")));
+                .putObjectRequest(object -> object.bucket(bucket).key("report.json").tagging(tagging)));
         HttpRequest.Builder request = HttpRequest.newBuilder(signed.url().toURI())
                 .timeout(Duration.ofSeconds(10)).PUT(HttpRequest.BodyPublishers.ofString(content));
         signed.signedHeaders().forEach((name, values) -> {
