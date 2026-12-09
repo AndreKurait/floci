@@ -22,9 +22,17 @@ public enum BedrockAgentCoreResourceType implements ArnResourcePrefix {
     RUNTIME_ENDPOINT("/runtime-endpoint/");
 
     private final String prefix;
+    private final String kind;
 
     BedrockAgentCoreResourceType(String prefix) {
         this.prefix = prefix;
+        String resourceKind = stem();
+        this.kind = resourceKind.startsWith("/") ? resourceKind.substring(1) : resourceKind;
+    }
+
+    /** The prefix without its surrounding separators. */
+    public String kind() {
+        return kind;
     }
 
     @Override

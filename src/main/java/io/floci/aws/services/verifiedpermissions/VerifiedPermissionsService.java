@@ -43,7 +43,8 @@ import java.util.regex.Pattern;
 public class VerifiedPermissionsService implements Resettable {
     static final Duration ALIAS_SOFT_DELETE_RETENTION = Duration.ofHours(24);
     private static final Pattern STORE_ID = Pattern.compile("[A-Za-z0-9-/_]{1,200}");
-    private static final Pattern ALIAS_NAME = Pattern.compile("policy-store-alias/[A-Za-z0-9-/_]*");
+    private static final Pattern ALIAS_NAME = Pattern.compile(
+            VerifiedPermissionsResourceType.POLICY_STORE_ALIAS.prefix() + "[A-Za-z0-9-/_]*");
     private static final int MAX_TAGS = 200;
     private static final int MAX_ALIASES_PER_POLICY_STORE = 10;
     private static final int MAX_POLICY_STATEMENT_LENGTH = 10_000;

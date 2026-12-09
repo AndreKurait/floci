@@ -14,4 +14,14 @@ public interface ArnResourcePrefix {
     default String resource(String identifier) {
         return prefix() + identifier;
     }
+
+    /** Finds an exact resource kind within its owning category, or null for an unknown kind. */
+    static <E extends Enum<E> & ArnResourcePrefix> E forStem(E[] types, String stem) {
+        for (E type : types) {
+            if (type.stem().equals(stem)) {
+                return type;
+            }
+        }
+        return null;
+    }
 }

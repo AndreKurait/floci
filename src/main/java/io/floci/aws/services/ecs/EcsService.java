@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -4027,32 +4028,33 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String region = parsed.region();
         String id = resource.substring(slash + 1);
         int idSlash = id.indexOf('/');
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "cluster" -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                EcsResourceType.values(), resource.substring(0, slash))) {
+            case CLUSTER -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
                     .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
             // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
             // Region a definition was saved under before.
-            case "task-definition" -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
+            case TASK_DEFINITION -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
                     .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
                     .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
-            case "service" -> idSlash < 0 ? Optional.empty()
+            case SERVICE -> idSlash < 0 ? Optional.empty()
                     : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
                     .filter(s -> arn.equals(s.getServiceArn())).map(EcsServiceModel::getTags);
             // The key capacityProviderKey builds, then the bare name a provider was saved under before.
-            case "capacity-provider" -> readInAccount(capacityProvidersStore, capacityProviders, account,
+            case CAPACITY_PROVIDER -> readInAccount(capacityProvidersStore, capacityProviders, account,
                             capacityProviderKey(region, id))
                     .or(() -> readInAccount(capacityProvidersStore, capacityProviders, account, id))
                     .filter(cp -> arn.equals(cp.getCapacityProviderArn())).map(CapacityProvider::getTags);
-            case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
-            case "task-set" -> Optional.ofNullable(taskSets.get(arn))
+            case TASK -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
+            case TASK_SET -> Optional.ofNullable(taskSets.get(arn))
                     .filter(ts -> arn.equals(ts.getTaskSetArn())).map(TaskSet::getTags);
             // Kept under its cluster's ARN, which the instance's names: the cluster's name, in the same coordinates.
-            case "container-instance" -> idSlash < 0 ? Optional.empty()
+            case CONTAINER_INSTANCE -> idSlash < 0 ? Optional.empty()
                     : Optional.ofNullable(containerInstances.get(containerInstanceKey(new AwsArnUtils.Arn(
                             parsed.partition(), "ecs", region, account, EcsResourceType.CLUSTER.prefix() + id.substring(0, idSlash))
                             .toString(), arn))).map(ContainerInstance::getTags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return new LinkedHashMap<>(tags.orElse(Map.of()));
     }

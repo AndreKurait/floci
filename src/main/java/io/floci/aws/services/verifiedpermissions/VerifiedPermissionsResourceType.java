@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this resource category. */
 public enum VerifiedPermissionsResourceType implements ArnResourcePrefix {
-    POLICY_STORE("policy-store/");
+    POLICY_STORE("policy-store/"),
+    POLICY_STORE_ALIAS("policy-store-alias/");
 
     private final String prefix;
 

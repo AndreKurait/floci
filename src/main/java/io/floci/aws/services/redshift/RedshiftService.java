@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -4162,23 +4163,24 @@ public class RedshiftService implements ManagedSecretRotator {
         String account = parsed.accountId();
         String region = parsed.region();
         String id = resource.substring(sep + 1);
-        Map<String, String> tags = switch (resource.substring(0, sep)) {
-            case "cluster" -> AccountAwareStorageBackend.readInAccount(clusters, account, id)
+        Map<String, String> tags = switch (ArnResourcePrefix.forStem(
+                RedshiftResourceType.values(), resource.substring(0, sep))) {
+            case CLUSTER -> AccountAwareStorageBackend.readInAccount(clusters, account, id)
                     .filter(cluster -> clusterRegion(cluster).equals(region)).map(Cluster::getTags).orElse(null);
-            case "snapshot" -> storedSnapshot(arn, account, region, id).map(Snapshot::getTags).orElse(null);
-            case "parametergroup" -> AccountAwareStorageBackend.readInAccount(parameterGroups, account,
+            case SNAPSHOT -> storedSnapshot(arn, account, region, id).map(Snapshot::getTags).orElse(null);
+            case PARAMETER_GROUP -> AccountAwareStorageBackend.readInAccount(parameterGroups, account,
                     regionalKey(region, id)).map(ClusterParameterGroup::getTags).orElse(null);
-            case "subnetgroup" -> AccountAwareStorageBackend.readInAccount(subnetGroups, account,
+            case SUBNET_GROUP -> AccountAwareStorageBackend.readInAccount(subnetGroups, account,
                     regionalKey(region, id)).map(ClusterSubnetGroup::getTags).orElse(null);
-            case "snapshotcopygrant" -> AccountAwareStorageBackend.readInAccount(snapshotCopyGrants, account,
+            case SNAPSHOT_COPY_GRANT -> AccountAwareStorageBackend.readInAccount(snapshotCopyGrants, account,
                     regionalKey(region, id)).map(SnapshotCopyGrant::getTags).orElse(null);
-            case "snapshotschedule" -> AccountAwareStorageBackend.readInAccount(snapshotSchedules, account,
+            case SNAPSHOT_SCHEDULE -> AccountAwareStorageBackend.readInAccount(snapshotSchedules, account,
                     regionalKey(region, id)).map(SnapshotSchedule::getTags).orElse(null);
-            case "eventsubscription" -> events == null ? null : events.storedTags(account, region, id);
-            case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
+            case EVENT_SUBSCRIPTION -> events == null ? null : events.storedTags(account, region, id);
+            case INTEGRATION -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
                     .filter(integration -> arn.equals(integration.getIntegrationArn()))
                     .map(Integration::getTags).orElse(null);
-            default -> null;
+            case null, default -> null;
         };
         Map<String, String> held = new LinkedHashMap<>();
         if (tags != null) {
@@ -4242,52 +4244,52 @@ public class RedshiftService implements ManagedSecretRotator {
             addTaggedResources(result, resourceName, type, handle.tags(), tagKeysFilter);
             return result;
         }
-        if (resourceType == null || "cluster".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.CLUSTER.stem().equalsIgnoreCase(resourceType)) {
             for (Cluster c : regionalClusters()) {
-                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), "cluster", c.getTags(), tagKeysFilter);
+                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), RedshiftResourceType.CLUSTER.stem(), c.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshot".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT.stem().equalsIgnoreCase(resourceType)) {
             for (Snapshot s : snapshots.scan(k -> true)) {
                 if (snapshotCopies.get(regionalKey(s.getSnapshotIdentifier())).isPresent()) {
                     continue;
                 }
                 addTaggedResources(result, snapshotArn(s.getClusterIdentifier(), s.getSnapshotIdentifier()),
-                        "snapshot", s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
             }
             for (Snapshot s : copiesInRegion(regionResolver.getRegion())) {
-                addTaggedResources(result, s.getSnapshotArn(), "snapshot", s.getTags(), tagKeysFilter);
+                addTaggedResources(result, s.getSnapshotArn(), RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "parametergroup".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.PARAMETER_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterParameterGroup g : parameterGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, parameterGroupArn(g.getParameterGroupName()),
-                        "parametergroup", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.PARAMETER_GROUP.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "subnetgroup".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SUBNET_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterSubnetGroup g : subnetGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, subnetGroupArn(g.getClusterSubnetGroupName()),
-                        "subnetgroup", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SUBNET_GROUP.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshotcopygrant".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotCopyGrant g : snapshotCopyGrants.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotCopyGrantArn(g.getSnapshotCopyGrantName()),
-                        "snapshotcopygrant", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshotschedule".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT_SCHEDULE.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotSchedule s : snapshotSchedules.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotScheduleArn(s.getScheduleIdentifier()),
-                        "snapshotschedule", s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_SCHEDULE.stem(), s.getTags(), tagKeysFilter);
             }
         }
-        if (events != null && (resourceType == null || "eventsubscription".equalsIgnoreCase(resourceType))) {
+        if (events != null && (resourceType == null || RedshiftResourceType.EVENT_SUBSCRIPTION.stem().equalsIgnoreCase(resourceType))) {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
                                 RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId())),
-                        "eventsubscription", subscription.getTags(), tagKeysFilter);
+                        RedshiftResourceType.EVENT_SUBSCRIPTION.stem(), subscription.getTags(), tagKeysFilter);
             }
         }
         return result;

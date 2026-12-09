@@ -814,11 +814,11 @@ public class IotMqttBrokerService implements Resettable {
      * the plain filter cannot be sidestepped through {@code $share/}.
      */
     private boolean isSubscribeAllowed(ClientSession session, String topicFilter) {
-        boolean allowed = isAllowed(session, "iot:Subscribe", "topicfilter/" + topicFilter);
+        boolean allowed = isAllowed(session, "iot:Subscribe", IotResourceType.TOPIC_FILTER.prefix() + topicFilter);
         if (!allowed || !topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX)) {
             return allowed;
         }
-        return isAllowed(session, "iot:Subscribe", "topicfilter/" + sharedTopicFilter(topicFilter));
+        return isAllowed(session, "iot:Subscribe", IotResourceType.TOPIC_FILTER.prefix() + sharedTopicFilter(topicFilter));
     }
 
     /** The topic filter of a {@code $share/<name>/<filter>} subscription. */

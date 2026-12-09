@@ -2097,7 +2097,7 @@ public class IamConditionContextResolver {
             }
             for (String prefix : List.of("TagSpecification.", "TagSpecifications.")) {
                 for (int spec = 1; form.containsKey(prefix + spec + ".ResourceType"); spec++) {
-                    if ("placement-group".equals(form.get(prefix + spec + ".ResourceType"))) {
+                    if (Ec2ResourceType.PLACEMENT_GROUP.stem().equals(form.get(prefix + spec + ".ResourceType"))) {
                         addRequestTags(conditions, form, prefix + spec + ".Tag.");
                     }
                 }
@@ -2294,7 +2294,7 @@ public class IamConditionContextResolver {
         }
         List<String> prefixes = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault("ec2", Map.of()).getOrDefault(parts[0], List.of());
-        if (callerResource && "ec2:DeletePlacementGroup".equals(action) && "placement-group".equals(parts[0])) {
+        if (callerResource && "ec2:DeletePlacementGroup".equals(action) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])) {
             // Native placement groups keep their name-scoped tags and strategy in their own store.
             return context;
         }

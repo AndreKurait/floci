@@ -19,6 +19,7 @@ import io.floci.aws.services.account.AccountResourceType;
 import io.floci.aws.services.account.AccountService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.backup.BackupFrameworkResources;
 import io.floci.aws.services.batch.BatchSchedulingPolicyTarget;
 import io.floci.aws.services.cloudformation.CloudFormationDriftService;
@@ -125,7 +126,7 @@ public class ResourceArnBuilder {
     private static final String API_GATEWAY_V2_SEGMENT = "v2";
 
     /** The segment a tagging route names before the ARN it tags, which it captures whole, slashes included. */
-    private static final String API_GATEWAY_TAGS_SEGMENT = "tags";
+    private static final String API_GATEWAY_TAGS_SEGMENT = ApiGatewayResourceType.TAGS.segment();
 
     /** The route of Bedrock's resource-policy actions, which the ARN of the resource they act on may follow. */
     private static final String BEDROCK_RESOURCE_POLICY_ROUTE = "/resource-policy";
@@ -1009,7 +1010,7 @@ public class ResourceArnBuilder {
             // signed the request, so that user is the resource the request names. Resolving it
             // here is what lets a statement scoped to one user reach GetUser, ListAccessKeys and
             // the rest when they are called the way the console calls them, with no UserName.
-            return "user".equals(resourceType) ? signingUserArn(ctx, accountId) : List.of("*");
+            return IamResourceType.USER.stem().equals(resourceType) ? signingUserArn(ctx, accountId) : List.of("*");
         }
         // Every other action acts on a resource that already exists, so the check uses that
         // resource's own stored ARN instead of deriving one again. The stored ARN carries the path
@@ -1785,7 +1786,7 @@ public class ResourceArnBuilder {
         }
         if (segments.size() > 1 && segments.getFirst().equals(API_GATEWAY_TAGS_SEGMENT)) {
             String tagged = String.join("/", segments.subList(1, segments.size()));
-            return "/" + API_GATEWAY_TAGS_SEGMENT + "/" + SigV4Canonicalization.uriEncode(tagged);
+            return ApiGatewayResourceType.TAGS.prefix() + SigV4Canonicalization.uriEncode(tagged);
         }
         StringJoiner resource = new StringJoiner("/", "/", "");
         for (String segment : segments) {

@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource kinds used by API Gateway integration invocation ARNs. */
 public enum ApiGatewayIntegrationResourceType implements ArnResourcePrefix {
-    PATH("path/");
+    PATH("path/"),
+    ACTION("action/");
 
     private final String prefix;
 

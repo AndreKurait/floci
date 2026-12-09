@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
@@ -574,33 +575,34 @@ public class EventBridgeV2Service implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         String region = arn.region();
         String account = arn.accountId();
-        return switch (arn.resource().split("/")[0]) {
-            case "event-busv2" -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
+        return switch (ArnResourcePrefix.forStem(EventBridgeV2ResourceType.values(), arn.resource().split("/")[0])) {
+            case EVENT_BUS -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
                     false, tags -> {
                         EventBusV2 changed = copyOf(bus);
                         changed.setTags(tags);
                         buses.putForAccount(account, storageKey(region, bus.getName()), changed);
                     }));
-            case "subscriber" -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
+            case SUBSCRIBER -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
                     subscriber.getTags(), subscriber.isRevoked(), tags -> {
                         SubscriberV2 changed = copyOf(subscriber);
                         changed.setTags(tags);
                         subscribers.putForAccount(account, keyOf(subscriber, region, account), changed);
                     }));
-            case "event-sourcev2" -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
+            case EVENT_SOURCE -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
                     source.getTags(), source.isRevoked(), tags -> eventSources.storeTags(source, tags, region,
                     account)));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 
     /** What AWS answers for an ARN {@link #taggable} finds nothing under, which depends on the resource kind. */
     private AwsException taggableNotFound(String arn, String region) {
-        return switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
-            case "event-busv2" -> buses.get(storageKey(region, busName(arn))).isPresent()
+        return switch (ArnResourcePrefix.forStem(
+                EventBridgeV2ResourceType.values(), AwsArnUtils.parse(arn).resource().split("/")[0])) {
+            case EVENT_BUS -> buses.get(storageKey(region, busName(arn))).isPresent()
                     ? EventBridgeV2EventSources.busNotFound(busName(arn)) : EventBridgeV2EventSources.busMissing();
-            case "subscriber" -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
-            default -> EventBridgeV2EventSources.notFound(arn);
+            case SUBSCRIBER -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
+            case null, default -> EventBridgeV2EventSources.notFound(arn);
         };
     }
 

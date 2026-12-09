@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53resolver;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -949,11 +950,12 @@ public class Route53ResolverService {
                 .map(AwsArnUtils.Arn::resource)
                 .orElse("");
         int slash = resource.indexOf('/');
-        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (resource.substring(0, slash)) {
-            case "resolver-endpoint" -> endpointStore;
-            case "resolver-rule" -> ruleStore;
-            case "firewall-domain-list" -> domainListStore;
-            default -> null;
+        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (ArnResourcePrefix.forStem(
+                Route53ResolverResourceType.values(), resource.substring(0, slash))) {
+            case RESOLVER_ENDPOINT -> endpointStore;
+            case RESOLVER_RULE -> ruleStore;
+            case FIREWALL_DOMAIN_LIST -> domainListStore;
+            case null, default -> null;
         };
         return Optional.ofNullable(store)
                 .flatMap(s -> ownedBy(s, accountId, resource.substring(slash + 1),

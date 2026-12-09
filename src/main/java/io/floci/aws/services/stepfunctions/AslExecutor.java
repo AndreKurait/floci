@@ -2947,7 +2947,7 @@ public class AslExecutor {
         return parts.length >= 7
                 && "arn".equals(parts[0])
                 && "states".equals(parts[2])
-                && "activity".equals(parts[5])
+                && StepFunctionsResourceType.ACTIVITY.stem().equals(parts[5])
                 && !parts[3].isEmpty()
                 && !parts[4].isEmpty();
     }

@@ -3837,7 +3837,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         String effectiveRegion = storedOnly ? region : effectiveRegion(region);
-        String type = "db";
+        String type = RdsResourceType.DB_INSTANCE.kind();
         String id = resourceName;
         if (AwsArnUtils.looksLikeArn(resourceName)) {
             AwsArnUtils.Arn arn;
@@ -3882,8 +3882,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             return new TagHandle(tags, updated -> externalResolver.saveTags(targetArn, updated));
         }
-        return switch (type) {
-            case "db" -> {
+        return switch (RdsResourceType.forKind(type)) {
+            case DB_INSTANCE -> {
                 DbInstance instance = readTagResource(instances, targetArn, resourceId, DbInstance::getDbInstanceArn)
                         .orElseGet(() -> storedOnly ? null : getDbInstance(resourceId, effectiveRegion));
                 if (instance == null) {
@@ -3895,7 +3895,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             resourceId, instance);
                 });
             }
-            case "cluster" -> {
+            case DB_CLUSTER -> {
                 DbCluster cluster = readTagResource(clusters, targetArn, resourceId, DbCluster::getDbClusterArn)
                         .orElseGet(() -> storedOnly ? null : getDbCluster(resourceId, effectiveRegion));
                 if (cluster == null) {
@@ -3907,7 +3907,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             resourceId, cluster);
                 });
             }
-            case "subgrp" -> {
+            case DB_SUBNET_GROUP -> {
                 DbSubnetGroup group = readTagResource(subnetGroups, targetArn, resourceId, DbSubnetGroup::getDbSubnetGroupArn)
                         .orElseGet(() -> storedOnly ? null : getDbSubnetGroup(resourceId, effectiveRegion));
                 if (group == null) {
@@ -3919,7 +3919,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             currentAccountId(), effectiveRegion, resourceId, group);
                 });
             }
-            case "cluster-snapshot" -> {
+            case DB_CLUSTER_SNAPSHOT -> {
                 DbClusterSnapshot snapshot = readTagResource(clusterSnapshots, targetArn, resourceId,
                         DbClusterSnapshot::getDbClusterSnapshotArn)
                         .orElseGet(() -> storedOnly ? null
@@ -3932,7 +3932,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putClusterSnapshotForScope(currentAccountId(), effectiveRegion, resourceId, snapshot);
                 });
             }
-            case "snapshot" -> {
+            case DB_SNAPSHOT -> {
                 DbSnapshot snapshot = readTagResource(snapshots, targetArn, resourceId, DbSnapshot::getDbSnapshotArn)
                         .orElseGet(() -> storedOnly ? null : Optional.ofNullable(
                         findSnapshotForScope(currentAccountId(), effectiveRegion, resourceId))
@@ -3946,7 +3946,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putSnapshotForScope(currentAccountId(), effectiveRegion, resourceId, snapshot);
                 });
             }
-            case "cluster-endpoint" -> {
+            case DB_CLUSTER_ENDPOINT -> {
                 DbClusterEndpoint endpoint = readTagResource(clusterEndpoints, targetArn, resourceId,
                         DbClusterEndpoint::getDbClusterEndpointArn, clusterEndpointKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : requireClusterEndpoint(effectiveRegion, resourceId));
@@ -3959,7 +3959,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             endpoint.getDbClusterEndpointIdentifier()), endpoint);
                 });
             }
-            case "es" -> {
+            case EVENT_SUBSCRIPTION -> {
                 EventSubscription subscription = readTagResource(eventSubscriptions, targetArn, resourceId,
                         EventSubscription::getEventSubscriptionArn, eventSubscriptionKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : eventSubscriptions
@@ -3974,7 +3974,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     eventSubscriptions.put(eventSubscriptionKey(effectiveRegion, resourceId), subscription);
                 });
             }
-            case "deployment" -> {
+            case BLUE_GREEN_DEPLOYMENT -> {
                 BlueGreenDeployment deployment = readTagResource(blueGreenDeployments, targetArn, resourceId,
                         BlueGreenDeployment::getBlueGreenDeploymentArn, blueGreenDeploymentKey(effectiveRegion, resourceId))
                         .orElseGet(() -> storedOnly ? null : requireBlueGreenDeployment(effectiveRegion, resourceId));
@@ -3986,7 +3986,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     blueGreenDeployments.put(blueGreenDeploymentKey(effectiveRegion, resourceId), deployment);
                 });
             }
-            case "db-proxy-endpoint" -> {
+            case DB_PROXY_ENDPOINT -> {
                 DbProxyEndpoint endpoint = readTagResourceByArn(proxyEndpoints, targetArn,
                         DbProxyEndpoint::getDbProxyEndpointName, DbProxyEndpoint::getDbProxyEndpointArn).orElse(null);
                 if (endpoint == null) {
@@ -4000,7 +4000,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     proxyEndpoints.put(proxyEndpointKey(effectiveRegion, endpoint.getDbProxyEndpointName()), endpoint);
                 });
             }
-            case "db-proxy" -> {
+            case DB_PROXY -> {
                 DbProxy proxy = readTagResourceByArn(proxies, targetArn,
                         DbProxy::getDbProxyName, DbProxy::getDbProxyArn).orElse(null);
                 if (proxy == null) {
@@ -4016,7 +4016,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     proxies.put(dbProxyKey(effectiveRegion, resolvedProxy.getDbProxyName()), updatedProxy);
                 });
             }
-            case "pg" -> {
+            case DB_PARAMETER_GROUP -> {
                 DbParameterGroup group = readTagResource(parameterGroups, targetArn, resourceId,
                         DbParameterGroup::getDbParameterGroupArn)
                         .orElseGet(() -> storedOnly ? null : getDbParameterGroup(resourceId, effectiveRegion));
@@ -4028,7 +4028,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putParameterGroupForRegion(resourceId, effectiveRegion, group);
                 });
             }
-            case "cluster-pg" -> {
+            case DB_CLUSTER_PARAMETER_GROUP -> {
                 DbClusterParameterGroup group = readTagResource(clusterParameterGroups, targetArn, resourceId,
                         DbClusterParameterGroup::getDbClusterParameterGroupArn)
                         .orElseGet(() -> storedOnly ? null : getDbClusterParameterGroup(resourceId, effectiveRegion));
@@ -4040,7 +4040,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putClusterParameterGroupForRegion(resourceId, effectiveRegion, group);
                 });
             }
-            case "og" -> {
+            case OPTION_GROUP -> {
                 if (!storedOnly && managedOptionGroup(resourceId) != null) {
                     throw new AwsException("InvalidOptionGroupStateFault",
                             "The default option group " + resourceId + " cannot be tagged.", 400);
@@ -4055,7 +4055,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     putOptionGroupForRegion(resourceId, effectiveRegion, group);
                 });
             }
-            case "target-group" -> {
+            case DB_PROXY_TARGET_GROUP -> {
                 DbProxyTargetGroup targetGroup = readTagResourceByArn(proxyTargetGroups, targetArn,
                         DbProxyTargetGroup::getDbProxyName, DbProxyTargetGroup::getTargetGroupArn).orElse(null);
                 if (targetGroup == null) {
@@ -4076,7 +4076,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             // Valid RDS resource types Floci does not model yet (snapshot, ri, es, secgrp, ...):
             // taggable on real AWS, so the message states the Floci limitation rather than AWS
             // semantics.
-            default -> {
+            case null, default -> {
                 if (storedOnly) {
                     yield null;
                 }
@@ -14594,14 +14594,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String type = resource.substring(0, sep);
         String id = resource.substring(sep + 1);
         boolean local = region.equals(arn.region()) && currentAccountId().equals(arn.accountId());
-        if ("cluster".equals(type)) {
+        if (RdsResourceType.DB_CLUSTER.stem().equals(type)) {
             if (!local || findClusterForScope(currentAccountId(), region, id) == null) {
                 throw new AwsException("DBClusterNotFoundFault", "DB cluster " + id + " not found.", 404);
             }
             throw new AwsException("SourceClusterNotSupportedFault",
                     "Floci supports blue/green deployments for DB instances only, not DB cluster " + id + ".", 400);
         }
-        if (!"db".equals(type)) {
+        if (!RdsResourceType.DB_INSTANCE.stem().equals(type)) {
             throw new AwsException("InvalidParameterValue",
                     "Source must be the ARN of a DB instance: " + source, 400);
         }

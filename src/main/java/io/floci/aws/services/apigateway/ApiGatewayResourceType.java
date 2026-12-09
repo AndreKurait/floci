@@ -10,7 +10,8 @@ public enum ApiGatewayResourceType implements ArnResourcePrefix {
     API_KEY("apikeys"),
     USAGE_PLAN("usageplans"),
     DOMAIN_NAME("domainnames"),
-    VPC_LINK("vpclinks");
+    VPC_LINK("vpclinks"),
+    TAGS("tags");
 
     private final String segment;
     private final String prefix;

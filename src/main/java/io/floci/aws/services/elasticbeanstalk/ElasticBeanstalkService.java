@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticbeanstalk;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -456,23 +457,24 @@ public class ElasticBeanstalkService implements Resettable {
         String named = resource.substring(slash + 1);
         int first = named.indexOf('/');
         int last = named.lastIndexOf('/');
-        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "application" -> readInAccount(applicationsStore, applications, account, appKey(region, named))
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                ElasticBeanstalkResourceType.values(), resource.substring(0, slash))) {
+            case APPLICATION -> readInAccount(applicationsStore, applications, account, appKey(region, named))
                     .filter(app -> arn.equals(app.getApplicationArn()))
                     .map(BeanstalkApplication::getTags);
             // A version keeps no ARN, so its own is the one its Region's partition, application and label give; a
             // label may hold a `/` too, and the ARN does not say which `/` ends the application's name, so it is read
             // at the first.
-            case "applicationversion" -> first < 0
+            case APPLICATION_VERSION -> first < 0
                     || !parsed.partition().equals(regionResolver.partitionForRegion(region)) ? Optional.empty()
                     : readInAccount(versionsStore, versions, account,
                             versionKey(region, named.substring(0, first), named.substring(first + 1)))
                             .map(BeanstalkApplicationVersion::getTags);
-            case "environment" -> last < 0 ? Optional.empty()
+            case ENVIRONMENT -> last < 0 ? Optional.empty()
                     : readInAccount(environmentsStore, environments, account, envKey(region, named.substring(last + 1)))
                             .filter(env -> arn.equals(env.getEnvironmentArn()))
                             .map(BeanstalkEnvironment::getTags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return new LinkedHashMap<>(tags.orElse(Map.of()));
     }

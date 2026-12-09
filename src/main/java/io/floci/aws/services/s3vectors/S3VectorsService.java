@@ -368,8 +368,8 @@ public class S3VectorsService implements StoredResourceArns {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String[] parts = parsed.resource().split("/", -1);
             if (!"s3vectors".equals(parsed.service()) || parts.length != (index ? 4 : 2)
-                    || !"bucket".equals(parts[0]) || parts[1].isBlank()
-                    || (index && (!"index".equals(parts[2]) || parts[3].isBlank()))) {
+                    || !S3VectorsResourceType.BUCKET.kind().equals(parts[0]) || parts[1].isBlank()
+                    || (index && (!S3VectorsResourceType.INDEX.kind().equals(parts[2]) || parts[3].isBlank()))) {
                 throw new AwsException(errorCode, "Invalid S3 Vectors ARN: " + arn, 400);
             }
             return parts;

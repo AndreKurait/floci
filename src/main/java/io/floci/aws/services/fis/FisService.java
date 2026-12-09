@@ -1,6 +1,7 @@
 package io.floci.aws.services.fis;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -593,9 +594,9 @@ public class FisService implements TagHandler, StoredResourceArns {
     public Map<String, String> listTags(String region, String arn) {
         ResourceRef resource = parseTaggableArn(region, arn);
         return switch (resource.type()) {
-            case "action" -> tagsMap(actionTags(region, resource.id()));
-            case "experiment" -> tagsMap(requireExperiment(region, resource.id()).path("tags"));
-            case "experiment-template" -> tagsMap(requireTemplate(region, resource.id()).path("tags"));
+            case ACTION -> tagsMap(actionTags(region, resource.id()));
+            case EXPERIMENT -> tagsMap(requireExperiment(region, resource.id()).path("tags"));
+            case EXPERIMENT_TEMPLATE -> tagsMap(requireTemplate(region, resource.id()).path("tags"));
             default -> throw validation("The ARN does not identify a taggable AWS FIS resource.");
         };
     }
@@ -605,9 +606,9 @@ public class FisService implements TagHandler, StoredResourceArns {
         validateTags(tags);
         ResourceRef resource = parseTaggableArn(region, arn);
         ObjectNode current = switch (resource.type()) {
-            case "action" -> actionTags(region, resource.id());
-            case "experiment" -> copyObject(requireExperiment(region, resource.id()).path("tags"));
-            case "experiment-template" -> copyObject(requireTemplate(region, resource.id()).path("tags"));
+            case ACTION -> actionTags(region, resource.id());
+            case EXPERIMENT -> copyObject(requireExperiment(region, resource.id()).path("tags"));
+            case EXPERIMENT_TEMPLATE -> copyObject(requireTemplate(region, resource.id()).path("tags"));
             default -> throw validation("The ARN does not identify a taggable AWS FIS resource.");
         };
         tags.forEach(current::put);
@@ -621,9 +622,9 @@ public class FisService implements TagHandler, StoredResourceArns {
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         ResourceRef resource = parseTaggableArn(region, arn);
         ObjectNode current = switch (resource.type()) {
-            case "action" -> actionTags(region, resource.id());
-            case "experiment" -> copyObject(requireExperiment(region, resource.id()).path("tags"));
-            case "experiment-template" -> copyObject(requireTemplate(region, resource.id()).path("tags"));
+            case ACTION -> actionTags(region, resource.id());
+            case EXPERIMENT -> copyObject(requireExperiment(region, resource.id()).path("tags"));
+            case EXPERIMENT_TEMPLATE -> copyObject(requireTemplate(region, resource.id()).path("tags"));
             default -> throw validation("The ARN does not identify a taggable AWS FIS resource.");
         };
         if (tagKeys == null || tagKeys.isEmpty()) {
@@ -665,18 +666,19 @@ public class FisService implements TagHandler, StoredResourceArns {
         }
         String region = parsed.region();
         String id = parsed.resource().substring(separator + 1);
-        Map<String, String> tags = switch (parsed.resource().substring(0, separator)) {
-            case "experiment-template" -> AccountAwareStorageBackend.readInAccount(stores.templates, account,
+        Map<String, String> tags = switch (ArnResourcePrefix.forStem(
+                FisResourceType.values(), parsed.resource().substring(0, separator))) {
+            case EXPERIMENT_TEMPLATE -> AccountAwareStorageBackend.readInAccount(stores.templates, account,
                             templateKey(region, id))
                     .filter(template -> arn.equals(template.getArn())).map(ExperimentTemplate::getTags).orElse(null);
-            case "experiment" -> AccountAwareStorageBackend.readInAccount(stores.experiments, account,
+            case EXPERIMENT -> AccountAwareStorageBackend.readInAccount(stores.experiments, account,
                             experimentKey(region, id))
                     .filter(experiment -> arn.equals(experiment.getArn())).map(Experiment::getTags).orElse(null);
-            case "action" -> arn.equals(regionResolver.buildArn(SERVICE, region, FisResourceType.ACTION.prefix() + id))
+            case ACTION -> arn.equals(regionResolver.buildArn(SERVICE, region, FisResourceType.ACTION.prefix() + id))
                     ? AccountAwareStorageBackend.readInAccount(stores.actionTags, account, actionTagsKey(region, id))
                             .orElse(null)
                     : null;
-            default -> null;
+            case null, default -> null;
         };
         return tags == null ? Map.of() : new LinkedHashMap<>(tags);
     }
@@ -1741,12 +1743,13 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (separator <= 0 || separator == parsed.resource().length() - 1) {
             throw validation("Invalid AWS FIS resource ARN: " + arn + ".");
         }
-        String type = parsed.resource().substring(0, separator);
+        FisResourceType type = ArnResourcePrefix.forStem(FisResourceType.values(), parsed.resource().substring(0, separator));
         String id = parsed.resource().substring(separator + 1);
-        if (!Set.of("action", "experiment", "experiment-template").contains(type)) {
+        if (type != FisResourceType.ACTION && type != FisResourceType.EXPERIMENT
+                && type != FisResourceType.EXPERIMENT_TEMPLATE) {
             throw validation("The ARN does not identify a taggable AWS FIS resource.");
         }
-        if ("action".equals(type) && !catalog.containsAction(id)) {
+        if (type == FisResourceType.ACTION && !catalog.containsAction(id)) {
             throw notFound("Action", id);
         }
         return new ResourceRef(type, id);
@@ -1754,15 +1757,15 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     private void saveResourceTags(String region, ResourceRef resource, ObjectNode tags) {
         switch (resource.type()) {
-            case "action" -> {
+            case ACTION -> {
                 stores.actionTags.put(actionTagsKey(region, resource.id()), tagsMap(tags));
             }
-            case "experiment" -> {
+            case EXPERIMENT -> {
                 ObjectNode experiment = requireExperiment(region, resource.id());
                 experiment.set("tags", tags.deepCopy());
                 putExperiment(region, resource.id(), experiment);
             }
-            case "experiment-template" -> {
+            case EXPERIMENT_TEMPLATE -> {
                 ObjectNode template = requireTemplate(region, resource.id());
                 template.set("tags", tags.deepCopy());
                 template.put("lastUpdateTime", now());
@@ -2086,5 +2089,5 @@ public class FisService implements TagHandler, StoredResourceArns {
         return key(region, "idempotency", operation + "::" + encoded);
     }
 
-    private record ResourceRef(String type, String id) {}
+    private record ResourceRef(FisResourceType type, String id) {}
 }

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.organizations.OrganizationsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.ram.model.PrincipalAssociation;
@@ -886,10 +887,10 @@ public class RamService implements StoredResourceArns {
         if (!organization.getId().equals(resource[1])) {
             return false;
         }
-        if ("organization".equals(resource[0])) {
+        if (OrganizationsResourceType.ORGANIZATION.stem().equals(resource[0])) {
             return resource.length == 2;
         }
-        if (!"ou".equals(resource[0]) || resource.length != 3) {
+        if (!OrganizationsResourceType.ORGANIZATIONAL_UNIT.stem().equals(resource[0]) || resource.length != 3) {
             return false;
         }
         try {

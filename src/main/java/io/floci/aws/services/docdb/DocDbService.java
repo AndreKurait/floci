@@ -1,6 +1,7 @@
 package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
@@ -1648,8 +1649,8 @@ public class DocDbService {
         // stored record would otherwise be answered — and mutated — from another region's
         // resource. Reachable on the docdb credential scope, which dispatches here directly
         // rather than through the routing that matches the whole ARN.
-        return switch (type) {
-            case "cluster" -> {
+        return switch (ArnResourcePrefix.forStem(DocDbResourceType.values(), type)) {
+            case CLUSTER -> {
                 DocDbCluster cluster = readTagResource(clusters, resourceName, id, DocDbCluster::getDbClusterArn)
                         .orElseGet(() -> storedOnly ? null : getDbCluster(id));
                 if (cluster == null) {
@@ -1662,7 +1663,7 @@ public class DocDbService {
                     clusters.put(key(id), cluster);
                 });
             }
-            case "db" -> {
+            case DB_INSTANCE -> {
                 DocDbInstance instance = readTagResource(instances, resourceName, id, DocDbInstance::getDbInstanceArn)
                         .orElseGet(() -> storedOnly ? null : getDbInstance(id));
                 if (instance == null) {
@@ -1675,7 +1676,7 @@ public class DocDbService {
                     instances.put(key(id), instance);
                 });
             }
-            case "cluster-snapshot" -> {
+            case CLUSTER_SNAPSHOT -> {
                 if (!storedOnly) {
                     throw new AwsException("InvalidParameterValue",
                             "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + resourceName, 400);
@@ -1686,7 +1687,7 @@ public class DocDbService {
                             snapshots.put(key(arn.region(), id), snapshot);
                         })).orElse(null);
             }
-            default -> {
+            case null, default -> {
                 if (storedOnly) {
                     yield null;
                 }

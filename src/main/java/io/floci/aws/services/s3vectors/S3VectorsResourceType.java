@@ -8,9 +8,17 @@ public enum S3VectorsResourceType implements ArnResourcePrefix {
     INDEX("/index/");
 
     private final String prefix;
+    private final String kind;
 
     S3VectorsResourceType(String prefix) {
         this.prefix = prefix;
+        String resourceKind = stem();
+        this.kind = resourceKind.startsWith("/") ? resourceKind.substring(1) : resourceKind;
+    }
+
+    /** The prefix without its surrounding separators. */
+    public String kind() {
+        return kind;
     }
 
     @Override

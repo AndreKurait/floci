@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -2838,18 +2839,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return next;
         };
         TaggableReads reads = new TaggableReads(storage::get, nodeGroupStorage::get, fargateProfileStorage::get);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" ->
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE ->
                     taggable(parts[0], clusterKey, childName, resourceArn, reads)
                             .map(found -> applyTags(found.tags(), change, found.retag()));
-            case "addon" -> addons == null ? Optional.empty() : storage.get(clusterKey)
+            case ADDON -> addons == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> addons.retag(cluster, childName, resourceArn, change));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : storage.get(clusterKey)
                             .flatMap(cluster -> podIdentityAssociations.retag(cluster, childName, resourceArn, change));
-            case "access-entry" -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> accessEntries.retag(cluster, resourceArn, change));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElseThrow(() -> new AwsException("NotFoundException",
                 "Resource not found: " + resourceArn, 404));
@@ -2873,16 +2874,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 key -> AccountAwareStorageBackend.readInAccount(nodeGroupStorage, account, key),
                 key -> AccountAwareStorageBackend.readInAccount(fargateProfileStorage, account, key));
         Optional<Cluster> cluster = reads.cluster().apply(clusterKey);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" -> taggable(parts[0], clusterKey, child, arn, reads)
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE -> taggable(parts[0], clusterKey, child, arn, reads)
                     .map(Taggable::tags);
-            case "addon" -> addons == null ? Optional.empty()
+            case ADDON -> addons == null ? Optional.empty()
                     : cluster.flatMap(found -> addons.tagsInAccount(account, found, child, arn));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : cluster.flatMap(found -> podIdentityAssociations.tagsInAccount(account, found, child, arn));
-            case "access-entry" -> accessEntries == null ? Optional.empty()
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty()
                     : cluster.flatMap(found -> accessEntries.tagsInAccount(account, found, arn));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElse(Map.of());
     }
@@ -2901,25 +2902,25 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * on which resource an ARN names.
      */
     private Optional<Taggable> taggable(String type, String clusterKey, String name, String arn, TaggableReads reads) {
-        return switch (type) {
-            case "cluster" -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
+        return switch (ArnResourcePrefix.forStem(EksResourceType.values(), type)) {
+            case CLUSTER -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
                     .map(cluster -> new Taggable(cluster.getTags(), next -> {
                         cluster.setTags(new HashMap<>(next));
                         storage.put(clusterKey, cluster);
                     }));
-            case "nodegroup" -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
+            case NODEGROUP -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
                     .filter(nodegroup -> arn.equals(nodegroup.getNodegroupArn()))
                     .map(nodegroup -> new Taggable(nodegroup.getTags(), next -> {
                         nodegroup.setTags(new HashMap<>(next));
                         nodeGroupStorage.put(nodeGroupKey(clusterKey, name), nodegroup);
                     }));
-            case "fargateprofile" -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
+            case FARGATE_PROFILE -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
                     .filter(profile -> arn.equals(profile.getFargateProfileArn()))
                     .map(profile -> new Taggable(profile.getTags(), next -> {
                         profile.setTags(new HashMap<>(next));
                         fargateProfileStorage.put(fargateProfileKey(clusterKey, name), profile);
                     }));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 

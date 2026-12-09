@@ -6,7 +6,9 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum EventBridgeV2ResourceType implements ArnResourcePrefix {
     SUBSCRIBER("subscriber/"),
     EVENT_BUS("event-busv2/"),
-    EVENT_SOURCE("event-sourcev2/");
+    EVENT_SOURCE("event-sourcev2/"),
+    WEBHOOK_SOURCE("webhook/"),
+    AWS_SERVICE_SOURCE("aws.service/");
 
     private final String prefix;
 
