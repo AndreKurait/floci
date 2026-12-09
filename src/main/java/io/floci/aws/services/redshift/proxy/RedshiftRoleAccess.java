@@ -1,8 +1,9 @@
 package io.floci.aws.services.redshift.proxy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -51,9 +52,9 @@ public final class RedshiftRoleAccess {
     // goes through that filter, so the role's identity policy is evaluated here explicitly.
     // Stateless (only needs an ObjectMapper), so a local instance avoids threading a new
     // dependency through the whole proxy chain for this one check.
-    private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(new ObjectMapper());
+    private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
     private static final AssumeRolePolicyEvaluator ROLE_TRUST_POLICY_EVALUATOR =
-            new AssumeRolePolicyEvaluator(new ObjectMapper(), ROLE_POLICY_EVALUATOR);
+            new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), ROLE_POLICY_EVALUATOR);
 
     private RedshiftRoleAccess() {
     }
@@ -84,7 +85,7 @@ public final class RedshiftRoleAccess {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: malformed ARN", e);
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: not an IAM role ARN", null);
         }
@@ -126,6 +127,23 @@ public final class RedshiftRoleAccess {
     }
 
     /**
+     * Mints an ephemeral session owned by {@code accountId} for an internal DuckDB staging transfer.
+     * Using a dedicated session per transfer lets IAM user keys work when auth is enforced and keeps
+     * concurrent transfers from overwriting each other's scratch prefix.
+     */
+    static RoleSession mintStagingSession(IamService iamService, String accountId, String partition) {
+        String accessKeyId = "ASIA" + randomString(UPPER_ALPHANUMERIC, 16);
+        String sessionToken = randomString(SECRET_CHARACTERS, 200);
+        String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
+        String stagingRoleArn = AwsArnUtils.Arn.global(
+                partition, "iam", accountId, IamResourceType.ROLE.prefix() + "floci-internal-redshift-staging")
+                .toString();
+        iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
+                stagingRoleArn, Instant.now().plus(ROLE_SESSION_TTL), null);
+        return new RoleSession(accessKeyId, secretAccessKey, sessionToken);
+    }
+
+    /**
      * Looks up the role {@code iamRoleArn} names, honouring its path through {@link IamService#roleArnMatches}.
      */
     public static Optional<IamRole> findRole(String iamRoleArn, IamService iamService) {
@@ -138,7 +156,7 @@ public final class RedshiftRoleAccess {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

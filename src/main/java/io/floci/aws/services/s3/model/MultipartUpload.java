@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -10,6 +11,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @RegisterForReflection
 public class MultipartUpload {
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private S3KmsEnvelope kmsEnvelope;
 
     private String uploadId;
     private String bucket;
@@ -164,4 +168,7 @@ public class MultipartUpload {
     public void setInitiated(Instant initiated) { this.initiated = initiated; }
 
     public Map<Integer, Part> getParts() { return parts; }
+    public S3KmsEnvelope getKmsEnvelope() { return kmsEnvelope; }
+    public void setKmsEnvelope(S3KmsEnvelope envelope) { this.kmsEnvelope = envelope; }
+
 }

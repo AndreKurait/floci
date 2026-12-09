@@ -1,26 +1,28 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LogsAuthorizationFixtures;
+import io.floci.aws.testing.LogsDeliveryFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.util.List;
@@ -47,6 +49,24 @@ class LogsArnTagAuthorizationIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    private LogsDeliveryFixture delivery;
+
+    private LogsDeliveryFixture delivery() {
+        if (delivery == null) {
+            delivery = new LogsDeliveryFixture(endpoint, ACCOUNT, REGION);
+        }
+        return delivery;
+    }
+
+    @AfterEach
+    void closeDeliveryFixture() {
+        if (delivery != null) {
+            delivery.close();
+            delivery = null;
+        }
+    }
+
 
     @Inject
     CloudWatchLogsService logsService;
@@ -112,6 +132,8 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
+        // Authorization and execution share the native local-group resolver, which rejects foreign identities
+        // before IAM policy lookup. Neither an identity allow nor the local root bypass can borrow this group.
         response.statusCode(400).body(containsString("ResourceNotFoundException"));
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");
@@ -331,8 +353,8 @@ class LogsArnTagAuthorizationIntegrationTest {
         registerDestinationCleanup(name);
         call(endpoint.getPort(), ACCOUNT, "PutDestination", Map.of(
                 "destinationName", name,
-                "targetArn", "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + ACCOUNT + ":role/logs",
+                "targetArn", delivery().targetArn(),
+                "roleArn", delivery().roleArn(),
                 "tags", Map.of("team", team))).statusCode(200);
         return destinationArn(name);
     }
@@ -347,8 +369,8 @@ class LogsArnTagAuthorizationIntegrationTest {
     private ValidatableResponse putTaggedDestination(String caller, String name) {
         return call(endpoint.getPort(), caller, "PutDestination", Map.of(
                 "destinationName", name,
-                "targetArn", "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + ACCOUNT + ":role/logs",
+                "targetArn", delivery().targetArn(),
+                "roleArn", delivery().roleArn(),
                 "tags", Map.of("team", "blue")));
     }
 

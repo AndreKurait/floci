@@ -1,18 +1,19 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
 import io.floci.aws.services.cloudwatch.logs.model.DeliveryDestination;
 import io.floci.aws.services.cloudwatch.logs.model.DeliverySource;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,9 +34,9 @@ import java.util.function.UnaryOperator;
 public class CloudWatchLogsDeliveryService {
 
     /** What a delivery, source or destination ARN's resource starts with, in AWS's form. */
-    static final String SOURCE_RESOURCE = "delivery-source:";
-    static final String DESTINATION_RESOURCE = "delivery-destination:";
-    static final String DELIVERY_RESOURCE = "delivery:";
+    static final String SOURCE_RESOURCE = CloudWatchLogsResourceType.DELIVERY_SOURCE.prefix();
+    static final String DESTINATION_RESOURCE = CloudWatchLogsResourceType.DELIVERY_DESTINATION.prefix();
+    static final String DELIVERY_RESOURCE = CloudWatchLogsResourceType.DELIVERY.prefix();
 
     private static final String ID_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 16;
@@ -366,7 +367,7 @@ public class CloudWatchLogsDeliveryService {
     private static boolean isEventBus(DeliverySource source) {
         return "events".equals(source.getService()) && EVENT_BUS_LOG_TYPES.contains(source.getLogType())
                 && source.getResourceArns().stream()
-                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith("event-bus/"));
+                        .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix()));
     }
 
     private boolean inUse(DeliverySource source, String region) {

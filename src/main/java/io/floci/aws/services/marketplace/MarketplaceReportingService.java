@@ -1,13 +1,14 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.marketplace.model.MarketplaceBuyerDashboard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -19,7 +20,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class MarketplaceReportingService {
     private static final Pattern DASHBOARD = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":aws-marketplace::[0-9]{12}:AWSMarketplace/ReportingData/(Agreement_V1/Dashboard/AgreementSummary_V1|BillingEvent_V1/Dashboard/CostAnalysis_V1)");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":aws-marketplace::[0-9]{12}:" + MarketplaceResourceType.REPORTING_DATA.prefix() + "(Agreement_V1/Dashboard/AgreementSummary_V1|BillingEvent_V1/Dashboard/CostAnalysis_V1)");
     private static final Pattern DOMAIN = Pattern.compile(
             "(https://[a-zA-Z.*0-9_-]+[.][a-zA-Z]+[a-zA-Z0-9&?/_=-]*[a-zA-Z*0-9/]+|https?://localhost(:[0-9]{1,5})?)");
     private final ObjectMapper mapper;
@@ -40,10 +41,10 @@ public class MarketplaceReportingService {
         }
         List<String> copiedDomains = new ArrayList<>(domains.size());
         for (JsonNode domain : domains) {
-            if (!domain.isTextual() || domain.asText().length() > 2000 || !DOMAIN.matcher(domain.asText()).matches()) {
+            if (!domain.isString() || JsonNodes.asText(domain).length() > 2000 || !DOMAIN.matcher(JsonNodes.asText(domain)).matches()) {
                 throw badRequest("embeddingDomains contains an invalid domain.");
             }
-            copiedDomains.add(domain.asText());
+            copiedDomains.add(JsonNodes.asText(domain));
         }
         String token = UUID.randomUUID().toString().replace("-", "");
         String dashboardName = dashboard.substring(dashboard.lastIndexOf('/') + 1);
@@ -57,10 +58,10 @@ public class MarketplaceReportingService {
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+        if (value == null || !value.isString() || JsonNodes.asText(value).isBlank()) {
             throw badRequest(field + " is required.");
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private static AwsException badRequest(String message) {

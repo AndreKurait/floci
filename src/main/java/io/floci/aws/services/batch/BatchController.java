@@ -1,10 +1,8 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,9 +14,12 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class BatchController {
 
@@ -27,12 +28,73 @@ public class BatchController {
     private final BatchService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final BatchJobDefinitionSelection definitions;
+    private final BatchSchedulingPolicyService schedulingPolicies;
+    private final BatchSchedulingPolicyReader schedulingPolicyReader;
 
     @Inject
-    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper,
+                           BatchSchedulingPolicyService schedulingPolicies,
+                           BatchSchedulingPolicyReader schedulingPolicyReader,
+                           BatchJobDefinitionSelection definitions) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.schedulingPolicies = schedulingPolicies;
+        this.schedulingPolicyReader = schedulingPolicyReader;
+        this.definitions = definitions;
+    }
+
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper,
+                           BatchSchedulingPolicyService schedulingPolicies,
+                           BatchSchedulingPolicyReader schedulingPolicyReader) {
+        this(service, regionResolver, objectMapper, schedulingPolicies, schedulingPolicyReader,
+                new BatchJobDefinitionSelection(service, regionResolver));
+    }
+
+    public BatchController(BatchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+        this(service, regionResolver, objectMapper, null, null);
+    }
+
+    @POST
+    @Path("/v1/createschedulingpolicy")
+    public Response createSchedulingPolicy(String body) {
+        return handleSchedulingPolicy(body, schedulingPolicies::create);
+    }
+
+    @POST
+    @Path("/v1/deleteschedulingpolicy")
+    public Response deleteSchedulingPolicy(String body) {
+        return handleSchedulingPolicy(body, schedulingPolicies::delete);
+    }
+
+    @POST
+    @Path("/v1/describeschedulingpolicies")
+    public Response describeSchedulingPolicies(String body) {
+        return handleSchedulingPolicy(body, schedulingPolicies::describe);
+    }
+
+    @POST
+    @Path("/v1/listschedulingpolicies")
+    public Response listSchedulingPolicies(String body) {
+        return handleSchedulingPolicy(body, schedulingPolicies::list);
+    }
+
+    @POST
+    @Path("/v1/updateschedulingpolicy")
+    public Response updateSchedulingPolicy(String body) {
+        return handleSchedulingPolicy(body, schedulingPolicies::update);
+    }
+
+    private Response handleSchedulingPolicy(String body, PolicyHandler handler) {
+        try {
+            return Response.ok(handler.handle(schedulingPolicyReader.object(body))).build();
+        } catch (AwsException failure) {
+            return error(failure.getHttpStatus(), failure.getErrorCode(), failure.getMessage());
+        } catch (Exception failure) {
+            LOG.error("Error processing Batch scheduling policy request", failure);
+            return error(500, "ServerException", "Unable to process scheduling policy request.");
+        }
     }
 
     @POST
@@ -116,7 +178,7 @@ public class BatchController {
     @Path("/v1/submitjob")
     public Response submitJob(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.submitJob(request, region)).build());
+                Response.ok(service.submitJob(request, region, definitions)).build());
     }
 
     @POST
@@ -155,7 +217,7 @@ public class BatchController {
             return handler.handle(request, regionResolver.resolveRegion(headers));
         } catch (AwsException e) {
             return error(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return error(400, "ClientException", "Malformed JSON request body.");
         } catch (Exception e) {
             LOG.error("Error processing AWS Batch request", e);
@@ -174,5 +236,10 @@ public class BatchController {
     @FunctionalInterface
     private interface Handler {
         Response handle(JsonNode request, String region);
+    }
+
+    @FunctionalInterface
+    private interface PolicyHandler {
+        Object handle(JsonNode request);
     }
 }

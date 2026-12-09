@@ -71,10 +71,10 @@ public class ControlTowerTagHandler implements TagHandler {
 
     private static boolean isLandingZone(String arn) {
         String resource = AwsArnUtils.parse(arn).resource();
-        if (resource.startsWith("landingzone/")) {
+        if (resource.startsWith(ControlTowerResourceType.LANDING_ZONE.prefix())) {
             return true;
         }
-        if (resource.startsWith("enabledcontrol/")) {
+        if (resource.startsWith(ControlTowerResourceType.ENABLED_CONTROL.prefix())) {
             return false;
         }
         throw new AwsException("ResourceNotFoundException", "The requested resource does not exist: " + arn, 404);

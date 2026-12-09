@@ -1,12 +1,13 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 
@@ -26,7 +27,7 @@ public class Ec2EbsEncryptionService {
     private static final Logger LOG = Logger.getLogger(Ec2EbsEncryptionService.class);
 
     /** The AWS-managed EBS key every account starts with. */
-    static final String AWS_MANAGED_KEY_ALIAS = "alias/aws/ebs";
+    static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/ebs");
 
     private static final String ENABLED_SUFFIX = "enabled";
     private static final String KMS_KEY_SUFFIX = "kmsKeyId";

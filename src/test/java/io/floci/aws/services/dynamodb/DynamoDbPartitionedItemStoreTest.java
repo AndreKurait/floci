@@ -1,23 +1,24 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PartitionedFileStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -46,7 +47,7 @@ class DynamoDbPartitionedItemStoreTest {
     private static final String ACCOUNT = "111111111111";
     private static final FileTime LONG_AGO = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<PartitionedFileStorage<JsonNode>> opened = new ArrayList<>();
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
 
@@ -120,6 +121,65 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
+    void itemsStoredUnderKeysWithoutAHashAreReadUpdatedAndDeletedAfterALoad() {
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Nodes", Map.of(
+                "node-7", item("node-7", "old"),
+                "node-8", item("node-8", "old"),
+                "node-9", item("node-9", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Nodes", key("node-7"), REGION)));
+        loaded.updateItem("Nodes", key("node-8"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Nodes", key("node-9"), REGION);
+
+        assertEquals(2, loaded.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Nodes", key("node-7"), REGION)));
+        assertEquals("new", value(restarted.getItem("Nodes", key("node-8"), REGION)));
+        assertNull(restarted.getItem("Nodes", key("node-9"), REGION));
+        assertEquals(2, restarted.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
+    void itemsOfATableWithANumberSortKeyStoredUnderOlderKeysAreReadUpdatedAndDeletedAfterALoad() {
+        service.createTable("Series", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("n", "N")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Series", Map.of(
+                "s#-3.5", seriesItem("-3.5", "old"),
+                "s#10", seriesItem("10", "old"),
+                "s#100", seriesItem("100", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Series", seriesKey("-3.5"), REGION)));
+        loaded.updateItem("Series", seriesKey("10"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Series", seriesKey("100"), REGION);
+
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Series", seriesKey("-3.5"), REGION)));
+        assertEquals("new", value(restarted.getItem("Series", seriesKey("10"), REGION)));
+        assertNull(restarted.getItem("Series", seriesKey("100"), REGION));
+        assertEquals(2, restarted.scan("Series", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
+    void aStoreHoldingAnItemWithABinaryKeyThatIsNotBase64StillLoads() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode stored = mapper.createObjectNode();
+        stored.set("id", mapper.createObjectNode().put("B", "!!!"));
+        itemStore.put(REGION + "::Blobs", Map.of("!!!", stored));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(1, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
     void deletingATableRemovesItsFile() throws Exception {
         service.putItem("Nodes", item("node-1", "beat-1"), REGION);
         assertTrue(Files.exists(tableFile("Nodes")));
@@ -135,7 +195,7 @@ class DynamoDbPartitionedItemStoreTest {
     void expiredItemsTheSweeperRemovesStayRemovedAfterARestart() {
         service.updateTimeToLive("Nodes", "expires", true, REGION);
         ObjectNode expired = item("node-1", "beat-1");
-        expired.set("expires", mapper.createObjectNode().put("N", "1"));
+        expired.set("expires", mapper.createObjectNode().put("N", String.valueOf(Instant.now().getEpochSecond() - 3600)));
         service.putItem("Nodes", expired, REGION);
         service.putItem("Nodes", item("node-2", "beat-1"), REGION);
 
@@ -147,12 +207,30 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
+    void zeroAndAncientTtlItemsSurviveTheSweepAndRestart() {
+        service.updateTimeToLive("Nodes", "expires", true, REGION);
+        ObjectNode unset = item("unset", "beat-1");
+        unset.set("expires", mapper.createObjectNode().put("N", "0"));
+        ObjectNode ancient = item("ancient", "beat-1");
+        ancient.set("expires", mapper.createObjectNode().put("N",
+                String.valueOf(Instant.now().minusSeconds(366L * 6 * 86400).getEpochSecond())));
+        service.putItem("Nodes", unset, REGION);
+        service.putItem("Nodes", ancient, REGION);
+
+        service.deleteExpiredItems();
+
+        DynamoDbService restarted = restart();
+        assertNotNull(restarted.getItem("Nodes", key("unset"), REGION));
+        assertNotNull(restarted.getItem("Nodes", key("ancient"), REGION));
+    }
+
+    @Test
     void aWriteRightAfterTheSweeperRemovesAnItemSurvivesARestart() {
         DynamoDbStreamService streams = mock(DynamoDbStreamService.class);
         DynamoDbService swept = new DynamoDbService(tableStore, openItemStore(), resolver, streams, null);
         swept.updateTimeToLive("Nodes", "expires", true, REGION);
         ObjectNode expired = item("node-1", "beat-1");
-        expired.set("expires", mapper.createObjectNode().put("N", "1"));
+        expired.set("expires", mapper.createObjectNode().put("N", String.valueOf(Instant.now().getEpochSecond() - 3600)));
         swept.putItem("Nodes", expired, REGION);
         // The REMOVE event fires after the sweeper drops the item and releases its lock: the
         // moment a new write of the same key can land before the removal reaches disk.
@@ -177,7 +255,7 @@ class DynamoDbPartitionedItemStoreTest {
         // the time the batch writes its second item, the first must already be on disk.
         doAnswer(invocation -> {
             JsonNode written = invocation.getArgument(2);
-            if ("node-b".equals(written.get("id").get("S").asText())) {
+            if ("node-b".equals(written.get("id").get("S").asString())) {
                 onDiskWhenTheSecondItemWasWritten.add(restart().getItem("Nodes", key("node-a"), REGION));
             }
             return null;
@@ -355,6 +433,36 @@ class DynamoDbPartitionedItemStoreTest {
         return item;
     }
 
+    @Test
+    void storedBinarySortKeysWithTheSameBytesStaySeparateItemsAfterALoad() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("b", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("b", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode notBase64 = key("s");
+        notBase64.set("b", mapper.createObjectNode().put("B", "!!!"));
+        ObjectNode base64 = key("s");
+        base64.set("b", mapper.createObjectNode().put("B", "ISEh"));
+        itemStore.put(REGION + "::Blobs", Map.of("s#!!!", notBase64, "s#ISEh", base64));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(2, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(2, restart().scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(base64, loaded.getItem("Blobs", base64, REGION));
+    }
+
+    private ObjectNode seriesKey(String n) {
+        ObjectNode key = key("s");
+        key.set("n", mapper.createObjectNode().put("N", n));
+        return key;
+    }
+
+    private ObjectNode seriesItem(String n, String value) {
+        ObjectNode item = seriesKey(n);
+        item.set("v", attribute(value));
+        return item;
+    }
+
     private ObjectNode attribute(String value) {
         return mapper.createObjectNode().put("S", value);
     }
@@ -390,6 +498,6 @@ class DynamoDbPartitionedItemStoreTest {
 
     private static String value(JsonNode item) {
         assertNotNull(item);
-        return item.path("v").path("S").asText();
+        return item.path("v").path("S").asString();
     }
 }

@@ -1,14 +1,11 @@
 package io.floci.aws.services.mwaa;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -21,12 +18,15 @@ import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -128,6 +128,20 @@ class MwaaServiceTest {
         currentAccount = "111111111111";
         currentRegion = "us-east-1";
         assertEquals(eastEnvironment.getArn(), mwaaService.getEnvironment("shared-name").getArn());
+    }
+
+    @Test
+    void storedTagsAreReadOnlyAtTheArnMwaaMadeTheEnvironmentAt() {
+        currentAccount = "111111111111";
+        currentRegion = "us-east-1";
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::east-bucket", "dags");
+        request.setTags(Map.of("team", "data"));
+        String arn = mwaaService.createEnvironment("tagged", request).getArn();
+
+        assertEquals(Map.of("team", "data"), mwaaService.storedTags(arn));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":111111111111:", ":222222222222:")));
     }
 
     @Test
@@ -1059,6 +1073,69 @@ class MwaaServiceTest {
         }
 
         @Test
+        void theVpcAddressesAreReclaimedOnTheStartingThreadBeforeTheRestoreGoesOn() {
+            Environment first = storedEnvironment("reclaim-a-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(first);
+            Environment second = storedEnvironment("reclaim-b-env", EnvironmentStatus.CREATE_FAILED);
+            Thread starting = Thread.currentThread();
+            List<Thread> reclaimedOn = new ArrayList<>();
+            Mockito.doAnswer(invocation -> {
+                reclaimedOn.add(Thread.currentThread());
+                return null;
+            }).when(environmentManager).reclaimVpcAddress(any());
+
+            realModeService.restorePersistedRuntime().join();
+
+            assertEquals(List.of(starting, starting), reclaimedOn);
+            verify(environmentManager).reclaimVpcAddress(first);
+            verify(environmentManager).reclaimVpcAddress(second);
+        }
+
+        @Test
+        void aReclaimThatFailedAtStartupIsTriedAgainBeforeTheTakeover() {
+            Environment stored = storedEnvironment("reclaim-retried-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(stored);
+            Mockito.doThrow(new IllegalStateException("daemon unreachable")).doNothing()
+                    .when(environmentManager).reclaimVpcAddress(stored);
+
+            realModeService.restorePersistedRuntime().join();
+
+            InOrder inOrder = Mockito.inOrder(environmentManager);
+            inOrder.verify(environmentManager, Mockito.times(2)).reclaimVpcAddress(stored);
+            inOrder.verify(environmentManager).adoptRunningEnvironment(stored);
+            assertEquals(EnvironmentStatus.MAINTENANCE, stored("reclaim-retried-env").getStatus());
+        }
+
+        @Test
+        void anEnvironmentWhoseAddressCannotBeReclaimedIsUnavailableAndTheOthersRestore() {
+            Environment unreclaimable = storedEnvironment("unreclaimable-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(unreclaimable);
+            Environment other = storedEnvironment("reclaimable-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(other);
+            Mockito.doThrow(new IllegalStateException("daemon unreachable"))
+                    .when(environmentManager).reclaimVpcAddress(unreclaimable);
+
+            assertThrows(CompletionException.class, () -> realModeService.restorePersistedRuntime().join());
+
+            assertEquals(EnvironmentStatus.UNAVAILABLE, stored("unreclaimable-env").getStatus());
+            verify(environmentManager, Mockito.never()).adoptRunningEnvironment(unreclaimable);
+            verify(environmentManager).restartEnvironment(eq(other), any(), any(), any());
+            assertEquals(EnvironmentStatus.MAINTENANCE, stored("reclaimable-env").getStatus());
+        }
+
+        @Test
+        void startingTheServiceAsksNothingOfDocker() {
+            storedEnvironment("untouched-env", EnvironmentStatus.AVAILABLE);
+
+            realModeService.init();
+            try {
+                verify(environmentManager, Mockito.never()).reclaimVpcAddress(any());
+            } finally {
+                realModeService.shutdown();
+            }
+        }
+
+        @Test
         void restoreInstallsTheRequirementsInTheNewContainerAsCreateDoesAndTheFirstSyncDoesNotAgain() {
             byte[] requirements = "boto3==1.35.0\n".getBytes(StandardCharsets.UTF_8);
             when(s3Service.getObject("my-bucket", "requirements.txt"))
@@ -1671,7 +1748,7 @@ class MwaaServiceTest {
         environment.setFernetKey("fernet-secret");
         environment.setAirflowAdminPassword("admin-secret");
 
-        String json = new ObjectMapper().writeValueAsString(environment);
+        String json = JacksonConfig.jsonMapper().writeValueAsString(environment);
 
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);

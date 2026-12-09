@@ -25,6 +25,7 @@ import java.net.http.WebSocketHandshakeException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.iot.IotMqttEnabledIntegrationTest.AWS_MAX_PAYLOAD;
 import static io.floci.aws.services.iot.IotMqttEnabledIntegrationTest.randomPayload;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -192,15 +194,11 @@ public class IotMqttWebSocketIntegrationTest {
     @Test
     void clientDisconnectFreesTheBrokerSession() throws Exception {
         String clientId = "ws-leaving-" + System.nanoTime();
-        WsClient client = WsClient.connect(ws(SIGNED_MQTT), clientId, null, null);
-        assertTrue(broker.getConnection(clientId).isPresent());
-
-        client.close();
-
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (broker.getConnection(clientId).isPresent() && System.nanoTime() < deadline) {
-            Thread.sleep(20);
+        try (WsClient client = WsClient.connect(ws(SIGNED_MQTT), clientId, null, null)) {
+            assertTrue(client.isConnected());
+            assertTrue(broker.getConnection(clientId).isPresent());
         }
+        awaitSessionsClosed(List.of(clientId));
         assertTrue(broker.getConnection(clientId).isEmpty(), "the broker session is gone once the WebSocket closes");
     }
 
@@ -343,13 +341,17 @@ public class IotMqttWebSocketIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        awaitSessionsClosed(clientIds);
         for (String clientId : clientIds) {
-            while (broker.getConnection(clientId).isPresent() && System.nanoTime() < deadline) {
-                Thread.sleep(20);
-            }
             assertTrue(broker.getConnection(clientId).isEmpty(), clientId + " still has a broker session");
         }
+    }
+
+    /** The broker ends the session on its event loop, a moment after the WebSocket closes. */
+    private void awaitSessionGone(String clientId) {
+        await("the broker session of " + clientId + " to end").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(20))
+                .until(() -> broker.getConnection(clientId).isEmpty());
     }
 
     @Test
@@ -359,6 +361,19 @@ public class IotMqttWebSocketIntegrationTest {
         assertTrue(client.isConnected());
         client.disconnect();
         client.close();
+    }
+
+    private void awaitSessionsClosed(List<String> clientIds) {
+        await("MQTT sessions to close after WebSocket disconnect")
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(20))
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> {
+                    List<String> connected = clientIds.stream()
+                            .filter(clientId -> broker.getConnection(clientId).isPresent())
+                            .toList();
+                    assertEquals(List.of(), connected, "broker sessions still connected");
+                });
     }
 
     private String ws(String pathAndQuery) {

@@ -1,9 +1,10 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
@@ -19,6 +20,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,7 +56,7 @@ import java.util.concurrent.TimeUnit;
  * balancers serve TCP and HTTP only, and a Service with no TCP NodePort gets no load balancer.
  */
 @ApplicationScoped
-public class EksAutoModeLoadBalancers {
+public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
 
     private static final Logger LOG = Logger.getLogger(EksAutoModeLoadBalancers.class);
     static final String NLB_CLASS = "eks.amazonaws.com/nlb"; // partition-literal: a Kubernetes class name, not a host
@@ -74,13 +76,13 @@ public class EksAutoModeLoadBalancers {
 
     @Inject
     public EksAutoModeLoadBalancers(EksService eksService, EksClusterManager clusterManager, ElbV2Service elb,
-                                    EmulatorConfig config) {
+                                    Ec2Service ec2, EmulatorConfig config) {
         this.eksService = eksService;
         this.clusterManager = clusterManager;
         this.elb = elb;
         this.resources = new EksAutoModeElb(elb);
         this.kubectl = new EksAutoModeKubectl(clusterManager);
-        this.ingresses = new EksAutoModeIngresses(elb, resources, kubectl);
+        this.ingresses = new EksAutoModeIngresses(ec2, elb, resources, kubectl);
         this.config = config;
     }
 
@@ -169,6 +171,12 @@ public class EksAutoModeLoadBalancers {
         ingresses.deleteLoadBalancers(cluster, region);
     }
 
+    /** The cluster's load balancers go with it, as the controller's go on AWS. */
+    @Override
+    public void clusterDeleted(Cluster cluster, String region) {
+        deleteLoadBalancers(cluster, region);
+    }
+
     /**
      * The Services of {@code kubectl get services -A -o json} that get an Auto Mode Network Load Balancer: of type
      * LoadBalancer, of its class (and with {@code classless}, of no class), with a TCP port on a NodePort.
@@ -177,23 +185,23 @@ public class EksAutoModeLoadBalancers {
         List<NlbService> services = new ArrayList<>();
         for (JsonNode item : list.path("items")) {
             JsonNode spec = item.path("spec");
-            String lbClass = spec.path("loadBalancerClass").asText("");
-            if (!"LoadBalancer".equals(spec.path("type").asText())
+            String lbClass = JsonNodes.asText(spec.path("loadBalancerClass"), "");
+            if (!"LoadBalancer".equals(JsonNodes.asText(spec.path("type")))
                     || !(NLB_CLASS.equals(lbClass) || classless && lbClass.isEmpty())) {
                 continue;
             }
             List<ServicePort> ports = new ArrayList<>();
             for (JsonNode port : spec.path("ports")) {
-                if ("TCP".equals(port.path("protocol").asText("TCP")) && port.path("nodePort").asInt() > 0) {
-                    ports.add(new ServicePort("TCP", port.path("port").asInt(), port.path("nodePort").asInt()));
+                if ("TCP".equals(JsonNodes.asText(port.path("protocol"), "TCP")) && JsonNodes.asInt(port.path("nodePort"), 0) > 0) {
+                    ports.add(new ServicePort("TCP", JsonNodes.asInt(port.path("port"), 0), JsonNodes.asInt(port.path("nodePort"), 0)));
                 }
             }
             if (ports.isEmpty()) {
                 continue;
             }
             JsonNode metadata = item.path("metadata");
-            services.add(new NlbService(metadata.path("namespace").asText(), metadata.path("name").asText(),
-                    metadata.path("uid").asText(""), metadata.path("annotations").path(SCHEME_ANNOTATION).asText("internal"),
+            services.add(new NlbService(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                    JsonNodes.asText(metadata.path("uid"), ""), JsonNodes.asText(metadata.path("annotations").path(SCHEME_ANNOTATION), "internal"),
                     ports));
         }
         return services;

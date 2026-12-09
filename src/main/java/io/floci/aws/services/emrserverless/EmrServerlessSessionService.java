@@ -1,12 +1,9 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -28,6 +25,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -505,7 +506,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
         session.setApplicationId(app.getApplicationId());
         session.setSessionId(sessionId);
         session.setArn(AwsArnUtils.Arn.of("emr-serverless", applicationArn.region(), applicationArn.accountId(),
-                applicationArn.resource() + "/sessions/" + sessionId).toString());
+                applicationArn.resource() + EmrServerlessResourceType.SESSION.resource(sessionId)).toString());
         requested(session, request);
         session.setStateDetails("");
         session.setReleaseLabel(app.getReleaseLabel());
@@ -611,7 +612,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
      */
     private boolean sameSession(JsonNode original, String applicationId, StartSessionRequest retried) {
         ObjectNode first = ((ObjectNode) original).deepCopy();
-        String firstApplication = first.path("applicationId").asText(null);
+        String firstApplication = JsonNodes.asText(first.path("applicationId"), null);
         first.remove("applicationId");
         return applicationId.equals(firstApplication)
                 && held(objectMapper.convertValue(first, StartSessionRequest.class)).equals(held(retried));

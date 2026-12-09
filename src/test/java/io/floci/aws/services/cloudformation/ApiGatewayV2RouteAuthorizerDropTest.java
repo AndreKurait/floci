@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -14,12 +14,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.CfnProvisionerFixture.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -47,7 +49,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     private static final String AUTHORIZER_BASE =
             "\"ApiId\":\"%s\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"," + LAMBDA_SETTINGS;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayV2Service service;
     private CfnResourceDispatcher provisioner;
     private String apiId;
@@ -251,7 +253,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 mapper.readTree("{" + ROUTE_BASE.formatted(apiId) + ",\"Target\":\"integrations/int-1\"}"));
 
         assertTrue(result.getStatus().endsWith("_FAILED"), result.getStatus());
-        assertEquals("Route not found", result.getStatusReason());
+        assertEquals("Invalid API id specified", result.getStatusReason());
         assertEquals(created.getPhysicalId(), result.getPhysicalId());
         assertEquals("integrations/int-1", route(created).getTarget());
     }
@@ -259,14 +261,19 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     // ── Authorizer ───────────────────────────────────────────────────────────
 
     @Test
-    void authorizerResultTtlDroppedFromTheTemplateReadsBackAbsent() throws Exception {
+    void droppingAuthorizerResultTtlPreservesCredentialsSetThroughTheApi() throws Exception {
         String declared = ",\"AuthorizerResultTtlInSeconds\":300";
         StackResource created = createAuthorizer(declared);
         assertEquals(300, authorizer(created).getAuthorizerResultTtlInSeconds());
+        String externalRole = "arn:aws:iam::000000000000:role/external";
+        service.updateAuthorizer(REGION, apiId, created.getPhysicalId(),
+                Map.of("authorizerCredentialsArn", externalRole));
 
         updateAuthorizer(created, declared, "");
 
-        assertNull(authorizer(created).getAuthorizerResultTtlInSeconds());
+        Authorizer updated = authorizer(created);
+        assertNull(updated.getAuthorizerResultTtlInSeconds());
+        assertEquals(externalRole, updated.getAuthorizerCredentialsArn());
     }
 
     @Test
@@ -325,7 +332,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     }
 
     @Test
-    void authorizerUriAndPayloadFormatVersionDroppedFromTheTemplateReadBackAbsent() throws Exception {
+    void authorizerUriAndPayloadFormatVersionDroppedWhileRequestAreKept() throws Exception {
         StackResource created = createAuthorizer("");
         assertEquals(LAMBDA_URI, authorizer(created).getAuthorizerUri());
 
@@ -333,18 +340,65 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 "{\"ApiId\":\"" + apiId + "\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}");
 
         Authorizer authorizer = authorizer(created);
-        assertNull(authorizer.getAuthorizerUri());
-        assertNull(authorizer.getAuthorizerPayloadFormatVersion());
+        assertEquals(LAMBDA_URI, authorizer.getAuthorizerUri());
+        assertEquals("2.0", authorizer.getAuthorizerPayloadFormatVersion());
     }
 
     @Test
-    void authorizerJwtConfigurationDroppedFromTheTemplateReadsBackAbsent() throws Exception {
+    void authorizerJwtConfigurationDroppedWhileJwtIsKept() throws Exception {
         StackResource created = createJwtAuthorizer(JWT_CONFIGURATION);
+        assertNotNull(authorizer(created).getJwtConfiguration());
         assertEquals("https://issuer.example", authorizer(created).getJwtConfiguration().issuer());
 
         updateAuthorizerFrom(created, jwtAuthorizer(JWT_CONFIGURATION), jwtAuthorizer(""));
 
-        assertNull(authorizer(created).getJwtConfiguration());
+        assertNotNull(authorizer(created).getJwtConfiguration());
+        assertEquals("https://issuer.example", authorizer(created).getJwtConfiguration().issuer());
+        assertEquals(List.of("aud"), authorizer(created).getJwtConfiguration().audience());
+    }
+
+    @Test
+    void requestRequiredSettingsMadeNoValueRemainWhileOptionalSettingsClear() throws Exception {
+        String before = "{" + AUTHORIZER_BASE.formatted(apiId) + ",\"EnableSimpleResponses\":true}";
+        StackResource created = createAuthorizer(",\"EnableSimpleResponses\":true");
+
+        updateAuthorizerFrom(created, before,
+                "{\"ApiId\":\"" + apiId + "\",\"Name\":\"auth\","
+                        + "\"AuthorizerUri\":{\"Ref\":\"AWS::NoValue\"},"
+                        + "\"AuthorizerPayloadFormatVersion\":{\"Fn::If\":[\"Off\","
+                        + "{\"Ref\":\"AWS::NoValue\"},\"2.0\"]}}");
+
+        Authorizer updated = authorizer(created);
+        assertEquals("REQUEST", updated.getAuthorizerType());
+        assertEquals(LAMBDA_URI, updated.getAuthorizerUri());
+        assertEquals("2.0", updated.getAuthorizerPayloadFormatVersion());
+        assertNull(updated.getEnableSimpleResponses());
+    }
+
+    @Test
+    void jwtConfigurationMadeNoValueIsKeptWhenTheTypeIsOmitted() throws Exception {
+        StackResource created = createJwtAuthorizer(JWT_CONFIGURATION);
+
+        updateAuthorizerFrom(created, jwtAuthorizer(JWT_CONFIGURATION),
+                "{\"ApiId\":\"" + apiId + "\",\"Name\":\"jwt\","
+                        + "\"JwtConfiguration\":{\"Ref\":\"AWS::NoValue\"}}");
+
+        assertEquals("JWT", authorizer(created).getAuthorizerType());
+        assertNotNull(authorizer(created).getJwtConfiguration());
+        assertEquals("https://issuer.example", authorizer(created).getJwtConfiguration().issuer());
+    }
+
+    @Test
+    void websocketRequestKeepsUriButClearsTheOptionalPayloadVersion() throws Exception {
+        apiId = service.createApi(REGION, Map.of("name", "ws-drop-api", "protocolType", "WEBSOCKET",
+                "routeSelectionExpression", "$request.body.action")).getApiId();
+        StackResource created = createAuthorizer("");
+
+        updateAuthorizerFrom(created, "{" + AUTHORIZER_BASE.formatted(apiId) + "}",
+                "{\"ApiId\":\"" + apiId + "\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}");
+
+        assertEquals(LAMBDA_URI, authorizer(created).getAuthorizerUri());
+        assertNull(authorizer(created).getAuthorizerPayloadFormatVersion());
     }
 
     @Test
@@ -383,7 +437,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 "{\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}");
 
         assertTrue(result.getStatus().endsWith("_FAILED"), result.getStatus());
-        assertEquals("Authorizer not found", result.getStatusReason());
+        assertEquals("Invalid API id specified", result.getStatusReason());
         assertEquals(created.getPhysicalId(), result.getPhysicalId());
         assertEquals(300, authorizer(created).getAuthorizerResultTtlInSeconds());
     }

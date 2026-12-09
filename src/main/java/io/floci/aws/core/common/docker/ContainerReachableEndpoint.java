@@ -7,6 +7,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Optional;
 
 /**
@@ -19,7 +21,7 @@ import java.util.Optional;
  *
  * <p>This is the single definition of "how a container reaches Floci", shared by:
  * <ul>
- *   <li>{@link LaunchedContainerAwsEnv}, which sets the AWS endpoint for Lambda, ECS, Flink and MWAA
+ *   <li>{@code LaunchedContainerAwsEnv}, which sets the AWS endpoint for Lambda, ECS, Flink and MWAA
  *       containers</li>
  *   <li>{@code Ec2ContainerManager}, for the {@code AWS_ENDPOINT_URL} of EC2 instance containers</li>
  *   <li>{@code CustomResourceCfnProvisioner}, for the {@code ResponseURL} a custom resource
@@ -29,6 +31,8 @@ import java.util.Optional;
  *       {@link #baseUrl(boolean)} without the embedded DNS server, which a pod does not always resolve through</li>
  *   <li>{@code EksClusterManager}, for the URL the k3s API server calls the Pod Identity admission webhook
  *       on, through {@link #httpsBaseUrl(boolean)}</li>
+ *   <li>{@code ContainerLauncher}, for the https {@code AWS_ENDPOINT_URL} of a Lambda function on a managed
+ *       runtime, through {@link #httpsBaseUrl(boolean)}</li>
  * </ul>
  *
  * <p>Lambda pods on Kubernetes do not use it: {@code KubernetesFlociAddressResolver} builds their
@@ -57,7 +61,8 @@ public class ContainerReachableEndpoint {
     }
 
     /**
-     * The Floci {@code http://host:port} base URL reachable from inside a launched Docker container.
+     * The HTTP base URL reachable from inside a launched Docker container. The public listener
+     * accepts HTTP alongside HTTPS; clients with CA trust can select {@link #baseUrlWithTls(boolean)}.
      *
      * <p>The port is the one Floci listens on, not the port in {@code floci.base-url}: base-url
      * advertises the host-facing address, which differs under a port mapping such as
@@ -70,15 +75,42 @@ public class ContainerReachableEndpoint {
         return baseUrl(true);
     }
 
-    /** Uses the Docker host when the container does not receive Floci's DNS resolver. */
+    /** Selects the workload network before handing an address to a container with different DNS. */
     public String baseUrl(boolean useEmbeddedDns) {
-        return "http://" + host(useEmbeddedDns) + ":" + port();
+        return baseUrl(useEmbeddedDns, "http");
+    }
+
+    /** Uses HTTPS when configured, for a client that receives the Floci CA trust bundle. */
+    public String baseUrlWithTls(boolean useEmbeddedDns) {
+        return baseUrl(useEmbeddedDns, config.tls().enabled() ? "https" : "http");
+    }
+
+    private String baseUrl(boolean useEmbeddedDns, String scheme) {
+        return scheme + "://" + authorityHost(host(useEmbeddedDns)) + ":" + port();
+    }
+
+    private static String authorityHost(String host) {
+        return host.contains(":") && !host.startsWith("[") ? "[" + host + "]" : host;
     }
 
     private String host(boolean useEmbeddedDns) {
-        return useEmbeddedDns && embeddedDnsServer.getServerIp().isPresent()
-                ? config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX)
-                : dockerHostResolver.resolve();
+        String flociHostname;
+        if (useEmbeddedDns && embeddedDnsServer.getServerIp().isPresent()) {
+            flociHostname = config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX);
+        } else if (useEmbeddedDns) {
+            flociHostname = dockerHostResolver.resolve();
+        } else {
+            flociHostname = dockerHostResolver.resolveContainerIp().orElseGet(dockerHostResolver::resolve);
+        }
+        if (!useEmbeddedDns && !"host.docker.internal".equals(flociHostname)) {
+            try {
+                flociHostname = InetAddress.getByName(flociHostname).getHostAddress();
+            } catch (UnknownHostException e) {
+                throw new IllegalStateException("Cannot resolve the configured Floci Docker host", e);
+            }
+        }
+        // host.docker.internal is supplied through Docker's hosts mapping, independent of DNS.
+        return flociHostname;
     }
 
     /** The port of {@link #baseUrl()}: the one a launched container can reach Floci on. */
@@ -97,7 +129,7 @@ public class ContainerReachableEndpoint {
      * TLS enabled, {@code TlsProxyServer} serves https beside http on {@link EmulatorConfig#port()},
      * and every container Floci launches trusts Floci's CA through {@code NODE_EXTRA_CA_CERTS} and
      * the other bundle variables, so the https URL is reachable with no shim in the handler. A host
-     * the certificate does not name, an IP from {@code docker-host-override} or the container-IP
+     * the certificate does not name, an IP from {@code docker.host-override} or the container-IP
      * fallback when the embedded DNS server cannot start, would fail the handler's certificate
      * check where http works, so that URL stays http.
      */
@@ -108,11 +140,14 @@ public class ContainerReachableEndpoint {
     /**
      * {@link #baseUrl(boolean)} over https, when Floci serves TLS under a certificate that names its host, so
      * a client that verifies the name accepts it. Empty otherwise: with TLS off, or for a host the certificate
-     * does not name, such as an IP from {@code docker-host-override}, the container-IP fallback, or a
+     * does not name, such as an IP from {@code docker.host-override}, the container-IP fallback, or a
      * name a user-provided certificate was not issued for.
      */
     public Optional<String> httpsBaseUrl(boolean useEmbeddedDns) {
+        if (!config.tls().enabled()) {
+            return Optional.empty();
+        }
         String host = host(useEmbeddedDns);
-        return tlsCertificates.serves(host) ? Optional.of("https://" + host + ":" + port()) : Optional.empty();
+        return tlsCertificates.serves(host) ? Optional.of("https://" + authorityHost(host) + ":" + port()) : Optional.empty();
     }
 }

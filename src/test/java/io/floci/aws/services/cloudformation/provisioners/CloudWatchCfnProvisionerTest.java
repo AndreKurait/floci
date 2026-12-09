@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.util.HashMap;
@@ -26,16 +28,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::CloudWatch::Alarm}. */
 class CloudWatchCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private CloudWatchMetricsService metrics;
@@ -49,7 +51,7 @@ class CloudWatchCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
@@ -70,7 +72,7 @@ class CloudWatchCfnProvisionerTest {
         r.setAttributes(new HashMap<>());
         provisioner.provision(r, props(json), ctx);
         ArgumentCaptor<MetricAlarm> alarm = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), isNull());
+        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), any(CloudWatchMetricsService.AlarmEvaluation.class));
         return alarm.getValue();
     }
 
@@ -90,7 +92,7 @@ class CloudWatchCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey("Arn"), "aws-cloudwatch-alarm.json declares Arn read-only");
 
         ArgumentCaptor<MetricAlarm> alarm = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), isNull());
+        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertEquals("CPUUtilization", alarm.getValue().getMetricName());
         assertEquals("AWS/EC2", alarm.getValue().getNamespace());
         assertEquals(80.5, alarm.getValue().getThreshold());
@@ -139,6 +141,44 @@ class CloudWatchCfnProvisionerTest {
 
         assertEquals(5, alarm.getEvaluationPeriods());
         assertEquals(2, alarm.getDatapointsToAlarm());
+    }
+
+    @Test
+    void metricQueriesRetainTheirPercentilesAndExpressionsWithoutASingleMetricPeriod() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency", "Metrics": [
+                  {"Id": "sample", "ReturnData": false, "MetricStat": {
+                    "Metric": {"Namespace": "Example", "MetricName": "Latency"},
+                    "Period": 60, "Stat": "p90"}},
+                  {"Id": "scaled", "Expression": "sample * 2", "ReturnData": true}
+                ]}
+                """);
+        assertNull(alarm.getPeriod());
+        assertEquals(2, alarm.getMetrics().size());
+        assertEquals("p90", alarm.getMetrics().getFirst().metricStat().stat());
+        assertEquals("Example", alarm.getMetrics().getFirst().metricStat().metric().namespace());
+        assertEquals("sample * 2", alarm.getMetrics().getLast().expression());
+        assertTrue(alarm.getMetrics().getLast().returnData());
+    }
+
+    @Test
+    void metricsMustBeAnArrayBeforeCallingTheService() {
+        for (String metricsJson : List.of("{}", "1", "\"invalid\"")) {
+            AwsException refused = assertThrows(AwsException.class, () -> provisionAndCapture(
+                    "{\"AlarmName\": \"latency\", \"Metrics\": " + metricsJson + "}"));
+            assertEquals("InvalidParameterValue", refused.getErrorCode());
+            assertEquals("Metrics must be a list.", refused.getMessage());
+        }
+        verifyNoInteractions(metrics);
+    }
+
+    @Test
+    void extendedStatisticAndMetricQueriesAreRejectedBeforeCallingTheService() {
+        assertThrows(AwsException.class, () -> provisionAndCapture("""
+                {"AlarmName": "latency", "ExtendedStatistic": "p90",
+                 "Metrics": [{"Id": "sample", "Expression": "1"}]}
+                """));
+        verifyNoInteractions(metrics);
     }
 
     /** ActionsEnabled is true on AWS unless explicitly disabled, so an absent property means true. */
@@ -200,22 +240,27 @@ class CloudWatchCfnProvisionerTest {
         if ("FAIL".equals(expected)) {
             AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
             assertEquals("Value of property EvaluationInterval must be an integer.", refused.getMessage());
-            verify(metrics, never()).putMetricAlarm(any(), anyString(), any());
+            verify(metrics, never()).putMetricAlarm(any(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
             return;
         }
         provisioner.provision(r, props, ctx);
 
-        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION),
-                "NONE".equals(expected) ? isNull() : eq(new BigInteger(expected)));
+        assertEquals("NONE".equals(expected) ? null : new BigInteger(expected), evaluation().interval());
+    }
+
+    private CloudWatchMetricsService.AlarmEvaluation evaluation() {
+        ArgumentCaptor<CloudWatchMetricsService.AlarmEvaluation> evaluation =
+                ArgumentCaptor.forClass(CloudWatchMetricsService.AlarmEvaluation.class);
+        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION), evaluation.capture());
+        return evaluation.getValue();
     }
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|60|REFUSED",
-            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|NONE|STORED",
-            "[]|60|STORED"})
-    void anIntervalWithMetricsInTheTemplateIsRefusedOnCreateAndUpdate(String metricsJson, String interval,
-            String expected) {
+            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|60|[Metrics]",
+            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|NONE|[Metrics]",
+            "[]|60|[Metrics]"})
+    void theTemplatesMembersAndIntervalReachTheServiceAsSet(String metricsJson, String interval, String members) {
         StackResource r = new StackResource();
         r.setLogicalId("Alarm");
         r.setResourceType("AWS::CloudWatch::Alarm");
@@ -224,20 +269,31 @@ class CloudWatchCfnProvisionerTest {
                 {"AlarmName": "a", "Metrics": %s%s}
                 """.formatted(metricsJson, "NONE".equals(interval) ? "" : ", \"EvaluationInterval\": " + interval));
 
-        if ("REFUSED".equals(expected)) {
-            for (ProvisionContext context : List.of(ctx, ctx.withPriorPhysicalId("a"))) {
-                AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
-                assertEquals("InvalidParameterCombination", refused.getErrorCode());
-                assertEquals("EvaluationInterval cannot be specified for alarms configured with MetricName or "
-                        + "Metrics.", refused.getMessage());
-            }
-            verify(metrics, never()).putMetricAlarm(any(), anyString(), any());
-            return;
-        }
         provisioner.provision(r, props, ctx);
 
-        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION),
-                "NONE".equals(interval) ? isNull() : eq(new BigInteger(interval)));
+        CloudWatchMetricsService.AlarmEvaluation evaluation = evaluation();
+        assertEquals("NONE".equals(interval) ? null : new BigInteger(interval), evaluation.interval());
+        assertEquals(members, evaluation.members().toString());
+        assertNull(evaluation.promQl());
+    }
+
+    @Test
+    void promQlCriteriaReachTheServiceWithOnlyTheMembersTheTemplateSets() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setAttributes(new HashMap<>());
+
+        provisioner.provision(r, props("""
+                {"AlarmName": "a", "EvaluationInterval": 60, "EvaluationCriteria": {"PromQLCriteria":
+                  {"Query": "up > 1", "PendingPeriod": 120, "RecoveryPeriod": "300"}}}
+                """), ctx);
+
+        CloudWatchMetricsService.AlarmEvaluation evaluation = evaluation();
+        assertEquals(new CloudWatchMetricsService.PromQlCriteria("up > 1", BigInteger.valueOf(120),
+                BigInteger.valueOf(300)), evaluation.promQl());
+        assertEquals(BigInteger.valueOf(60), evaluation.interval());
+        assertTrue(evaluation.members().isEmpty(), "the provisioner's own defaults are not the template's members");
     }
 
     @Test

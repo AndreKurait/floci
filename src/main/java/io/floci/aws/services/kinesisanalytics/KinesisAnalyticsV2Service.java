@@ -1,6 +1,5 @@
 package io.floci.aws.services.kinesisanalytics;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -13,18 +12,19 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,7 +64,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     private static final int MAX_USER_TAGS = 50;
 
     /** What an application's ARN resource starts with, its name following. */
-    private static final String APPLICATION_RESOURCE = "application/";
+    private static final String APPLICATION_RESOURCE = KinesisAnalyticsResourceType.APPLICATION.prefix();
 
     // CreateApplicationPresignedUrl's SessionExpirationDurationInSeconds valid range (30 min - 12 hr).
     private static final long MIN_SESSION_EXPIRATION_SECONDS = 1800;
@@ -74,7 +74,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final FlinkContainerManager containerManager;
-    private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService poller;
     /**
      * The applications a restore is bringing back, by {@code account:key}, which the readiness poller leaves alone:
      * their records still name the old cluster until the restore keeps it or starts a new one. In memory only, so
@@ -93,11 +93,20 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     public KinesisAnalyticsV2Service(StorageFactory storageFactory, EmulatorConfig config,
                                      RegionResolver regionResolver,
                                      FlinkContainerManager containerManager) {
+        this(storageFactory, config, regionResolver, containerManager,
+                Executors.newSingleThreadScheduledExecutor());
+    }
+
+    /** Package-private so tests can run the readiness poller on a scheduler they control. */
+    KinesisAnalyticsV2Service(StorageFactory storageFactory, EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              FlinkContainerManager containerManager, ScheduledExecutorService poller) {
         this.storage = storageFactory.create("kinesisanalytics", "kinesisanalytics-applications.json",
                 new TypeReference<Map<String, FlinkApplication>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.containerManager = containerManager;
+        this.poller = poller;
     }
 
     @PostConstruct

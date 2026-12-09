@@ -1,12 +1,12 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -40,13 +40,17 @@ class DynamoDbLocalClient implements AutoCloseable {
     private final String path;
 
     DynamoDbLocalClient(URI endpoint, Duration connectTimeout, Duration requestTimeout, ObjectMapper mapper) {
+        this(endpoint, requestTimeout, mapper, HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(connectTimeout)
+                .build());
+    }
+
+    DynamoDbLocalClient(URI endpoint, Duration requestTimeout, ObjectMapper mapper, HttpClient http) {
         this.endpoint = endpoint;
         this.requestTimeout = requestTimeout;
         this.mapper = mapper;
-        this.http = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(connectTimeout)
-                .build();
+        this.http = http;
         this.host = endpoint.getHost() + (endpoint.getPort() != -1 ? ":" + endpoint.getPort() : "");
         String rawPath = endpoint.getRawPath();
         this.path = rawPath == null || rawPath.isEmpty() ? "/" : rawPath;

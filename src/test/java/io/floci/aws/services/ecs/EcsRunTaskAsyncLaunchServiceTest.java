@@ -1,9 +1,7 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
@@ -26,6 +24,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -200,6 +200,7 @@ class EcsRunTaskAsyncLaunchServiceTest {
     void theExecAgentIsPendingUntilTheTaskRuns() {
         EcsService service = newService(true);
         registerTaskDefinition(service, "exec");
+        service.registerContainerInstance(null, null, null, REGION);
         RunTaskRequest request = new RunTaskRequest();
         request.setTaskDefinition("exec");
         request.setEnableExecuteCommand(true);
@@ -276,9 +277,13 @@ class EcsRunTaskAsyncLaunchServiceTest {
         assertEquals("UserInitiated", stopping.getStopCode());
         assertNotNull(stopping.getStoppingAt());
         releaseStart.countDown();
-        awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus, LAUNCH_BUDGET, "STOPPED");
-        verify(containerManager).stopTaskAndCollectExitCodes(any());
-        assertEquals(0, runningTasksCount(service));
+        EcsTask stopped = awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus,
+                LAUNCH_BUDGET, "STOPPED");
+        // STOPPED is set before the cluster count is updated under the same task monitor.
+        synchronized (stopped) {
+            verify(containerManager).stopTaskAndCollectExitCodes(any());
+            assertEquals(0, runningTasksCount(service));
+        }
     }
 
     @Test
@@ -417,13 +422,13 @@ class EcsRunTaskAsyncLaunchServiceTest {
     /** DescribeClusters' pendingTasksCount and its Fargate statistic, as rendered, which must agree. */
     private static void assertPendingCounts(EcsService service, long expected) {
         EcsCluster cluster = service.describeClusters(List.of("default"), REGION).getFirst();
-        ObjectNode rendered = new EcsResponseWriter(service, new ObjectMapper())
+        ObjectNode rendered = new EcsResponseWriter(service, JacksonConfig.jsonMapper())
                 .clusterNode(cluster, Set.of("STATISTICS"));
         assertEquals(expected, rendered.get("pendingTasksCount").asLong());
         String pendingFargate = null;
         for (JsonNode statistic : rendered.get("statistics")) {
-            if ("pendingFargateTasksCount".equals(statistic.get("name").asText())) {
-                pendingFargate = statistic.get("value").asText();
+            if ("pendingFargateTasksCount".equals(statistic.get("name").asString())) {
+                pendingFargate = statistic.get("value").asString();
             }
         }
         assertEquals(String.valueOf(expected), pendingFargate);

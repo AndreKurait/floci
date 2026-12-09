@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -31,7 +31,7 @@ class Ec2NetworkInterfaceResourceArnTest {
     private static final String CUSTOMER = "111111111111";
     private static final String PREFIX = "arn:aws:ec2:eu-west-1:" + CUSTOMER + ":";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @Test
     void createNetworkInterfaceNamesTheInterfaceItsSubnetAndEachGroup() {
@@ -48,6 +48,15 @@ class Ec2NetworkInterfaceResourceArnTest {
                     resources(operation, "NetworkInterfaceId=eni-11111111&AwsAccountId=222222222222"
                             + "&Permission=INSTANCE-ATTACH"), operation);
         }
+    }
+
+    @Test
+    void ipv6AddressAssignmentNamesTheInterface() {
+        assertResources(List.of(PREFIX + "network-interface/eni-11111111"),
+                resources("AssignIpv6Addresses", "NetworkInterfaceId=eni-11111111&Ipv6AddressCount=1"));
+        assertResources(List.of(PREFIX + "network-interface/eni-11111111"),
+                resources("UnassignIpv6Addresses", "NetworkInterfaceId=eni-11111111"
+                        + "&Ipv6Addresses.1=2600:1f18:ce5c:4301::10"));
     }
 
     @Test
@@ -101,7 +110,8 @@ class Ec2NetworkInterfaceResourceArnTest {
             assertEquals(IamPolicyEvaluator.Decision.ALLOW,
                     evaluator.evaluate(policy, "ec2:CreateNetworkInterface", resource), resource);
         }
-        for (String operation : List.of("DeleteNetworkInterface", "CreateTags")) {
+        for (String operation : List.of("DeleteNetworkInterface", "CreateTags", "AssignIpv6Addresses",
+                "UnassignIpv6Addresses")) {
             for (String resource : resources(operation, "NetworkInterfaceId=eni-11111111&ResourceId.1=eni-11111111")) {
                 assertEquals(IamPolicyEvaluator.Decision.ALLOW,
                         evaluator.evaluate(policy, "ec2:" + operation, resource), operation + " " + resource);
@@ -163,6 +173,7 @@ class Ec2NetworkInterfaceResourceArnTest {
         when(context.getUriInfo()).thenReturn(uri);
         when(uri.getPath()).thenReturn("/");
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(context.getMethod()).thenReturn("POST");
         when(context.getMediaType()).thenReturn(MediaType.APPLICATION_FORM_URLENCODED_TYPE);
         when(context.getEntityStream()).thenReturn(
                 new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));

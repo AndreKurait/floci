@@ -1,10 +1,8 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
@@ -15,8 +13,10 @@ import io.floci.aws.services.ec2.model.ClientVpnEndpoint.TargetNetwork;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -95,12 +95,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         if (blank(request.serverCertificateArn())) {
             throw missing("ServerCertificateArn");
         }
-        if (request.authentication() == null || request.authentication().isEmpty()) {
-            throw missing("Authentication");
-        }
-        if (request.connectionLogEnabled() == null) {
-            throw missing("ConnectionLogOptions.Enabled");
-        }
+        requireAuthenticationAndConnectionLog(request);
         String transport = Objects.requireNonNullElse(request.transportProtocol(), "udp");
         if (!transport.equals("udp") && !transport.equals("tcp")) {
             throw invalid("TransportProtocol must be udp or tcp.");
@@ -172,7 +167,8 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
                                  String clientLoginBannerText, Boolean clientRouteEnforced,
                                  Boolean disconnectOnSessionTimeout) {}
 
-    public synchronized void modifyEndpoint(String region, String id, EndpointChange change) {
+    public synchronized void modifyEndpoint(String region, String id, EndpointChange change,
+                                           boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         String vpcId = change.vpcId() != null ? change.vpcId() : endpoint.getVpcId();
         if (change.vpcId() != null && !change.vpcId().equals(endpoint.getVpcId())) {
@@ -188,6 +184,9 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
             }
             securityGroups = securityGroupsOf(region, vpcId,
                     change.securityGroupIds() != null ? change.securityGroupIds() : List.of());
+        }
+        if (dryRun) {
+            throw Ec2Service.dryRunOperation();
         }
         if (change.serverCertificateArn() != null) {
             endpoint.setServerCertificateArn(change.serverCertificateArn());
@@ -239,11 +238,14 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
     }
 
     /** Refused while target networks are associated, as AWS requires them disassociated first. */
-    public synchronized void deleteEndpoint(String region, String id) {
+    public synchronized void deleteEndpoint(String region, String id, boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         if (!endpoint.getTargetNetworks().isEmpty()) {
             throw new AwsException("IncorrectState",
                     "Client VPN endpoint " + id + " has associated target networks; disassociate them first.", 400);
+        }
+        if (dryRun) {
+            throw Ec2Service.dryRunOperation();
         }
         endpoints.delete(key(region, id));
         ec2.deleteTags(region, List.of(id), List.of());
@@ -328,12 +330,16 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
     }
 
     /** Removes the association and every route through its subnet. */
-    public synchronized TargetNetwork disassociate(String region, String id, String associationId) {
+    public synchronized TargetNetwork disassociate(String region, String id, String associationId,
+                                                  boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         TargetNetwork network = endpoint.getTargetNetworks().stream()
                 .filter(candidate -> candidate.getAssociationId().equals(associationId)).findFirst()
                 .orElseThrow(() -> new AwsException("InvalidClientVpnAssociationId.NotFound",
                         "Association " + associationId + " does not exist", 400));
+        if (dryRun) {
+            throw Ec2Service.dryRunOperation();
+        }
         endpoint.setTargetNetworks(without(endpoint.getTargetNetworks(), candidate -> candidate == network));
         endpoint.setRoutes(without(endpoint.getRoutes(),
                 route -> network.getSubnetId().equals(route.getTargetSubnet())));
@@ -364,7 +370,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
     // ── Authorization rules ──
 
     public synchronized void authorize(String region, String id, String targetNetworkCidr, String accessGroupId,
-                                       Boolean authorizeAllGroups, String description) {
+                                       Boolean authorizeAllGroups, String description, boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         requireCidr(targetNetworkCidr, "TargetNetworkCidr");
         boolean all = Boolean.TRUE.equals(authorizeAllGroups);
@@ -376,6 +382,9 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
                         && rule.isAccessAll() == all && Objects.equals(rule.getGroupId(), all ? "" : accessGroupId));
         if (exists) {
             throw invalid("An authorization rule for " + targetNetworkCidr + " already exists.");
+        }
+        if (dryRun) {
+            throw Ec2Service.dryRunOperation();
         }
         AuthorizationRule rule = new AuthorizationRule();
         rule.setDestinationCidr(targetNetworkCidr);
@@ -442,7 +451,8 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
     }
 
     /** Removes the matching routes; a route an association added goes with the association only. */
-    public synchronized void deleteRoute(String region, String id, String destinationCidr, String targetSubnet) {
+    public synchronized void deleteRoute(String region, String id, String destinationCidr, String targetSubnet,
+                                        boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         requireCidr(destinationCidr, "DestinationCidrBlock");
         List<Route> kept = without(endpoint.getRoutes(), route -> ORIGIN_ADD_ROUTE.equals(route.getOrigin())
@@ -451,6 +461,9 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         if (kept.size() == endpoint.getRoutes().size()) {
             throw new AwsException("InvalidClientVpnRouteNotFound",
                     "Route " + destinationCidr + " does not exist", 400);
+        }
+        if (dryRun) {
+            throw Ec2Service.dryRunOperation();
         }
         endpoint.setRoutes(kept);
         endpoints.put(key(region, id), endpoint);
@@ -463,8 +476,12 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
      * server certificate's chain as the CA, and its common name to verify. The chain and name come
      * from the server certificate in ACM; a certificate ACM does not hold leaves them out.
      */
-    public String exportClientConfiguration(String region, String id) {
+    public String exportClientConfiguration(String region, String id, boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
+        if (dryRun) {
+            // Ahead of the ACM lookup, which settles and stores a pending certificate.
+            throw Ec2Service.dryRunOperation();
+        }
         Optional<Certificate> certificate = serverCertificate(endpoint, region);
         StringBuilder config = new StringBuilder()
                 .append("client\n")
@@ -500,11 +517,16 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     // ── Helpers ──
 
-    /** The endpoint an id names: AWS's error for a malformed id and for an unknown one. */
-    public ClientVpnEndpoint require(String region, String id) {
+    /** AWS's error for a malformed id, which comes ahead of a DryRun that is answered before the lookup. */
+    public void requireWellFormedId(String id) {
         if (id == null || !ENDPOINT_ID.matcher(id).matches()) {
             throw invalid("ClientVpnEndpointId you provided is not valid");
         }
+    }
+
+    /** The endpoint an id names: AWS's error for a malformed id and for an unknown one. */
+    public ClientVpnEndpoint require(String region, String id) {
+        requireWellFormedId(id);
         return endpoints.get(key(region, id)).orElseThrow(() -> new AwsException(
                 "InvalidClientVpnEndpointId.NotFound", "Endpoint " + id + " does not exist", 400));
     }
@@ -575,6 +597,19 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidParameterValue", message, 400);
+    }
+
+    /**
+     * The options CreateClientVpnEndpoint refuses a request without, dry run or not: AWS checks them before it
+     * answers a dry run (measured in us-east-1), while it answers one without a client CIDR block.
+     */
+    static void requireAuthenticationAndConnectionLog(EndpointRequest request) {
+        if (request.authentication() == null || request.authentication().isEmpty()) {
+            throw missing("Authentication");
+        }
+        if (request.connectionLogEnabled() == null) {
+            throw missing("ConnectionLogOptions.Enabled");
+        }
     }
 
     private static AwsException missing(String member) {

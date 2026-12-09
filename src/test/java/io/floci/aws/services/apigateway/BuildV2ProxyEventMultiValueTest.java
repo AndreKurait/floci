@@ -1,9 +1,10 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.util.List;
@@ -58,8 +60,8 @@ class BuildV2ProxyEventMultiValueTest {
 
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                regionResolver, new ObjectMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
+                regionResolver, JacksonConfig.jsonMapper(), null,
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
     }
 
     enum Builder { INTEGRATION, AUTHORIZER }
@@ -73,7 +75,7 @@ class BuildV2ProxyEventMultiValueTest {
                     "GET", "/echo", "GET /echo",
                     "abc123", "$default", "us-east-1", headers, uriInfo, null).toString();
         };
-        return new ObjectMapper().readTree(json);
+        return JacksonConfig.jsonMapper().readTree(json);
     }
 
     @ParameterizedTest
@@ -84,8 +86,8 @@ class BuildV2ProxyEventMultiValueTest {
 
         JsonNode qsp = buildEvent(builder).get("queryStringParameters");
 
-        assertEquals("1,2", qsp.get("q").asText());
-        assertEquals("x", qsp.get("single").asText());
+        assertEquals("1,2", qsp.get("q").asString());
+        assertEquals("x", qsp.get("single").asString());
     }
 
     @ParameterizedTest
@@ -95,7 +97,7 @@ class BuildV2ProxyEventMultiValueTest {
         Locale original = Locale.getDefault();
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
-            assertEquals("identity-value", buildEvent(builder).path("headers").path("x-identity").asText());
+            assertEquals("identity-value", buildEvent(builder).path("headers").path("x-identity").asString());
         } finally {
             Locale.setDefault(original);
         }
@@ -109,8 +111,8 @@ class BuildV2ProxyEventMultiValueTest {
 
         JsonNode headersNode = buildEvent(builder).get("headers");
 
-        assertEquals("first,second", headersNode.get("x-trace").asText());
-        assertEquals("only", headersNode.get("x-single").asText());
+        assertEquals("first,second", headersNode.get("x-trace").asString());
+        assertEquals("only", headersNode.get("x-single").asString());
     }
 
     @ParameterizedTest

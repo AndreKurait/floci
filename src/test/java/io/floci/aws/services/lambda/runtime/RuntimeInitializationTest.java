@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.ServerSocket;
@@ -25,7 +24,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(15)
-@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.PORTS)
 class RuntimeInitializationTest {
     private Vertx vertx;
     private RuntimeApiServer server;
@@ -85,7 +84,9 @@ class RuntimeInitializationTest {
     @Test
     void runtimeNextBeforeExtensionDiscoveryCannotCompleteInitialization() throws Exception {
         CompletableFuture<HttpResponse<String>> pending = next();
-        await().atMost(Duration.ofSeconds(2)).until(() -> server.waitingContextsSize() == 1);
+        await().atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> server.waitingContextsSize() == 1);
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
         server.expectExtensions(1);
         String extension = register("example-extension");

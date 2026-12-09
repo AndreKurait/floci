@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.MockedResponseStep;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import org.junit.jupiter.api.Test;
@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -45,7 +46,7 @@ class SfnMockLoaderTest {
     private SfnMockLoader loader(String content) throws IOException {
         Path file = tempDir.resolve("mock-config.json");
         Files.writeString(file, content);
-        return new SfnMockLoader(Optional.of(file.toString()), new ObjectMapper());
+        return new SfnMockLoader(Optional.of(file.toString()), JacksonConfig.jsonMapper());
     }
 
     @Test
@@ -169,27 +170,30 @@ class SfnMockLoaderTest {
     @Test
     void reportsMissingFile() {
         SfnMockLoader loader = new SfnMockLoader(
-                Optional.of(tempDir.resolve("absent.json").toString()), new ObjectMapper());
+                Optional.of(tempDir.resolve("absent.json").toString()), JacksonConfig.jsonMapper());
         AwsException e = assertThrows(AwsException.class, () -> loader.requireTestCase("Test", "Case"));
         assertTrue(e.getMessage().contains("not found"));
     }
 
     @Test
     void reportsUnconfiguredLoader() {
-        SfnMockLoader loader = new SfnMockLoader(Optional.empty(), new ObjectMapper());
+        SfnMockLoader loader = new SfnMockLoader(Optional.empty(), JacksonConfig.jsonMapper());
         AwsException e = assertThrows(AwsException.class, () -> loader.requireTestCase("Test", "Case"));
         assertTrue(e.getMessage().contains("SFN_MOCK_CONFIG"));
     }
 
     @Test
-    void reloadsFileWhenModified() throws IOException, InterruptedException {
+    void reloadsFileWhenModified() throws IOException {
         Path file = tempDir.resolve("mock-config.json");
         Files.writeString(file, CONFIG);
-        SfnMockLoader loader = new SfnMockLoader(Optional.of(file.toString()), new ObjectMapper());
+        SfnMockLoader loader = new SfnMockLoader(Optional.of(file.toString()), JacksonConfig.jsonMapper());
         assertEquals(2, loader.requireTestCase("Test", "Case").stateResponses().get("Call API").size());
 
-        Thread.sleep(1100);
+        // The loader reloads on a changed modification time; the rewrite is stamped one second
+        // later, the coarsest step a file system records, instead of waiting for that second.
+        FileTime loaded = Files.getLastModifiedTime(file);
         Files.writeString(file, CONFIG.replace("\"1-2\"", "\"1\""));
+        Files.setLastModifiedTime(file, FileTime.fromMillis(loaded.toMillis() + 1_000));
         List<MockedResponseStep> steps = loader.requireTestCase("Test", "Case").stateResponses().get("Call API");
         assertEquals(1, steps.get(1).toAttempt());
     }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -16,17 +15,20 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+import java.util.Objects;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * End-to-end proof that pipeline executions emit {@code aws.codepipeline} events onto the
@@ -49,7 +51,7 @@ class CodePipelineEventsIntegrationTest {
     @Inject
     EventBridgeService eventBridgeService;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -121,12 +123,12 @@ class CodePipelineEventsIntegrationTest {
             .extract().path("pipelineExecutionId");
 
         JsonNode started = awaitEvent("CodePipeline Pipeline Execution State Change", "STARTED");
-        assertEquals("events-it", started.path("detail").path("pipeline").asText());
-        assertEquals(executionId, started.path("detail").path("execution-id").asText());
-        assertEquals("aws.codepipeline", started.path("source").asText());
+        assertEquals("events-it", started.path("detail").path("pipeline").asString());
+        assertEquals(executionId, started.path("detail").path("execution-id").asString());
+        assertEquals("aws.codepipeline", started.path("source").asString());
         // Catches: start-time emitted as epoch seconds instead of an ISO-8601 timestamp.
-        assertTrue(started.path("detail").path("start-time").asText().matches(ISO_TIMESTAMP));
-        assertTrue(started.path("resources").get(0).asText()
+        assertTrue(started.path("detail").path("start-time").asString().matches(ISO_TIMESTAMP));
+        assertTrue(started.path("resources").get(0).asString()
                 .endsWith(":codepipeline:us-east-1:000000000000:events-it"));
 
         call("StopPipelineExecution")
@@ -202,34 +204,35 @@ class CodePipelineEventsIntegrationTest {
             .extract().path("pipelineExecutionId");
 
         String queueUrl = sqsService.getQueueUrl("cp-approval-it-q", REGION);
-        JsonNode envelope = null;
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-        while (envelope == null && System.currentTimeMillis() < deadline) {
-            for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
-                envelope = mapper.readTree(message.getBody());
-            }
-            TimeUnit.MILLISECONDS.sleep(100);
-        }
+        JsonNode envelope = await("an approval notification on the topic").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> {
+                    JsonNode received = null;
+                    for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
+                        received = mapper.readTree(message.getBody());
+                    }
+                    return received;
+                }, Objects::nonNull);
         assertNotNull(envelope, "No approval notification reached the topic");
-        String subject = envelope.path("Subject").asText();
+        String subject = envelope.path("Subject").asString();
         assertEquals(100, subject.length());
         assertTrue(subject.startsWith("APPROVAL NEEDED: AWS CodePipeline approval-it-"));
 
-        JsonNode message = mapper.readTree(envelope.path("Message").asText());
-        assertEquals("us-east-1", message.path("region").asText());
+        JsonNode message = mapper.readTree(envelope.path("Message").asString());
+        assertEquals("us-east-1", message.path("region").asString());
         assertEquals("https://console.aws.amazon.com/codepipeline/home?region=us-east-1#/view/"
-                + pipelineName, message.path("consoleLink").asText());
+                + pipelineName, message.path("consoleLink").asString());
         JsonNode approval = message.path("approval");
-        assertEquals(pipelineName, approval.path("pipelineName").asText());
-        assertEquals("Gate", approval.path("stageName").asText());
-        assertEquals("HumanGateWithALongActionName", approval.path("actionName").asText());
-        assertEquals("ship it", approval.path("customData").asText());
-        assertEquals("http://example.com/review", approval.path("externalEntityLink").asText());
+        assertEquals(pipelineName, approval.path("pipelineName").asString());
+        assertEquals("Gate", approval.path("stageName").asString());
+        assertEquals("HumanGateWithALongActionName", approval.path("actionName").asString());
+        assertEquals("ship it", approval.path("customData").asString());
+        assertEquals("http://example.com/review", approval.path("externalEntityLink").asString());
         assertEquals("https://console.aws.amazon.com/codepipeline/home?region=us-east-1#/view/"
                 + pipelineName + "/Gate/HumanGateWithALongActionName/approve/"
-                + approval.path("token").asText(), approval.path("approvalReviewLink").asText());
-        assertFalse(approval.path("token").asText().isEmpty());
-        assertTrue(approval.path("expires").asText().matches(MINUTE_TIMESTAMP),
+                + approval.path("token").asString(), approval.path("approvalReviewLink").asString());
+        assertFalse(approval.path("token").asString().isEmpty());
+        assertTrue(approval.path("expires").asString().matches(MINUTE_TIMESTAMP),
                 "expires must be an ISO-8601 timestamp to the minute: " + approval.path("expires"));
 
         call("StopPipelineExecution")
@@ -242,18 +245,18 @@ class CodePipelineEventsIntegrationTest {
     }
 
     private JsonNode awaitEvent(String detailType, String state) throws Exception {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
         String queueUrl = sqsService.getQueueUrl("cp-events-it", REGION);
-        while (System.currentTimeMillis() < deadline) {
-            for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
-                JsonNode event = mapper.readTree(message.getBody());
-                if (detailType.equals(event.path("detail-type").asText())
-                        && state.equals(event.path("detail").path("state").asText())) {
-                    return event;
-                }
-            }
-            TimeUnit.MILLISECONDS.sleep(100);
-        }
-        return fail("No " + detailType + " event with state " + state + " arrived on the queue");
+        return await("a " + detailType + " event with state " + state + " on the queue")
+                .atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> {
+                    for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
+                        JsonNode event = mapper.readTree(message.getBody());
+                        if (detailType.equals(event.path("detail-type").asString())
+                                && state.equals(event.path("detail").path("state").asString())) {
+                            return event;
+                        }
+                    }
+                    return null;
+                }, Objects::nonNull);
     }
 }

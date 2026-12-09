@@ -5,7 +5,6 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -93,5 +92,54 @@ class ContainerLifecycleManagerLivenessTest {
         when(inspectCmd.exec()).thenThrow(new UncheckedIOException(new IOException("Broken pipe")));
 
         assertFalse(manager.isContainerRunning("c1"));
+    }
+
+    @Test
+    void presenceDoesNotInferStoppedExecutionFromMissingState() {
+        InspectContainerResponse response = mock(InspectContainerResponse.class);
+        when(inspectCmd.exec()).thenReturn(response);
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.UNKNOWN, manager.presenceOf("c1"));
+    }
+
+    @Test
+    void presenceDoesNotInferStoppedExecutionFromMissingRunningFlag() {
+        InspectContainerResponse response = mock(InspectContainerResponse.class);
+        InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+        when(response.getState()).thenReturn(state);
+        when(state.getRunning()).thenReturn(null);
+        when(inspectCmd.exec()).thenReturn(response);
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.UNKNOWN, manager.presenceOf("c1"));
+    }
+
+    @Test
+    void presenceReportsConfirmedRunningExecution() {
+        InspectContainerResponse response = inspectResponse(true);
+        when(inspectCmd.exec()).thenReturn(response);
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.RUNNING, manager.presenceOf("c1"));
+    }
+
+    @Test
+    void presenceReportsConfirmedStoppedExecution() {
+        InspectContainerResponse response = inspectResponse(false);
+        when(inspectCmd.exec()).thenReturn(response);
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.STOPPED, manager.presenceOf("c1"));
+    }
+
+    @Test
+    void presenceReportsAuthoritativeAbsence() {
+        when(inspectCmd.exec()).thenThrow(new NotFoundException("No such container"));
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.ABSENT, manager.presenceOf("c1"));
+    }
+
+    @Test
+    void presenceRetainsUnknownExecutionWhenInspectionFails() {
+        when(inspectCmd.exec()).thenThrow(new UncheckedIOException(new IOException("Broken pipe")));
+
+        assertEquals(ContainerLifecycleManager.ContainerPresence.UNKNOWN, manager.presenceOf("c1"));
     }
 }

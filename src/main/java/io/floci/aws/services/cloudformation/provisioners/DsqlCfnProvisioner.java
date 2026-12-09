@@ -1,15 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * CloudFormation provisioning for {@code AWS::DSQL::Cluster}. {@code Ref} is the cluster's
@@ -32,16 +33,31 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::DSQL::Cluster";
     private static final Duration READY_TIMEOUT = Duration.ofMinutes(5);
+    private static final Duration READY_POLL = Duration.ofMillis(200);
     /** Measured: {@code 2026-10-16T15:49:38.488Z}, milliseconds always written. */
     private static final DateTimeFormatter CREATION_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
     private static final Set<String> SETTLED = Set.of("ACTIVE", "PENDING_SETUP");
 
     private final DsqlService dsqlService;
+    private final LongSupplier nanoTime;
+    private final Sleeper sleeper;
 
     @Inject
     public DsqlCfnProvisioner(DsqlService dsqlService) {
+        this(dsqlService, System::nanoTime, Thread::sleep);
+    }
+
+    /** For tests that put the wait for a new cluster on a timeline they control. */
+    DsqlCfnProvisioner(DsqlService dsqlService, LongSupplier nanoTime, Sleeper sleeper) {
         this.dsqlService = dsqlService;
+        this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(Duration delay) throws InterruptedException;
     }
 
     @Override
@@ -59,14 +75,14 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         JsonNode tagList = types.readProperty(TYPE, props, "Tags");
         JsonNode policyDocument = types.readProperty(TYPE, props, "PolicyDocument");
         types.finish();
-        Boolean deletionProtection = protection == null ? null : protection.booleanValue();
-        String kms = kmsKey == null ? null : kmsKey.asText();
+        Boolean deletionProtection = protection == null ? null : protection.booleanValue(false);
+        String kms = kmsKey == null ? null : JsonNodes.asText(kmsKey);
         String witnessRegion = multiRegion != null && multiRegion.hasNonNull("WitnessRegion")
-                ? multiRegion.get("WitnessRegion").asText() : null;
+                ? JsonNodes.asText(multiRegion.get("WitnessRegion")) : null;
         List<String> linkedClusters = multiRegion != null && multiRegion.path("Clusters").isArray()
                 ? strings(multiRegion.get("Clusters")) : null;
         Map<String, String> tags = tags(tagList);
-        String policy = policyDocument == null ? null : policyDocument.asText();
+        String policy = policyDocument == null ? null : JsonNodes.asText(policyDocument);
 
         DsqlCluster cluster;
         if (ctx.priorPhysicalId() != null) {
@@ -105,18 +121,18 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private DsqlCluster awaitSettled(String region, String identifier) {
-        Instant deadline = Instant.now().plus(READY_TIMEOUT);
+        long started = nanoTime.getAsLong();
         while (true) {
             DsqlCluster cluster = dsqlService.getCluster(region, identifier);
             if (SETTLED.contains(cluster.getStatus())) {
                 return cluster;
             }
-            if ("FAILED".equals(cluster.getStatus()) || Instant.now().isAfter(deadline)) {
+            if ("FAILED".equals(cluster.getStatus()) || nanoTime.getAsLong() - started >= READY_TIMEOUT.toNanos()) {
                 throw new AwsException("InternalFailure", "Cluster " + identifier + " did not become ACTIVE"
                         + " (status " + cluster.getStatus() + ")", 500);
             }
             try {
-                Thread.sleep(200);
+                sleeper.sleep(READY_POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("InternalFailure", "Interrupted while cluster " + identifier
@@ -144,7 +160,7 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagList != null && tagList.isArray()) {
             for (JsonNode tag : tagList) {
-                tags.put(tag.path("Key").asText(), tag.path("Value").asText(""));
+                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"), ""));
             }
         }
         return tags;
@@ -152,7 +168,7 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> strings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(item -> values.add(item.asText()));
+        array.forEach(item -> values.add(JsonNodes.asText(item)));
         return values;
     }
 }

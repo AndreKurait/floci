@@ -1,6 +1,5 @@
 package io.floci.aws.services.mwaa;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -11,7 +10,6 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -24,11 +22,13 @@ import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.security.SecureRandom;
@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -161,9 +162,6 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (!config.services().mwaa().mock()) {
             startReadinessPoller();
             startDagSyncPoller();
-            for (Environment environment : allEnvironments()) {
-                environmentManager.reclaimVpcAddress(environment);
-            }
         }
     }
 
@@ -260,9 +258,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (config.services().mwaa().mock() || !(storage instanceof AccountAwareStorageBackend<Environment> aware)) {
             return CompletableFuture.completedFuture(null);
         }
+        Set<String> unreclaimed = reclaimVpcAddresses();
         List<RestoringEnvironment> pending = new ArrayList<>();
         for (StoredEnvironment stored : storedEnvironments(aware)) {
-            RestoringEnvironment restoring = prepareRestore(stored);
+            RestoringEnvironment restoring = prepareRestore(stored, unreclaimed);
             if (restoring != null) {
                 pending.add(restoring);
             }
@@ -298,6 +297,26 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         });
     }
 
+    /**
+     * Gives the containers that outlived Floci back the VPC addresses they hold, before startup goes on, so EC2 hands
+     * none of them to an instance: their leases were in memory. Each environment on its own, so one Docker cannot
+     * answer for stops neither startup nor any other; it is returned, by its restoring key, for its restore to try
+     * again before taking its containers over.
+     */
+    private Set<String> reclaimVpcAddresses() {
+        Set<String> failures = new HashSet<>();
+        for (Environment environment : allEnvironments()) {
+            try {
+                environmentManager.reclaimVpcAddress(environment);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not re-claim the VPC address of MWAA environment {0}''s Airflow container: {1}",
+                        environment.getName(), e.getMessage());
+                failures.add(restoringKey(environment));
+            }
+        }
+        return failures;
+    }
+
     /** Every stored environment once, by the account, Region and name it belongs to, legacy keys included. */
     private Set<StoredEnvironment> storedEnvironments(AccountAwareStorageBackend<Environment> aware) {
         Set<StoredEnvironment> stored = new LinkedHashSet<>();
@@ -312,7 +331,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      * Marks an environment the restore brings back, under its lock, and holds its proxy port for it; null for one it
      * leaves as it is.
      */
-    private RestoringEnvironment prepareRestore(StoredEnvironment stored) {
+    private RestoringEnvironment prepareRestore(StoredEnvironment stored, Set<String> unreclaimed) {
         String key = environmentKey(stored.region(), stored.name());
         synchronized (storedEnvironmentLock(stored.accountId(), key)) {
             // Read as DescribeEnvironment reads it, which moves a record stored under a legacy key onto its key.
@@ -328,7 +347,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             }
             environment.setAccountId(stored.accountId());
             RestoringEnvironment restoring = new RestoringEnvironment(stored.accountId(), key, stored.region(),
-                    environment, status == EnvironmentStatus.CREATING);
+                    environment, status == EnvironmentStatus.CREATING,
+                    unreclaimed.contains(restoringKey(stored.accountId(), key)));
             restoringEnvironments.add(restoring.lockKey());
             // One still DELETING was deleted during a restore Floci did not live to finish, or during its shutdown:
             // the delete stands.
@@ -433,6 +453,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      */
     private void startContainers(RestoringEnvironment restoring) {
         Environment environment = restoring.environment();
+        if (restoring.unreclaimed()) {
+            // Once more: a restore that cannot re-claim it either fails, rather than taking a container over with an
+            // address EC2 may hand out.
+            environmentManager.reclaimVpcAddress(environment);
+        }
         if (environmentManager.adoptRunningEnvironment(environment)) {
             keepSecrets(restoring);
             return;
@@ -572,11 +597,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     /**
-     * An environment the restore brings back, with the account, storage key and Region it is stored under, and
-     * whether it was still being created.
+     * An environment the restore brings back, with the account, storage key and Region it is stored under, whether it
+     * was still being created, and whether the VPC address its kept container holds could not be re-claimed at startup.
      */
     private record RestoringEnvironment(String accountId, String key, String region, Environment environment,
-                                        boolean creating) {
+                                        boolean creating, boolean unreclaimed) {
         String lockKey() {
             return restoringKey(accountId, key);
         }
@@ -599,7 +624,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String version = resolveAirflowVersion(request.getAirflowVersion());
         validateAirflowConfigurationOptions(request.getAirflowConfigurationOptions());
 
-        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, MwaaResourceType.ENVIRONMENT.prefix() + name).toString();
 
         Environment environment = new Environment();
         environment.setName(name);
@@ -967,6 +992,30 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return "Tags";
     }
 
+    /**
+     * The tags MWAA holds on the environment the ARN names, read in place in the ARN's account and Region, a
+     * pre-multi-account entry under its bare name included, so reading them leaves the store as it is; empty for any
+     * other ARN, an environment MWAA does not hold, or an ARN naming it other than as MWAA made it.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "airflow")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())) {
+            return Map.of();
+        }
+        String name = parsed.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length());
+        String account = parsed.accountId();
+        String region = parsed.region();
+        return AccountAwareStorageBackend.readInAccount(storage, account, environmentKey(region, name))
+                .or(() -> AccountAwareStorageBackend.readInAccount(storage, account, name))
+                .filter(environment -> arn.equals(environment.getArn()))
+                .map(Environment::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     @Override
     public Map<String, String> listTags(String region, String resourceArn) {
         Environment environment = findByArn(resourceArn);
@@ -998,8 +1047,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-            String name = arn.resource().startsWith("environment/")
-                    ? arn.resource().substring("environment/".length())
+            String name = arn.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())
+                    ? arn.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length())
                     : "";
             if (name.isBlank() || arn.region().isBlank() || arn.accountId().isBlank()
                     || !"airflow".equals(arn.service())) {
@@ -1072,23 +1121,32 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         int intervalSeconds = Math.max(1, config.services().mwaa().dagSyncIntervalSeconds());
         dagSyncPoller.scheduleAtFixedRate(() -> {
             try {
-                for (Environment environment : allEnvironments()) {
-                    if (environment.getStatus() != EnvironmentStatus.AVAILABLE) {
-                        continue;
-                    }
-                    try {
-                        syncDags(environment);
-                    } catch (Exception e) {
-                        // A bad/unsyncable DAG or S3 error must never fail the environment itself —
-                        // only this poller pass for this one environment is affected.
-                        LOG.warnv("DAG sync failed for MWAA environment {0}: {1}",
-                                environment.getName(), e.getMessage());
-                    }
-                }
+                syncDagsOfAvailableEnvironments();
             } catch (Exception e) {
                 LOG.error("Error in MWAA DAG-sync poller", e);
             }
         }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+    }
+
+    /**
+     * One pass of the DAG-sync poller over every account's available environments, each synced as
+     * the account that owns it, in its region, so its DAGs and requirements come from that account's S3.
+     */
+    void syncDagsOfAvailableEnvironments() {
+        for (Environment environment : allEnvironments()) {
+            if (environment.getStatus() != EnvironmentStatus.AVAILABLE) {
+                continue;
+            }
+            try {
+                RequestScopes.runAs(environmentAccount(environment), environmentRegion(environment),
+                        () -> syncDags(environment));
+            } catch (Exception e) {
+                // A bad/unsyncable DAG or S3 error must never fail the environment itself:
+                // only this poller pass for this one environment is affected.
+                LOG.warnv("DAG sync failed for MWAA environment {0}: {1}",
+                        environment.getName(), e.getMessage());
+            }
+        }
     }
 
     // Package-private (not private) so MwaaServiceTest can run a single sync pass directly.

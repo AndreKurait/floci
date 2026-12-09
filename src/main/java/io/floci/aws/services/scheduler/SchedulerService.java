@@ -1,28 +1,30 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
+import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.HashMap;
@@ -40,22 +42,25 @@ public class SchedulerService implements StoredResourceArns {
     // AWS EventBridge Scheduler name constraints: [0-9a-zA-Z-_.]+, 1-64 chars.
     private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_.]{1,64}");
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
-            "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:role/[\\w+=,.@/-]+");
+            "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
     private static final String ROLE_ARN_MODEL_PATTERN = "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$"; // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
     private static final String DEFAULT_GROUP = "default";
-    private static final String GROUP_RESOURCE = "schedule-group/";
+    private static final String GROUP_RESOURCE = SchedulerResourceType.SCHEDULE_GROUP.prefix();
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
     // FAIL_ON_TRAILING_TOKENS matters here: without it an Input of "{} garbage" parses as the
     // leading object and the rest is silently dropped, so a value AWS rejects would be stored.
-    private static final ObjectReader JSON = new ObjectMapper()
+    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build()
             .readerFor(JsonNode.class);
 
     private final StorageBackend<String, ScheduleGroup> groupStore;
     private final StorageBackend<String, Schedule> scheduleStore;
     private final RegionResolver regionResolver;
+    private final Clock clock;
 
     @Inject
     public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -71,9 +76,18 @@ public class SchedulerService implements StoredResourceArns {
     SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
                      StorageBackend<String, Schedule> scheduleStore,
                      RegionResolver regionResolver) {
+        this(groupStore, scheduleStore, regionResolver, Clock.systemUTC());
+    }
+
+    /** Package-private so tests can stamp groups and schedules on a clock they control. */
+    SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
+                     StorageBackend<String, Schedule> scheduleStore,
+                     RegionResolver regionResolver,
+                     Clock clock) {
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
+        this.clock = clock;
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -95,7 +109,7 @@ public class SchedulerService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "schedule-group".equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
+        return SchedulerResourceType.SCHEDULE_GROUP.stem().equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
     }
 
     /**
@@ -128,7 +142,7 @@ public class SchedulerService implements StoredResourceArns {
     public ScheduleGroup getOrCreateDefaultGroup(String region) {
         String key = groupKey(region, DEFAULT_GROUP);
         return groupStore.get(key).orElseGet(() -> {
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             ScheduleGroup group = new ScheduleGroup(
                     DEFAULT_GROUP,
                     buildGroupArn(region, DEFAULT_GROUP),
@@ -152,7 +166,7 @@ public class SchedulerService implements StoredResourceArns {
             throw new AwsException("ConflictException",
                     "ScheduleGroup already exists: " + name, 409);
         }
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         ScheduleGroup group = new ScheduleGroup(
                 name,
                 buildGroupArn(region, name),
@@ -219,7 +233,7 @@ public class SchedulerService implements StoredResourceArns {
             Map<String, String> updated = new HashMap<>(group.getTags());
             updated.putAll(tags);
             group.setTags(updated);
-            group.setLastModificationDate(Instant.now());
+            group.setLastModificationDate(clock.instant());
         }
         groupStore.put(groupKey(region, group.getName()), group);
     }
@@ -233,7 +247,7 @@ public class SchedulerService implements StoredResourceArns {
             Map<String, String> updated = new HashMap<>(group.getTags());
             tagKeys.forEach(updated::remove);
             group.setTags(updated);
-            group.setLastModificationDate(Instant.now());
+            group.setLastModificationDate(clock.instant());
         }
         groupStore.put(groupKey(region, group.getName()), group);
     }
@@ -274,7 +288,7 @@ public class SchedulerService implements StoredResourceArns {
                     "Schedule already exists: " + req.getName(), 409);
         }
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Schedule schedule = new Schedule();
         schedule.setName(req.getName());
         schedule.setArn(buildScheduleArn(region, effectiveGroup, req.getName()));
@@ -315,7 +329,7 @@ public class SchedulerService implements StoredResourceArns {
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Schedule not found: " + req.getName(), 404));
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Schedule updated = new Schedule();
         updated.setName(req.getName());
         updated.setArn(existing.getArn());
@@ -551,7 +565,7 @@ public class SchedulerService implements StoredResourceArns {
         try {
             JSON.readTree(value);
             return true;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -565,7 +579,7 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     private String buildScheduleArn(String region, String groupName, String name) {
-        return regionResolver.buildArn("scheduler", region, "schedule/" + groupName + "/" + name);
+        return regionResolver.buildArn("scheduler", region, SchedulerResourceType.SCHEDULE.prefix() + groupName + "/" + name);
     }
 
     private static String scheduleKey(String region, String groupName, String name) {

@@ -15,7 +15,7 @@ import java.util.Optional;
 public class PipesStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "pipes";
-    private static final String PIPE = "pipe/";
+    private static final String PIPE = PipesResourceType.PIPE.prefix();
 
     private final PipesService pipes;
     private final RegionResolver regionResolver;

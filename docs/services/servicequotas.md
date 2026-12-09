@@ -12,8 +12,8 @@ Unmodeled values are deliberately generous so local pipelines that gate on quota
 as AWS Landing Zone Accelerator, never stall on a limit the emulator does not enforce. The
 Organizations `Maximum number of accounts` quota uses AWS quota code `L-E619E033` and a local value
 of 50. VPC's `L-FE5A380F` ("NAT gateways per Availability Zone", 5) and `L-2AEEBF1A` ("Rules per
-network ACL", 20) carry their AWS default values, so tooling that compares a desired value against
-the default before requesting an increase takes the same path it would against AWS.
+network ACL", 20) carry their AWS default values. VPC's `L-0EA8095F` ("Inbound or outbound
+rules per security group") has an AWS default of 60 and a configurable applied value.
 EC2's `L-1216C47A` ("Running On-Demand Standard (A, C, D, H, I, M, R, T, Z)
 instances") reports a configurable applied value through `GetServiceQuota` and
 `ListServiceQuotas`. Set `FLOCI_SERVICES_SERVICEQUOTAS_STANDARD_ON_DEMAND_VCPUS` to
@@ -22,6 +22,15 @@ negative values prevent Floci from starting, even when Service Quotas is disable
 It defaults to 5. The AWS
 default read actions always return 5. EC2 can use this applied value for opt-in
 Standard On-Demand launch/start admission for each account and region; see [EC2 admission](ec2.md#standard-on-demand-admission).
+
+CloudWatch's (`monitoring`) `L-8BC498D4` ("Rate of PutMetricData requests", 500 per second, as
+the CloudWatch service quotas page lists it) carries its `UsageMetric`. That is the `AWS/Usage`
+`CallCount` metric with dimensions `Service` `CloudWatch`, `Type` `API` and `Resource`
+`PutMetricData`, and statistic recommendation `Sum`. Lambda's `L-B99A9384` carries the
+`AWS/Lambda` `ConcurrentExecutions` metric without dimensions. CloudWatch's `SERVICE_QUOTA()`
+metric math function resolves a quota by this usage metric. A `Class` dimension of `None`, which
+CloudWatch API usage metrics carry, is ignored in that match. See
+[CloudWatch metric math](cloudwatch.md).
 
 All other applied quotas and AWS default quotas return the same catalog data.
 `RequestServiceQuotaIncrease` is accepted and validated, records the request, and lets you read
@@ -76,6 +85,7 @@ Limitations.
 | --- | --- | --- |
 | `FLOCI_SERVICES_SERVICEQUOTAS_ENABLED` | `true` | Enables the service |
 | `FLOCI_SERVICES_SERVICEQUOTAS_STANDARD_ON_DEMAND_VCPUS` | `5` | Applied EC2 Standard On-Demand vCPU quota reported per local account and region; used by opt-in EC2 admission |
+| `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP` | `60` | Applied VPC rule quota for each security group, used by EC2 ingress and egress admission; must be positive |
 
 ## Example
 

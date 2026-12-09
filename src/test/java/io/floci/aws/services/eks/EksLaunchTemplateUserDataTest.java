@@ -1,8 +1,7 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,13 +19,16 @@ import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.NodegroupStatus;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -56,6 +59,13 @@ class EksLaunchTemplateUserDataTest {
     private Ec2Service ec2Service;
     private EksClusterManager clusterManager;
 
+    @AfterEach
+    void shutdownService() {
+        if (eksService != null) {
+            eksService.shutdown();
+        }
+    }
+
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = new StorageFactory(null, null) {
@@ -72,7 +82,7 @@ class EksLaunchTemplateUserDataTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
 
         eksService = new EksService(storageFactory, config, regionResolver, clusterManager, ec2Service,
-                new EksOidcService(storageFactory, new ObjectMapper()), mock(EksAccessEntryService.class),
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
                 mock(EksPodIdentityAssociationService.class));
 
         CreateClusterRequest clusterReq = new CreateClusterRequest();
@@ -370,11 +380,9 @@ class EksLaunchTemplateUserDataTest {
             Thread second = new Thread(() -> secondResult.set(
                     eksService.createNodeGroup(CLUSTER_NAME, nodeGroupRequest("ng-2"))));
             second.start();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!eksService.listNodeGroups(CLUSTER_NAME).contains("ng-2")
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
+            await("the second node group is recorded while the first still executes")
+                    .atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .until(() -> eksService.listNodeGroups(CLUSTER_NAME).contains("ng-2"));
             assertEquals(NodegroupStatus.CREATING,
                     eksService.describeNodeGroup(CLUSTER_NAME, "ng-2").getStatus());
 

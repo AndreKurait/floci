@@ -1,16 +1,18 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonNumberCoercion;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
 import io.floci.aws.services.ses.model.Tag;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -77,6 +79,25 @@ final class SesV2Json {
         return remapV1Exception(e);
     }
 
+    /**
+     * {@link #remapCvetException} for a create or an update. The service words the sender and
+     * redirection URL errors the v1 way; v2 puts the sender in angle brackets and ends none of the
+     * three with a full stop (probed).
+     */
+    static AwsException remapCvetWriteException(AwsException e, CustomVerificationEmailTemplate template) {
+        if ("FromEmailAddressNotVerified".equals(e.getErrorCode())) {
+            return new AwsException("NotFoundException",
+                    "The from email address <" + template.getFromEmailAddress() + "> is not verified", 404);
+        }
+        if (SesService.CVET_SUCCESS_URL_INVALID.equals(e.getMessage())) {
+            return new AwsException("BadRequestException", "The success redirection URL is invalid", 400);
+        }
+        if (SesService.CVET_FAILURE_URL_INVALID.equals(e.getMessage())) {
+            return new AwsException("BadRequestException", "The failure redirection URL is invalid", 400);
+        }
+        return remapCvetException(e, template.getTemplateName());
+    }
+
     /** A request body that is not a JSON object: AWS names a list and answers anything else without a message. */
     static void requireJsonObject(JsonNode root) {
         if (root != null && root.isObject()) {
@@ -118,13 +139,13 @@ final class SesV2Json {
             if (nonStringMember(key) || nonStringMember(value)) {
                 throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
             }
-            out.add(new Tag(key.asText(null), value.asText(null)));
+            out.add(new Tag(JsonNodes.asText(key, null), JsonNodes.asText(value, null)));
         }
         return out;
     }
 
     private static boolean nonStringMember(JsonNode node) {
-        return !node.isMissingNode() && !node.isNull() && !node.isTextual();
+        return !node.isMissingNode() && !node.isNull() && !node.isString();
     }
 
     /**
@@ -139,7 +160,7 @@ final class SesV2Json {
         JsonNode request;
         try {
             request = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
         }
         requireJsonObject(request);
@@ -164,10 +185,10 @@ final class SesV2Json {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw new AwsException("BadRequestException", field + " must be a JSON string.", 400);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     // AWS-verified coercion for a SES v2 boolean field: a JSON string coerces only when it names a
@@ -177,8 +198,8 @@ final class SesV2Json {
         if (node.isBoolean()) {
             return node.booleanValue();
         }
-        if (node.isTextual()) {
-            return JsonBooleanCoercion.fromString(node.textValue());
+        if (node.isString()) {
+            return JsonBooleanCoercion.fromString(node.stringValue(null));
         }
         if (node.isNull()) {
             throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
@@ -192,8 +213,8 @@ final class SesV2Json {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (node.isTextual()) {
-            return node.textValue();
+        if (node.isString()) {
+            return node.stringValue(null);
         }
         throw scalarTypeError(node, "String");
     }
@@ -274,7 +295,7 @@ final class SesV2Json {
         }
         if (node.isBoolean()) {
             return new AwsException(SERIALIZATION_EXCEPTION,
-                    CONVERSION.formatted(node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE", target), 400);
+                    CONVERSION.formatted(node.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE", target), 400);
         }
         return unexpectedStartError(node);
     }
@@ -308,10 +329,10 @@ final class SesV2Json {
         if (n.isMissingNode() || n.isNull()) {
             return null;
         }
-        if (!n.isTextual()) {
+        if (!n.isString()) {
             throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
         }
-        return n.textValue();
+        return n.stringValue(null);
     }
 
     // Parse an optional array of strings: absent/null returns null, an empty array stays an empty
@@ -327,10 +348,10 @@ final class SesV2Json {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : n) {
-            if (!item.isTextual()) {
+            if (!item.isString()) {
                 throw new AwsException(SERIALIZATION_EXCEPTION, null, 400);
             }
-            values.add(item.textValue());
+            values.add(item.stringValue(null));
         }
         return values;
     }
@@ -343,14 +364,14 @@ final class SesV2Json {
         if (n.isMissingNode() || n.isNull()) {
             return null;
         }
-        if (n.isTextual()) {
+        if (n.isString()) {
             throw new AwsException(SERIALIZATION_EXCEPTION, INTEGER_CONVERSION.formatted("STRING_VALUE"), 400);
         }
         if (n.isBoolean()) {
             throw new AwsException(SERIALIZATION_EXCEPTION,
-                    INTEGER_CONVERSION.formatted(n.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE"), 400);
+                    INTEGER_CONVERSION.formatted(n.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE"), 400);
         }
-        if (n.isContainerNode()) {
+        if (n.isContainer()) {
             throw unexpectedStartError(n);
         }
         return JsonNumberCoercion.truncateAndClampToInt(n);
@@ -358,10 +379,10 @@ final class SesV2Json {
 
     static String readRequiredStringField(JsonNode request, String fieldName) {
         JsonNode node = request.path(fieldName);
-        if (node.isMissingNode() || node.isNull() || !node.isTextual()) {
+        if (node.isMissingNode() || node.isNull() || !node.isString()) {
             throw new AwsException("BadRequestException", fieldName + " is required.", 400);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     /**

@@ -1,8 +1,10 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -25,13 +27,14 @@ final class WebhookEventsConfigurations {
     static final String STATIC_TOKEN = "StaticTokenAuthConfiguration";
     static final String BASIC = "BasicHttpAuthConfiguration";
     static final String HMAC = "HmacAuthConfiguration";
+    static final String KMS_KEY_IDENTIFIER = "KmsKeyIdentifier";
 
     private static final String AUTH = "WebhookEventsConfiguration.AuthConfiguration";
     private static final String METADATA = "WebhookEventsConfiguration.MetadataHttpHeaders";
     private static final String HMAC_INVALID = AUTH + ".HmacAuthConfiguration is invalid: ";
     private static final String WHSEC = "whsec_";
     private static final int MIN_HMAC_SECRET_BYTES = 16;
-    private static final String ONLY_WEBHOOK = "Only WebhookEventsConfiguration event sources are supported.";
+    private static final int MAX_HMAC_SECRET_BYTES = 512;
     private static final List<String> SECRET_MEMBERS = List.of("SecretValue", "Username", "Password");
     private static final List<String> AUTH_MEMBERS = List.of(STATIC_TOKEN, BASIC, HMAC);
 
@@ -45,28 +48,22 @@ final class WebhookEventsConfigurations {
     private WebhookEventsConfigurations() {
     }
 
-    /**
-     * Checks a create request's {@code Configuration} and returns its webhook configuration. A configuration of
-     * another variant is refused, as Floci serves webhook event sources only.
-     */
+    /** Checks the webhook configuration of a create request's {@code Configuration} and returns it. */
     static JsonNode validateForCreate(JsonNode configuration) {
-        Map.Entry<String, JsonNode> variant = onlyVariant(configuration);
-        if (!WEBHOOK.equals(variant.getKey())) {
-            throw invalidInput(ONLY_WEBHOOK);
-        }
-        validateWebhook(variant.getValue());
-        return variant.getValue();
+        JsonNode webhook = onlyVariant(configuration).getValue();
+        validateWebhook(webhook);
+        return webhook;
     }
 
     /**
      * Checks an update request's {@code Configuration} against the authentication type the source was created
      * with, and returns its webhook configuration.
      */
-    static JsonNode validateForUpdate(JsonNode configuration, String storedAuthType) {
+    static JsonNode validateForUpdate(JsonNode configuration, String storedAuthType, String region,
+                                      String accountId) {
         Map.Entry<String, JsonNode> variant = onlyVariant(configuration);
         if (!WEBHOOK.equals(variant.getKey())) {
-            throw invalidInput("EventSource type is immutable: the configuration variant must remain "
-                    + "WEBHOOK_EVENTS");
+            throw variantImmutable(ServiceEventsConfigurations.WEBHOOK_TYPE);
         }
         JsonNode webhook = variant.getValue();
         JsonNode auth = webhook.path("AuthConfiguration");
@@ -82,8 +79,37 @@ final class WebhookEventsConfigurations {
         if (present.size() == 1 && !present.getFirst().equals(storedAuthType)) {
             throw invalidInput("The webhook authentication type can't be changed after the EventSource is created");
         }
+        requireKeyArnOfCaller(keyIdentifier(webhook), region, accountId);
         validateWebhook(webhook);
         return webhook;
+    }
+
+    /** The {@code KmsKeyIdentifier} of a webhook configuration, or null when it is absent or empty. */
+    static String keyIdentifier(JsonNode webhook) {
+        String identifier = webhook.path(KMS_KEY_IDENTIFIER).stringValue(null);
+        return identifier == null || identifier.isEmpty() ? null : identifier;
+    }
+
+    /** Refuses a key ARN of another Region, then of another account. Any other identifier passes. */
+    static void requireKeyArnOfCaller(String keyIdentifier, String region, String accountId) {
+        if (!AwsArnUtils.looksLikeArn(keyIdentifier)) {
+            return;
+        }
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(keyIdentifier);
+        } catch (IllegalArgumentException ignored) {
+            // Too few fields to hold a Region, so the key lookup refuses it.
+            return;
+        }
+        if (!arn.region().equals(region)) {
+            throw invalidInput(WEBHOOK + "." + KMS_KEY_IDENTIFIER + " region '" + arn.region()
+                    + "' must match the caller's region '" + region + "'");
+        }
+        if (!arn.accountId().equals(accountId)) {
+            throw invalidInput(WEBHOOK + "." + KMS_KEY_IDENTIFIER + " account '" + arn.accountId()
+                    + "' must match the caller's account '" + accountId + "'");
+        }
     }
 
     private static List<Map.Entry<String, JsonNode>> variants(JsonNode configuration) {
@@ -96,7 +122,12 @@ final class WebhookEventsConfigurations {
         return members;
     }
 
-    private static Map.Entry<String, JsonNode> onlyVariant(JsonNode configuration) {
+    static AwsException variantImmutable(String eventSourceType) {
+        return invalidInput("EventSource type is immutable: the configuration variant must remain "
+                + eventSourceType);
+    }
+
+    static Map.Entry<String, JsonNode> onlyVariant(JsonNode configuration) {
         List<Map.Entry<String, JsonNode>> members = variants(configuration);
         if (members.size() != 1) {
             throw invalidInput("Exactly one Configuration sub-field must be provided");
@@ -128,7 +159,7 @@ final class WebhookEventsConfigurations {
             }
             case STATIC_TOKEN -> {
                 refuseAuthHeader(STATIC_TOKEN, "TokenHttpHeader",
-                        auth.get(STATIC_TOKEN).path("TokenHttpHeader").asText());
+                        JsonNodes.asText(auth.get(STATIC_TOKEN).path("TokenHttpHeader")));
                 yield "TokenHttpHeader";
             }
             default -> {
@@ -141,7 +172,7 @@ final class WebhookEventsConfigurations {
             return;
         }
         validateMetadataHeaders(webhook.get("MetadataHttpHeaders"),
-                auth.get(present.getFirst()).path(authHeaderMember).asText(),
+                JsonNodes.asText(auth.get(present.getFirst()).path(authHeaderMember)),
                 present.getFirst() + "." + authHeaderMember);
     }
 
@@ -154,29 +185,28 @@ final class WebhookEventsConfigurations {
 
     private static void validateHmac(JsonNode hmac) {
         String secret = hmacSecretValue(hmac);
-        boolean base64 = "BASE64".equals(hmac.path("SecretEncoding").asText(null));
+        boolean base64 = isBase64(hmac);
         int secretBytes = 0;
         if (secret != null) {
-            if (base64) {
-                try {
-                    secretBytes = Base64.getDecoder().decode(secret).length;
-                } catch (IllegalArgumentException e) {
-                    throw invalidInput(AUTH + ".HmacAuthConfiguration.SecretValue must be standard Base64 when "
-                            + "SecretEncoding is BASE64");
-                }
-            } else {
-                secretBytes = secret.getBytes(StandardCharsets.UTF_8).length;
+            try {
+                secretBytes = hmacSecretBytes(secret, base64);
+            } catch (IllegalArgumentException e) {
+                throw invalidInput(AUTH + ".HmacAuthConfiguration.SecretValue must be standard Base64 when "
+                        + "SecretEncoding is BASE64");
             }
         }
-        String signature = hmac.path("SignatureHttpHeader").asText(null);
-        String timestamp = hmac.path("TimestampHttpHeader").asText(null);
-        String messageId = hmac.path("MessageIdHttpHeader").asText(null);
-        String composition = hmac.path("SignedMessageComposition").asText(null);
+        String signature = JsonNodes.asText(hmac.path("SignatureHttpHeader"), null);
+        String timestamp = JsonNodes.asText(hmac.path("TimestampHttpHeader"), null);
+        String messageId = JsonNodes.asText(hmac.path("MessageIdHttpHeader"), null);
+        String composition = JsonNodes.asText(hmac.path("SignedMessageComposition"), null);
         boolean signsTimestamp = "TIMESTAMP_DOT_BODY".equals(composition)
                 || "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY".equals(composition);
 
         if (secret != null && secretBytes < MIN_HMAC_SECRET_BYTES) {
             throw hmacInvalid("SecretValue must be at least 16 bytes (for BASE64, after decoding)");
+        }
+        if (secret != null && secretBytes > MAX_HMAC_SECRET_BYTES) {
+            throw hmacInvalid("SecretValue must be at most 512 bytes (for BASE64, after decoding)");
         }
         if (hmac.hasNonNull("TimestampToleranceInSeconds") && timestamp == null) {
             throw hmacInvalid("TimestampToleranceInSeconds requires TimestampHttpHeader to be set");
@@ -220,7 +250,7 @@ final class WebhookEventsConfigurations {
         }
         Set<String> seen = new HashSet<>();
         for (JsonNode node : headers) {
-            String header = node.asText();
+            String header = JsonNodes.asText(node);
             String key = header.toLowerCase(Locale.ROOT);
             if (REFUSED_METADATA_HEADERS.contains(key)) {
                 throw invalidInput(METADATA + " can't include the header " + header + ": it is not allowed");
@@ -248,12 +278,41 @@ final class WebhookEventsConfigurations {
      */
     static String hmacSecretValue(JsonNode hmac) {
         JsonNode node = hmac.get("SecretValue");
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             return null;
         }
-        String value = node.textValue();
-        return "BASE64".equals(hmac.path("SecretEncoding").asText(null)) && value.startsWith(WHSEC)
-                ? value.substring(WHSEC.length()) : value;
+        return storedHmacSecret(node.stringValue(null), isBase64(hmac));
+    }
+
+    private static boolean isBase64(JsonNode hmac) {
+        return "BASE64".equals(JsonNodes.asText(hmac.path("SecretEncoding"), null));
+    }
+
+    private static String storedHmacSecret(String value, boolean base64) {
+        return base64 && value.startsWith(WHSEC) ? value.substring(WHSEC.length()) : value;
+    }
+
+    /** The bytes of the key a stored HMAC secret signs with. Throws when a BASE64 secret is not standard Base64. */
+    private static int hmacSecretBytes(String stored, boolean base64) {
+        return base64 ? Base64.getDecoder().decode(stored).length : stored.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /** The HMAC secret a rotation stores for {@code value}, judged against the source's configuration. */
+    static String rotatedHmacSecret(String value, JsonNode hmac) {
+        boolean base64 = isBase64(hmac);
+        String stored = storedHmacSecret(value, base64);
+        int bytes;
+        try {
+            bytes = hmacSecretBytes(stored, base64);
+        } catch (IllegalArgumentException e) {
+            throw invalidInput("Credential.HmacSecretValue must be standard Base64 when the SecretEncoding of the "
+                    + "EventSource is BASE64");
+        }
+        if (bytes < MIN_HMAC_SECRET_BYTES || bytes > MAX_HMAC_SECRET_BYTES) {
+            throw invalidInput("Credential.HmacSecretValue cannot be used with the authentication settings of "
+                    + "this EventSource");
+        }
+        return stored;
     }
 
     /** The authentication type of a webhook configuration, the name of its one authentication member. */
@@ -280,7 +339,7 @@ final class WebhookEventsConfigurations {
         return configuration;
     }
 
-    private static void dropNulls(JsonNode node) {
+    static void dropNulls(JsonNode node) {
         if (node instanceof ObjectNode object) {
             Iterator<Map.Entry<String, JsonNode>> fields = object.properties().iterator();
             while (fields.hasNext()) {

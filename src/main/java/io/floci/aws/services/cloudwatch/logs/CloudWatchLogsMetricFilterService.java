@@ -5,15 +5,16 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterMatch;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchUnits;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
@@ -71,11 +72,6 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
     private static final int MAX_DESCRIBE_LIMIT = 50;
     private static final Pattern FILTER_NAME = Pattern.compile("[^:*]{1,512}");
     private static final Pattern METRIC_NAME = Pattern.compile("[^:*$]{1,255}");
-    private static final Set<String> UNITS = Set.of("Seconds", "Microseconds", "Milliseconds", "Bytes", "Kilobytes",
-            "Megabytes", "Gigabytes", "Terabytes", "Bits", "Kilobits", "Megabits", "Gigabits", "Terabits", "Percent",
-            "Count", "Bytes/Second", "Kilobytes/Second", "Megabytes/Second", "Gigabytes/Second", "Terabytes/Second",
-            "Bits/Second", "Kilobits/Second", "Megabits/Second", "Gigabits/Second", "Terabits/Second", "Count/Second",
-            "None");
 
     private final StorageBackend<String, MetricFilter> store;
     private final CloudWatchLogsService logsService;
@@ -226,7 +222,7 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
                 filter.setFilterName(filterName);
                 filter.setFilterPattern(definition.getFilterPattern());
                 filter.setMetricTransformations(List.of(copy(transformation)));
-                filter.setCreationTime(before == null ? System.currentTimeMillis() : before.getCreationTime());
+                filter.setCreationTime(before == null ? logsService.currentTimeMillis() : before.getCreationTime());
                 filter.setApplyOnTransformedLogs(definition.getApplyOnTransformedLogs());
                 filter.setFieldSelectionCriteria(definition.getFieldSelectionCriteria());
                 filter.setEmitSystemFieldDimensions(definition.getEmitSystemFieldDimensions() == null
@@ -367,7 +363,7 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
                 }
             }
         }
-        if (t.getUnit() != null && !UNITS.contains(t.getUnit())) {
+        if (t.getUnit() != null && !CloudWatchUnits.ALL.contains(t.getUnit())) {
             throw invalid("unit must be one of the CloudWatch standard units, got '" + t.getUnit() + "'.");
         }
         return t;
@@ -570,7 +566,11 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
         Owner owner = new Owner(account, event.region(), event.logGroupName(), filter.getFilterName());
         List<Publication> publications = new ArrayList<>();
         for (LogEvent logEvent : event.events()) {
-            FilterMatch match = pattern.match(logEvent.getMessage());
+            String message = logEvent.messageForFilter(Boolean.TRUE.equals(filter.getApplyOnTransformedLogs()));
+            if (message == null) {
+                continue;
+            }
+            FilterMatch match = pattern.match(message);
             Double value = t.getDefaultValue();
             List<Dimension> dimensions = new ArrayList<>();
             if (match.matched()) {

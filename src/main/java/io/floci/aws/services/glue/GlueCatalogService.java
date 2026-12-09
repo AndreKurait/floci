@@ -1,15 +1,12 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.iceberg.IcebergGlueTables;
 import io.floci.aws.services.glue.model.Database;
@@ -18,13 +15,18 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -232,6 +234,27 @@ public class GlueCatalogService {
                 .map(table -> table(federated.catalogId(), databaseName, table)).toList(), page.nextToken());
     }
 
+    public GlueService.Page<Table> searchTables(String catalogId, String searchText,
+                                                List<GlueService.SearchFilter> filters,
+                                                List<GlueService.SearchSort> sortCriteria,
+                                                Integer maxResults, String nextToken, String region) {
+        Federated federated = federated(catalogId, region)
+                .orElseThrow(() -> invalid("Catalog not found or unsupported: " + catalogId));
+        List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), null, null, region);
+        if ((searchText == null || searchText.isBlank()) && (filters == null || filters.isEmpty())
+                && (sortCriteria == null || sortCriteria.isEmpty())) {
+            List<S3Table> sorted = s3TableList.stream()
+                    .sorted(GlueService.defaultSearchOrder(S3Table::getNamespace, S3Table::getName))
+                    .toList();
+            GlueService.Page<S3Table> page = GlueService.paginate(sorted, maxResults, nextToken);
+            return new GlueService.Page<>(page.items().stream()
+                    .map(table -> table(federated.catalogId(), table.getNamespace(), table)).toList(), page.nextToken());
+        }
+        List<Table> tables = s3TableList.stream()
+                .map(table -> table(federated.catalogId(), table.getNamespace(), table)).toList();
+        return GlueService.searchTables(tables, searchText, filters, sortCriteria, maxResults, nextToken);
+    }
+
     public Table getTable(String catalogId, String databaseName, String name, String region) {
         Federated federated = requireFederated(catalogId, databaseName, region);
         requireNamespace(federated, databaseName, region);
@@ -312,7 +335,7 @@ public class GlueCatalogService {
         }
         String identifier = String.valueOf(catalog.getFederatedCatalog().get("Identifier"));
         return s3Tables.listTableBuckets(null, region).stream()
-                .filter(bucket -> identifier.endsWith(":bucket/*")
+                .filter(bucket -> identifier.endsWith(":" + S3TablesResourceType.BUCKET.resource("*"))
                         ? bucket.getArn().startsWith(identifier.substring(0, identifier.length() - 1))
                         : bucket.getArn().equals(identifier))
                 .toList();
@@ -324,7 +347,7 @@ public class GlueCatalogService {
      */
     private void validateS3TablesIdentifier(Map<String, Object> federatedCatalog, String region) {
         Object identifier = federatedCatalog.get("Identifier");
-        String prefix = AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), "bucket/").toString();
+        String prefix = AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), S3TablesResourceType.BUCKET.prefix()).toString();
         if (!(identifier instanceof String value) || !value.startsWith(prefix) || value.length() == prefix.length()
                 || (value.endsWith("*") && !value.equals(prefix + "*"))) {
             throw invalid("FederatedCatalog.Identifier for the aws:s3tables connection must be " + prefix
@@ -426,7 +449,7 @@ public class GlueCatalogService {
     private void apply(GlueCatalog catalog, JsonNode input, String region) {
         String allowFullTableExternalDataAccess = null;
         if (input.has("AllowFullTableExternalDataAccess")) {
-            allowFullTableExternalDataAccess = input.get("AllowFullTableExternalDataAccess").asText();
+            allowFullTableExternalDataAccess = JsonNodes.asText(input.get("AllowFullTableExternalDataAccess"));
             if (!allowFullTableExternalDataAccess.equals("True") && !allowFullTableExternalDataAccess.equals("False")) {
                 throw invalid("AllowFullTableExternalDataAccess must be True or False: "
                         + allowFullTableExternalDataAccess);
@@ -442,7 +465,7 @@ public class GlueCatalogService {
             catalog.setAllowFullTableExternalDataAccess(allowFullTableExternalDataAccess);
         }
         if (input.has("Description")) {
-            catalog.setDescription(input.get("Description").asText(null));
+            catalog.setDescription(JsonNodes.asText(input.get("Description"), null));
         }
         if (input.has("Parameters")) {
             catalog.setParameters(mapper.convertValue(input.get("Parameters"), new TypeReference<>() {}));
@@ -470,7 +493,7 @@ public class GlueCatalogService {
     }
 
     private String arn(String region, String path) {
-        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), "catalog/" + path).toString();
+        return AwsArnUtils.Arn.of("glue", region, regionResolver.getAccountId(), GlueResourceType.CATALOG.resource(path)).toString();
     }
 
     private static Instant instant(String timestamp) {

@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,10 +12,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.fail;
 
 @QuarkusTest
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -26,7 +29,7 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
     private static final String CLUSTER_ID = "it-sfn-rsdata";
     private static final String CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     RedshiftService redshift;
@@ -82,7 +85,7 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
                 """.replace("CLUSTER", CLUSTER_ID);
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition));
-        assertEquals("FINISHED", result.path("Status").asText());
+        assertEquals("FINISHED", result.path("Status").asString());
         assertEquals(1, result.path("ResultRows").asInt());
     }
 
@@ -120,7 +123,7 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
                 """.replace("CLUSTER", CLUSTER_ID);
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition));
-        assertEquals("FAILED", result.path("Status").asText());
+        assertEquals("FAILED", result.path("Status").asString());
     }
 
     private static boolean dockerAvailable() {
@@ -146,26 +149,10 @@ class StepFunctionsRedshiftDataDockerNightlyIntegrationTest {
                 .contentType(CONTENT_TYPE)
                 .body("{\"stateMachineArn\":\"%s\",\"input\":\"{}\"}".formatted(stateMachineArn))
                 .when().post("/").then().statusCode(200).extract().path("executionArn");
-        for (int i = 0; i < 300; i++) {
-            Response response = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(CONTENT_TYPE)
-                    .body("{\"executionArn\":\"%s\"}".formatted(executionArn))
-                    .when().post("/");
-            String status = response.jsonPath().getString("status");
-            if (!"RUNNING".equals(status)) {
-                assertEquals("SUCCEEDED", status, "cause: " + response.jsonPath().getString("cause"));
-                return response.jsonPath().getString("output");
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for " + executionArn);
-            }
-        }
-        fail("Execution did not complete: " + executionArn);
-        return null;
+        Response response = waitForTerminalState(executionArn, Duration.ofSeconds(30));
+        String status = response.jsonPath().getString("status");
+        assertEquals("SUCCEEDED", status, "cause: " + response.jsonPath().getString("cause"));
+        return response.jsonPath().getString("output");
     }
 
     private static String quote(String raw) {

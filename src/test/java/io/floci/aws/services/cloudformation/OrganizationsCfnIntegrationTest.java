@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -180,7 +180,8 @@ class OrganizationsCfnIntegrationTest {
     }
 
     private static void awaitStackStatus(String expected) {
-        await().atMost(Duration.ofSeconds(30)).pollInterval(200, TimeUnit.MILLISECONDS).until(() ->
+        await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(() ->
                 expected.equals(describeStacks().xmlPath().getString(
                         "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus")));
     }
@@ -191,7 +192,7 @@ class OrganizationsCfnIntegrationTest {
      * the same operation: the SCP arrives in an update once EnablePolicyType has run.
      */
     private static String templateWithoutScp() throws Exception {
-        ObjectNode template = (ObjectNode) new ObjectMapper().readTree(TEMPLATE);
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(TEMPLATE);
         ((ObjectNode) template.get("Resources")).remove("Scp");
         ((ObjectNode) template.get("Outputs")).remove(List.of("PolicyId", "PolicyArn", "PolicyAwsManaged"));
         return template.toString();
@@ -363,7 +364,8 @@ class OrganizationsCfnIntegrationTest {
     void deleteStackTearsTheOrganizationDown() {
         cloudFormation("DeleteStack", "StackName", STACK_NAME).then().statusCode(200);
 
-        await().atMost(Duration.ofSeconds(30)).pollInterval(200, TimeUnit.MILLISECONDS).until(() ->
+        await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO).pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(() ->
                 organizations("DescribeOrganization", "{}").statusCode() == 400);
 
         organizations("DescribeOrganization", "{}")

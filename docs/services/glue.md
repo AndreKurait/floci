@@ -110,7 +110,7 @@ reference does not say whether the flag covers them, so Floci does not guess. Th
 catalog's `ConnectionPasswordEncryption` setting produces (see Encryption settings below).
 
 `TestConnection` is asynchronous on AWS and returns nothing; Floci checks the request's shape and accepts it
-without opening a socket to the data store, since no job or crawler runs against a connection yet.
+without opening a socket to the data store. A crawler's JDBC target does use the connection (see Crawlers).
 
 #### Resource policy
 
@@ -194,6 +194,11 @@ Docker daemon (explicitly mount `/var/run/docker.sock` when running Floci in a c
 start, runs fall back to the simulation above; if Docker fails mid-run or Floci restarts while a run is executing or waiting,
 the run is `FAILED`.
 
+When a `glueetl` job reads from or writes to a Floci Redshift cluster or Serverless workgroup through a Glue `JDBC` connection,
+Floci validates any `Connections` declared on the job before starting its container and rewrites the connection's Redshift
+`JDBC_CONNECTION_URL` to the container-reachable Redshift proxy address on `GetConnection` calls made by that job's session.
+Temporary S3 staging (`UNLOAD ... FORMAT PARQUET` and `COPY ... FORMAT AS PARQUET MANIFEST`) uses the job role's credentials.
+
 #### Crawlers
 
 | Action | Description |
@@ -212,12 +217,39 @@ the run is `FAILED`.
 | StartCrawlerSchedule | Sets a crawler's schedule to `SCHEDULED`. |
 | StopCrawlerSchedule | Sets a crawler's schedule to `NOT_SCHEDULED`. |
 
-Crawls do not read the data store or write tables. A crawl follows the crawler's state machine:
-`GetCrawler` reports `RUNNING` with `CrawlElapsedTime` while it runs, then `READY` with a `LastCrawl`
-of `SUCCEEDED` (or `CANCELLED` after `StopCrawler`). With the default `crawler-run-duration-seconds` of
-0 a crawl finishes as soon as it starts; a positive value keeps the crawler `RUNNING` that long.
-`GetCrawlerMetrics` reports zero tables created, updated and deleted. Schedules are stored and their
-state can be switched, but a schedule never starts a crawl on its own.
+A crawl follows the crawler's state machine: `GetCrawler` reports `RUNNING` with `CrawlElapsedTime` while
+it runs, then `READY` with a `LastCrawl` of `SUCCEEDED`, `FAILED` with an `ErrorMessage`, or `CANCELLED`
+after `StopCrawler`. With the default `crawler-run-duration-seconds` of 0 a crawl finishes as soon as it
+starts; a positive value keeps the crawler `RUNNING` that long. Schedules are stored and their state can be
+switched, but a schedule never starts a crawl on its own.
+
+S3 and the other non-JDBC targets are not read: their crawls succeed with zero tables created, updated and
+deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshift cluster or workgroup
+(`jdbc:redshift://<cluster-or-workgroup>.<...>.redshift[-serverless].<...>:<port>/<database>`) is crawled:
+
+- The crawl signs in with the secret in the connection's `AuthenticationConfiguration.SecretArn` or
+  `SECRET_ID` property, otherwise with its `USERNAME` and `PASSWORD` (or `ENCRYPTED_PASSWORD`).
+- `Path` is `database/schema/table` or `database/schema`. `%` stands for any run of characters in the
+  schema or the table, never in the database, and the path is case-sensitive. The database must be the one
+  the connection reaches (`dev` for a cluster, the workgroup's database for a workgroup); another name fails
+  the crawl. `Exclusions` are globs
+  matched against the object path relative to the include path: the table name for `dev/public/%`,
+  `schema/table` for `dev/%`.
+- Each table or view the signed-in user can select from becomes a Data Catalog table named
+  `<TablePrefix><database>_<schema>_<table>` (lowercased, other characters replaced by `_`) in the
+  crawler's `DatabaseName`, with `Location` `database.schema.table`, columns mapped to Hive types, and the
+  `classification` (`redshift`), `connectionName` and `typeOfData` (`table` or `view`) parameters.
+  `EnableAdditionalMetadata` adds `aws:RawType` (`RAWTYPES`) and the comment parameters (`COMMENTS`).
+- A table already in the catalog is updated when its schema changed, unless
+  `SchemaChangePolicy.UpdateBehavior` is `LOG`. Only what the crawler writes is compared and replaced:
+  other table parameters, and the comments and parameters of columns that still exist, are kept. Tables
+  are never deleted, so `TablesDeleted` stays 0.
+- The data store is read in the background, and the crawler stays `RUNNING` until the read finishes. A
+  missing connection or database, an unreachable endpoint, or refused credentials ends the crawl `FAILED`
+  with nothing written. A crawl stopped while it reads writes nothing.
+
+`GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
+custom classifiers and `RecrawlPolicy` are not implemented.
 
 #### Triggers
 
@@ -285,6 +317,37 @@ Blueprints are not emulated.
 | GetClassifiers | Lists classifiers, paged by `MaxResults` and `NextToken`. |
 | UpdateClassifier | Partially updates a classifier without changing its type. |
 | DeleteClassifier | Deletes a classifier by name. |
+
+#### Custom sensitive-data patterns
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomEntityType | Stores a named regular expression, optional context words, and tags. |
+| GetCustomEntityType | Reads a stored pattern definition. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists requested names that were not found. |
+| ListCustomEntityTypes | Lists definitions with optional tag filters and pagination. |
+| DeleteCustomEntityType | Deletes a stored definition so its name can be reused. |
+
+Definitions are isolated by account and Region and use the configured Glue storage mode.
+Tags use the shared tagging store, whose mode can be overridden with
+`floci.storage.services.tagging.mode`. Existing inline tags migrate on a tag lookup or
+tag-filtered list, preserving the old values. New definitions and migrated records keep their
+tags only in the shared store, so an in-memory tagging override clears those tags across
+restarts while persistent definitions remain.
+List filters match every supplied tag key-value pair. Results are ordered by name, with opaque
+continuation tokens bound to the account, Region, and tag filter. Definitions retain their regular
+expression and context words without evaluating them; this configuration lifecycle does not perform
+sensitive-data detection or register CloudFormation custom-entity resources.
+
+With IAM enforcement enabled, these operations use their corresponding Glue action on `Resource: "*"`.
+Create also supports `aws:RequestTag` and `aws:TagKeys` conditions and requires `glue:TagResource` when
+tags are supplied. A custom-entity ARN does not grant these unscoped actions.
+`BatchGetCustomEntityTypes` currently checks the batch action alone. AWS's authorization reference also
+lists `glue:GetCustomEntityType` for that operation; requiring a separate Get grant is not implemented.
+
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and `aws:ResourceTag` conditions on tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
 
 #### Data quality rulesets
 
@@ -369,7 +432,7 @@ The operations are the twelve AWS lists: `GetConfig`, `ListNamespaces`, `CreateN
 
 A table bucket federated from Amazon S3 Tables (see [Catalogs and Amazon S3 Tables](#catalogs-and-amazon-s3-tables)) is a catalog of this endpoint too: the warehouse `<account>:s3tablescatalog/<bucket>` configures the prefix `catalogs/<account>:s3tablescatalog:<bucket>` (levels joined by `:`, as AWS's route table writes nested catalogs; `s3tablescatalog:<bucket>` names the caller's own). Its namespaces and tables are the bucket's: S3 Tables decides where a table lives, so a create names no location (a staged create already creates the table, empty, at its warehouse location), namespaces take no properties (Spark's `owner` is let go), no commit moves a table out of its warehouse, each commit moves the table's metadata location with S3 Tables' version token (a stale one answering `CommitFailedException`), a table a staged create holds is listed only once committed, and dropping a table deletes its warehouse, data and all, as S3 Tables' `DeleteTable` does.
 
-Under IAM enforcement, each route is checked as the Glue operation AWS's [Glue Developer Guide](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html) documents it as, its IAM action and CloudTrail event: `GetConfig` as `glue:GetCatalog`, `ListNamespaces` and `LoadNamespaceMetadata` as `glue:GetDatabase`, `CreateNamespace` as `glue:CreateDatabase`, `UpdateNamespaceProperties` as `glue:UpdateDatabase`, `DeleteNamespace` as `glue:DeleteDatabase`, `ListTables` as `glue:GetTables`, `CreateTable` as `glue:CreateTable`, `LoadTable` and `TableExists` as `glue:GetTable`, `UpdateTable` as `glue:UpdateTable`, and `DeleteTable` as `glue:DeleteTable`. Each is checked on the account's Data Catalog, `arn:aws:glue:<region>:<account>:catalog`, whichever catalog the prefix names: nothing AWS publishes says which Glue member an Iceberg path's prefix, namespace or table fills, so a grant or a deny scoped to a federated catalog, a database or a table does not apply on this endpoint. A Glue member a caller adds to an Iceberg request's body, such as `DatabaseInput` or `Tags`, is not read either: it names no resource and gives no condition key a value. Lake Formation permissions are not checked. The token Floci's own query engine attaches with is not checked again, Athena having checked its caller.
+Under IAM enforcement, each route is checked as the Glue operation AWS's [Glue Developer Guide](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html) documents it as, its IAM action and CloudTrail event: `GetConfig` as `glue:GetCatalog`, `ListNamespaces` and `LoadNamespaceMetadata` as `glue:GetDatabase`, `CreateNamespace` as `glue:CreateDatabase`, `UpdateNamespaceProperties` as `glue:UpdateDatabase`, `DeleteNamespace` as `glue:DeleteDatabase`, `ListTables` as `glue:GetTables`, `CreateTable` as `glue:CreateTable`, `LoadTable` and `TableExists` as `glue:GetTable`, `UpdateTable` as `glue:UpdateTable`, and `DeleteTable` as `glue:DeleteTable`. Each is checked on the account's Data Catalog, `arn:aws:glue:<region>:<account>:catalog`, whichever catalog the prefix names: nothing AWS publishes says which Glue member an Iceberg path's prefix, namespace or table fills, so a grant or a deny scoped to a federated catalog, a database or a table does not apply on this endpoint. A Glue member a caller adds to an Iceberg request's body, such as `DatabaseInput` or `Tags`, is not read either: it names no resource and gives no condition key a value. A request its policies refuse is answered in the Iceberg REST error model, as AWS answers it, so an Iceberg client reads it as a forbidden error: HTTP 403 with `{"error":{"message":"User: <caller ARN> is not authorized to perform: glue:GetDatabase on resource: <catalog ARN> because no identity-based policy allows the glue:GetDatabase action","type":"AccessDeniedException","code":403}}`, and to a `HEAD` the status alone. A request refused for its credentials or signature (an unknown or inactive access key, an expired session, an incomplete signature) keeps the AWS JSON error. Lake Formation permissions are not checked. The token Floci's own query engine attaches with is not checked again, Athena having checked its caller.
 
 Not yet: Other accounts' catalogs are not served. DuckDB signs SigV4 catalog requests only over HTTPS, so DuckDB attaches this endpoint with SigV4 only when Floci serves TLS (`floci.tls.enabled`).
 
@@ -381,7 +444,9 @@ Not yet: Other accounts' catalogs are not served. DuckDB signs SigV4 catalog req
 aws glue create-catalog --cli-input-json '{"Name":"s3tablescatalog","CatalogInput":{"FederatedCatalog":{"Identifier":"arn:aws:s3tables:us-east-1:000000000000:bucket/*","ConnectionName":"aws:s3tables"},"AllowFullTableExternalDataAccess":"True"}}'
 ```
 
-Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables` and `GetTable` its tables, read from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables`, `GetTable` and `SearchTables` read its tables from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+
+Catalog-scoped database, table, partition, version, column-statistics and user-defined-function operations without a federated implementation reject a non-default `CatalogId` before accessing the account's default catalog. This includes the seven connection actions and `GetDataCatalogEncryptionSettings` and `PutDataCatalogEncryptionSettings`. `BatchDeleteConnection` reports each name in `Errors` without deleting it; `DeleteConnection` reports `EntityNotFoundException`. Catalog management and the federated read operations described above remain available. Omitting `CatalogId` or using the account ID continues to select the default catalog.
 
 ## Configuration
 

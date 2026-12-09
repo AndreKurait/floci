@@ -1,12 +1,17 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.testing.MutableClock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.time.Duration;
+
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -15,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SqsFifoIntegrationTest {
 
     private static String queueUrl;
+
+    @Inject
+    MutableClock clock;
 
     @Test
     @Order(1)
@@ -154,7 +162,7 @@ class SqsFifoIntegrationTest {
 
     @Test
     @Order(8)
-    void delayedMessageDoesNotBlockVisibleMessageInSameGroup() throws InterruptedException {
+    void delayedMessageDoesNotBlockVisibleMessageInSameGroup() {
         // Issue #2104: a message still waiting out DelaySeconds must not lock
         // its message group — only in-flight messages do.
         String delayQueueUrl = given()
@@ -183,7 +191,19 @@ class SqsFifoIntegrationTest {
         .then()
             .statusCode(200);
 
-        Thread.sleep(1100);
+        // Let A leave its delay on the service clock before B enters the same group.
+        clock.advance(Duration.ofSeconds(1));
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20)).untilAsserted(() ->
+                given()
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "GetQueueAttributes")
+                    .formParam("QueueUrl", delayQueueUrl)
+                    .formParam("AttributeName.1", "ApproximateNumberOfMessagesDelayed")
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(200)
+                    .body("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value", equalTo("0")));
 
         given()
             .contentType("application/x-www-form-urlencoded")

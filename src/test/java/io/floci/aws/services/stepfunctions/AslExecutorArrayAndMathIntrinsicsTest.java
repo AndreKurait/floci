@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorArrayAndMathIntrinsicsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -465,5 +466,13 @@ class AslExecutorArrayAndMathIntrinsicsTest {
         executor.executeSync(sm, exec, history, (updated, events) -> {
         });
         return exec;
+    }
+
+
+    @Test
+    void anArrayIndexTooLargeForAnIntResolvesToNothing() throws Exception {
+        JsonNode root = mapper.readTree("{\"a\":[1,2]}");
+        assertTrue(executor.resolvePathNode("$.a[99999999999]", root).isMissingNode());
+        assertEquals(2, executor.resolvePathNode("$.a[1]", root).asInt());
     }
 }

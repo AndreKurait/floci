@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -55,7 +56,7 @@ class AutoScalingCapacitySuspensionTest {
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
         reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
-        when(ec2.isInstanceContainerRunning(anyString())).thenReturn(true);
+        when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));
         LaunchTemplate template = new LaunchTemplate();
@@ -151,8 +152,10 @@ class AutoScalingCapacitySuspensionTest {
                 suspensionThread.set(Thread.currentThread());
                 service.suspendProcesses(REGION, "suspended-group", allProcesses ? List.of() : List.of(process));
             });
-            await().atMost(Duration.ofSeconds(5)).until(() -> suspension.isDone()
-                    || suspensionThread.get() != null && suspensionThread.get().getState() == Thread.State.BLOCKED);
+            await().atMost(Duration.ofSeconds(5))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .until(() -> suspension.isDone()
+                            || suspensionThread.get() != null && suspensionThread.get().getState() == Thread.State.BLOCKED);
             assertFalse(suspension.isDone(), "Suspension must wait for the capacity operation it raced");
             workers.submit(() -> service.suspendProcesses(REGION, "unrelated-group", List.of(process)))
                     .get(5, TimeUnit.SECONDS);

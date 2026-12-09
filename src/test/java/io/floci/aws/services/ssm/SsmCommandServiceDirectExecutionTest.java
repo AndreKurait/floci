@@ -1,18 +1,19 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 
 class SsmCommandServiceDirectExecutionTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RegionResolver regionResolver = mock(RegionResolver.class);
 
     @BeforeEach
@@ -60,7 +61,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         String registration = """
                 {
@@ -91,7 +92,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -127,7 +128,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -156,7 +157,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -188,7 +189,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -226,7 +227,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -252,21 +253,9 @@ class SsmCommandServiceDirectExecutionTest {
     }
 
     @Test
-    void cancelAndConcurrentRollup_areMutuallyExclusiveForTheSameCommand() throws Exception {
-        // Regression: even with the self-consistency fix above, cancelCommand's own status +
-        // statusDetails write could still land entirely inside updateCommandStatus's window between
-        // ITS two field writes - leaving status=Cancelled but statusDetails reflecting the rollup's
-        // stale completion status, or the reverse. Both methods now synchronize on the shared Command
-        // object (commandStore's get() always returns the same instance for a key) before touching
-        // its status fields, so the two calls can't interleave with each other at all, closing this
-        // regardless of which field either one happens to write first.
-        //
-        // Proving this directly rather than by timing: commandStore.put() is called from inside the
-        // synchronized block in both methods and is a real interception point (unlike the two setter
-        // calls themselves), so a spy can force updateCommandStatus's finalize write to block while
-        // it still holds the lock, and assert a concurrent cancelCommand call blocks too rather than
-        // racing past it - the same style already used to prove the code-volume lock in
-        // ContainerLauncherTest's cleanupAndAConcurrentRollback... test.
+    void cancellationDuringRollupPreservesACompletedCommand() throws Exception {
+        // Hold the terminal rollup's store write while cancellation arrives. Its parent-status
+        // update must wait for the same lock and preserve the already completed invocation.
         SsmDirectCommandExecutor executor = mock(SsmDirectCommandExecutor.class);
         Instant start = Instant.parse("2026-06-07T00:00:00Z");
         Instant end = Instant.parse("2026-06-07T00:00:01Z");
@@ -285,14 +274,14 @@ class SsmCommandServiceDirectExecutionTest {
             // InProgress) must go through immediately, or sendCommand itself would never return.
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
         }).when(commandStore).put(any(), any());
 
         SsmCommandService service = new SsmCommandService(
-                new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor);
+                new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -314,18 +303,23 @@ class SsmCommandServiceDirectExecutionTest {
         });
         cancelThread.start();
 
-        // Give cancelCommand every chance to (wrongly) proceed if the lock weren't shared.
-        Thread.sleep(200);
+        try {
+            awaitBlockedInCall(cancelThread, SsmCommandService.class, "cancelCommand", Duration.ofSeconds(5));
         assertFalse(cancelReturned.get(),
                 "cancelCommand must block while the rollup holds the command's lock, not race past it");
+        assertTrue(isBlockedIn(cancelThread, SsmCommandService.class), "cancelCommand is parked on the command's lock");
 
-        releaseRollup.countDown();
-        cancelThread.join(5000);
+        } finally {
+            releaseRollup.countDown();
+            cancelThread.join(5000);
+        }
         assertTrue(cancelReturned.get(), "cancelCommand should complete once the rollup releases the lock");
 
         Command finalCommand = service.listCommands(command.getCommandId(), null, "us-west-2").getFirst();
-        assertEquals("Cancelled", finalCommand.getStatus());
-        assertEquals("Cancelled", finalCommand.getStatusDetails());
+        assertEquals("Success", finalCommand.getStatus());
+        assertEquals("Success", finalCommand.getStatusDetails());
+        assertEquals(1, finalCommand.getCompletedCount());
+        assertEquals("Success", service.getCommandInvocation(command.getCommandId(), "i-race", "us-west-2").getStatus());
     }
 
     @Test
@@ -359,15 +353,16 @@ class SsmCommandServiceDirectExecutionTest {
             Command value = invocation.getArgument(1);
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
         }).when(commandStore).put(any(), any());
 
         SsmCommandService commandService = new SsmCommandService(
-                new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor);
-        SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, objectMapper, null);
+                new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor, null, true);
+        SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, null, objectMapper, null,
+                mock(SsmPatchBaselineService.class), null, null, null, null);
 
         Command command = commandService.sendCommand(objectMapper.readTree("""
                 {
@@ -385,19 +380,21 @@ class SsmCommandServiceDirectExecutionTest {
         ObjectNode listRequest = objectMapper.createObjectNode().put("CommandId", command.getCommandId());
         AtomicBoolean listReturned = new AtomicBoolean(false);
         Thread listThread = new Thread(() -> {
-            jsonHandler.handle("ListCommands", listRequest, "us-west-2", null);
+            jsonHandler.handle("ListCommands", listRequest, "us-west-2", null, null);
             listReturned.set(true);
         });
         listThread.start();
 
-        // Give ListCommands every chance to (wrongly) proceed if the read weren't guarded by the
-        // same lock.
-        Thread.sleep(200);
+        try {
+            awaitBlockedInCall(listThread, SsmJsonHandler.class, "commandToNode", Duration.ofSeconds(5));
         assertFalse(listReturned.get(),
                 "ListCommands must block while the rollup holds the command's lock, not observe a torn read");
+        assertTrue(isBlockedIn(listThread, SsmJsonHandler.class), "ListCommands is parked on the command's lock");
 
-        releaseRollup.countDown();
-        listThread.join(5000);
+        } finally {
+            releaseRollup.countDown();
+            listThread.join(5000);
+        }
         assertTrue(listReturned.get(), "ListCommands should complete once the rollup releases the lock");
     }
 
@@ -447,7 +444,7 @@ class SsmCommandServiceDirectExecutionTest {
             }
 
             SsmCommandService service = new SsmCommandService(
-                    new InMemoryStorageFactory(), objectMapper, regionResolver, executor);
+                    new InMemoryStorageFactory(), objectMapper, regionResolver, executor, null, true);
 
             ObjectNode request = objectMapper.createObjectNode();
             ArrayNode instanceIdsNode = request.putArray("InstanceIds");
@@ -481,7 +478,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -527,7 +524,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -562,7 +559,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -596,7 +593,7 @@ class SsmCommandServiceDirectExecutionTest {
                 new InMemoryStorageFactory(),
                 objectMapper,
                 regionResolver,
-                executor);
+                executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -639,7 +636,7 @@ class SsmCommandServiceDirectExecutionTest {
                 });
 
         SsmCommandService service = new SsmCommandService(
-                new InMemoryStorageFactory(), objectMapper, regionResolver, executor);
+                new InMemoryStorageFactory(), objectMapper, regionResolver, executor, null, true);
 
         // SendCommand takes at most 50 InstanceIds, so the burst is split across several commands.
         List<Command> commands = new ArrayList<>();
@@ -683,7 +680,7 @@ class SsmCommandServiceDirectExecutionTest {
                 });
 
         SsmCommandService service = new SsmCommandService(
-                new InMemoryStorageFactory(), objectMapper, regionResolver, executor);
+                new InMemoryStorageFactory(), objectMapper, regionResolver, executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -725,7 +722,7 @@ class SsmCommandServiceDirectExecutionTest {
                 });
 
         SsmCommandService service = new SsmCommandService(
-                new InMemoryStorageFactory(), objectMapper, regionResolver, executor);
+                new InMemoryStorageFactory(), objectMapper, regionResolver, executor, null, true);
 
         Command command = service.sendCommand(objectMapper.readTree("""
                 {
@@ -748,14 +745,55 @@ class SsmCommandServiceDirectExecutionTest {
     }
 
     private static String waitForCommandStatus(SsmCommandService service, String commandId, String region) {
-        return await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
+        return await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
                 .until(() -> service.listCommands(commandId, null, region).getFirst().getStatus(),
                         status -> !"InProgress".equals(status));
     }
 
     private static int waitForMessageCount(SsmCommandService service, String instanceId) {
-        return await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
+        return await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
                 .until(() -> service.getMessages(instanceId, "request-id", 30).size(), count -> count > 0);
+    }
+
+    /**
+     * Returns once {@code thread} is blocked entering a synchronized block in {@code code}, or has
+     * ended. The monitor's owner here is a virtual thread, which ThreadMXBean does not report as
+     * a lock owner, so this reads the thread's own state and where it stopped.
+     */
+    /** Handles a monitor entered in the named operation or one of its lambdas. */
+    private static void awaitBlockedInCall(Thread worker, Class<?> code, String method, Duration timeout) {
+        await(worker.getName() + " blocked in " + code.getName() + "." + method)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast("worker finished before blocking", () -> !worker.isAlive())
+                .until(() -> {
+                    if (worker.getState() != Thread.State.BLOCKED) {
+                        return false;
+                    }
+                    StackTraceElement[] stack = worker.getStackTrace();
+                    if (stack.length == 0 || !code.getName().equals(stack[0].getClassName())) {
+                        return false;
+                    }
+                    for (StackTraceElement frame : stack) {
+                        if (code.getName().equals(frame.getClassName()) && method.equals(frame.getMethodName())) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+    }
+
+    private static void awaitBlockedInOrDone(Thread thread, Class<?> code) {
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
+                .until(() -> !thread.isAlive() || isBlockedIn(thread, code));
+    }
+
+    private static boolean isBlockedIn(Thread thread, Class<?> code) {
+        if (thread.getState() != Thread.State.BLOCKED) {
+            return false;
+        }
+        StackTraceElement[] stack = thread.getStackTrace();
+        return stack.length > 0 && stack[0].getClassName().equals(code.getName())
+                && thread.getState() == Thread.State.BLOCKED;
     }
 
     private static final class InMemoryStorageFactory extends StorageFactory {

@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,6 +73,52 @@ class EksPodNetworkRoutingTest {
                 EksPodNetworkRouting.buildImdsForwardCommand("10.0.1.224/28,bogus", true, "10.0.0.5", 9169));
         assertThrows(IllegalArgumentException.class, () ->
                 EksPodNetworkRouting.buildImdsForwardCommand("10.0.1.224/28,", true, "10.0.0.5", 9169));
+    }
+
+    /**
+     * Port 443 of the node's VPC address goes to the API server, for connections from outside and the node's own, and
+     * stops once private access is off.
+     */
+    @Test
+    void thePrivateEndpointAnswersOnPort443OfTheNodesAddressUntilItIsOff() {
+        String rule = "-d 10.61.1.10/32 -p tcp --dport 443 -j REDIRECT --to-ports 6443";
+        String find = "IPTABLES=$(command -v iptables 2>/dev/null || command -v /bin/aux/iptables 2>/dev/null || true)";
+
+        assertEquals(String.join("\n",
+                "set -eu",
+                find,
+                "if [ -z \"$IPTABLES\" ]; then",
+                "  echo 'iptables not found in container' >&2",
+                "  exit 1",
+                "fi",
+                "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
+                "$IPTABLES -t nat -I PREROUTING 1 " + rule,
+                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi",
+                "$IPTABLES -t nat -I OUTPUT 1 " + rule),
+                EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, true)[2]);
+        assertEquals(String.join("\n",
+                "set -eu",
+                find,
+                "if [ -z \"$IPTABLES\" ]; then",
+                "  exit 0",
+                "fi",
+                "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
+                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi"),
+                EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, false)[2]);
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10; id", 6443, true));
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand(null, 6443, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 0, true));
     }
 
     @Test
@@ -197,7 +245,9 @@ class EksPodNetworkRoutingTest {
      * forward stops it, while its PID file still names it, and takes its address off the loopback. The forward runs
      * traced, so the test sees the {@code kill} it sends.
      */
+    // The shell identifies the relay through /proc/<pid>/comm and cmdline, which only Linux has.
     @Test
+    @EnabledOnOs(OS.LINUX)
     void imdsForwardRetiresTheRelayAnOlderFlociRan(@TempDir Path dir) throws Exception {
         Path bin = fakeStockNode(dir);
         HelperShellFixture.writeTool(bin, "ip", "echo \"$*\" >> '" + dir.resolve("ip-calls") + "'\n"
@@ -242,7 +292,9 @@ class EksPodNetworkRoutingTest {
      * the rules in front of it went: the removal stops it, while its PID file still names it, and takes its address
      * off the loopback. The removal runs traced, so the test sees the {@code kill} it sends.
      */
+    // The shell identifies the relay through /proc/<pid>/comm and cmdline, which only Linux has.
     @Test
+    @EnabledOnOs(OS.LINUX)
     void podIdentityRemovalRetiresTheRelayAnOlderFlociRan(@TempDir Path dir) throws Exception {
         Path bin = fakeStockNode(dir);
         HelperShellFixture.writeTool(bin, "ip", "echo \"$*\" >> '" + dir.resolve("ip-calls") + "'\n"
@@ -273,7 +325,9 @@ class EksPodNetworkRoutingTest {
      * A PID file that names another process, here a socat relaying IMDS, leaves that process running: the traced
      * removal sends it no {@code kill}.
      */
+    // The shell identifies the relay through /proc/<pid>/comm and cmdline, which only Linux has.
     @Test
+    @EnabledOnOs(OS.LINUX)
     void podIdentityRemovalLeavesTheProcessAStalePidFileNames(@TempDir Path dir) throws Exception {
         Path bin = fakeStockNode(dir);
         Process imdsRelay = startFakeRelay(bin, "169.254.169.254");

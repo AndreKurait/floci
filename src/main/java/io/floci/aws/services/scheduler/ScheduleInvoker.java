@@ -1,18 +1,18 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -25,10 +25,14 @@ import io.floci.aws.services.sns.SnsMessageAttributes;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -52,6 +56,7 @@ import java.util.UUID;
 public class ScheduleInvoker {
 
     private static final Logger LOG = Logger.getLogger(ScheduleInvoker.class);
+    private static final String UNIVERSAL_TARGET_MARKER = ":" + SchedulerResourceType.AWS_SDK_TARGET.prefix();
 
     static final String CONTEXT_SCHEDULE_ARN = "<aws.scheduler.schedule-arn>";
     static final String CONTEXT_SCHEDULED_TIME = "<aws.scheduler.scheduled-time>";
@@ -118,7 +123,7 @@ public class ScheduleInvoker {
         String region = regionResolver.regionOf(schedule.getArn());
         String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
         if (isUniversalTarget(arn)) {
-            invokeUniversalTarget(arn.substring(arn.indexOf(":aws-sdk:") + ":aws-sdk:".length()),
+            invokeUniversalTarget(arn.substring(arn.indexOf(UNIVERSAL_TARGET_MARKER) + UNIVERSAL_TARGET_MARKER.length()),
                     input, region, schedule.getAccountId(), target.getRoleArn());
             return universalTargetRequest(input);
         }
@@ -226,7 +231,7 @@ public class ScheduleInvoker {
             if (arn.contains(":sqs:")) {
                 return SQS;
             }
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (arn.contains(":lambda:") || arn.contains(":" + LambdaResourceType.FUNCTION.prefix())) {
                 return LAMBDA;
             }
             if (arn.contains(":sns:")) {
@@ -252,7 +257,7 @@ public class ScheduleInvoker {
      * "aws-sdk:sns:publish" contains ":sns:").
      */
     private static boolean isUniversalTarget(String arn) {
-        return arn.contains(":aws-sdk:");
+        return arn.contains(UNIVERSAL_TARGET_MARKER);
     }
 
     private String universalTargetRequest(String input) {
@@ -490,11 +495,11 @@ public class ScheduleInvoker {
         if (attrsNode == null || !attrsNode.isObject()) {
             return attributes;
         }
-        attrsNode.fields().forEachRemaining(entry -> {
+        attrsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            String dataType = valueNode.path("DataType").asText(null);
-            String stringValue = valueNode.path("StringValue").asText(null);
-            String binaryValueText = valueNode.path("BinaryValue").asText(null);
+            String dataType = JsonNodes.asText(valueNode.path("DataType"), null);
+            String stringValue = JsonNodes.asText(valueNode.path("StringValue"), null);
+            String binaryValueText = JsonNodes.asText(valueNode.path("BinaryValue"), null);
             if (dataType == null) {
                 return;
             }
@@ -514,11 +519,11 @@ public class ScheduleInvoker {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value != null && !value.isNull() ? value.asText() : null;
+        return value != null && !value.isNull() ? JsonNodes.asText(value) : null;
     }
 
     private static boolean isEventBridgePutEventsArn(String arn) {
-        return arn.contains(":events:") && arn.contains(":event-bus/");
+        return arn.contains(":events:") && arn.contains((":" + EventBridgeResourceType.EVENT_BUS.prefix()));
     }
 
     private static boolean isStateMachineArn(String arn) {
@@ -526,7 +531,7 @@ public class ScheduleInvoker {
             return false;
         }
         String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
+        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
         return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
@@ -537,7 +542,7 @@ public class ScheduleInvoker {
     /** One PutEvents entry for an event-bus target, as delivered and as reported in diagnostics. */
     private Map<String, Object> eventBridgeEntry(Target target, String payload) {
         String busArn = target.getArn();
-        String busName = busArn.substring(busArn.indexOf(":event-bus/") + ":event-bus/".length());
+        String busName = busArn.substring(busArn.indexOf((":" + EventBridgeResourceType.EVENT_BUS.prefix())) + (1 + EventBridgeResourceType.EVENT_BUS.prefix().length()));
 
         // AWS requires DetailType and Source on the target's EventBridgeParameters for
         // event-bus targets; honor them. Keep the historical defaults as a fallback for

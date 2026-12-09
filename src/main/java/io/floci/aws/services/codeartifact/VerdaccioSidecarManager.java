@@ -22,7 +22,7 @@ import java.util.UUID;
 /**
  * Starts and stops one Verdaccio container per CodeArtifact npm repository, unlike Reposilite's one
  * shared instance. The HTTP protocol lives in {@link VerdaccioSidecarClient}. Implements
- * {@link ContainerTeardown} so reset, nuke, and shutdown stop every container this manager started.
+ * {@link ContainerTeardown} so reset and shutdown stop every container this manager started.
  */
 @ApplicationScoped
 public class VerdaccioSidecarManager implements ContainerTeardown {
@@ -92,7 +92,7 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
      * returns point back through Floci's proxy.
      */
     public String ensureReady(String npmRepositoryId, String publicUrl) {
-        return pool.ensureReady(npmRepositoryId, () -> startContainer(npmRepositoryId, publicUrl));
+        return lease.ensureReady(npmRepositoryId, () -> startContainer(npmRepositoryId, publicUrl));
     }
 
     /** Stops and removes the container for one npm repository, if one was ever started. */
@@ -157,7 +157,7 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
             LOG.infov("Verdaccio sidecar for npm repository {0} is ready at {1}", npmRepositoryId, url);
             return new PerKeyContainerPool.StartedContainer(containerId, url);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            pool.removeFailedStart(npmRepositoryId, containerId, e);
             throw e;
         }
     }
@@ -172,6 +172,11 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
         RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, CONFIG_REMOTE_DIR,
                 CONFIG_FILE_NAME, CONFIG_YAML.getBytes(StandardCharsets.UTF_8), 0644,
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
+    }
+
+    @Override
+    public void beginShutdown() {
+        lease.beginShutdown();
     }
 
     @Override

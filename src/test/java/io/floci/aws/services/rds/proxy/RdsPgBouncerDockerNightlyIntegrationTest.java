@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -18,7 +19,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.Closeable;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 
+import static io.floci.aws.testing.RdsRequests.createPostgresInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,20 +60,11 @@ class RdsPgBouncerDockerNightlyIntegrationTest {
     void freshPgBouncerServerLoginsKeepWorking(String serverTlsMode) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String dbId = "pgbouncer-" + suffix;
-        int proxyPort = rds("CreateDBInstance")
-                .formParam("DBInstanceIdentifier", dbId)
-                .formParam("Engine", "postgres")
-                .formParam("MasterUsername", "master")
-                .formParam("MasterUserPassword", "Master123!")
-                .formParam("DBName", "appdb")
-                .formParam("AllocatedStorage", "20")
-                .formParam("DBInstanceClass", "db.t3.micro")
-                .when().post("/").then().statusCode(200).extract().xmlPath()
-                .getInt("CreateDBInstanceResponse.CreateDBInstanceResult.DBInstance.Endpoint.Port");
+        int proxyPort = createPostgresInstance(dbId, "master", "Master123!", false);
         ContainerInfo pooler = null;
         Closeable poolerLogs = null;
         try {
-            try (Connection connection = DriverManager.getConnection(jdbcUrl("127.0.0.1", proxyPort),
+            try (Connection connection = JdbcConnections.open(jdbcUrl("127.0.0.1", proxyPort),
                     credentials("master", "Master123!"));
                  Statement statement = connection.createStatement()) {
                 statement.execute("CREATE ROLE app_user LOGIN PASSWORD 'Application123!'");
@@ -111,7 +103,7 @@ class RdsPgBouncerDockerNightlyIntegrationTest {
             // prove that every iteration authenticates again rather than reusing a warm session.
             Set<Integer> backends = new HashSet<>();
             for (int i = 0; i < 30; i++) {
-                try (Connection connection = DriverManager.getConnection(jdbcUrl(endpoint.host(), endpoint.port()),
+                try (Connection connection = JdbcConnections.open(jdbcUrl(endpoint.host(), endpoint.port()),
                         credentials("app_user", "Application123!"));
                      Statement statement = connection.createStatement();
                      ResultSet result = statement.executeQuery("SELECT current_user, pg_backend_pid()")) {
@@ -145,7 +137,7 @@ class RdsPgBouncerDockerNightlyIntegrationTest {
     }
 
     private static boolean acceptsLogin(EndpointInfo endpoint) {
-        try (Connection connection = DriverManager.getConnection(jdbcUrl(endpoint.host(), endpoint.port()),
+        try (Connection connection = JdbcConnections.open(jdbcUrl(endpoint.host(), endpoint.port()),
                 credentials("app_user", "Application123!"));
              Statement statement = connection.createStatement()) {
             return statement.execute("SELECT 1");

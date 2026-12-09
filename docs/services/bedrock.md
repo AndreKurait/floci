@@ -6,6 +6,21 @@
 This page covers the Bedrock control plane. Model invocation is a separate service
 that shares the same signing name: see [Bedrock Runtime](bedrock-runtime.md).
 
+## Account-level guardrail configurations
+
+`PUT /enforcedGuardrailsConfiguration` creates a configuration, or replaces the
+configuration named by `configId`. It references an existing numerical guardrail
+version and records the caller identity. `GET /enforcedGuardrailsConfiguration`
+returns one configuration per page, with an opaque `nextToken` when another page
+exists. `DELETE /enforcedGuardrailsConfiguration/{configId}` removes it.
+
+Configuration storage is scoped to the calling account and Region. These are
+control-plane records: inference-time enforcement is not implemented. Model ID
+patterns, conflicts between multiple configurations in one Region, and cascading
+deletion of a referenced guardrail version are not implemented. Deleting a referenced
+guardrail version, or its whole guardrail, is rejected until callers remove or replace
+every configuration that references it.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -26,6 +41,9 @@ that shares the same signing name: see [Bedrock Runtime](bedrock-runtime.md).
 | `PutResourcePolicy` | Attach a resource-based policy to a guardrail or a guardrail profile (`POST /resource-policy`) |
 | `GetResourcePolicy` | Read the resource-based policy of a guardrail or a guardrail profile |
 | `DeleteResourcePolicy` | Remove the resource-based policy of a guardrail or a guardrail profile |
+| `PutEnforcedGuardrailConfiguration` | Create or replace an account and Region configuration referencing a numerical guardrail version |
+| `ListEnforcedGuardrailsConfiguration` | List the calling account and Region's configurations, one per page |
+| `DeleteEnforcedGuardrailConfiguration` | Delete a configuration by its `configId` |
 | `TagResource` | Tag a guardrail or application inference profile (`POST /tagResource`) |
 | `UntagResource` | Remove tags from a guardrail or application inference profile (`POST /untagResource`) |
 | `ListTagsForResource` | List a guardrail's or application inference profile's tags (`POST /listTagsForResource`) |
@@ -106,10 +124,20 @@ generated tables like other services' requests: `GetGuardrail` on the guardrail 
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
 application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
-from those tags. The tables do not read the model an `InvokeModel` or
-`InvokeModelWithResponseStream` request names, so those two are checked on the account's
-`marketplace/model-endpoint/all-access` resource, the one type of their actions that names no
-model.
+from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
+`ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
+pages say they require: none of them is an IAM action of its own, so a policy naming
+`bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse` or
+`ConverseStream` is also checked on the project its `projectIdentifier` names, and one leaving
+it out on the account's default project, `project/default`, as those pages say. All three are
+checked on the foundation model or inference profile their `modelId` names, as those pages'
+notes say, and an inference profile on the foundation model of each Region it routes to as
+well, as the Bedrock guide says. They are not checked on the account's
+`marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
+use, so a grant of the model and the project covers them. The tables do not read the model an
+`InvokeModel` or `InvokeModelWithResponseStream` request names, so those two actions are
+checked on the account's `marketplace/model-endpoint/all-access` resource, the one type of
+their actions that names no model.
 
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change
@@ -121,10 +149,11 @@ those tags, as `TagResource` and `UntagResource` do.
 `bedrock/model-catalog.yaml`. System-defined inference profiles come from the same seed,
 while application inference profiles are created and stored by the Bedrock control plane.
 The catalog is a seed rather than a mirror of AWS: a few real models (Amazon Nova Micro,
-Nova Lite and Nova Pro, Titan Text Embeddings V2, Llama 3.1 8B Instruct and Claude Sonnet 4.5)
+Nova Lite and Nova Pro, Titan Text Embeddings V2, Llama 3.1 8B Instruct, Claude Sonnet 4.5 and Claude Sonnet 4.6)
 with the modalities, streaming support, lifecycle status and Regional availability their
 [model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html) publish,
-and selected US and EU system-defined inference profiles. Nova Pro is seeded for its
+and selected system-defined inference profiles (US and EU, plus AU, JP and global for
+Claude Sonnet 4.6). Nova Pro is seeded for its
 direct In-Region availability; its system-defined inference profiles are not seeded.
 
 The answers depend on the calling Region, as on AWS:

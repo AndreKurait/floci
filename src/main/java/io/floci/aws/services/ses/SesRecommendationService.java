@@ -97,7 +97,7 @@ public class SesRecommendationService {
         List<Recommendation> recommendations = new ArrayList<>();
         for (Identity identity : advised) {
             String domain = identity.getIdentity();
-            String arn = AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + domain).toString();
+            String arn = AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + domain).toString();
             List<Finding> findings = SesRecommendations.findings(identity,
                     txtRecordNames.contains(
                             SesIdentityService.normalizeDnsName(SesRecommendations.dmarcRecordName(domain))),

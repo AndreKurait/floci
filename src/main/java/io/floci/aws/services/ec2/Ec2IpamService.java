@@ -1,13 +1,11 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.AsnAssociation;
 import io.floci.aws.services.ec2.model.Ipam;
@@ -16,11 +14,13 @@ import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
 import io.floci.aws.services.ec2.model.IpamScope;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -271,7 +271,8 @@ public class Ec2IpamService {
         }
         Ipam ipam = new Ipam();
         ipam.setIpamId("ipam-" + randomHex(17));
-        ipam.setIpamArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId, "ipam/" + ipam.getIpamId()).toString());
+        ipam.setIpamArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId,
+                Ec2ResourceType.IPAM.prefix() + ipam.getIpamId()).toString());
         ipam.setOwnerId(ownerId);
         ipam.setRegion(region);
         ipam.setDescription(description);
@@ -294,7 +295,8 @@ public class Ec2IpamService {
     private static IpamScope defaultScope(Ipam ipam, String ownerId, String scopeType) {
         IpamScope scope = new IpamScope();
         scope.setIpamScopeId("ipam-scope-" + randomHex(17));
-        scope.setIpamScopeArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(ipam.getRegion()), "ec2", ownerId, "ipam-scope/" + scope.getIpamScopeId()).toString());
+        scope.setIpamScopeArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(ipam.getRegion()), "ec2", ownerId,
+                Ec2ResourceType.IPAM_SCOPE.prefix() + scope.getIpamScopeId()).toString());
         scope.setIpamId(ipam.getIpamId());
         scope.setScopeType(scopeType);
         scope.setDefault(true);
@@ -510,7 +512,8 @@ public class Ec2IpamService {
         }
         IpamPool pool = new IpamPool();
         pool.setIpamPoolId("ipam-pool-" + randomHex(17));
-        pool.setIpamPoolArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId, "ipam-pool/" + pool.getIpamPoolId()).toString());
+        pool.setIpamPoolArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId,
+                Ec2ResourceType.IPAM_POOL.prefix() + pool.getIpamPoolId()).toString());
         pool.setIpamId(ipamIdOfScope(ipamScopeId));
         pool.setIpamScopeId(ipamScopeId);
         pool.setOwnerId(ownerId);
@@ -716,6 +719,14 @@ public class Ec2IpamService {
             if (!inSource) {
                 throw new AwsException("InvalidParameterValue",
                         "CIDR " + cidr + " is not within the provisioned CIDRs of source pool "
+                                + pool.getSourceIpamPoolId() + ".", 400);
+            }
+            // Space the source already gave away, to an allocation or to any pool drawing on it,
+            // cannot be given a second time.
+            boolean taken = occupiedSpace(source).stream().anyMatch(occupied -> Ipv4Cidrs.overlaps(occupied, cidr));
+            if (taken) {
+                throw new AwsException("InvalidParameterValue",
+                        "CIDR " + cidr + " overlaps space already in use in source pool "
                                 + pool.getSourceIpamPoolId() + ".", 400);
             }
         } else {

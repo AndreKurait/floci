@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -16,6 +15,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +50,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
 
     private static final String SERVICE_TOKEN =
             "arn:aws:lambda:us-east-1:000000000000:function:delete-during-create";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final CountDownLatch createReceived = new CountDownLatch(1);
@@ -71,7 +73,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    String requestType = event.get("RequestType").asText();
+                    String requestType = event.get("RequestType").asString();
                     requests.add(requestType);
                     if ("Create".equals(requestType)) {
                         createReceived.countDown();
@@ -98,16 +100,28 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         cfn(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", template(topicName, exportName)));
         String stackId = stackId(stackName);
-        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create",
+                "ClientRequestToken", "held-create-token"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
 
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+        cfn(Map.of("Action", "DeleteStack", "StackName", stackName,
+                "ClientRequestToken", "deferred-delete-token"));
+        assertEquals("held-create-token", cloudFormationService.describeStacks(stackId, "us-east-1")
+                .getFirst().getClientRequestToken());
+        assertTrue(cloudFormationService.describeStackEvents(stackId, "us-east-1").stream()
+                .noneMatch(event -> "deferred-delete-token".equals(event.getClientRequestToken())));
         releaseCreate.countDown();
 
         assertTrue(deleteReceived.await(10, TimeUnit.SECONDS),
                 "the custom resource the create built was never deleted: " + requests);
         CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
         assertEquals(List.of("Create", "Delete"), requests);
+        for (StackEvent event : cloudFormationService.describeStackEvents(stackId, "us-east-1")) {
+            if (!"REVIEW_IN_PROGRESS".equals(event.getResourceStatus())) {
+                assertEquals(event.getResourceStatus().startsWith("DELETE_")
+                        ? "deferred-delete-token" : "held-create-token", event.getClientRequestToken());
+            }
+        }
         assertFalse(topicExists(topicName), "the resource after the custom resource was created");
         assertFalse(cfn(Map.of("Action", "ListExports")).contains(exportName), "the export was registered");
 
@@ -200,11 +214,11 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
     private static void respond(JsonNode event) {
         ObjectNode response = MAPPER.createObjectNode()
                 .put("Status", "SUCCESS")
-                .put("RequestId", event.get("RequestId").asText())
-                .put("StackId", event.get("StackId").asText())
-                .put("LogicalResourceId", event.get("LogicalResourceId").asText())
+                .put("RequestId", event.get("RequestId").asString())
+                .put("StackId", event.get("StackId").asString())
+                .put("LogicalResourceId", event.get("LogicalResourceId").asString())
                 .put("PhysicalResourceId", "delete-during-create-probe");
-        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asText()).getPath())
+        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asString()).getPath())
                 .then().statusCode(200);
     }
 

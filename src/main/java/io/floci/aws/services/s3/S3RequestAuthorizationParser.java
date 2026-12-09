@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -21,13 +22,7 @@ final class S3RequestAuthorizationParser {
                     + "and X-Amz-Expires parameters.";
     static final int AUTHORIZATION_QUERY_PARAMETERS_ERROR_STATUS = 400;
 
-    private static final Set<String> REQUIRED_PRESIGNED_PARAMETERS = Set.of(
-            "X-Amz-Algorithm",
-            "X-Amz-Credential",
-            "X-Amz-Date",
-            "X-Amz-Expires",
-            "X-Amz-SignedHeaders",
-            "X-Amz-Signature");
+    private static final Set<String> REQUIRED_PRESIGNED_PARAMETERS = SigV4SignedRequest.REQUIRED_PRESIGN_PARAMETERS;
 
     private S3RequestAuthorizationParser() {
     }
@@ -71,14 +66,16 @@ final class S3RequestAuthorizationParser {
         if (authorization != null && !authorization.isBlank()) {
             String accessKeyId = extractAuthorizationHeaderAccessKeyId(authorization);
             if (accessKeyId == null) {
-                // Only SigV4 is parsed; unsupported schemes are reported as malformed auth.
+                // Unsupported schemes are reported as malformed auth.
                 String message = "The authorization header is malformed; the credential scope is invalid.";
                 throw new AwsException("AuthorizationHeaderMalformed", message, 400);
             }
             String sessionToken = !isBlank(headerSessionToken)
                     ? headerSessionToken
                     : queryParameters.getFirst("X-Amz-Security-Token");
-            return new S3Service.RequestAuthorization(true, accessKeyId, sessionToken);
+            String trimmed = authorization.trim();
+            return new S3Service.RequestAuthorization(true, accessKeyId, sessionToken, null,
+                    trimmed.substring(0, trimmed.indexOf(' ')));
         }
 
         if (queryParameters.containsKey("X-Amz-Algorithm")) {
@@ -89,7 +86,8 @@ final class S3RequestAuthorizationParser {
                         AUTHORIZATION_QUERY_PARAMETERS_ERROR_STATUS);
             }
             return new S3Service.RequestAuthorization(
-                    true, accessKeyId, queryParameters.getFirst("X-Amz-Security-Token"));
+                    true, accessKeyId, queryParameters.getFirst("X-Amz-Security-Token"), null,
+                    queryParameters.getFirst("X-Amz-Algorithm"));
         }
 
         return S3Service.RequestAuthorization.unsigned();

@@ -1,15 +1,16 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -170,6 +171,14 @@ public class SesCvetService implements SesTaggable {
      */
     public Optional<CustomVerificationEmailTemplate> find(String templateName, String region) {
         return cvetStore.get(cvetKey(region, templateName));
+    }
+
+    @Override
+    public List<Tag> storedTags(String templateName, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(cvetStore, accountId, cvetKey(region, templateName))
+                .map(CustomVerificationEmailTemplate::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     @Override

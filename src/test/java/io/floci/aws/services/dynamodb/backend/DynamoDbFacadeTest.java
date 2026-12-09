@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -16,6 +16,9 @@ import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -31,6 +34,8 @@ import io.floci.aws.services.sqs.SqsService;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -45,6 +50,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -59,7 +65,7 @@ class DynamoDbFacadeTest {
     private static final String OWNER_ACCOUNT = "111122223333";
     private static final String OTHER_REGION = "eu-west-1";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RecordingDynamoDbBackend backend = new RecordingDynamoDbBackend();
     private final DynamoDbFacade facade =
             new DynamoDbFacade(backend, backend, new RegionResolver(DEFAULT_REGION, DEFAULT_ACCOUNT));
@@ -93,7 +99,9 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationTableUsesTheStackRegion() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbOperations operations = mock(DynamoDbOperations.class);
+        when(operations.execute(any())).thenReturn(new Reply(200, null, Map.of()));
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, operations);
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -103,13 +111,14 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", DEFAULT_ACCOUNT, OTHER_REGION),
-                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION),
-                new Invocation("deleteTable", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
+                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
+        verify(operations).execute(new Call(new Scope(DEFAULT_ACCOUNT, OTHER_REGION),
+                Api.DYNAMODB, "DeleteTable", mapper.readTree("{\"TableName\":\"orders\"}")));
     }
 
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class));
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""
@@ -183,7 +192,7 @@ class DynamoDbFacadeTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, region, accountId, "stack");
@@ -201,6 +210,6 @@ class DynamoDbFacadeTest {
                 mock(IotMqttBrokerService.class), mock(SqsService.class), mock(SnsService.class),
                 mock(S3Service.class), mock(KinesisService.class), facade, mock(LambdaService.class),
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
-                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper));
+                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null);
     }
 }

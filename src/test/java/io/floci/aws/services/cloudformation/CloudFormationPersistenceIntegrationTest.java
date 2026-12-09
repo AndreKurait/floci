@@ -1,17 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PersistentStorageProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.PersistentStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -100,7 +100,8 @@ class CloudFormationPersistenceIntegrationTest {
         // Read the on-disk file the way a fresh Floci process would on the next boot.
         PersistentStorage<String, Stack> store = new PersistentStorage<>(
                 STACKS_FILE, new TypeReference<Map<String, Stack>>() {});
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> {
             store.load();
             assertEquals("CREATE_COMPLETE", store.get("000000000000/us-east-1:persist-it-stack")
                     .map(Stack::getStatus).orElse(null));

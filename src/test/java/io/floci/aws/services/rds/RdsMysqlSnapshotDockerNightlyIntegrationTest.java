@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
+import static io.floci.aws.testing.RdsRequests.waitForAvailableInstance;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -98,7 +99,7 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
     }
 
     private static int createInstance(String instanceId, String engine, String version) {
-        return rds("CreateDBInstance")
+        rds("CreateDBInstance")
                 .formParam("DBInstanceIdentifier", instanceId)
                 .formParam("Engine", engine)
                 .formParam("EngineVersion", version)
@@ -107,8 +108,8 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                 .formParam("MasterUsername", MASTER_USER)
                 .formParam("MasterUserPassword", MASTER_PASSWORD)
                 .formParam("DBName", "appdb")
-        .when().post("/").then().statusCode(200).extract().xmlPath()
-                .getInt("CreateDBInstanceResponse.CreateDBInstanceResult.DBInstance.Endpoint.Port");
+        .when().post("/").then().statusCode(200);
+        return waitForAvailableInstance(instanceId).endpoint().port();
     }
 
     /** Runs the statements in one connection, once the server accepts it (see {@link #whenConnected}). */
@@ -164,6 +165,6 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
         properties.setProperty("allowPublicKeyRetrieval", "true");
         properties.setProperty("connectTimeout", "10000");
         properties.setProperty("socketTimeout", "10000");
-        return DriverManager.getConnection("jdbc:mysql://127.0.0.1:" + port + "/", properties);
+        return JdbcConnections.open("jdbc:mysql://127.0.0.1:" + port + "/", properties);
     }
 }

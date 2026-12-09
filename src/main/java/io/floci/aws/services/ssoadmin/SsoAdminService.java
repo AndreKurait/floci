@@ -1,12 +1,12 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -14,10 +14,11 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.identitystore.IdentityStoreResourceType;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.ssoadmin.model.AccessControlAttribute;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -41,8 +42,11 @@ import io.floci.aws.services.ssoadmin.model.RegionMetadata;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -72,15 +76,16 @@ import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SsoAdminService implements Resettable, StoredResourceArns {
-    private static final String BOOTSTRAP_INSTANCE = "instance/ssoins-7223b02a5d9f7c8e";
+    private static final String BOOTSTRAP_INSTANCE = SsoResourceType.INSTANCE.resource("ssoins-7223b02a5d9f7c8e");
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
     private static final String SSO_SERVICE_PRINCIPAL = ServicePrincipals.of("sso");
     /** How many identity stores no instance holds are remembered before the record starts over. */
     private static final int UNHELD_LIMIT = 10_000;
-    private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
+    private static final Pattern INSTANCE_ARN_PATTERN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::"
+                    + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final Pattern PERMISSION_SET_NAME = Pattern.compile("[\\w+=,.@-]+");
-    private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::permissionSet/(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
+    private static final Pattern PERMISSION_SET_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::" + SsoResourceType.PERMISSION_SET.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/ps-[a-zA-Z0-9-./]{16}");
     private static final Pattern PRINCIPAL_ID = Pattern.compile("([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
     /**
      * The model's own {@code ManagedPolicyArn} pattern. The previous
@@ -88,16 +93,22 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
      * partition, and its {@code .+} tail accepted a policy name containing characters AWS rejects.
      */
     private static final Pattern MANAGED_POLICY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:policy((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::aws:" + IamResourceType.POLICY.prefix().replace("/", "") + "((?:/[A-Za-z0-9\\.,\\+@=_-]+)*)"
                     + "/(?:[A-Za-z0-9\\.,\\+=@_-]+)");
     private static final Pattern CUSTOMER_MANAGED_POLICY_NAME = Pattern.compile("[\\w+=,.@-]+");
     private static final Pattern CUSTOMER_MANAGED_POLICY_PATH = Pattern.compile("((/[A-Za-z0-9\\.,\\+@=_-]+)*)/");
     private static final Pattern REGION_NAME = Pattern.compile("([a-z]+-){2,3}\\d");
-    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:applicationProvider/[a-zA-Z0-9-/]+");
-    private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:application/(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
-    private static final Pattern TRUSTED_TOKEN_ISSUER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:trustedTokenIssuer/(?:sso)?ins-[a-zA-Z0-9-.]{16}/tti-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
+    private static final Pattern APPLICATION_PROVIDER_ARN = Pattern.compile(
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::aws:"
+                    + SsoResourceType.APPLICATION_PROVIDER.prefix() + "[a-zA-Z0-9-/]+");
+    private static final Pattern APPLICATION_PROVIDER_ID = Pattern.compile("[a-zA-Z0-9-/]+");
+    private static final Pattern APPLICATION_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:"
+                    + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
+    private static final Pattern TRUSTED_TOKEN_ISSUER_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::\\d{12}:" + SsoResourceType.TRUSTED_TOKEN_ISSUER.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/tti-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
     private static final Pattern APPLICATION_ACCESS_SCOPE = Pattern.compile("([A-Za-z0-9_]{1,50})(:[A-Za-z0-9_]{1,50}){0,1}(:[A-Za-z0-9_]{1,50}){0,1}");
-    private static final Pattern APPLICATION_ACCESS_TARGET = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::(?:\\d{12}:application/(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:instance/(?:sso)?ins-[a-zA-Z0-9-.]{16})");
+    private static final Pattern APPLICATION_ACCESS_TARGET = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::(?:\\d{12}:"
+                    + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}|:"
+                    + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16})");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]+");
     private static final Pattern APPLICATION_URL = Pattern.compile("http(s)?://[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%?=~_|]");
     private static final Pattern TAG_VALUE = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
@@ -108,7 +119,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static final Pattern OIDC_CLAIM_ATTRIBUTE_PATH = Pattern.compile("\\p{L}+(?:(\\.|_)\\p{L}+){0,2}");
     private static final Pattern OIDC_IDENTITY_STORE_ATTRIBUTE_PATH = Pattern.compile("\\p{L}+(?:\\.\\p{L}+){0,2}");
     private static final Pattern OIDC_ISSUER_URL = Pattern.compile("https?://[-a-zA-Z0-9+&@/%=~_|!:,.;]*[-a-zA-Z0-9+&@/%=~_|]");
-    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:([a-z]{2,}(-[a-z0-9]+)+):[0-9]{12}:key/(?:mrk-[a-f0-9]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
+    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:([a-z]{2,}(-[a-z0-9]+)+):[0-9]{12}:" + KmsResourceType.KEY.prefix() + "(?:mrk-[a-f0-9]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
     private static final int PERMISSION_SET_QUOTA = 3500;
     private static final int REGION_QUOTA = 6;
     private static final int MANAGED_POLICY_QUOTA = 25;
@@ -167,11 +178,14 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     /** Source of permission-set creation times; the @Inject constructor passes the system clock. */
     private final Clock clock;
     private final SsoPermissionSetRoleProvisioner roleProvisioner;
+    private final SsoAdminRequestContext requestContext;
+    /** AWS-managed provider ids CreateApplication admits besides {@code custom}; set from configuration. */
+    private List<String> additionalApplicationProviders = List.of();
 
     @Inject
     public SsoAdminService(StorageFactory storageFactory, IdentityStoreService identityStoreService,
                            OrganizationsService organizationsService, EmulatorConfig config,
-                           SsoPermissionSetRoleProvisioner roleProvisioner) {
+                           SsoPermissionSetRoleProvisioner roleProvisioner, SsoAdminRequestContext requestContext) {
         this(
                 storageFactory.create("ssoadmin", "ssoadmin-permission-sets.json", new TypeReference<Map<String, PermissionSet>>() {}),
                 storageFactory.create("ssoadmin", "ssoadmin-assignments.json", new TypeReference<Map<String, Assignment>>() {}),
@@ -202,7 +216,28 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 organizationsService,
                 config.defaultAccountId(),
                 config.defaultRegion(),
-                Clock.systemUTC(), roleProvisioner);
+                Clock.systemUTC(), roleProvisioner, requestContext);
+        additionalApplicationProviders(config.services().ssoadmin().additionalApplicationProviders().orElse(List.of()));
+    }
+
+    /**
+     * Admits the given AWS-managed application provider ids in CreateApplication besides {@code custom}.
+     * Blank entries and {@code custom} itself are ignored; an id that is not a provider resource id is refused.
+     */
+    void additionalApplicationProviders(List<String> providerIds) {
+        List<String> admitted = new ArrayList<>();
+        for (String providerId : providerIds) {
+            String id = providerId.strip();
+            if (id.isEmpty() || "custom".equals(id) || admitted.contains(id)) {
+                continue;
+            }
+            if (!APPLICATION_PROVIDER_ID.matcher(id).matches()) {
+                throw new IllegalArgumentException(
+                        "floci.services.ssoadmin.additional-application-providers has an invalid provider id: " + id);
+            }
+            admitted.add(id);
+        }
+        additionalApplicationProviders = List.copyOf(admitted);
     }
 
     SsoAdminService(StorageBackend<String, PermissionSet> permissionSets,
@@ -234,8 +269,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                     OrganizationsService organizationsService,
                     String defaultAccountId,
                     String defaultRegion,
-                    Clock clock, SsoPermissionSetRoleProvisioner roleProvisioner) {
+                    Clock clock, SsoPermissionSetRoleProvisioner roleProvisioner,
+                    SsoAdminRequestContext requestContext) {
         this.clock = clock;
+        this.requestContext = requestContext;
         this.roleProvisioner = roleProvisioner;
         this.permissionSets = permissionSets;
         this.assignments = assignments;
@@ -400,6 +437,28 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return instances.get(callerAccountId).map(List::of).orElseGet(List::of);
     }
 
+    /**
+     * The ARN of the identity store belonging to {@code instanceArn} in {@code accountId}, or empty
+     * when that account holds no matching IAM Identity Center instance.
+     */
+    public synchronized Optional<String> resolveIdentityStoreArn(String accountId, String instanceArn) {
+        if (accountId == null || accountId.isBlank() || instanceArn == null || instanceArn.isBlank()) {
+            return Optional.empty();
+        }
+        return listInstances(accountId).stream()
+                .filter(instance -> instanceArn.equals(instance.instanceArn()))
+                .map(instance -> identityStoreArn(instance, accountId))
+                .findFirst();
+    }
+
+    private static String identityStoreArn(SsoInstance instance, String accountId) {
+        String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
+        String partition = AwsArnUtils.partitionOrDefault(
+                instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
+        return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
+                IdentityStoreResourceType.STORE.resource(instance.identityStoreId())).toString();
+    }
+
     public List<RegionMetadata> listRegionsForInstance(SsoInstance instance) {
         List<RegionMetadata> result = new ArrayList<>();
         result.add(new RegionMetadata(instance.primaryRegion(), "ACTIVE",
@@ -461,10 +520,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         JsonNode clientTokenNode = request.get("ClientToken");
         String clientToken = null;
         if (clientTokenNode != null && !clientTokenNode.isNull()) {
-            if (!clientTokenNode.isTextual()) {
+            if (!clientTokenNode.isString()) {
                 throw validation("ClientToken must be a string.");
             }
-            clientToken = clientTokenNode.textValue();
+            clientToken = clientTokenNode.stringValue(null);
             if (clientToken.isEmpty() || clientToken.length() > 64 || !CLIENT_TOKEN.matcher(clientToken).matches()) {
                 throw validation("ClientToken must be between 1 and 64 visible ASCII characters.");
             }
@@ -490,7 +549,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String instanceId = instanceArn.substring(instanceArn.lastIndexOf('/') + 1);
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String issuerArn = globalArn("sso", instance.primaryRegion(), ownerAccountId,
-                "trustedTokenIssuer/" + instanceId + "/tti-" + UUID.randomUUID());
+                SsoResourceType.TRUSTED_TOKEN_ISSUER.resource(instanceId + "/tti-" + UUID.randomUUID()));
         TrustedTokenIssuer issuer = new TrustedTokenIssuer(
                 issuerArn, instanceArn, name, issuerType, oidcConfiguration, tags);
         trustedTokenIssuers.put(issuerArn, issuer);
@@ -561,10 +620,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         }
         List<String> tagKeys = new ArrayList<>();
         for (JsonNode keyNode : tagKeysNode) {
-            if (!keyNode.isTextual()) {
+            if (!keyNode.isString()) {
                 throw validation("TagKeys values must be strings.");
             }
-            String key = keyNode.textValue();
+            String key = keyNode.stringValue(null);
             if (key.isEmpty() || key.length() > 128 || !TAG_VALUE.matcher(key).matches()) {
                 throw validation("Tag key is invalid.");
             }
@@ -757,10 +816,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String clientToken;
         if (clientTokenNode == null || clientTokenNode.isNull()) {
             clientToken = UUID.randomUUID().toString();
-        } else if (!clientTokenNode.isTextual()) {
+        } else if (!clientTokenNode.isString()) {
             throw validation("ClientToken must be a string.");
         } else {
-            clientToken = clientTokenNode.textValue();
+            clientToken = clientTokenNode.stringValue(null);
             if (clientToken.length() > 64 || !CLIENT_TOKEN.matcher(clientToken).matches()) {
                 throw validation("ClientToken must be between 1 and 64 visible ASCII characters.");
             }
@@ -779,7 +838,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (instances.get(callerAccountId).isPresent()) {
             throw quota("Only one IAM Identity Center instance can exist in an AWS account.");
         }
-        String instanceArn = globalArn("sso", region, "", "instance/ssoins-" + shortId());
+        String instanceArn = globalArn("sso", region, "", SsoResourceType.INSTANCE.resource("ssoins-" + shortId()));
         String identityStoreId = "d-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         SsoInstance instance = new SsoInstance(instanceArn, identityStoreId, name, callerAccountId, region,
                 System.currentTimeMillis(), "ACTIVE", null, true, tags);
@@ -851,7 +910,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 if (!instance.ownerAccountId().equals(kmsAccountId)) {
                     throw validation("The customer managed KMS key must be owned by the IAM Identity Center instance account.");
                 }
-                String keyId = kmsKeyArn.substring(kmsKeyArn.indexOf(":key/") + 5);
+                String keyId = kmsKeyArn.substring(kmsKeyArn.indexOf(":" + KmsResourceType.KEY.prefix()) + 1 + KmsResourceType.KEY.prefix().length());
                 if (!regions.scan(key -> true).isEmpty() && !keyId.startsWith("mrk-")) {
                     throw validation("A multi-Region IAM Identity Center instance requires a multi-Region KMS key.");
                 }
@@ -982,7 +1041,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (assignmentRequired == null || assignmentRequired.isNull() || !assignmentRequired.isBoolean()) {
             throw validation("AssignmentRequired must be a boolean.");
         }
-        applicationAssignmentConfigurations.put(applicationArn, assignmentRequired.booleanValue());
+        applicationAssignmentConfigurations.put(applicationArn, assignmentRequired.booleanValue(false));
     }
 
     public synchronized ApplicationAccessScope putApplicationAccessScope(JsonNode request) {
@@ -999,11 +1058,11 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 throw validation("AuthorizedTargets must contain between 1 and 10 ARNs.");
             }
             for (JsonNode target : targets) {
-                if (!target.isTextual() || target.textValue().length() > 100
-                        || !APPLICATION_ACCESS_TARGET.matcher(target.textValue()).matches()) {
+                if (!target.isString() || target.stringValue(null).length() > 100
+                        || !APPLICATION_ACCESS_TARGET.matcher(target.stringValue(null)).matches()) {
                     throw validation("AuthorizedTargets contains an invalid ARN.");
                 }
-                authorizedTargets.add(target.textValue());
+                authorizedTargets.add(target.stringValue(null));
             }
         }
         ApplicationAccessScope accessScope = new ApplicationAccessScope(applicationArn, scope, authorizedTargets);
@@ -1052,7 +1111,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return false;
         }
         JsonNode policy = method.authenticationMethod().path("Iam").path("ActorPolicy");
-        if (!policy.isObject() || !"2012-10-17".equals(policy.path("Version").asText())) {
+        if (!policy.isObject() || !"2012-10-17".equals(JsonNodes.asText(policy.path("Version")))) {
             return false;
         }
         JsonNode statements = policy.get("Statement");
@@ -1074,10 +1133,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                     || !policyPrincipalMatches(statement.get("Principal"), callerAccountId)) {
                 continue;
             }
-            if ("Deny".equals(statement.path("Effect").asText())) {
+            if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
                 return false;
             }
-            if ("Allow".equals(statement.path("Effect").asText())) {
+            if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 allowed = true;
             }
         }
@@ -1098,8 +1157,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (principal == null || accountId == null) {
             return false;
         }
-        if (principal.isTextual()) {
-            return "*".equals(principal.textValue());
+        if (principal.isString()) {
+            return "*".equals(principal.stringValue(null));
         }
         if (!principal.isObject()) {
             return false;
@@ -1114,12 +1173,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (node == null) {
             return false;
         }
-        if (node.isTextual()) {
-            return predicate.test(node.textValue());
+        if (node.isString()) {
+            return predicate.test(node.stringValue(null));
         }
         if (node.isArray()) {
             for (JsonNode value : node) {
-                if (value.isTextual() && predicate.test(value.textValue())) {
+                if (value.isString() && predicate.test(value.stringValue(null))) {
                     return true;
                 }
             }
@@ -1340,10 +1399,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (status == null || status.isNull()) {
             return;
         }
-        if (!status.isTextual() || !("ENABLED".equals(status.textValue()) || "DISABLED".equals(status.textValue()))) {
+        if (!status.isString() || !("ENABLED".equals(status.stringValue(null)) || "DISABLED".equals(status.stringValue(null)))) {
             throw validation("UserBackgroundSessionApplicationStatus must be ENABLED or DISABLED.");
         }
-        applicationSessionConfigurations.put(applicationArn, status.textValue());
+        applicationSessionConfigurations.put(applicationArn, status.stringValue(null));
     }
 
     public ApplicationGrant getApplicationGrant(JsonNode request) {
@@ -1401,7 +1460,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 throw validation("AuthorizationCode.RedirectUris must contain between 1 and 10 values.");
             }
             for (JsonNode uri : redirectUris) {
-                if (!uri.isTextual()) {
+                if (!uri.isString()) {
                     throw validation("AuthorizationCode.RedirectUris values must be strings.");
                 }
             }
@@ -1418,10 +1477,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 }
                 JsonNode issuerArn = issuer.get("TrustedTokenIssuerArn");
                 if (issuerArn != null && !issuerArn.isNull()) {
-                    if (!issuerArn.isTextual()) {
+                    if (!issuerArn.isString()) {
                         throw validation("TrustedTokenIssuerArn must be a string.");
                     }
-                    validateTrustedTokenIssuerArn(issuerArn.textValue());
+                    validateTrustedTokenIssuerArn(issuerArn.stringValue(null));
                 }
                 JsonNode audiences = issuer.get("AuthorizedAudiences");
                 if (audiences != null && !audiences.isNull()) {
@@ -1429,7 +1488,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                         throw validation("AuthorizedAudiences must contain between 1 and 10 values.");
                     }
                     for (JsonNode audience : audiences) {
-                        if (!audience.isTextual() || audience.textValue().isEmpty() || audience.textValue().length() > 512) {
+                        if (!audience.isString() || audience.stringValue(null).isEmpty() || audience.stringValue(null).length() > 512) {
                             throw validation("AuthorizedAudiences values must be strings between 1 and 512 characters.");
                         }
                     }
@@ -1484,8 +1543,9 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (providerArn.length() > 1224 || !APPLICATION_PROVIDER_ARN.matcher(providerArn).matches()) {
             throw validation("ApplicationProviderArn is invalid.");
         }
-        String customProviderArn = globalArn("sso", region, "aws", "applicationProvider/custom");
-        if (!customProviderArn.equals(providerArn)) {
+        if (!customApplicationProviderArn(region).equals(providerArn) && additionalApplicationProviders.stream()
+                .noneMatch(id -> globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource(id))
+                        .equals(providerArn))) {
             throw notFound("Application provider not found: " + providerArn);
         }
         String name = required(request, "Name");
@@ -1524,9 +1584,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String instanceId = instanceArn.substring(instanceArn.lastIndexOf('/') + 1);
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String applicationArn = globalArn("sso", region, ownerAccountId,
-                "application/" + instanceId + "/apl-" + shortId());
-        String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
-                "identitystore/" + instance.identityStoreId());
+                SsoResourceType.APPLICATION.resource(instanceId + "/apl-" + shortId()));
+        String identityStoreArn = identityStoreArn(instance, callerAccountId);
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
                 System.currentTimeMillis(), region, description, identityStoreArn, instanceArn, name,
                 portalOptions, status, tags);
@@ -1649,7 +1708,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         }
         String instanceId = instance.instanceArn().substring(instance.instanceArn().lastIndexOf('/') + 1);
         String arn = globalArn("sso", instance.primaryRegion(), "",
-                "permissionSet/" + instanceId + "/ps-" + shortId());
+                SsoResourceType.PERMISSION_SET.resource(instanceId + "/ps-" + shortId()));
         PermissionSet permissionSet = new PermissionSet(arn, name, description, sessionDuration,
                 new LinkedHashMap<>(), new LinkedHashMap<>(), null, null, tags, clock.millis());
         permissionSets.put(arn, permissionSet);
@@ -2026,13 +2085,18 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return operation;
     }
 
-    /** The accounts the permission set is provisioned to. */
+    /** The accounts found for authorization, retained so execution cannot provision to an unchecked account. */
     private List<String> provisionedAccounts(String permissionSetArn) {
-        return permissionSetProvisionings.scan(key -> true).stream()
-                .filter(provisioning -> permissionSetArn.equals(provisioning.permissionSetArn()))
-                .map(PermissionSetProvisioning::accountId)
-                .distinct()
-                .toList();
+        List<String> accountIds = requestContext.provisionedAccounts(permissionSetArn);
+        if (accountIds == null) {
+            accountIds = permissionSetProvisionings.scan(key -> true).stream()
+                    .filter(provisioning -> permissionSetArn.equals(provisioning.permissionSetArn()))
+                    .map(PermissionSetProvisioning::accountId)
+                    .distinct()
+                    .toList();
+            requestContext.pinProvisionedAccounts(permissionSetArn, accountIds);
+        }
+        return accountIds;
     }
 
     @Override
@@ -2068,6 +2132,22 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             });
         }
         return held;
+    }
+
+    /**
+     * The accounts a permission set is provisioned to, in its partition, which a {@code ProvisionPermissionSet} for
+     * {@code ALL_PROVISIONED_ACCOUNTS} provisions it to again, as {@link #provisionPermissionSet} does: the same
+     * ones, found once for the request.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        if (!"PermissionSetArn".equals(member) || !AwsArnUtils.isArn(value)) {
+            return List.of();
+        }
+        String partition = AwsArnUtils.parse(value).partition();
+        return provisionedAccounts(value).stream()
+                .map(accountId -> AwsArnUtils.Arn.global(partition, "sso", "", SsoResourceType.ACCOUNT.prefix() + accountId).toString())
+                .toList();
     }
 
     private void ensurePermissionSetProvisioned(String permissionSetArn, String accountId) {
@@ -2323,7 +2403,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     static String text(JsonNode request, String field) {
         JsonNode node = request == null ? null : request.get(field);
-        return node != null && node.isTextual() ? node.textValue() : null;
+        return node != null && node.isString() ? node.stringValue(null) : null;
     }
 
     private static Integer optionalMaxResults(JsonNode request) {
@@ -2334,7 +2414,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (!node.isIntegralNumber()) {
             throw validation("MaxResults must be an integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private String optionalInstanceArn(JsonNode request) {
@@ -2342,10 +2422,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return null;
         }
         JsonNode node = request.get("InstanceArn");
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation("InstanceArn is invalid.");
         }
-        return requireInstance(node.textValue()).instanceArn();
+        return requireInstance(node.stringValue(null)).instanceArn();
     }
 
     private static String optionalNextToken(JsonNode request) {
@@ -2353,10 +2433,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             return null;
         }
         JsonNode node = request.get("NextToken");
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation("NextToken is invalid.");
         }
-        String token = node.textValue();
+        String token = node.stringValue(null);
         if (token.length() > 2048 || !NEXT_TOKEN.matcher(token).matches()) {
             throw validation("NextToken is invalid.");
         }
@@ -2437,7 +2517,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (!filter.isObject() || filter.size() > 2) {
                 throw validation("Filter may contain only ApplicationAccount and ApplicationProvider.");
             }
-            for (Iterator<String> fields = filter.fieldNames(); fields.hasNext();) {
+            for (Iterator<String> fields = filter.propertyNames().iterator(); fields.hasNext();) {
                 String field = fields.next();
                 if (!Set.of("ApplicationAccount", "ApplicationProvider").contains(field)) {
                     throw validation("Filter may contain only ApplicationAccount and ApplicationProvider.");
@@ -2534,10 +2614,10 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 throw validation("Access control attribute Value must be an object.");
             }
             JsonNode sourceNode = valueNode.get("Source");
-            if (sourceNode == null || !sourceNode.isArray() || sourceNode.size() != 1 || !sourceNode.get(0).isTextual()) {
+            if (sourceNode == null || !sourceNode.isArray() || sourceNode.size() != 1 || !sourceNode.get(0).isString()) {
                 throw validation("Access control attribute Source must contain exactly one string.");
             }
-            String source = sourceNode.get(0).textValue();
+            String source = sourceNode.get(0).stringValue(null);
             if (source.length() > 256 || !ACCESS_CONTROL_ATTRIBUTE_SOURCE.matcher(source).matches()) {
                 throw validation("Access control attribute Source is invalid.");
             }
@@ -2644,7 +2724,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             }
             String key = required(tag, "Key");
             JsonNode valueNode = tag.get("Value");
-            String value = valueNode != null && valueNode.isTextual() ? valueNode.textValue() : null;
+            String value = valueNode != null && valueNode.isString() ? valueNode.stringValue(null) : null;
             if (key.length() > 128 || !TAG_VALUE.matcher(key).matches()
                     || value == null || value.length() > 256 || !TAG_VALUE.matcher(value).matches()
                     || key.regionMatches(true, 0, "aws:", 0, 4)) {
@@ -2680,7 +2760,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     private static String instanceArnForPermissionSet(String permissionSetArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(permissionSetArn);
         String instanceId = arn.resource().split("/", 3)[1];
-        return AwsArnUtils.Arn.global(arn.partition(), "sso", "", "instance/" + instanceId).toString();
+        return AwsArnUtils.Arn.global(arn.partition(), "sso", "", SsoResourceType.INSTANCE.prefix() + instanceId).toString();
     }
 
     static String applicationAccessScopeKey(String applicationArn, String scope) {
@@ -2721,7 +2801,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return value == null || value.isBlank() ? fallback : value;
     }
     private static String customApplicationProviderArn(String region) {
-        return globalArn("sso", region, "aws", "applicationProvider/custom");
+        return globalArn("sso", region, "aws", SsoResourceType.APPLICATION_PROVIDER.resource("custom"));
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {

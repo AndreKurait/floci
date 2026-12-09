@@ -1,26 +1,28 @@
 package io.floci.aws.services.emrserverless;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -35,6 +37,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
@@ -48,6 +51,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +61,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -107,6 +112,11 @@ class EmrServerlessSparkRunnerTest {
     private static final SparkJobRunner.Storage ON_YARN = STORAGE.withYarn("ip-10-0-0-1.ec2.internal",
             "http://floci:4566");
     private static final List<String> AWS_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIASTEP",
+            "AWS_ENDPOINT_URL=http://floci:4566");
+    // The environment of a step whose image has EMR's Flink, added by Floci.
+    private static final Map<String, String> FLINK = Map.of("FLOCI_FLINK", "1");
+    // The AWS environment of a session of a cluster's instance profile's role.
+    private static final List<String> INSTANCE_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIAINSTANCE",
             "AWS_ENDPOINT_URL=http://floci:4566");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -283,6 +293,8 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withCmd(EmrServerlessSparkRunner.hiveArguments(step, ENDPOINT, List.of()));
         verify(spec).withNamedVolume("j-1-home", "/home/hadoop");
         verify(spec).withNamedVolume("j-1-mnt", "/mnt");
+        // Its isbusy file is its primary node's.
+        verify(spec).withNamedVolume("j-1-mnt-metricscollector", "/emr/metricscollector");
         // It runs on its cluster's primary node, which its node's files name.
         verify(spec).withEnv("FLOCI_INSTANCE_ROLE", "MASTER");
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
@@ -685,7 +697,7 @@ class EmrServerlessSparkRunnerTest {
         // Not while the run waits for its executors, where a pull would hold up a cancel and the run's timeout.
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).resolveImageForLaunch("public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                ImagePullBehavior.PREFER_CACHED, null);
+                ImagePullPolicy.PREFER_CACHED, null);
         order.verify(lifecycle).create(any());
     }
 
@@ -696,7 +708,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         EmrServerlessSparkRunner runner = runner(builder);
         when(lifecycle.create(any(), eq("linux/arm64"))).thenReturn("driver");
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.PREFER_CACHED), eq("linux/arm64")))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), eq("linux/arm64")))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
 
@@ -707,7 +719,7 @@ class EmrServerlessSparkRunnerTest {
         verify(lifecycle).create(any(), eq("linux/arm64"));
         verify(lifecycle, never()).create(any());
         verify(lifecycle).resolveImageForLaunch("public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                ImagePullBehavior.PREFER_CACHED, "linux/arm64");
+                ImagePullPolicy.PREFER_CACHED, "linux/arm64");
     }
 
     @Test
@@ -720,7 +732,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, "linux/arm64"))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, "linux/arm64"))
                 .thenReturn(new LaunchImage(pulled, null));
         EmrServerlessSparkRunner runner = runner(builder);
         when(lifecycle.create(any(), eq("linux/arm64"))).thenReturn("driver");
@@ -730,7 +742,7 @@ class EmrServerlessSparkRunnerTest {
         runner.run(customImageJob(custom).withExecutors(new SparkJobRunner.Executors(2, custom, 0, 0, 0, null))
                 .withPlatform("linux/arm64"), progress);
 
-        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, "linux/arm64");
+        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, "linux/arm64");
         verify(builder).newContainer(pulled);
     }
 
@@ -761,7 +773,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "5".repeat(64), null));
         EmrServerlessSparkRunner runner = runner(builder);
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
@@ -770,7 +782,7 @@ class EmrServerlessSparkRunnerTest {
                 progress);
 
         InOrder order = inOrder(lifecycle);
-        order.verify(lifecycle).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null);
+        order.verify(lifecycle).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null);
         order.verify(lifecycle).create(any());
     }
 
@@ -784,7 +796,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage(pulled, "sha256:" + "4".repeat(64)));
         EmrServerlessSparkRunner runner = runner(builder);
 
@@ -792,7 +804,7 @@ class EmrServerlessSparkRunnerTest {
         runner.run(customImageJob(custom), progress);
 
         // By the id each pull resolved, which a push under the same tag cannot move.
-        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null);
+        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null);
         verify(builder, times(2)).newContainer(pulled);
         verify(builder, never()).newContainer(custom);
     }
@@ -807,11 +819,11 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(anyString())).thenAnswer(resolve -> resolve.getArgument(0));
         when(ecr.rewriteImageUri(anyString())).thenAnswer(rewrite -> "localhost:5100/" + rewrite.getArgument(0));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + driverImage, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + driverImage, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "1".repeat(64), "sha256:" + "a".repeat(64)));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + executorImage, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + executorImage, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "2".repeat(64), "sha256:" + "b".repeat(64)));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + builtLocally, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + builtLocally, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "3".repeat(64), null));
         EmrServerlessSparkRunner runner = runner(builder);
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
@@ -1275,6 +1287,110 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aCommandsFlinkOnItsClustersYarnFindsTheNodesHadoopFlocisS3AndTheInstanceProfilesSession() {
+        String site = EmrServerlessSparkRunner.flinkSite(stepJob(Map.of()).onStorage(ON_YARN), "http://floci:4566",
+                INSTANCE_ENVIRONMENT);
+
+        // Flink passes a flink.yarn. key on to YARN, whose default class path is not the nodes' layout.
+        assertEquals(String.join("\n",
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,"
+                        + "/usr/lib/hadoop-mapreduce/lib/*,/usr/lib/hadoop/*,/usr/lib/hadoop/lib/*,"
+                        + "/usr/lib/hadoop-hdfs/*,/usr/lib/hadoop-hdfs/lib/*,/usr/lib/hadoop-yarn/*,"
+                        + "/usr/lib/hadoop-yarn/lib/*,/usr/lib/hadoop-lzo/lib/*",
+                // Its JobManagers archive their completed jobs where the primary node's history server reads them.
+                "jobmanager.archive.fs.dir: hdfs:///completed-jobs/",
+                "fs.s3a.endpoint: http://floci:4566",
+                "fs.s3a.endpoint.region: eu-west-1",
+                "fs.s3a.path.style.access: true",
+                "fs.s3a.committer.magic.track.commits.in.memory.enabled: true",
+                "fs.s3.impl: org.apache.hadoop.fs.s3a.S3AFileSystem",
+                "fs.AbstractFileSystem.s3.impl: org.apache.hadoop.fs.s3a.S3A",
+                "containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.master.env.AWS_ENDPOINT_URL: http://floci:4566",
+                "containerized.taskmanager.env.AWS_ENDPOINT_URL: http://floci:4566"), site);
+    }
+
+    @Test
+    void aFlinkCommandsJobManagerAndTaskManagersGetTheClustersInstanceSessionNotTheSteps() {
+        // A detached session keeps them past the step, whose credentials end with it.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SessionCreds instance = new SessionCreds("ASIAINSTANCE", "secret", "token");
+        when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.of(instance),
+                "123456789012")).thenReturn(INSTANCE_ENVIRONMENT);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(),
+                ON_YARN.withInstanceSession(instance), FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && !site.contains("ASIASTEP")));
+    }
+
+    @Test
+    void aCommandOnItsClustersYarnGetsItsFlinkSiteWhichItsFlinkConfigurationTakesFirst() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site -> site.startsWith(
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,")));
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "if [ -n \"${FLOCI_FLINK_SITE:-}\" ] && [ -d \"${FLINK_CONF_DIR:-/etc/flink/conf}\" ]; then",
+                "  mkdir -p /tmp/floci-flink-conf",
+                "  cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-conf 2>/dev/null",
+                "  printf \"\\n%s\\n\" \"$FLOCI_FLINK_SITE\" >> /tmp/floci-flink-conf/flink-conf.yaml"))
+                && entrypoint.get(2).contains("  flink_lines flink-conf.yaml \"${FLOCI_FLINK_CONF:-}\"\n")
+                && entrypoint.get(2).contains("  export FLINK_CONF_DIR=/tmp/floci-flink-conf\nfi")));
+    }
+
+    @Test
+    void aFlinkCommandWithNoInstanceSessionGivesItsJobManagerAndTaskManagersItsOwnEnvironment() {
+        // A step with a runtime role, whose jobs cannot use the cluster's instance profile.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIASTEP")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIASTEP")));
+    }
+
+    @Test
+    void aCommandWhereThereIsNoYarnGetsNoFlinkSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), STORAGE, FLINK), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
+    }
+
+    @Test
+    void aCommandOnYarnWhoseImageHasNoFlinkOfFlocisGetsNoFlinkSite() {
+        // A Flink a bootstrap action installs, with Floci's off, keeps its own configuration.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
+    }
+
+    @Test
     void aCommandOnItsClusterGetsItsTezSite() {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -1613,7 +1729,7 @@ class EmrServerlessSparkRunnerTest {
         // The Management Guide's bootstrap action, which tells the primary node from the others.
         String guide = "if grep isMaster " + instance + " | grep false > /dev/null; then echo other;"
                 + " else echo primary; fi";
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         for (String role : List.of("MASTER", "CORE", "TASK")) {
             ProcessBuilder shell = new ProcessBuilder("bash", "-c", script + "\n" + guide);
             shell.environment().put("FLOCI_INSTANCE_ROLE", role);
@@ -1624,7 +1740,7 @@ class EmrServerlessSparkRunnerTest {
             assertEquals("{\"isMaster\": " + "MASTER".equals(role) + "}\n", Files.readString(instance));
             assertEquals("{\"instanceRole\": \"" + role + "\"}\n", Files.readString(extra));
             // AWS's Knowledge Center reads it with jq and compares it, lowercased, with master, core and task.
-            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asText()
+            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asString()
                     .toLowerCase(Locale.ROOT));
             assertEquals(PosixFilePermissions.fromString("rw-r--r--"), Files.getPosixFilePermissions(instance));
         }
@@ -1636,6 +1752,43 @@ class EmrServerlessSparkRunnerTest {
         try (Stream<Path> made = Files.list(unnamed)) {
             assertEquals(0, made.count());
         }
+    }
+
+    @Test
+    void aStepsCommandOnAClusterWithHbaseHasItsHbaseSiteWhereHbaseConfDirNames(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "/usr/lib/phoenix/bin/psql.py q.sql"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's block that writes it, in a folder of the test's, then what it leaves HBASE_CONF_DIR naming.
+        int start = script.indexOf("if [ -n \"${" + EmrServerlessSparkRunner.HBASE_SITE_VARIABLE + ":-}\" ]; then");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\nfi", start) + 3;
+        Path conf = folder.resolve("hbase-conf");
+        String block = script.substring(start, end).replace(EmrServerlessSparkRunner.HBASE_CONF, conf.toString())
+                + "\necho \"conf=${HBASE_CONF_DIR:-}\"";
+        String site = "<property><name>hbase.zookeeper.quorum</name><value>primary</value></property>";
+        ProcessBuilder withSite = new ProcessBuilder("bash", "-c", block);
+        withSite.environment().put(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE, site);
+        withSite.environment().remove("HBASE_CONF_DIR");
+
+        assertEquals(new BootstrapProcess.Result(0, "conf=" + conf + "\n"), BootstrapProcess.run(withSite));
+        assertEquals("<configuration>\n" + site + "\n</configuration>\n",
+                Files.readString(conf.resolve("hbase-site.xml")));
+
+        // On a cluster without HBase, nothing.
+        Path none = folder.resolve("none");
+        ProcessBuilder withoutSite = new ProcessBuilder("bash", "-c", block.replace(conf.toString(), none.toString()));
+        withoutSite.environment().remove(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE);
+        withoutSite.environment().remove("HBASE_CONF_DIR");
+        assertEquals(new BootstrapProcess.Result(0, "conf=\n"), BootstrapProcess.run(withoutSite));
+        assertFalse(Files.exists(none));
     }
 
     @Test
@@ -1677,6 +1830,38 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsCommandFindsAnAwsThatTakesTheImagesCliToFloci(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "aws s3 cp s3://bucket/key /tmp/"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's lines that write it and make it runnable, in the block they run in, in a folder of the test's.
+        int start = script.indexOf("  cat > /tmp/floci-bin/sudo");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\n", script.indexOf("  chmod +x ", start));
+        Path bin = Files.createDirectory(folder.resolve("bin"));
+        Path image = Files.createDirectory(folder.resolve("image"));
+        for (String name : List.of("hdfs", "hadoop-streaming")) {
+            Files.writeString(bin.resolve(name), "");
+        }
+        FakeAwsCli.write(image, "1.18.147");
+        String lines = script.substring(start, end).replace("/tmp/floci-bin/", bin + "/");
+        BootstrapProcess.Result written = BootstrapProcess.run(new ProcessBuilder("bash", "-c",
+                "if true; then\n" + lines + "\nfi").directory(folder.toFile()));
+        assertEquals(0, written.exit(), written.output());
+
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(bin.resolve("aws").toString(), "s3", "ls"),
+                        bin + ":" + image + ":/usr/bin:/bin", "http://floci:4566", folder)));
+    }
+
+    @Test
     void aHiveStepOnAClusterFindsTheSudoAStepHasButAnEmrServerlessHiveRunDoesNot(@TempDir Path folder)
             throws Exception {
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1700,6 +1885,14 @@ class EmrServerlessSparkRunnerTest {
                 block + "\nsudo -u hadoop sh -c 'printf \"%s|\" \"$0\"' ran").directory(folder.toFile());
         shell.environment().put("FLOCI_CLUSTER_STEP", "1");
         assertEquals(new BootstrapProcess.Result(0, "ran|"), BootstrapProcess.run(shell));
+        // Its shell commands find Floci's aws too, which takes the emr-6.x images' CLI to Floci.
+        Path image = Files.createDirectory(folder.resolve("image"));
+        FakeAwsCli.write(image, "1.18.147");
+        ProcessBuilder aws = FakeAwsCli.command(List.of("bash", "-c", block + "\naws s3 ls"),
+                image + ":/usr/bin:/bin", "http://floci:4566", folder);
+        aws.environment().put("FLOCI_CLUSTER_STEP", "1");
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(aws.directory(folder.toFile())));
 
         ContainerBuilder serverlessBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder serverless = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -2392,12 +2585,89 @@ class EmrServerlessSparkRunnerTest {
         verify(lifecycle, never()).removeIfExists("hdfs");
     }
 
+    @Test
+    void customImagePullUsesApplicationServiceGrantAndForwardsItsCredential() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        String custom = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/spark/custom:7.5.0";
+        String image = "localhost:5100/123456789012/eu-west-1/spark/custom:7.5.0";
+        String application = "arn:aws:emr-serverless:eu-west-1:123456789012:/applications/app";
+        AuthConfig credential = new AuthConfig().withRegistryAddress("localhost:5100")
+                .withUsername("AWS").withPassword("scoped");
+        EcrWorkloadImagePull pulls = mock(EcrWorkloadImagePull.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        when(builder.resolveImage(image)).thenReturn(image);
+        when(ecr.rewriteImageUri(custom)).thenReturn(image);
+        when(pulls.withEmrServerlessPull(eq(image), eq(application), any())).thenAnswer(invocation -> {
+            Function<AuthConfig, LaunchImage> operation = invocation.getArgument(2);
+            return operation.apply(credential);
+        });
+        when(lifecycle.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null, credential))
+                .thenReturn(new LaunchImage("sha256:pulled", "sha256:manifest"));
+
+        runner(builder, pulls).run(customImageJob(custom).withImagePullSourceArn(application), progress);
+
+        verify(pulls).withEmrServerlessPull(eq(image), eq(application), any());
+        verify(lifecycle).resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null, credential);
+        verify(lifecycle, never()).resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null);
+        verify(builder).newContainer("sha256:pulled");
+    }
+
+    @Test
+    void deniedCustomImageNeverFallsBackToJobRoleOrUncredentialedCache() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        String custom = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/spark/custom:7.5.0";
+        String image = "localhost:5100/123456789012/eu-west-1/spark/custom:7.5.0";
+        String application = "arn:aws:emr-serverless:eu-west-1:123456789012:/applications/app";
+        EcrWorkloadImagePull pulls = mock(EcrWorkloadImagePull.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(builder.resolveImage(image)).thenReturn(image);
+        when(ecr.rewriteImageUri(custom)).thenReturn(image);
+        when(pulls.withEmrServerlessPull(eq(image), eq(application), any()))
+                .thenThrow(new AwsException("DENIED", "Image access denied", 403));
+
+        SparkJobRunner.Outcome outcome = runner(builder, pulls).run(
+                customImageJob(custom).withImagePullSourceArn(application), progress);
+
+        assertEquals("Image access denied", outcome.failure());
+        verify(lifecycle, never()).resolveImageForLaunch(anyString(), any(), any());
+        verify(lifecycle, never()).create(any());
+        verify(builder, never()).newContainer(anyString());
+        verify(progress, never()).started();
+    }
+
+    @Test
+    void missingOrForeignApplicationIdentityNeverEntersImageCache() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        String custom = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/spark/custom:7.5.0";
+        String image = "localhost:5100/123456789012/eu-west-1/spark/custom:7.5.0";
+        EcrWorkloadImagePull pulls = mock(EcrWorkloadImagePull.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(builder.resolveImage(image)).thenReturn(image);
+        when(ecr.rewriteImageUri(custom)).thenReturn(image);
+        EmrServerlessSparkRunner runner = runner(builder, pulls);
+        for (String source : Arrays.asList(null,
+                "arn:aws:emr-serverless:eu-west-1:222222222222:/applications/app",
+                "arn:aws:emr-serverless:us-east-1:123456789012:/applications/app")) {
+            assertEquals("The application's image-pull identity is unavailable",
+                    runner.run(customImageJob(custom).withImagePullSourceArn(source), progress).failure());
+        }
+        verify(pulls, never()).withEmrServerlessPull(anyString(), anyString(), any());
+        verify(lifecycle, never()).resolveImageForLaunch(anyString(), any(), any());
+        verify(lifecycle, never()).create(any());
+    }
+
     // A runner whose driver container, "driver", starts at once and exits with code 0 unless a test says otherwise.
     private EmrServerlessSparkRunner runner() {
         return runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS));
     }
 
     private EmrServerlessSparkRunner runner(ContainerBuilder builder) {
+        return runner(builder, null);
+    }
+
+    private EmrServerlessSparkRunner runner(ContainerBuilder builder, EcrWorkloadImagePull pulls) {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         when(lifecycle.create(any())).thenReturn("driver");
         when(lifecycle.startCreated(eq("driver"), any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
@@ -2406,10 +2676,10 @@ class EmrServerlessSparkRunnerTest {
         when(docker.inspectContainerCmd("driver").exec().getState().getExitCodeLong()).thenReturn(0L);
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         // An image pulled only when missing is there, by its own name.
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.PREFER_CACHED), isNull()))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv,
-                mock(LambdaExecutionRoleCredentials.class), s3, ecr, config, new MutableClock(), Duration.ZERO);
+                mock(LambdaExecutionRoleCredentials.class), s3, ecr, config, new MutableClock(), Duration.ZERO, pulls);
     }
 
     // What the driver wrote, as Docker gives it once asked for an ended container's output.
@@ -2556,9 +2826,17 @@ class EmrServerlessSparkRunnerTest {
 
     private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
                                                  SparkJobRunner.Storage storage) {
+        return commandJob(command, sparkDefaults, storage, Map.of());
+    }
+
+    // The same, with these variables in its environment too.
+    private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
+                                                 SparkJobRunner.Storage storage, Map<String, String> variables) {
+        Map<String, String> environment = new LinkedHashMap<>(Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"));
+        environment.putAll(variables);
         return new SparkJobRunner.Job("emr", "s-1A2B3C4D5E6F7", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null,
                 null, "floci-network", "arn:aws:iam::123456789012:role/job", sparkDefaults, List.of(), command,
-                Duration.ZERO, null, null, Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"), List.of(),
+                Duration.ZERO, null, null, environment, List.of(),
                 storage, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
 

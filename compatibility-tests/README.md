@@ -133,6 +133,12 @@ fails under its own name with its TAP output ending at the stuck test, and the r
 the files that finished are still published, instead of the whole job dying at the
 workflow's 20 minute limit with nothing reported.
 
+Set `TF_LOG_PROVIDER=DEBUG` to keep the AWS provider's log for each file that fails, as
+`<terraform|tofu>-debug-<bats file>.log` beside its report. Every SDK request is logged with
+its `amz-sdk-request` header, so a create the SDK retried shows up as `attempt=2` under the
+same `amz-sdk-invocation-id`. Files that pass delete their log. The native compat jobs set
+this for both suites and upload the logs with the test results.
+
 ## Configuration
 
 All modules read from environment variables (see `.env.example`):
@@ -167,3 +173,13 @@ docker run --rm -e FLOCI_ENDPOINT=http://host.docker.internal:4566 floci-sdk-pyt
 ## Exit Codes
 
 All test runners exit `0` on full pass and non-zero if any test fails — suitable for CI pipelines.
+
+### HTTP API JWT fixture
+
+The Java HTTP API execution test serves a local OIDC discovery document and JWKS
+endpoint and signs its tokens with an ephemeral RSA key. Run Floci with
+`FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true` for this suite so it can fetch the
+fixture on the test client's private address. The compatibility workflow enables
+this only for the Java SDK job. Normal Floci configurations keep private JWT
+issuer targets disabled. The client and Floci must be able to reach each other,
+as they can on the workflow's shared container network.

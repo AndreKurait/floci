@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -11,14 +10,22 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -65,7 +72,7 @@ class CloudControlServiceTest {
                 eq("111111111111"))).thenReturn(resource);
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper()));
+                JacksonConfig.jsonMapper()));
 
         CloudControlService.ProgressEvent pending = service.createResource(
                 "us-east-1", "111111111111", "AWS::EC2::VPC", "{\"CidrBlock\":\"10.0.0.0/16\"}");
@@ -113,13 +120,13 @@ class CloudControlServiceTest {
         when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq("111111111111"))).thenReturn(resource);
         CloudControlService service = new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         CloudControlService.ProgressEvent pending = service.createResource("us-east-1", "111111111111", type, desiredState);
         awaitSuccess(service, "111111111111", pending.requestToken());
         assertEquals(identifier, service.requestStatus("111111111111", pending.requestToken()).identifier());
         String model = service.getResource("us-east-1", "111111111111", type, identifier).properties();
-        assertEquals(modelId, new ObjectMapper().readTree(model).path(idField).asText());
+        assertEquals(modelId, JacksonConfig.jsonMapper().readTree(model).path(idField).asString());
 
         assertEquals("SUCCESS", service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
         verify(provisioner).deleteStandalone(type, identifier, "us-east-1", Map.of(idField, physicalId));
@@ -148,7 +155,7 @@ class CloudControlServiceTest {
 
         CloudControlService restarted = new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class),
-                mock(CfnResourceDispatcher.class), new ObjectMapper(), requests, created);
+                mock(CfnResourceDispatcher.class), JacksonConfig.jsonMapper(), requests, created);
 
         CloudControlService.ProgressEvent recovered = restarted.requestStatus("111111111111", "token-1");
         assertEquals("SUCCESS", recovered.operationStatus());
@@ -169,13 +176,13 @@ class CloudControlServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         CloudControlService first = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper(), requests, created));
+                JacksonConfig.jsonMapper(), requests, created));
         CloudControlService.ProgressEvent pending = first.createResource("us-east-1", "111111111111",
                 "AWS::EC2::InternetGateway", "{}");
         awaitSuccess(first, "111111111111", pending.requestToken());
         CloudControlService restarted = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper(), requests, created));
+                JacksonConfig.jsonMapper(), requests, created));
 
         assertEquals("SUCCESS", restarted.requestStatus("111111111111", pending.requestToken()).operationStatus());
         assertEquals("igw-persisted", restarted.getResource("us-east-1", "111111111111",
@@ -203,7 +210,7 @@ class CloudControlServiceTest {
         // runs, the second fills the queue, and the third overflows.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
 
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         assertEquals(0, completed.get(),
@@ -233,7 +240,7 @@ class CloudControlServiceTest {
         // drainer that kept going would refill it with replay-3 and then block on replay-4 forever.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         Thread drainer = service.replayDrainer();
         assertNotNull(drainer, "the overflowing replays should have started the drainer");
@@ -262,7 +269,7 @@ class CloudControlServiceTest {
                 new Tag("  ", "ignored-blank"),
                 new Tag("Name", null)));
         when(ec2Service.describeVpcs("us-east-1", List.of(), Map.of())).thenReturn(List.of(vpc));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), ec2Service, mock(IamService.class),
                 mock(CfnResourceDispatcher.class), mapper));
@@ -272,10 +279,10 @@ class CloudControlServiceTest {
 
         assertTrue(tags.isArray());
         assertEquals(1, tags.size());
-        assertTrue(tags.get(0).path("Key").isTextual());
-        assertEquals("Name", tags.get(0).path("Key").asText());
-        assertTrue(tags.get(0).path("Value").isTextual());
-        assertEquals("", tags.get(0).path("Value").asText());
+        assertTrue(tags.get(0).path("Key").isString());
+        assertEquals("Name", tags.get(0).path("Key").asString());
+        assertTrue(tags.get(0).path("Value").isString());
+        assertEquals("", tags.get(0).path("Value").asString());
         assertFalse(properties.contains("ignored-null"));
         assertFalse(properties.contains("ignored-empty"));
         assertFalse(properties.contains("ignored-blank"));
@@ -285,7 +292,7 @@ class CloudControlServiceTest {
     void listResourcesRejectsARealButUnbackedTypeInsteadOfReturningEmpty() {
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class),
-                mock(CfnResourceDispatcher.class), new ObjectMapper()));
+                mock(CfnResourceDispatcher.class), JacksonConfig.jsonMapper()));
 
         AwsException e = assertThrows(AwsException.class,
                 () -> service.listResources("us-east-1", "AWS::SQS::Queue"));
@@ -298,7 +305,7 @@ class CloudControlServiceTest {
     void listResourcesRejectsATypeThatDoesNotExistInAwsAtAll() {
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class),
-                mock(CfnResourceDispatcher.class), new ObjectMapper()));
+                mock(CfnResourceDispatcher.class), JacksonConfig.jsonMapper()));
 
         AwsException e = assertThrows(AwsException.class,
                 () -> service.listResources("us-east-1", "AWS::NoSuch::Type"));
@@ -313,7 +320,7 @@ class CloudControlServiceTest {
         when(s3Service.listBuckets()).thenReturn(List.of());
         CloudControlService service = track(new CloudControlService(
                 s3Service, mock(Ec2Service.class), mock(IamService.class),
-                mock(CfnResourceDispatcher.class), new ObjectMapper()));
+                mock(CfnResourceDispatcher.class), JacksonConfig.jsonMapper()));
 
         assertTrue(service.listResources("us-east-1", "AWS::S3::Bucket").isEmpty());
     }
@@ -330,7 +337,7 @@ class CloudControlServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                new ObjectMapper(), requests, created, 1, 1));
+                JacksonConfig.jsonMapper(), requests, created, 1, 1));
 
         // The single worker takes the first task, the second queues, and the third overflows.
         service.createResource("us-east-1", "111111111111", "AWS::EC2::VPC", "{}");
@@ -350,6 +357,75 @@ class CloudControlServiceTest {
         release.countDown();
         awaitSuccess(service, "111111111111", queued.requestToken());
         assertNotNull(service.createResource("us-east-1", "111111111111", "AWS::EC2::VPC", "{}"));
+    }
+
+    @Test
+    void aReplayedCreateKeepsTheOrderStampItWasRecordedWith() throws Exception {
+        String accountId = "111111111111";
+        CountDownLatch started = new CountDownLatch(1);
+        CfnResourceDispatcher provisioner = blockingProvisioner(started, new CountDownLatch(1), new AtomicInteger());
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requestStore =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        List<String> tokens = List.of("replay-1", "replay-2", "replay-3");
+        // Seeded with createdAt 1, 2 and 3.
+        seedInProgressCreates(requestStore, accountId, "us-east-1", "AWS::EC2::VPC", tokens);
+
+        track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 8));
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
+
+        // Re-stamping a replayed create with the restart time would move it behind every request
+        // recorded after it, and put all replays of one restart in the same millisecond.
+        for (int i = 0; i < tokens.size(); i++) {
+            assertEquals(i + 1L, requestStore.getForAccount(accountId, tokens.get(i)).orElseThrow().createdAt(),
+                    tokens.get(i));
+        }
+    }
+
+    @Test
+    void requestsRecordedInTheSameMillisecondAreReplayedInRecordingOrder() throws Exception {
+        String accountId = "111111111111";
+        int creates = 20;
+        Clock sameMillisecond = Clock.fixed(Instant.parse("2026-03-01T00:00:00Z"), ZoneOffset.UTC);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requestStore =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        CountDownLatch started = new CountDownLatch(1);
+        CloudControlService first = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class),
+                blockingProvisioner(started, new CountDownLatch(1), new AtomicInteger()),
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, creates, sameMillisecond));
+        for (int i = 0; i < creates; i++) {
+            first.createResource("us-east-1", accountId, "AWS::EC2::VPC", "{\"Sequence\":" + i + "}");
+        }
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
+        first.shutdown();
+        assertTrue(first.awaitTermination(10, TimeUnit.SECONDS), "the worker outlived shutdown");
+
+        // One worker, so the restart provisions in exactly the order it restored the requests in.
+        List<Integer> replayed = new CopyOnWriteArrayList<>();
+        CountDownLatch allReplayed = new CountDownLatch(creates);
+        CfnResourceDispatcher recording = mock(CfnResourceDispatcher.class);
+        doAnswer(invocation -> {
+            JsonNode props = invocation.getArgument(1);
+            replayed.add(props.get("Sequence").asInt());
+            allReplayed.countDown();
+            StackResource resource = new StackResource();
+            resource.setPhysicalId("vpc-" + props.get("Sequence").asInt());
+            return resource;
+        }).when(recording).provisionStandalone(anyString(), any(), anyString(), anyString());
+        track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), recording,
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, creates, sameMillisecond));
+        assertTrue(allReplayed.await(10, TimeUnit.SECONDS), "the restart did not replay every create");
+
+        List<Integer> recordingOrder = new ArrayList<>();
+        for (int i = 0; i < creates; i++) {
+            recordingOrder.add(i);
+        }
+        assertEquals(recordingOrder, replayed);
     }
 
     /**
@@ -387,11 +463,9 @@ class CloudControlServiceTest {
 
     private static void awaitSuccess(CloudControlService service, String accountId, String requestToken)
             throws InterruptedException {
-        CloudControlService.ProgressEvent status = service.requestStatus(accountId, requestToken);
-        for (int i = 0; i < 50 && !"SUCCESS".equals(status.operationStatus()); i++) {
-            Thread.sleep(10);
-            status = service.requestStatus(accountId, requestToken);
-        }
+        CloudControlService.ProgressEvent status = CfnStackWaits.lastStateWithin(Duration.ofMillis(500),
+                () -> service.requestStatus(accountId, requestToken),
+                event -> "SUCCESS".equals(event.operationStatus()));
         assertEquals("SUCCESS", status.operationStatus(),
                 requestToken + " ended " + status.operationStatus() + ": " + status.statusMessage());
     }

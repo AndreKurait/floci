@@ -1,19 +1,19 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.DurableInvocationResult;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.ResolvedDurableTarget;
 import io.floci.aws.services.lambda.durable.model.DurableCheckpointReplay;
@@ -29,8 +29,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -88,7 +91,7 @@ public class DurableExecutionService implements Resettable {
     private final Executor launchExecutor;
     private final long invocationRetryDelayMillis;
     /** Striped, so a lookup of an unknown ARN never grows a map. Two executions may share a lock, never nest one. */
-    private final Object[] executionLocks = newLocks(LOCK_STRIPES);
+    private final StripedLocks executionLocks = new StripedLocks(LOCK_STRIPES);
     private final ConcurrentHashMap<String, Object> startLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<DurableExecution>> completions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, DurableInvocationLogs> logCaptures = new ConcurrentHashMap<>();
@@ -603,7 +606,7 @@ public class DurableExecutionService implements Resettable {
                 traceId = DurableTraceHeader.forInvocation(execution.getTraceHeader(), target.activeTracing());
                 payload = objectMapper.writeValueAsBytes(
                         DurableWire.invocationEvent(execution, token, updatedOperationIds));
-            } catch (AwsException | IOException e) {
+            } catch (AwsException | JacksonException e) {
                 target = null;
                 payload = null;
                 LOG.warnv("Durable execution {0} cannot be invoked: {1}", execution.getExecutionArn(), e.getMessage());
@@ -729,7 +732,7 @@ public class DurableExecutionService implements Resettable {
         try {
             JsonNode body = objectMapper.readTree(payload);
             return DurableWire.parseHandlerResponse(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Durable handler returned a body that is not JSON: {0}", e.getMessage());
             return null;
         }
@@ -752,7 +755,7 @@ public class DurableExecutionService implements Resettable {
         execution.setFunctionName(target.functionName());
         execution.setFunctionArn(target.functionArn());
         execution.setVersion(target.version());
-        execution.setExecutionArn(target.functionArn() + "/durable-execution/" + name + "/" + executionId);
+        execution.setExecutionArn(target.functionArn() + LambdaResourceType.DURABLE_EXECUTION.prefix() + name + "/" + executionId);
         execution.setStartTimestamp(now);
         execution.setTraceHeader(traceHeader);
         execution.setInputPayload(request.inputPayload());
@@ -888,7 +891,7 @@ public class DurableExecutionService implements Resettable {
             }
             String qualifier = ref.qualifier() != null ? ref.qualifier() : "$LATEST";
             throw new AwsException("ResourceNotFoundException", "Function not found: "
-                    + AwsArnUtils.Arn.of("lambda", region, accountId, "function:" + ref.name() + ":" + qualifier), 404);
+                    + AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + qualifier), 404);
         }
         if (target.durable() && ref.qualifier() == null) {
             throw new AwsException("InvalidParameterValueException",
@@ -1147,15 +1150,7 @@ public class DurableExecutionService implements Resettable {
     }
 
     private Object lockFor(String accountId, String storeKey) {
-        return executionLocks[Math.floorMod(lockKey(accountId, storeKey).hashCode(), executionLocks.length)];
-    }
-
-    private static Object[] newLocks(int count) {
-        Object[] locks = new Object[count];
-        for (int i = 0; i < count; i++) {
-            locks[i] = new Object();
-        }
-        return locks;
+        return executionLocks.lockFor(lockKey(accountId, storeKey));
     }
 
     private Object startLock(String accountId, String region) {
@@ -1195,18 +1190,18 @@ public class DurableExecutionService implements Resettable {
             try {
                 JsonNode body = objectMapper.readTree(payload);
                 if (body.isObject() && body.hasNonNull("errorMessage")) {
-                    DurableErrorObject error = DurableErrorObject.of(body.get("errorMessage").asText(),
-                            body.path("errorType").isTextual() ? body.get("errorType").asText() : functionError);
+                    DurableErrorObject error = DurableErrorObject.of(JsonNodes.asText(body.get("errorMessage")),
+                            body.path("errorType").isString() ? JsonNodes.asText(body.get("errorType")) : functionError);
                     JsonNode stackTrace = body.get("stackTrace");
                     if (stackTrace != null && stackTrace.isArray()) {
                         List<String> lines = new ArrayList<>();
-                        stackTrace.forEach(line -> lines.add(line.isTextual() ? line.asText() : line.toString()));
+                        stackTrace.forEach(line -> lines.add(line.isString() ? JsonNodes.asText(line) : line.toString()));
                         error.setStackTrace(lines);
                     }
                     return error;
                 }
                 return DurableErrorObject.of(body.toString(), functionError);
-            } catch (IOException expected) {
+            } catch (JacksonException expected) {
                 // A runtime may report a plain-text error. Its text becomes the message.
                 return DurableErrorObject.of(new String(payload, StandardCharsets.UTF_8), functionError);
             }

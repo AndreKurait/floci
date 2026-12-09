@@ -1,28 +1,32 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,6 +46,9 @@ public class PipesService implements TagHandler, ResourceProvider {
 
     private static final int MIN_PARALLELIZATION_FACTOR = 1;
     private static final int MAX_PARALLELIZATION_FACTOR = 10;
+    private static final int MAX_RETRY_ATTEMPTS = 10_000;
+    private static final int MIN_RECORD_AGE_SECONDS = 60;
+    private static final int MAX_RECORD_AGE_SECONDS = 604_800;
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
@@ -103,7 +110,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                     "Pipe " + name + " already exists.", 409);
         }
 
-        String arn = regionResolver.buildArn("pipes", region, "pipe/" + name);
+        String arn = regionResolver.buildArn("pipes", region, PipesResourceType.PIPE.prefix() + name);
         Instant now = Instant.now();
 
         Pipe pipe = new Pipe();
@@ -179,7 +186,7 @@ public class PipesService implements TagHandler, ResourceProvider {
      * <p>Validation runs on the same retrieved pipe the write then mutates, so a pipe replaced
      * between two lookups cannot be validated as one pipe and updated as another.
      */
-    private Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
+    private synchronized Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
                                         DesiredState desiredState, String enrichment,
                                         JsonNode sourceParameters, JsonNode targetParameters,
                                         JsonNode enrichmentParameters, String region,
@@ -196,30 +203,62 @@ public class PipesService implements TagHandler, ResourceProvider {
                     targetParameters != null ? targetParameters : pipe.getTargetParameters());
         }
 
-        writeProperty(target, clearUnsetProperties, pipe::setTarget);
-        writeProperty(roleArn, clearUnsetProperties, pipe::setRoleArn);
-        writeProperty(description, clearUnsetProperties, pipe::setDescription);
-        writeProperty(enrichment, clearUnsetProperties, pipe::setEnrichment);
-        writeProperty(sourceParameters, clearUnsetProperties, pipe::setSourceParameters);
-        writeProperty(targetParameters, clearUnsetProperties, pipe::setTargetParameters);
-        writeProperty(enrichmentParameters, clearUnsetProperties, pipe::setEnrichmentParameters);
-        // A pipe always has a desired state: createPipe defaults it to RUNNING and currentState is
-        // read off it. A null therefore leaves both alone on either path, rather than clearing a
-        // state the poller and currentState would then contradict.
-        if (desiredState != null) {
-            pipe.setDesiredState(desiredState);
-            pipe.setCurrentState(desiredState == DesiredState.RUNNING ? PipeState.RUNNING : PipeState.STOPPED);
-            if (desiredState == DesiredState.RUNNING) {
-                poller.startPolling(pipe);
-            } else {
-                poller.stopPolling(pipe);
+        writeChange(key, pipe, () -> {
+            writeProperty(target, clearUnsetProperties, pipe::setTarget);
+            writeProperty(roleArn, clearUnsetProperties, pipe::setRoleArn);
+            writeProperty(description, clearUnsetProperties, pipe::setDescription);
+            writeProperty(enrichment, clearUnsetProperties, pipe::setEnrichment);
+            writeProperty(sourceParameters, clearUnsetProperties, pipe::setSourceParameters);
+            writeProperty(targetParameters, clearUnsetProperties, pipe::setTargetParameters);
+            writeProperty(enrichmentParameters, clearUnsetProperties, pipe::setEnrichmentParameters);
+            // A pipe always has a desired state: createPipe defaults it to RUNNING and currentState is
+            // read off it. A null therefore leaves both alone on either path, rather than clearing a
+            // state the poller and currentState would then contradict.
+            if (desiredState != null) {
+                applyDesiredState(pipe, desiredState);
             }
+            pipe.setLastModifiedTime(Instant.now());
+        });
+        if (desiredState == DesiredState.RUNNING) {
+            poller.startPolling(pipe);
+        } else if (desiredState != null) {
+            poller.stopPolling(pipe);
         }
-
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
         LOG.infov("Updated pipe: {0}", name);
         return pipe;
+    }
+
+    private static void applyDesiredState(Pipe pipe, DesiredState desiredState) {
+        pipe.setDesiredState(desiredState);
+        pipe.setCurrentState(desiredState == DesiredState.RUNNING ? PipeState.RUNNING : PipeState.STOPPED);
+        pipe.setLastModifiedTime(Instant.now());
+    }
+
+    /**
+     * Applies {@code change} to the stored {@code pipe} and writes it. The backends hand out the stored
+     * instance, so a write that throws would leave the change visible to every later read while the
+     * journal never received it: the pipe is put back as it was before the failure propagates. Callers are
+     * synchronized, so no other change lands between the snapshot and the rollback.
+     */
+    private void writeChange(String key, Pipe pipe, Runnable change) {
+        Pipe before = StorageJson.copy(pipe);
+        try {
+            change.run();
+            storage.put(key, pipe);
+        } catch (RuntimeException e) {
+            pipe.setTarget(before.getTarget());
+            pipe.setRoleArn(before.getRoleArn());
+            pipe.setDescription(before.getDescription());
+            pipe.setEnrichment(before.getEnrichment());
+            pipe.setSourceParameters(before.getSourceParameters());
+            pipe.setTargetParameters(before.getTargetParameters());
+            pipe.setEnrichmentParameters(before.getEnrichmentParameters());
+            pipe.setDesiredState(before.getDesiredState());
+            pipe.setCurrentState(before.getCurrentState());
+            pipe.setTags(before.getTags());
+            pipe.setLastModifiedTime(before.getLastModifiedTime());
+            throw e;
+        }
     }
 
     /** Applies one property under the unset meaning {@code clearUnsetProperties} selects. */
@@ -252,32 +291,26 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .collect(Collectors.toList());
     }
 
-    public Pipe startPipe(String name, String region) {
+    public synchronized Pipe startPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Pipe " + name + " does not exist.", 404));
 
-        pipe.setDesiredState(DesiredState.RUNNING);
-        pipe.setCurrentState(PipeState.RUNNING);
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
+        writeChange(key, pipe, () -> applyDesiredState(pipe, DesiredState.RUNNING));
         poller.startPolling(pipe);
         LOG.infov("Started pipe: {0}", name);
         return pipe;
     }
 
-    public Pipe stopPipe(String name, String region) {
+    public synchronized Pipe stopPipe(String name, String region) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Pipe " + name + " does not exist.", 404));
 
+        writeChange(key, pipe, () -> applyDesiredState(pipe, DesiredState.STOPPED));
         poller.stopPolling(pipe);
-        pipe.setDesiredState(DesiredState.STOPPED);
-        pipe.setCurrentState(PipeState.STOPPED);
-        pipe.setLastModifiedTime(Instant.now());
-        storage.put(key, pipe);
         LOG.infov("Stopped pipe: {0}", name);
         return pipe;
     }
@@ -319,22 +352,19 @@ public class PipesService implements TagHandler, ResourceProvider {
         Pipe pipe = findByArn(arn, region);
         Map<String, String> merged = new HashMap<>(pipe.getTags() != null ? pipe.getTags() : Map.of());
         merged.putAll(tags);
-        pipe.setTags(merged);
-        String key = region + "::" + pipe.getName();
-        storage.put(key, pipe);
+        writeChange(region + "::" + pipe.getName(), pipe, () -> pipe.setTags(merged));
     }
 
     /** Gives the pipe a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
     @Override
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         Pipe pipe = findByArn(arn, region);
-        if (pipe.getTags() != null && tagKeys != null) {
-            Map<String, String> remaining = new HashMap<>(pipe.getTags());
+        Map<String, String> remaining = new HashMap<>(pipe.getTags() != null ? pipe.getTags() : Map.of());
+        if (tagKeys != null) {
             tagKeys.forEach(remaining::remove);
-            pipe.setTags(remaining);
         }
-        String key = region + "::" + pipe.getName();
-        storage.put(key, pipe);
+        writeChange(region + "::" + pipe.getName(), pipe,
+                () -> pipe.setTags(pipe.getTags() != null ? remaining : null));
     }
 
     /**
@@ -380,7 +410,7 @@ public class PipesService implements TagHandler, ResourceProvider {
     private void validateRedshiftTarget(JsonNode targetParameters) {
         JsonNode parameters = targetParameters == null
                 ? MissingNode.getInstance() : targetParameters.path("RedshiftDataParameters");
-        if (!parameters.path("Database").isTextual() || parameters.path("Database").asText().isBlank()) {
+        if (!parameters.path("Database").isString() || JsonNodes.asText(parameters.path("Database")).isBlank()) {
             throw new AwsException("ValidationException",
                     "TargetParameters.RedshiftDataParameters.Database is required for a Redshift target.", 400);
         }
@@ -391,7 +421,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                             + " and " + MAX_REDSHIFT_SQLS + " statements for a Redshift target.", 400);
         }
         for (JsonNode sql : sqls) {
-            if (!sql.isTextual() || sql.asText().length() > MAX_REDSHIFT_SQL_LENGTH) {
+            if (!sql.isString() || JsonNodes.asText(sql).length() > MAX_REDSHIFT_SQL_LENGTH) {
                 throw new AwsException("ValidationException",
                         "Each entry of TargetParameters.RedshiftDataParameters.Sqls must be a string of at most "
                                 + MAX_REDSHIFT_SQL_LENGTH + " characters.", 400);
@@ -440,8 +470,8 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         List<ValidationField> errors = new ArrayList<>();
         String resource = AwsArnUtils.resourceIfArnFor(target, "kinesis").orElse("");
-        boolean plainStream = resource.startsWith("stream/") && resource.length() > "stream/".length()
-                && resource.indexOf('/', "stream/".length()) < 0;
+        boolean plainStream = resource.startsWith(KinesisResourceType.STREAM.prefix()) && resource.length() > KinesisResourceType.STREAM.prefix().length()
+                && resource.indexOf('/', KinesisResourceType.STREAM.prefix().length()) < 0;
         if (!plainStream) {
             errors.add(new ValidationField("Target", "Invalid pipe target ARN"));
         } else if (!AwsArnUtils.parse(target).accountId().equals(regionResolver.getAccountId())) {
@@ -466,11 +496,11 @@ public class PipesService implements TagHandler, ResourceProvider {
             throw new AwsException("ValidationException",
                     "[object has missing required properties ([\"PartitionKey\"])]", 400);
         }
-        if (!partitionKey.isTextual()) {
+        if (!partitionKey.isString()) {
             throw new AwsException("ValidationException", "[instance type (" + jsonTypeName(partitionKey)
                     + ") does not match any allowed primitive type (allowed: [\"string\"])]", 400);
         }
-        String value = partitionKey.asText();
+        String value = JsonNodes.asText(partitionKey);
         int length = value.codePointCount(0, value.length());
         if (length > PipesTargetInvoker.MAX_PARTITION_KEY_LENGTH) {
             throw new AwsException("ValidationException", "[string \"" + value + "\" is too long (length: "
@@ -490,6 +520,9 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         if (node.isBoolean()) {
             return "boolean";
+        }
+        if (node.isString()) {
+            return "string";
         }
         return node.isObject() ? "object" : "array";
     }
@@ -529,6 +562,51 @@ public class PipesService implements TagHandler, ResourceProvider {
             requireKafkaParameters(sourceParameters, "ManagedStreamingKafkaParameters");
         }
         validateParallelizationFactor(source, sourceParameters);
+        validateStreamRetryPolicy(sourceParameters, "KinesisStreamParameters");
+        validateStreamRetryPolicy(sourceParameters, "DynamoDBStreamParameters");
+    }
+
+    /**
+     * Applies the AWS bounds on a stream source's retry policy, with the messages AWS returns: -1 to 10000
+     * for {@code MaximumRetryAttempts}, and -1 or 60 to 604800 for {@code MaximumRecordAgeInSeconds}.
+     */
+    private static void validateStreamRetryPolicy(JsonNode sourceParameters, String parameterBlock) {
+        if (sourceParameters == null) {
+            return;
+        }
+        JsonNode block = sourceParameters.path(parameterBlock);
+        requireWithin(block.path("MaximumRetryAttempts"), -1, MAX_RETRY_ATTEMPTS);
+        JsonNode age = block.path("MaximumRecordAgeInSeconds");
+        requireWithin(age, -1, MAX_RECORD_AGE_SECONDS);
+        if (age.isIntegralNumber() && age.bigIntegerValue().compareTo(BigInteger.valueOf(-1)) > 0
+                && age.bigIntegerValue().compareTo(BigInteger.valueOf(MIN_RECORD_AGE_SECONDS)) < 0) {
+            throw validationFields(List.of(new ValidationField("MaximumRecordAgeInSeconds",
+                    "MaximumRecordAgeInSeconds must be either -1 (forever) or between " + MIN_RECORD_AGE_SECONDS
+                            + " and " + MAX_RECORD_AGE_SECONDS + " (inclusive)")));
+        }
+    }
+
+    /**
+     * Refuses a value that is not a JSON integer, or one outside {@code minimum..maximum}, in the words of AWS's
+     * schema check; an integer too large for an int is compared whole, not truncated.
+     */
+    private static void requireWithin(JsonNode value, int minimum, int maximum) {
+        if (value.isMissingNode() || value.isNull()) {
+            return;
+        }
+        if (!value.isIntegralNumber()) {
+            throw new AwsException("ValidationException", "[instance type (" + jsonTypeName(value)
+                    + ") does not match any allowed primitive type (allowed: [\"integer\"])]", 400);
+        }
+        BigInteger found = value.bigIntegerValue();
+        if (found.compareTo(BigInteger.valueOf(maximum)) > 0) {
+            throw new AwsException("ValidationException", "[numeric instance is greater than the required maximum "
+                    + "(maximum: " + maximum + ", found: " + found + ")]", 400);
+        }
+        if (found.compareTo(BigInteger.valueOf(minimum)) < 0) {
+            throw new AwsException("ValidationException", "[numeric instance is lower than the required minimum "
+                    + "(minimum: " + minimum + ", found: " + found + ")]", 400);
+        }
     }
 
     private void requireKafkaParameters(JsonNode sourceParameters, String parameterBlock) {
@@ -536,7 +614,7 @@ public class PipesService implements TagHandler, ResourceProvider {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlock + " is required", 400);
         }
-        String topicName = sourceParameters.path(parameterBlock).path("TopicName").asText(null);
+        String topicName = JsonNodes.asText(sourceParameters.path(parameterBlock).path("TopicName"), null);
         if (topicName == null || topicName.isBlank()) {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlock + ".TopicName is required", 400);
@@ -579,12 +657,12 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         // canConvertToInt keeps a value wider than an int out of the bounds check: asLong would
         // hand back the low 64 bits of a BigInteger, so 2^64 + 5 would read as 5 and be accepted.
-        if (!factor.canConvertToInt()
-                || factor.intValue() < MIN_PARALLELIZATION_FACTOR
-                || factor.intValue() > MAX_PARALLELIZATION_FACTOR) {
+        if (!JsonNodes.canConvertToInt(factor)
+                || JsonNodes.intValue(factor) < MIN_PARALLELIZATION_FACTOR
+                || JsonNodes.intValue(factor) > MAX_PARALLELIZATION_FACTOR) {
             throw new AwsException("ValidationException",
                     property + " must be between " + MIN_PARALLELIZATION_FACTOR + " and "
-                            + MAX_PARALLELIZATION_FACTOR + " (got " + factor.asText() + ")", 400);
+                            + MAX_PARALLELIZATION_FACTOR + " (got " + JsonNodes.asText(factor) + ")", 400);
         }
     }
 }

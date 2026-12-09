@@ -22,11 +22,12 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
-
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -57,6 +58,31 @@ public class Route53Controller {
 
     @Inject
     Route53Service service;
+
+    @GET
+    @Path("/testdnsanswer")
+    public Response testDnsAnswer(@QueryParam("hostedzoneid") String hostedZoneId,
+                                  @QueryParam("recordname") String recordName,
+                                  @QueryParam("recordtype") String recordType,
+                                  @QueryParam("resolverip") String resolverIp,
+                                  @QueryParam("edns0clientsubnetip") String subnetIp,
+                                  @QueryParam("edns0clientsubnetmask") String subnetMask) {
+        try {
+            Route53Service.TestDnsAnswerResult answer = service.testDnsAnswer(hostedZoneId, recordName, recordType,
+                    resolverIp, subnetIp, subnetMask);
+            XmlBuilder xml = new XmlBuilder().start("TestDNSAnswerResponse", NS)
+                    .elem("Nameserver", answer.nameserver()).elem("Protocol", answer.protocol())
+                    .elem("RecordName", answer.recordName()).elem("RecordType", answer.recordType())
+                    .elem("ResponseCode", answer.responseCode()).start("RecordData");
+            for (String value : answer.recordData()) {
+                xml.elem("RecordDataEntry", value);
+            }
+            xml.end("RecordData").end("TestDNSAnswerResponse");
+            return Response.ok(xml.build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
 
     @POST
     @Path("/delegationset")
@@ -407,8 +433,15 @@ public class Route53Controller {
     public Response listHostedZonesByVpc(@QueryParam("vpcid") String vpcId,
                                          @QueryParam("vpcregion") String vpcRegion,
                                          @QueryParam("maxitems") @DefaultValue("100") int maxItems,
-                                         @QueryParam("nexttoken") String nextToken) {
+                                         @QueryParam("nexttoken") String nextToken,
+                                         @Context UriInfo uriInfo) {
         try {
+            // One VPC, as IAM reads route53:VPCs from these same parameters: a second copy of either is refused.
+            for (String parameter : List.of("vpcid", "vpcregion")) {
+                if (uriInfo != null && uriInfo.getQueryParameters().getOrDefault(parameter, List.of()).size() > 1) {
+                    throw new AwsException("InvalidInput", "The request names " + parameter + " more than once.", 400);
+                }
+            }
             if (vpcId == null || vpcId.isEmpty()) {
                 throw new AwsException("InvalidInput", "VPCId is required.", 400);
             }
@@ -497,9 +530,16 @@ public class Route53Controller {
     public Response listResourceRecordSets(@PathParam("Id") String id,
                                             @QueryParam("name") String startName,
                                             @QueryParam("type") String startType,
+                                            @QueryParam("identifier") String startIdentifier,
                                             @QueryParam("maxitems") @DefaultValue("300") int maxItems) {
         try {
-            List<ResourceRecordSet> fetched = service.listResourceRecordSets(id, startName, startType, maxItems + 1);
+            // The reference reads a type as a refinement of a name, so a type alone has nothing to refine and is
+            // refused. AWS answers this one with a code and no message, which is what the empty string carries.
+            if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
+                throw new AwsException("InvalidInput", "", 400);
+            }
+            List<ResourceRecordSet> fetched =
+                    service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;
             List<ResourceRecordSet> records = truncated ? fetched.subList(0, maxItems) : fetched;
 
@@ -513,8 +553,12 @@ public class Route53Controller {
                .elem("IsTruncated", String.valueOf(truncated));
             if (truncated) {
                 ResourceRecordSet next = fetched.get(maxItems);
-                xml.elem("NextRecordName", Route53Service.normalizeRecordName(next.getName()))
-                   .elem("NextRecordType", next.getType());
+                String nextName = Route53Service.normalizeRecordName(next.getName());
+                xml.elem("NextRecordName", nextName).elem("NextRecordType", next.getType());
+                // Name and type only place the next record set on its own when the page did not cut its group.
+                if (!records.isEmpty() && sameGroup(records.get(records.size() - 1), next, nextName)) {
+                    xml.elem("NextRecordIdentifier", next.getSetIdentifier());
+                }
             }
             xml.elem("MaxItems", String.valueOf(maxItems))
                .end("ListResourceRecordSetsResponse");
@@ -523,6 +567,13 @@ public class Route53Controller {
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    /** Whether the next record set shares the last listed one's name and type, so paging needs its identifier. */
+    private static boolean sameGroup(ResourceRecordSet listed, ResourceRecordSet next, String nextName) {
+        return Route53Service.normalizeRecordName(listed.getName()).equals(nextName)
+                && listed.getType().equals(next.getType())
+                && next.getSetIdentifier() != null && !next.getSetIdentifier().isBlank();
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────
@@ -794,7 +845,7 @@ public class Route53Controller {
     private String xmlHostedZone(HostedZone zone) {
         return new XmlBuilder()
                 .start("HostedZone")
-                .elem("Id", "/hostedzone/" + zone.getId())
+                .elem("Id", ("/" + Route53ResourceType.HOSTED_ZONE.prefix()) + zone.getId())
                 .elem("Name", zone.getName())
                 .elem("CallerReference", zone.getCallerReference())
                 .start("Config")
@@ -809,7 +860,7 @@ public class Route53Controller {
     private String xmlChangeInfo(ChangeInfo change) {
         return new XmlBuilder()
                 .start("ChangeInfo")
-                .elem("Id", "/change/" + change.getId())
+                .elem("Id", ("/" + Route53ResourceType.CHANGE.prefix()) + change.getId())
                 .elem("Status", change.getStatus())
                 .elem("SubmittedAt", change.getSubmittedAt())
                 .elem("Comment", change.getComment())
@@ -819,7 +870,7 @@ public class Route53Controller {
 
     private String xmlDelegationSet(DelegationSet set) {
         XmlBuilder xml = new XmlBuilder().start("DelegationSet")
-                .elem("Id", set.id() == null ? null : "/delegationset/" + set.id()).elem("CallerReference", set.callerReference())
+                .elem("Id", set.id() == null ? null : ("/" + Route53ResourceType.DELEGATION_SET.prefix()) + set.id()).elem("CallerReference", set.callerReference())
                 .start("NameServers");
         for (String ns : set.nameServers()) {
             xml.elem("NameServer", ns);
@@ -936,14 +987,60 @@ public class Route53Controller {
 
     // ── Request parsers ───────────────────────────────────────────────────────
 
+    /**
+     * The VPC a request names, read only where Route 53's schema puts it, its {@code VPCId} and {@code VPCRegion} in
+     * the {@code VPC} below the request's root, refusing a second {@code VPC} or a second copy of either, as a change
+     * batch's elements are refused. IAM reads {@code route53:VPCs} from these same elements, through the members the
+     * generated condition key table names, so both read one VPC. Null when the request names none.
+     */
     private VpcAssociation parseVpcAssociation(String body) {
-        List<Map<String, String>> vpcs = XmlParser.extractGroups(body, "VPC");
-        if (vpcs.isEmpty()) {
+        if (body == null || body.isBlank()) {
             return null;
         }
-        Map<String, String> vpc = vpcs.get(0);
-        String vpcId = vpc.get("VPCId");
-        String vpcRegion = vpc.get("VPCRegion");
+        boolean named = false;
+        String vpcId = null;
+        String vpcRegion = null;
+        try {
+            XMLStreamReader r = XmlParser.newStreamReader(body);
+            Deque<String> open = new ArrayDeque<>();
+            boolean rootOpen = false;
+            Set<String> read = new HashSet<>();
+            while (r.hasNext()) {
+                int event = r.next();
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    if (!rootOpen) {
+                        rootOpen = true;
+                        continue;
+                    }
+                    String name = r.getLocalName();
+                    if (open.isEmpty() && "VPC".equals(name)) {
+                        readOnce(read, name);
+                        named = true;
+                    } else if (open.size() == 1 && "VPC".equals(open.peekLast())
+                            && ("VPCId".equals(name) || "VPCRegion".equals(name))) {
+                        readOnce(read, name);
+                        String text = r.getElementText();
+                        if ("VPCId".equals(name)) {
+                            vpcId = text;
+                        } else {
+                            vpcRegion = text;
+                        }
+                        continue;
+                    }
+                    open.addLast(name);
+                } else if (event == XMLStreamConstants.END_ELEMENT && !open.isEmpty()) {
+                    open.pollLast();
+                }
+            }
+            r.close();
+        } catch (AwsException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AwsException("InvalidInput", "The XML you provided was not well-formed.", 400);
+        }
+        if (!named) {
+            return null;
+        }
         // AWS requires VPCId and VPCRegion together whenever VPC is present; a
         // half-populated element must not mark the zone private.
         if (vpcId == null || vpcId.isEmpty() || vpcRegion == null || vpcRegion.isEmpty()) {
@@ -1270,26 +1367,9 @@ public class Route53Controller {
      * Parses Key elements that appear inside a RemoveTagKeys block only.
      * Uses StAX to avoid matching Key elements from AddTags.
      */
+    /** The keys the request's RemoveTagKeys lists, as the API reference models them. */
     private List<String> parseRemoveTagKeys(String body) {
-        List<String> keys = new ArrayList<>();
-        if (body == null || body.isEmpty()) return keys;
-        try {
-            XMLStreamReader r = XmlParser.newStreamReader(body);
-            boolean inRemove = false;
-            while (r.hasNext()) {
-                int event = r.next();
-                if (event == XMLStreamConstants.START_ELEMENT) {
-                    if ("RemoveTagKeys".equals(r.getLocalName())) {
-                        inRemove = true;
-                    } else if (inRemove && "Key".equals(r.getLocalName())) {
-                        keys.add(r.getElementText());
-                    }
-                } else if (event == XMLStreamConstants.END_ELEMENT) {
-                    if ("RemoveTagKeys".equals(r.getLocalName())) inRemove = false;
-                }
-            }
-            r.close();
-        } catch (Exception ignored) {}
-        return keys;
+        Map<String, List<String>> keys = XmlParser.valuesAt(body, List.of("RemoveTagKeys.Key"));
+        return keys == null ? new ArrayList<>() : new ArrayList<>(keys.getOrDefault("RemoveTagKeys.Key", List.of()));
     }
 }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,7 +9,15 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
+import java.util.UUID;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,7 +35,7 @@ class StepFunctionsSnsIntegrationTest {
     private static final String SNS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String MISSING_TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:sfn-sns-does-not-exist";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String queueUrl;
     private static String topicArn;
@@ -58,11 +65,11 @@ class StepFunctionsSnsIntegrationTest {
                 """.formatted(topicArn));
 
         JsonNode result = mapper.readTree(output);
-        assertFalse(result.path("MessageId").asText().isBlank());
+        assertFalse(result.path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello optimized", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello optimized", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -83,13 +90,13 @@ class StepFunctionsSnsIntegrationTest {
                 """.formatted(topicArn));
 
         JsonNode result = mapper.readTree(output);
-        assertFalse(result.path("MessageId").asText().isBlank());
+        assertFalse(result.path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello aws-sdk", message.path("Body").asText());
+        assertEquals("hello aws-sdk", message.path("Body").asString());
         assertEquals("value of my_attribute_no_1",
-                message.path("MessageAttributes").path("my_attribute_no_1").path("StringValue").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+                message.path("MessageAttributes").path("my_attribute_no_1").path("StringValue").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -109,16 +116,16 @@ class StepFunctionsSnsIntegrationTest {
         String execArn = startExecution(smArn, "{}");
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        JsonNode body = mapper.readTree(message.path("Body").asText());
-        assertEquals("callback requested", body.path("Input").asText());
-        String taskToken = body.path("TaskToken").asText();
+        JsonNode body = mapper.readTree(message.path("Body").asString());
+        assertEquals("callback requested", body.path("Input").asString());
+        String taskToken = body.path("TaskToken").asString();
         assertFalse(taskToken.isBlank());
 
         sendTaskSuccess(taskToken, "{\"delivered\":true}");
         String output = waitForExecution(execArn);
         assertTrue(mapper.readTree(output).path("delivered").asBoolean());
 
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -145,11 +152,11 @@ class StepFunctionsSnsIntegrationTest {
         String smArn = createStateMachine("sns-jsonata-" + System.currentTimeMillis(), definition);
         String execArn = startExecution(smArn, "{\"message\":\"hello jsonata\"}");
         String output = waitForExecution(execArn);
-        assertFalse(mapper.readTree(output).path("MessageId").asText().isBlank());
+        assertFalse(mapper.readTree(output).path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello jsonata", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello jsonata", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -185,7 +192,7 @@ class StepFunctionsSnsIntegrationTest {
 
     @Test
     @Order(7)
-    void optimized_missingMessage_isCatchable() throws Exception {
+    void optimized_emptyMessage_isCatchable() throws Exception {
         String definition = """
                 {
                     "StartAt": "Publish",
@@ -193,7 +200,7 @@ class StepFunctionsSnsIntegrationTest {
                         "Publish": {
                             "Type": "Task",
                             "Resource": "arn:aws:states:::sns:publish",
-                            "Parameters": {"TopicArn": "%s"},
+                            "Parameters": {"TopicArn": "%s", "Message": ""},
                             "Catch": [{"ErrorEquals": ["SNS.InvalidParameterException"], "Next": "Recovered"}],
                             "End": true
                         },
@@ -207,8 +214,30 @@ class StepFunctionsSnsIntegrationTest {
         assertTrue(mapper.readTree(output).path("recovered").asBoolean());
     }
 
-    @Test
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "sns:publish|{\"DataType\":\"String\",\"StringValue\":\"\"}|SNS.InvalidParameterValueException",
+            "sns:publish|{\"StringValue\":\"v\"}|SNS.AmazonSNSException",
+            "aws-sdk:sns:publish|{\"DataType\":\"String\",\"StringValue\":\"\"}|Sns.InvalidParameterValueException",
+            "aws-sdk:sns:publish|{\"StringValue\":\"v\"}|Sns.SnsException"})
     @Order(8)
+    void refusedAttribute_failsWithTheSdkExceptionName(String resource, String attribute, String error)
+            throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::" + resource, """
+                {
+                    "TopicArn": "%s",
+                    "Message": "noop",
+                    "MessageAttributes": {"k": %s}
+                }
+                """.formatted(topicArn, attribute));
+
+        String smArn = createStateMachine("sns-refused-attribute-" + UUID.randomUUID(), definition);
+        Response failed = waitForFailedExecution(startExecution(smArn, "{}"));
+        assertEquals(error, failed.jsonPath().getString("error"));
+    }
+
+    @Test
+    @Order(9)
     void cleanup() {
         deleteTopic(topicArn);
         deleteQueue(queueUrl);
@@ -398,47 +427,18 @@ class StepFunctionsSnsIntegrationTest {
                 .statusCode(200);
     }
 
-    private String waitForExecution(String execArn) throws InterruptedException {
-        for (int i = 0; i < 50; i++) {
-            Response resp = describeExecution(execArn);
-            String status = resp.jsonPath().getString("status");
-            if ("SUCCEEDED".equals(status)) {
-                return resp.jsonPath().getString("output");
-            }
-            if ("FAILED".equals(status) || "ABORTED".equals(status)) {
-                fail("Execution " + status + ": " + resp.body().asString());
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete within timeout");
-        return null;
+    private String waitForExecution(String execArn) {
+        Response resp = waitForTerminalState(execArn, Duration.ofSeconds(5));
+        String status = resp.jsonPath().getString("status");
+        assertEquals("SUCCEEDED", status, "Execution " + status + ": " + resp.body().asString());
+        return resp.jsonPath().getString("output");
     }
 
-    private Response waitForFailedExecution(String execArn) throws InterruptedException {
-        for (int i = 0; i < 50; i++) {
-            Response resp = describeExecution(execArn);
-            String status = resp.jsonPath().getString("status");
-            if ("FAILED".equals(status)) {
-                return resp;
-            }
-            if ("SUCCEEDED".equals(status)) {
-                fail("Execution should have failed but succeeded: " + resp.body().asString());
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete within timeout");
-        return null;
-    }
-
-    private Response describeExecution(String execArn) {
-        return given()
-                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {"executionArn": "%s"}
-                        """.formatted(execArn))
-                .when()
-                .post("/");
+    private Response waitForFailedExecution(String execArn) {
+        Response resp = waitForTerminalState(execArn, Duration.ofSeconds(5));
+        assertEquals("FAILED", resp.jsonPath().getString("status"),
+                "Execution should have failed but succeeded: " + resp.body().asString());
+        return resp;
     }
 
     private static String quote(String raw) {

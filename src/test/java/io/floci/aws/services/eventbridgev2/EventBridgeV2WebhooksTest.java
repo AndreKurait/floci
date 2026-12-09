@@ -1,24 +1,27 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Answer;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Webhooks.Request;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -45,7 +48,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeV2WebhooksTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String TOKEN_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","
@@ -78,15 +81,18 @@ class EventBridgeV2WebhooksTest {
         EventBridgeV2Delivery delivery = mock(EventBridgeV2Delivery.class);
         doAnswer(call -> {
             SubscriberV2 subscriber = call.getArgument(0);
-            PublishedEvent event = call.getArgument(1);
-            delivered.add(event);
-            deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            List<PublishedEvent> events = call.getArgument(1);
+            for (PublishedEvent event : events) {
+                delivered.add(event);
+                deliveredBodies.add(subscriber.getName() + "=" + EventBridgeV2Delivery.body(subscriber, event));
+            }
             return null;
         }).when(delivery).deliver(any(), any());
         clock = new ManualClock(Instant.parse("2026-11-25T06:00:00.123Z"));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         sources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566");
+                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
+                mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, sources, clock, true);
         webhooks = new EventBridgeV2Webhooks(service, sources, secrets, clock);
@@ -202,11 +208,11 @@ class EventBridgeV2WebhooksTest {
         assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:EventId",
                 "aws:SequenceNumber", "aws:DeliveryType"), system.properties().stream().map(Map.Entry::getKey).toList());
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
-        assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f-]{36}"));
-        assertEquals("application/json", system.get("ContentType").asText());
-        assertEquals("2026-11-25T06:00:00.123Z", system.get("aws:IngestionTime").asText());
-        assertEquals("1", system.get("aws:SequenceNumber").asText());
-        assertEquals("LIVE", system.get("aws:DeliveryType").asText());
+        assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f-]{36}"));
+        assertEquals("application/json", system.get("ContentType").asString());
+        assertEquals("2026-11-25T06:00:00.123Z", system.get("aws:IngestionTime").asString());
+        assertEquals("10000000000000003000", system.get("aws:SequenceNumber").asString());
+        assertEquals("LIVE", system.get("aws:DeliveryType").asString());
         assertEquals(body, bodyOf("raw"));
     }
 
@@ -214,15 +220,16 @@ class EventBridgeV2WebhooksTest {
     void eachEventTakesTheBusNextSequenceNumberInOrderWithPutEvents() {
         Target target = source("hook", TOKEN_AUTH, "");
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
-                + "\"DetailType\":\"t\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         deliveredBodies.clear();
         delivered.clear();
 
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":1}");
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":2}");
 
-        assertEquals(List.of("2", "2", "3", "3"), delivered.stream()
-                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asText()).toList());
+        assertEquals(List.of("10000000000000004000", "10000000000000004000", "10000000000000005000",
+                "10000000000000005000"), delivered.stream()
+                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
     @Test
@@ -289,6 +296,75 @@ class EventBridgeV2WebhooksTest {
                 answer("POST", target, target.path(), Map.of("x-sig", signature), "{\"a\":1}"));
     }
 
+    // ──────────────────────────── Revoked sources and subscribers ────────────────────────────
+
+    @Test
+    void aRevokedStaticTokenSourceAnswersForbiddenForTheRightAndAWrongToken() {
+        Target target = source("hook", TOKEN_AUTH, "");
+        revoke(target.source().getArn());
+
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{}"));
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of("x-tok", "no"), "{}"));
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of(), "{bad"));
+        assertTrue(deliveredBodies.isEmpty());
+    }
+
+    @Test
+    void aRevokedBasicSourceAnswersForbiddenForTheRightAndAWrongCredential() {
+        Target target = source("basic", "{\"BasicHttpAuthConfiguration\":{\"Username\":\"alice\","
+                + "\"Password\":\"pw1234\"}}", "");
+        String good = "Basic " + Base64.getEncoder().encodeToString("alice:pw1234".getBytes(StandardCharsets.UTF_8));
+        revoke(target.source().getArn());
+
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of("authorization", good), "{}"));
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN,
+                answer("POST", target, target.path(), Map.of("authorization", good + "x"), "{}"));
+        assertTrue(deliveredBodies.isEmpty());
+    }
+
+    @Test
+    void aRevokedHmacSourceAnswersForbiddenForTheRightAndAWrongSignature() throws Exception {
+        Target target = source("hmac", "{\"HmacAuthConfiguration\":{\"Algorithm\":\"SHA256\",\"Encoding\":\"HEX\","
+                + "\"SignatureHttpHeader\":\"X-Sig\",\"SignedMessageComposition\":\"BODY\","
+                + "\"SecretValue\":\"0123456789abcdef\"}}", "");
+        String body = "{\"a\":1}";
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("0123456789abcdef".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        revoke(target.source().getArn());
+
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of("x-sig", signature), body));
+        assertEquals(EventBridgeV2Webhooks.FORBIDDEN, answer("POST", target, target.path(), Map.of("x-sig", "00"), body));
+        assertTrue(deliveredBodies.isEmpty());
+    }
+
+    @Test
+    void aRevokedSourceKeepsTheEarlierChecksOfTheDataPlane() {
+        Target target = source("hook", TOKEN_AUTH, "");
+        revoke(target.source().getArn());
+        Map<String, String> good = Map.of("x-tok", "s3cret");
+
+        assertEquals(EventBridgeV2Webhooks.BAD_REQUEST, answer("GET", target, target.path(), good, "{}"));
+        assertEquals(EventBridgeV2Webhooks.NOT_FOUND,
+                answer("POST", target, target.path().substring(0, target.path().length() - 1), good, "{}"));
+        assertEquals(EventBridgeV2Webhooks.NOT_FOUND, answer("POST", target, target.path() + "extra/", good, "{}"));
+        assertEquals(EventBridgeV2Webhooks.BAD_REQUEST, webhooks.receive(new Request("POST", target.hostId(),
+                target.path(), good, new byte[0], true)));
+    }
+
+    @Test
+    void aRevokedSubscriberGetsNothingAndTheOthersOfTheBusStillDo() {
+        Target target = source("hook", TOKEN_AUTH, "");
+        String metaArn = service.listSubscribers(json("{\"EventBusArn\":\"" + bus + "\"}"), REGION).items().stream()
+                .filter(subscriber -> subscriber.getName().equals("meta")).findFirst().orElseThrow().getArn();
+        revoke(metaArn);
+
+        assertEquals(EventBridgeV2Webhooks.OK, answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{}"));
+
+        assertEquals(1, deliveredBodies.size());
+        assertTrue(deliveredBodies.getFirst().startsWith("raw="));
+    }
+
     // ──────────────────────────── Deduplication ────────────────────────────
 
     private static final String DEDUP = ",\"DeduplicationConfiguration\":{\"DeduplicationType\":\"CONTENT_BASED\"}";
@@ -303,7 +379,7 @@ class EventBridgeV2WebhooksTest {
         assertEquals(EventBridgeV2Webhooks.OK, answer("POST", target, target.path(), headers, "{\"dd\":1}"));
         assertEquals(2, delivered.size());
         JsonNode system = delivered.getFirst().systemMetadata();
-        assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f]{64}"));
+        assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f]{64}"));
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
     }
 
@@ -377,8 +453,9 @@ class EventBridgeV2WebhooksTest {
         answer("POST", target, target.path(), headers, "{\"dd\":1}");
         answer("POST", target, target.path(), headers, "{\"dd\":2}");
 
-        assertEquals(List.of("1", "1", "2", "2"), delivered.stream()
-                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asText()).toList());
+        assertEquals(List.of("10000000000000003000", "10000000000000003000", "10000000000000004000",
+                "10000000000000004000"), delivered.stream()
+                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
     @Test
@@ -423,6 +500,10 @@ class EventBridgeV2WebhooksTest {
         service.createSubscriber(json("{\"Name\":\"" + name + "\",\"EventBusArn\":\"" + bus + "\",\"State\":\"" + state
                 + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE
                 + "\"},\"Transformer\":" + transformer + String.join("", extra) + "}"), REGION);
+    }
+
+    private void revoke(String arn) {
+        service.revokeResource(json("{\"Arn\":\"" + arn + "\"}"), REGION);
     }
 
     private Answer answer(String method, Target target, String path, Map<String, String> headers, String body) {

@@ -1,17 +1,21 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.s3vectors.S3VectorsResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,12 +28,13 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROPERTIES = "__FlociS3VectorsProperties";
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:key/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
+                    + KmsResourceType.KEY.prefix() + ".+");
 
     private final S3VectorsService service;
 
@@ -74,7 +79,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceBucketTags(name, tags, ctx.region());
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + name);
             bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region());
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
@@ -101,7 +106,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceIndexTags(bucketName, name, tags, ctx.region());
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + bucketName + "/index/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName + S3VectorsResourceType.INDEX.prefix() + name);
             JsonNode metadataKeys = props.path("MetadataConfiguration").path("NonFilterableMetadataKeys");
             List<String> keys = new ArrayList<>();
             if (!metadataKeys.isMissingNode()) {
@@ -109,7 +114,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                     throw validation("NonFilterableMetadataKeys must be a list of strings.");
                 }
                 for (JsonNode key : metadataKeys) {
-                    keys.add(key.isTextual() ? key.textValue() : null);
+                    keys.add(key.isString() ? key.stringValue(null) : null);
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
@@ -198,7 +203,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static JsonNode readJson(String json) {
         try {
             return MAPPER.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read S3 Vectors CloudFormation update state", e);
         }
     }
@@ -250,7 +255,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        readJson(snapshot).fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
+        readJson(snapshot).properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         String region = AwsArnUtils.parse(resource.getPhysicalId()).region();
         boolean index = "AWS::S3Vectors::Index".equals(resource.getResourceType());
         String[] parts = arnParts(resource.getPhysicalId(), index);

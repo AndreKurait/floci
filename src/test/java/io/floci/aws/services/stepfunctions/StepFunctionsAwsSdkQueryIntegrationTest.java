@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,14 +9,17 @@ import io.restassured.specification.RequestSpecification;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Exercises the Step Functions {@code aws-sdk:*} / optimized service integrations added for query and
@@ -29,7 +31,7 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -42,7 +44,7 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
         JsonNode result = mapper.readTree(output);
         assertTrue(result.path("Regions").isArray(), "Regions should be an array");
         assertFalse(result.path("Regions").isEmpty(), "Regions should be non-empty");
-        assertFalse(result.path("Regions").get(0).path("RegionName").asText().isBlank());
+        assertFalse(result.path("Regions").get(0).path("RegionName").asString().isBlank());
     }
 
     @Test
@@ -56,10 +58,10 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
                 "arn:aws-cn:iam::000000000000:role/test-role");
         try {
             JsonNode regions = mapper.readTree(waitForExecution(auth, startExecution(auth, smArn))).path("Regions");
-            List<String> names = regions.findValuesAsText("RegionName");
+            List<String> names = regions.findValuesAsString("RegionName");
             assertEquals(List.of("cn-north-1", "cn-northwest-1"), names.stream().sorted().toList());
             assertEquals("ec2.cn-north-1.amazonaws.com.cn",
-                    regions.get(names.indexOf("cn-north-1")).path("Endpoint").asText());
+                    regions.get(names.indexOf("cn-north-1")).path("Endpoint").asString());
         } finally {
             signed(auth)
                     .header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
@@ -138,26 +140,22 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
         return resp.jsonPath().getString("executionArn");
     }
 
-    private String waitForExecution(String auth, String execArn) throws InterruptedException {
-        for (int i = 0; i < 50; i++) {
-            Response resp = signed(auth)
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("""
-                            {"executionArn": "%s"}
-                            """.formatted(execArn))
-                    .when().post("/");
-            String status = resp.jsonPath().getString("status");
-            if ("SUCCEEDED".equals(status)) {
-                return resp.jsonPath().getString("output");
-            }
-            if ("FAILED".equals(status) || "ABORTED".equals(status) || "TIMED_OUT".equals(status)) {
-                fail("Execution " + status + ": " + resp.body().asString());
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete within timeout");
-        return null;
+    private String waitForExecution(String auth, String execArn) {
+        Response resp = await("execution " + execArn + " to leave RUNNING")
+                .atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
+                .until(() -> signed(auth)
+                                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
+                                .contentType(SFN_CONTENT_TYPE)
+                                .body("""
+                                        {"executionArn": "%s"}
+                                        """.formatted(execArn))
+                                .when().post("/"),
+                        response -> !"RUNNING".equals(response.jsonPath().getString("status")));
+        String status = resp.jsonPath().getString("status");
+        assertEquals("SUCCEEDED", status, "Execution " + status + ": " + resp.body().asString());
+        return resp.jsonPath().getString("output");
     }
 
     private static String quote(String raw) {

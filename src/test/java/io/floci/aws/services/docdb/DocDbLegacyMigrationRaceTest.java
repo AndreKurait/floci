@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.docdb.model.DocDbCluster;
@@ -13,6 +11,9 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.LockWaits;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -222,7 +223,8 @@ class DocDbLegacyMigrationRaceTest {
             }
         });
         clusterDeleter.start();
-        clusterDeleter.join(TimeUnit.SECONDS.toMillis(2));
+        // It waits for the monitor the held instance delete owns; one of its own would let it finish here.
+        LockWaits.awaitBlockedBehind(clusterDeleter, instanceDeleter);
 
         pausing.release();
         instanceDeleter.join(TimeUnit.SECONDS.toMillis(10));
@@ -377,8 +379,8 @@ class DocDbLegacyMigrationRaceTest {
             }
         });
         deleter.start();
-        // Sharing the monitor is what stops the delete finishing here: it should still be waiting.
-        deleter.join(TimeUnit.SECONDS.toMillis(1));
+        // Sharing the monitor is what stops the delete finishing here: it waits for the one the move owns.
+        LockWaits.awaitBlockedBehind(deleter, mover);
 
         pausing.release();
         mover.join(TimeUnit.SECONDS.toMillis(10));

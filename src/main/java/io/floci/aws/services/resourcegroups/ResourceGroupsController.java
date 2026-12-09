@@ -1,9 +1,7 @@
 package io.floci.aws.services.resourcegroups;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
@@ -12,17 +10,22 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Path(ResourceGroupsRouteFilter.INTERNAL_PREFIX)
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ResourceGroupsController {
     private final ResourceGroupsService service;
     private final RegionResolver regions;
@@ -72,6 +75,30 @@ public class ResourceGroupsController {
         return Response.ok(service.list(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
     }
 
+    @POST
+    @Path("/groups-list")
+    public Response listGroups(@Context HttpHeaders headers, @QueryParam("maxResults") String maximum,
+                               @QueryParam("nextToken") String token, String body) {
+        JsonNode request = parse(body == null || body.isBlank() ? "{}" : body);
+        if (!(request instanceof ObjectNode object)) {
+            throw new AwsException("BadRequestException", "The request must contain a JSON object.", 400);
+        }
+        // These two ListGroups members are query parameters in the AWS REST protocol.
+        object.remove("MaxResults");
+        object.remove("NextToken");
+        if (maximum != null) {
+            try {
+                object.put("MaxResults", Integer.parseInt(maximum));
+            } catch (NumberFormatException error) {
+                throw new AwsException("BadRequestException", "MaxResults must be an integer between 1 and 50.", 400);
+            }
+        }
+        if (token != null) {
+            object.put("NextToken", token);
+        }
+        return Response.ok(service.listGroups(regions.resolveRegion(headers), context.getAccountId(), object)).build();
+    }
+
     private Map<String, Object> groupMetadata(ResourceGroup group) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("GroupArn", group.arn());
@@ -85,7 +112,7 @@ public class ResourceGroupsController {
     private JsonNode parse(String body) {
         try {
             return mapper.readTree(body == null ? "{}" : body);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AwsException("BadRequestException", "The request must contain a JSON object.", 400);
         }
     }

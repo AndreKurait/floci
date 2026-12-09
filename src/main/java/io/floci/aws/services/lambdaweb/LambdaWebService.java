@@ -1,14 +1,13 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -18,23 +17,30 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -73,7 +79,7 @@ public class LambdaWebService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(LambdaWebService.class);
 
-    static final String SUPPORTED_RUNTIME = "nodejs24.x";
+    static final List<String> SUPPORTED_RUNTIMES = List.of("nodejs24.x", "nodejs26.x");
     static final int MAX_ENDPOINTS_PER_FUNCTION = 10;
     /** Reported as the quota. AWS deletes unused revisions past it instead of rejecting a create. */
     static final int MAX_REVISIONS_PER_FUNCTION = 50;
@@ -92,14 +98,14 @@ public class LambdaWebService implements Resettable {
             "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION",
             "AWS_LAMBDA_HTTP_ENDPOINT", "AWS_LAMBDA_RUNTIME_API", "AWS_LAMBDA_INITIALIZATION_TYPE",
             "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "AWS_LAMBDA_METADATA_API", "AWS_LAMBDA_METADATA_TOKEN");
-    /** A wildcard principal pinned by one of these condition keys does not make a policy public. */
-    static final Set<String> TRUSTED_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.TRUSTED_KEYS, "lambda:SourceFunctionArn");
+    /**
+     * The condition keys Lambda's web function page trusts, as it spells them: a wildcard principal pinned by one
+     * does not make a policy public.
+     */
+    static final Map<String, TrustedKey> TRUSTED_CONDITION_KEYS = PublicAccessTrustedKeys.of("lambda");
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> ARN_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.ARN_KEYS, "lambda:SourceFunctionArn");
     private static final Set<String> STATEMENT_KEYS = Set.of(
             "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
     private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
@@ -112,15 +118,19 @@ public class LambdaWebService implements Resettable {
     private static final Pattern FUNCTION_NAME = Pattern.compile("(?![-_])[a-zA-Z0-9_-]{2,64}(?<![-_])");
     private static final Pattern REVISION_ID = Pattern.compile("rev-[a-z0-9]{5}");
     private static final Pattern WEB_FUNCTION_ARN = Pattern.compile(
-            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):web-function/([^/]+)(?:/(revision|endpoint)/([^/]+))?");
-    static final Pattern RESOURCE_ARN = Pattern.compile("arn:[^:]+:lambda:[^:]+:\\d{12}:web-function/[^/]+");
+            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/("
+                    + LambdaResourceType.WEB_REVISION.prefix().replace("/", "") + "|"
+                    + LambdaResourceType.WEB_ENDPOINT.prefix().replace("/", "") + ")/([^/]+))?");
+    static final Pattern RESOURCE_ARN = Pattern.compile(
+            "arn:[^:]+:lambda:[^:]+:\\d{12}:" + LambdaResourceType.WEB_FUNCTION.prefix() + "[^/]+");
     static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:" + IamResourceType.ROLE.prefix() + "[a-zA-Z0-9+=,.@_/-]+");
     static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:key/[a-z0-9-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:" + KmsResourceType.KEY.prefix() + "[a-z0-9-]+");
     /** The model's pattern, which AWS quotes. An unknown partition passes it and fails a later check. */
     static final Pattern NETWORK_CONNECTOR_ARN = Pattern.compile(
-            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+");
+            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:" + LambdaResourceType.NETWORK_CONNECTOR.prefix()
+                    + "[a-zA-Z0-9_-]+:[0-9]+");
     private static final Pattern CONNECTOR_VERSION = Pattern.compile("[1-9][0-9]*");
     static final Pattern S3_BUCKET = Pattern.compile("([a-z0-9][a-z0-9\\.\\-]{1,61}[a-z0-9])");
     static final Pattern RUNTIME = Pattern.compile("[a-z][a-z0-9]*(\\.[a-z0-9]+)*");
@@ -691,7 +701,7 @@ public class LambdaWebService implements Resettable {
     private WebFunctionRevision buildRevision(WebFunction fn, JsonNode request) {
         WebFunctionRevision revision = new WebFunctionRevision();
         revision.buildConfig = buildConfigOf(LambdaWebJson.structure(request, "buildConfig"));
-        if (!SUPPORTED_RUNTIME.equals(revision.buildConfig.runtime)) {
+        if (!SUPPORTED_RUNTIMES.contains(revision.buildConfig.runtime)) {
             throw new AwsException("ValidationException",
                     "The runtime " + revision.buildConfig.runtime + " is invalid.", 400);
         }
@@ -705,7 +715,7 @@ public class LambdaWebService implements Resettable {
         } while (fn.revisions.containsKey(revisionId));
         revision.revisionId = revisionId;
         revision.functionArn = fn.functionArn;
-        revision.revisionArn = fn.functionArn + "/revision/" + revisionId;
+        revision.revisionArn = fn.functionArn + LambdaResourceType.WEB_REVISION.resource(revisionId);
         revision.createdAt = now();
         return revision;
     }
@@ -1144,7 +1154,7 @@ public class LambdaWebService implements Resettable {
             throw new AwsException("ServiceQuotaExceededException", "The function " + fn.functionArn
                     + " has reached the maxEndpointsPerFunction quota of " + MAX_ENDPOINTS_PER_FUNCTION + ".", 402);
         }
-        endpoint.endpointArn = fn.functionArn + "/endpoint/" + endpoint.endpointName;
+        endpoint.endpointArn = fn.functionArn + LambdaResourceType.WEB_ENDPOINT.resource(endpoint.endpointName);
         endpoint.functionArn = fn.functionArn;
         String host = URI.create(config.effectiveBaseUrl()).getAuthority();
         if ("MultiRegion".equals(endpoint.endpointType)) {
@@ -1345,9 +1355,23 @@ public class LambdaWebService implements Resettable {
      * they are, empty for an ARN naming nothing stored.
      */
     public Map<String, String> storedTags(String arn) {
+        return readStored(arn, fn -> Map.copyOf(fn.tags)).orElse(Map.of());
+    }
+
+    /**
+     * The resource policy of the web function {@code arn} names, or of the function whose revision or endpoint it
+     * names, which its policy governs, found as {@link #storedTags} finds it, in the account and Region the ARN
+     * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
+     */
+    public Optional<String> storedPolicy(String arn) {
+        return readStored(arn, fn -> fn.policy);
+    }
+
+    /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
+    private <T> Optional<T> readStored(String arn, Function<WebFunction, T> read) {
         Matcher named = WEB_FUNCTION_ARN.matcher(arn);
         if (!named.matches()) {
-            return Map.of();
+            return Optional.empty();
         }
         String region = named.group(1);
         String functionName = named.group(3);
@@ -1358,8 +1382,7 @@ public class LambdaWebService implements Resettable {
                     .filter(fn -> functionArn.equals(fn.functionArn))
                     .filter(fn -> child == null || ("revision".equals(child) ? fn.revisions : fn.endpoints)
                             .containsKey(named.group(5)))
-                    .map(fn -> Map.copyOf(fn.tags))
-                    .orElse(Map.of());
+                    .map(read);
         }
     }
 
@@ -1538,7 +1561,7 @@ public class LambdaWebService implements Resettable {
     /** A null Effect or Principal, or an Effect with whitespace, fails before any other statement is checked. */
     private static void requireReadable(JsonNode statement) {
         JsonNode effect = statement.path("Effect");
-        boolean spaced = effect.isTextual() && effect.textValue().chars().anyMatch(Character::isWhitespace);
+        boolean spaced = effect.isString() && effect.stringValue(null).chars().anyMatch(Character::isWhitespace);
         if (spaced || effect.isNull() || statement.path("Principal").isNull()) {
             throw policySyntax();
         }
@@ -1547,24 +1570,24 @@ public class LambdaWebService implements Resettable {
     /** The principal's shape, then the effect, then the statement's keys, whatever order its members come in. */
     private static void validateStatement(JsonNode statement) {
         JsonNode principal = statement.path("Principal");
-        if (!principal.isMissingNode() && !principal.isObject() && !"*".equals(principal.textValue())) {
+        if (!principal.isMissingNode() && !principal.isObject() && !"*".equals(principal.stringValue(null))) {
             throw syntaxPosition();
         }
-        Iterator<String> principalKeys = principal.fieldNames();
+        Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
             if (!PRINCIPAL_KEYS.contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }
         JsonNode effect = statement.path("Effect");
-        if (!effect.isMissingNode() && !effect.isTextual()) {
+        if (!effect.isMissingNode() && !effect.isString()) {
             throw syntaxPosition();
         }
-        if (effect.isTextual() && !effect.textValue().equalsIgnoreCase("Allow")
-                && !effect.textValue().equalsIgnoreCase("Deny")) {
-            throw new AwsException("ValidationException", "Invalid effect: " + effect.textValue(), 400);
+        if (effect.isString() && !effect.stringValue(null).equalsIgnoreCase("Allow")
+                && !effect.stringValue(null).equalsIgnoreCase("Deny")) {
+            throw new AwsException("ValidationException", "Invalid effect: " + effect.stringValue(null), 400);
         }
-        Iterator<String> keys = statement.fieldNames();
+        Iterator<String> keys = statement.propertyNames().iterator();
         while (keys.hasNext()) {
             if (!STATEMENT_KEYS.contains(keys.next())) {
                 throw syntaxPosition();
@@ -1581,7 +1604,7 @@ public class LambdaWebService implements Resettable {
     /** Only an AWS ARN may carry a slash. An empty list is left to {@link #requirePrincipal}. */
     private static void validatePrincipalValues(JsonNode statement) {
         for (String member : List.of("Principal", "NotPrincipal")) {
-            Iterator<Map.Entry<String, JsonNode>> fields = statement.path(member).fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = statement.path(member).properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 if (field.getValue().isArray() && field.getValue().isEmpty()) {
@@ -1653,7 +1676,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private static void requireNotPublic(JsonNode statement) {
-        if (statement.path("Effect").asText().equalsIgnoreCase("Allow") && isPublicPrincipal(statement.get("Principal"))
+        if (JsonNodes.asText(statement.path("Effect")).equalsIgnoreCase("Allow") && isPublicPrincipal(statement.get("Principal"))
                 && !hasTrustedCondition(statement.path("Condition"))) {
             throw new AwsException("ValidationException", "Lambda blocked the creation of this policy"
                     + " because it would grant public access to your function.", 400);
@@ -1665,18 +1688,18 @@ public class LambdaWebService implements Resettable {
         if (node == null || node.isNull()) {
             throw policySyntax();
         }
-        if (node.isTextual()) {
-            return List.of(node.textValue());
+        if (node.isString()) {
+            return List.of(node.stringValue(null));
         }
         if (!node.isArray()) {
             throw policySyntax();
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
-            if (!item.isTextual()) {
+            if (!item.isString()) {
                 throw policySyntax();
             }
-            values.add(item.textValue());
+            values.add(item.stringValue(null));
         }
         if (values.isEmpty()) {
             throw policySyntax();
@@ -1689,8 +1712,8 @@ public class LambdaWebService implements Resettable {
      * neither is a Federated list that holds "*".
      */
     private static boolean isPublicPrincipal(JsonNode principal) {
-        if (principal.isTextual()) {
-            return "*".equals(principal.textValue());
+        if (principal.isString()) {
+            return "*".equals(principal.stringValue(null));
         }
         JsonNode aws = principal.get("AWS");
         JsonNode federated = principal.get("Federated");
@@ -1702,17 +1725,20 @@ public class LambdaWebService implements Resettable {
         if (!condition.isObject()) {
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> operators = condition.properties().iterator();
         while (operators.hasNext()) {
             Map.Entry<String, JsonNode> operator = operators.next();
             if (!PINNING_OPERATORS.contains(operator.getKey())) {
                 continue;
             }
             boolean pattern = operator.getKey().endsWith("Like") || "ArnEquals".equals(operator.getKey());
-            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().fields();
+            boolean bool = "Bool".equals(operator.getKey());
+            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
-                if (TRUSTED_CONDITION_KEYS.contains(key.getKey()) && (!pattern || pinned(key.getKey(), key.getValue()))) {
+                TrustedKey trusted = TRUSTED_CONDITION_KEYS.get(key.getKey());
+                if (trusted != null && (trusted.holdsBoolean() ? allTrue(key.getValue())
+                        : !bool && (!pattern || pinned(trusted, key.getValue())))) {
                     return true;
                 }
             }
@@ -1720,22 +1746,33 @@ public class LambdaWebService implements Resettable {
         return false;
     }
 
+    /** A boolean trusted key pins the caller only when every value is {@code true}, as the page requires. */
+    private static boolean allTrue(JsonNode values) {
+        List<String> each = conditionValues(values);
+        return !each.isEmpty() && each.stream().allMatch("true"::equalsIgnoreCase);
+    }
+
     /** Under a pattern operator a value pins the caller only without a wildcard, or none in an ARN's account. */
-    private static boolean pinned(String key, JsonNode values) {
-        List<String> each = new ArrayList<>();
-        if (values.isArray()) {
-            values.forEach(value -> each.add(value.asText()));
-        } else {
-            each.add(values.asText());
-        }
+    private static boolean pinned(TrustedKey key, JsonNode values) {
+        List<String> each = conditionValues(values);
         for (String value : each) {
-            boolean pins = ARN_CONDITION_KEYS.contains(key)
+            boolean pins = key.holdsArn()
                     ? PublicAccessConditions.pinsAccount(value) : !PublicAccessConditions.hasWildcard(value);
             if (!pins) {
                 return false;
             }
         }
         return !each.isEmpty();
+    }
+
+    private static List<String> conditionValues(JsonNode values) {
+        List<String> each = new ArrayList<>();
+        if (values.isArray()) {
+            values.forEach(value -> each.add(JsonNodes.asText(value)));
+        } else {
+            each.add(JsonNodes.asText(values));
+        }
+        return each;
     }
 
     private static AwsException policySyntax() {
@@ -1783,7 +1820,7 @@ public class LambdaWebService implements Resettable {
         String id = revisionIdOrArn;
         Matcher arn = revisionIdOrArn == null ? null : WEB_FUNCTION_ARN.matcher(revisionIdOrArn);
         if (arn != null && arn.matches()) {
-            if (!"revision".equals(arn.group(4))) {
+            if (!LambdaResourceType.WEB_REVISION.prefix().equals("/" + arn.group(4) + "/")) {
                 throw invalidRevisionId(revisionIdOrArn);
             }
             requireOwn(region, arn, revisionIdOrArn, action);
@@ -1801,7 +1838,7 @@ public class LambdaWebService implements Resettable {
         if (arn == null || !arn.matches()) {
             return endpointNameOrArn;
         }
-        if (!"endpoint".equals(arn.group(4))) {
+        if (!LambdaResourceType.WEB_ENDPOINT.prefix().equals("/" + arn.group(4) + "/")) {
             throw new AwsException("ValidationException", "Invalid endpoint name or ARN '" + endpointNameOrArn + "'", 400);
         }
         requireOwn(region, arn, endpointNameOrArn, action);
@@ -1815,7 +1852,7 @@ public class LambdaWebService implements Resettable {
         }
         String callerAccount = regionResolver.getAccountId();
         if (!callerAccount.equals(arn.group(2))) {
-            String user = regionResolver.buildGlobalArn("iam", callerAccount, "user/" + accessKeyId());
+            String user = regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.USER.prefix() + accessKeyId());
             throw new AwsException("AccessDeniedException", AccessDeniedMessages.notAuthorized(user, "lambda:" + action,
                     givenArn, PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:" + action)), 403);
         }
@@ -1844,7 +1881,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private String functionArn(String region, String accountId, String functionName) {
-        return regionResolver.buildArn("lambda", region, accountId, "web-function/" + functionName);
+        return regionResolver.buildArn("lambda", region, accountId, LambdaResourceType.WEB_FUNCTION.prefix() + functionName);
     }
 
     /** A deep copy, so a caller never holds the stored object a later request mutates. */

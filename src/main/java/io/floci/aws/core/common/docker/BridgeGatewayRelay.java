@@ -64,7 +64,7 @@ public class BridgeGatewayRelay {
     private volatile NetClient client;
     private volatile boolean stopped;
     private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
-    private volatile long subnetsRefreshedAt;
+    private volatile long admissionRefreshedAt;
 
     @Inject
     public BridgeGatewayRelay(Vertx vertx, EmulatorConfig config, Config mpConfig,
@@ -172,7 +172,10 @@ public class BridgeGatewayRelay {
         }
         front.pause();
         vertx.<Boolean>executeBlocking(() -> {
-            if (System.nanoTime() - subnetsRefreshedAt > SUBNET_REFRESH_INTERVAL_NANOS) {
+            // Startup population must not delay admitting a network created by a task's launch.
+            if (admissionRefreshedAt == 0
+                    || System.nanoTime() - admissionRefreshedAt > SUBNET_REFRESH_INTERVAL_NANOS) {
+                admissionRefreshedAt = System.nanoTime();
                 refreshSubnets();
             }
             return inAnySubnet(source, dockerSubnets);
@@ -187,7 +190,6 @@ public class BridgeGatewayRelay {
     }
 
     private void refreshSubnets() {
-        subnetsRefreshedAt = System.nanoTime();
         try {
             dockerSubnets.addAll(subnetsOf(lifecycleManager.getDockerClient().listNetworksCmd().exec()));
         } catch (RuntimeException e) {
@@ -276,7 +278,7 @@ public class BridgeGatewayRelay {
     }
 
     /** The default bridge's IPv4 gateway, or {@code null} when it has none. */
-    static String gatewayOf(Network bridge) {
+    public static String gatewayOf(Network bridge) {
         if (bridge == null || bridge.getIpam() == null || bridge.getIpam().getConfig() == null) {
             return null;
         }

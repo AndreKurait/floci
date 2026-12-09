@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
@@ -19,6 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,7 +50,7 @@ import static org.mockito.Mockito.when;
  */
 class LeafCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private CloudFormationTemplateEngine engine;
@@ -58,9 +61,10 @@ class LeafCfnProvisionerTest {
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(i -> i.getArgument(0));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
     }
@@ -295,6 +299,11 @@ class LeafCfnProvisionerTest {
             repository.setRepositoryArn(arn);
             repository.setRepositoryUri(uri);
             return repository;
+        }
+
+        @BeforeEach
+        void priorRepository() {
+            when(ecr.describeRepositories(any(), any(), anyString())).thenReturn(List.of(repo("arn", "uri")));
         }
 
         @Test
@@ -663,6 +672,18 @@ class LeafCfnProvisionerTest {
             assertTrue(r.getPhysicalId().startsWith("cdk-metadata-"), r.getPhysicalId());
             // The stub arm would have added a fake Arn here; the real type has no attributes.
             assertTrue(r.getAttributes().isEmpty(), "CDK::Metadata exposes no Fn::GetAtt attributes");
+        }
+
+        @Test
+        void anAnalyticsUpdatePreservesThePriorPhysicalId() {
+            StackResource r = resource("CDKMetadata", "AWS::CDK::Metadata");
+            ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000",
+                    "my-stack", "cdk-metadata-existing");
+
+            provisioner.provision(r, props("{\"Analytics\":\"updated\"}"), update);
+
+            assertEquals("cdk-metadata-existing", r.getPhysicalId());
+            assertTrue(r.getAttributes().isEmpty());
         }
     }
 }

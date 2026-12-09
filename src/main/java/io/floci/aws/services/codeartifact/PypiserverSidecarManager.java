@@ -22,7 +22,7 @@ import java.util.UUID;
  * Starts and stops one pypiserver container per CodeArtifact repository backing the {@code pypi}
  * format, the same per-repository shape as Verdaccio (npm) rather than Reposilite's one shared
  * instance. The HTTP protocol lives in {@link PypiserverSidecarClient}. Implements
- * {@link ContainerTeardown} so reset, nuke, and shutdown stop every container this manager started.
+ * {@link ContainerTeardown} so reset and shutdown stop every container this manager started.
  *
  * <p>Each container is configured with authentication disabled (real CodeArtifact authorization
  * happens once at Floci's proxy layer, {@code CodeArtifactPypiController}, before a request ever
@@ -64,7 +64,7 @@ public class PypiserverSidecarManager implements ContainerTeardown {
      * address to leak into.
      */
     public String ensureReady(String pypiRepositoryId, String publicUrl) {
-        return pool.ensureReady(pypiRepositoryId, () -> startContainer(pypiRepositoryId));
+        return lease.ensureReady(pypiRepositoryId, () -> startContainer(pypiRepositoryId));
     }
 
     /** Stops and removes the container for one pypi repository, if one was ever started. */
@@ -174,9 +174,14 @@ public class PypiserverSidecarManager implements ContainerTeardown {
             LOG.infov("pypiserver sidecar for pypi repository {0} is ready at {1}", pypiRepositoryId, url);
             return new PerKeyContainerPool.StartedContainer(containerId, url);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            pool.removeFailedStart(pypiRepositoryId, containerId, e);
             throw e;
         }
+    }
+
+    @Override
+    public void beginShutdown() {
+        lease.beginShutdown();
     }
 
     @Override

@@ -70,6 +70,18 @@ Query-protocol request that IAM enforcement refuses answers `AuthorizationError`
 error every SNS operation lists for a caller denied access, which SDKs raise as
 `AuthorizationErrorException`.
 
+## Lambda delivery permissions
+
+With IAM enforcement enabled, a Lambda subscription requires the target function's resource
+policy to allow `sns.amazonaws.com` to perform `lambda:InvokeFunction`. The topic ARN and its
+owning account supply `aws:SourceArn` and `aws:SourceAccount`. Permissions must cover the exact
+subscription endpoint, including a version or alias qualifier. This applies to both same-account
+and cross-account delivery, for Query and JSON publishes and batch publishes.
+
+A refused delivery is logged and does not fail the publisher or stop other subscriptions.
+With IAM enforcement disabled, delivery retains the default permissive behavior. This check
+does not add Lambda delivery retries or dead-letter handling.
+
 ## SMS sandbox and opt-out
 
 A new AWS account starts in the SMS sandbox, where it can only text verified numbers. Floci
@@ -154,11 +166,60 @@ Supported subscription protocols:
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
 
+An SQS subscription created by the queue owner is confirmed automatically, including when the
+topic belongs to another account. A caller subscribing someone else's queue leaves the subscription
+pending and sends a signed `SubscriptionConfirmation` message to that queue. The confirmation
+bypasses notification filtering and raw delivery settings. Notifications wait until the recipient
+calls `ConfirmSubscription` with the message's token. The token identifies the topic's account and
+Region even when the call is unsigned; `AuthenticateOnUnsubscribe=true` requires credentials when
+IAM enforcement is enabled.
+
+`Subscribe` returns `pending confirmation` for a pending subscription unless
+`ReturnSubscriptionArn=true`. Confirmation state and tokens cannot be changed through subscription
+attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
+the confirmation, allowing recovery after the recipient fixes its queue policy.
+
+With IAM enforcement enabled, both confirmation and notification delivery require the destination
+queue's policy to allow `sqs:SendMessage` for the SNS service principal. The policy receives the
+topic's ARN as `aws:SourceArn` and its owning account as `aws:SourceAccount`.
+
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
 `deadLetterTargetArn` for an SQS queue, Floci sends the original notification to that queue. SNS
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
+
+## HTTP and HTTPS delivery retries
+
+Floci retries an `http`/`https` notification the way AWS does: a `5xx` or `429` answer, or an
+endpoint that cannot be reached (connection refused, timeout), is retried by the subscription's
+effective delivery policy, and any other answer, such as `400` or `404`, is a permanent failure
+that is not retried. Retries are scheduled, so a slow or failing endpoint never holds up `Publish`
+or other subscribers.
+
+The policy is the subscription's `DeliveryPolicy` `healthyRetryPolicy`, unless the topic's
+`DeliveryPolicy` sets `http.disableSubscriptionOverrides`, then the topic's
+`http.defaultHealthyRetryPolicy`, then the AWS default advertised in `EffectiveDeliveryPolicy`:
+3 retries, 20 seconds apart. Floci honors `numRetries`, the no-delay (`numNoDelayRetries`),
+pre-backoff (`numMinDelayRetries`), backoff and post-backoff (`numMaxDelayRetries`) phases,
+`minDelayTarget`, `maxDelayTarget` and `backoffFunction`. AWS publishes the shape of each backoff
+function but not its formula, so the backoff delays between the two targets are close to AWS's,
+not identical, and Floci adds no jitter. Throttle and request policies are not applied.
+
+When a notification fails permanently or runs out of retries and the subscription has a
+`RedrivePolicy` naming an SQS queue, Floci sends the notification body to that queue, as AWS does.
+Otherwise it is dropped with a warning in the log. The `SubscriptionConfirmation` is posted once.
+
+Pending retries are held in memory and, as on AWS, bounded only per message by the delivery policy.
+Deleting the subscription or its topic cancels its pending retries, and a state reset
+(`POST /_floci/state/reset`) or shutdown cancels them all.
+
+```bash
+aws sns set-subscription-attributes --subscription-arn "$SUB_ARN" \
+  --attribute-name DeliveryPolicy \
+  --attribute-value '{"healthyRetryPolicy":{"numRetries":5,"numNoDelayRetries":1,"minDelayTarget":1,"maxDelayTarget":10,"backoffFunction":"exponential"}}' \
+  --endpoint-url http://localhost:4566
+```
 
 ## HTTP and HTTPS endpoint addresses
 
@@ -249,6 +310,8 @@ unwrapped.
 A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch` require a
 `MessageGroupId`, and a message is deduplicated against its `MessageDeduplicationId` for five
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
+`PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
+bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

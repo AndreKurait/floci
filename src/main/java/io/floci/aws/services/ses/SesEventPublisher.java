@@ -1,7 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -22,6 +20,8 @@ import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -229,7 +229,7 @@ public class SesEventPublisher {
     }
 
     private static String configurationSetArn(String configurationSetName, String accountId, String region) {
-        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + configurationSetName).toString();
+        return AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.prefix() + configurationSetName).toString();
     }
 
     /** Whether the topic's policy lets SES publish to it for {@code sourceArn}, owned by {@code sourceAccount}. */

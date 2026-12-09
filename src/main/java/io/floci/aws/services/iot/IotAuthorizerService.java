@@ -1,21 +1,25 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotAuthorizer;
+import io.floci.aws.services.lambda.LambdaResourceType;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -44,6 +48,7 @@ public class IotAuthorizerService {
 
     private final StorageBackend<String, IotAuthorizer> store;
     private final RegionResolver regionResolver;
+    private final Clock clock;
     /** Guards every read-modify-write on the store, the default-authorizer flag included. */
     private final Object lock = new Object();
 
@@ -54,21 +59,26 @@ public class IotAuthorizerService {
     }
 
     IotAuthorizerService(StorageBackend<String, IotAuthorizer> store, RegionResolver regionResolver) {
+        this(store, regionResolver, Clock.systemUTC());
+    }
+
+    IotAuthorizerService(StorageBackend<String, IotAuthorizer> store, RegionResolver regionResolver, Clock clock) {
         this.store = store;
         this.regionResolver = regionResolver;
+        this.clock = clock;
     }
 
     public IotAuthorizer createAuthorizer(String name, JsonNode body, String region) {
         requireNameLike("authorizerName", name, NAME_PATTERN);
-        String functionArn = body.path("authorizerFunctionArn").asText(null);
+        String functionArn = JsonNodes.asText(body.path("authorizerFunctionArn"), null);
         if (functionArn == null) {
             throw constraint("authorizerFunctionArn", "Member must not be null");
         }
-        String status = status(body.path("status").asText(null));
+        String status = status(JsonNodes.asText(body.path("status"), null));
         String tokenKeyName = tokenKeyName(body);
         Map<String, String> keys = keys(body);
         requireFunctionArn(name, functionArn);
-        boolean signingDisabled = body.path("signingDisabled").asBoolean(false);
+        boolean signingDisabled = JsonNodes.asBoolean(body.path("signingDisabled"), false);
         if (signingDisabled && keys != null) {
             throw keysMustBeNull(name);
         }
@@ -85,14 +95,14 @@ public class IotAuthorizerService {
 
         IotAuthorizer authorizer = new IotAuthorizer();
         authorizer.setAuthorizerName(name);
-        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, "authorizer/" + name));
+        authorizer.setAuthorizerArn(regionResolver.buildArn("iot", region, IotResourceType.AUTHORIZER.prefix() + name));
         authorizer.setAuthorizerFunctionArn(functionArn);
         authorizer.setTokenKeyName(tokenKeyName);
         authorizer.setTokenSigningPublicKeys(keys);
         authorizer.setStatus(status == null ? "INACTIVE" : status);
         authorizer.setSigningDisabled(signingDisabled);
-        authorizer.setEnableCachingForHttp(body.path("enableCachingForHttp").asBoolean(false));
-        Instant now = Instant.now();
+        authorizer.setEnableCachingForHttp(JsonNodes.asBoolean(body.path("enableCachingForHttp"), false));
+        Instant now = clock.instant();
         authorizer.setCreationDate(now);
         authorizer.setLastModifiedDate(now);
         authorizer.setTags(IotDomainConfigurationService.parseTags(body.path("tags")));
@@ -114,8 +124,8 @@ public class IotAuthorizerService {
     /** A partial update: absent members stay, signing keys merge per key name. */
     public IotAuthorizer updateAuthorizer(String name, JsonNode body, String region) {
         requireNameLike("authorizerName", name, NAME_PATTERN);
-        String functionArn = body.path("authorizerFunctionArn").asText(null);
-        String status = status(body.path("status").asText(null));
+        String functionArn = JsonNodes.asText(body.path("authorizerFunctionArn"), null);
+        String status = status(JsonNodes.asText(body.path("status"), null));
         String tokenKeyName = tokenKeyName(body);
         Map<String, String> keys = keys(body);
         JsonNode caching = body.path("enableCachingForHttp");
@@ -150,7 +160,7 @@ public class IotAuthorizerService {
             }
             // ponytail: AWS bumps on any member sent; whether an unchanged value bumps it is unmeasured.
             if (functionArn != null || status != null || tokenKeyName != null || keys != null || caching.isBoolean()) {
-                authorizer.setLastModifiedDate(Instant.now());
+                authorizer.setLastModifiedDate(clock.instant());
             }
             store.put(key(region, name), authorizer);
             return authorizer;
@@ -268,7 +278,7 @@ public class IotAuthorizerService {
     }
 
     private static String nameFromArn(AwsArnUtils.Arn arn) {
-        return arn.resource().substring("authorizer/".length());
+        return arn.resource().substring(IotResourceType.AUTHORIZER.prefix().length());
     }
 
     private static String status(String status) {
@@ -279,7 +289,7 @@ public class IotAuthorizerService {
     }
 
     private static String tokenKeyName(JsonNode body) {
-        String tokenKeyName = body.path("tokenKeyName").asText(null);
+        String tokenKeyName = JsonNodes.asText(body.path("tokenKeyName"), null);
         if (tokenKeyName != null) {
             requireNameLike("tokenKeyName", tokenKeyName, TOKEN_KEY_NAME_PATTERN);
         }
@@ -299,7 +309,7 @@ public class IotAuthorizerService {
                         SmithyValidationErrors.Violations.WITHOUT_VALUES.mapKeys("tokenSigningPublicKeys", null,
                                 SmithyValidationErrors.constraintSet(1, 128, "[a-zA-Z0-9:_-]+", null)))));
             }
-            keys.put(entry.getKey(), entry.getValue().asText(null));
+            keys.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null));
         }
         return keys;
     }
@@ -353,7 +363,7 @@ public class IotAuthorizerService {
     }
 
     private static void requireFunctionArn(String name, String functionArn) {
-        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith("function:")).isEmpty()) {
+        if (AwsArnUtils.resourceIfArnFor(functionArn, "lambda").filter(r -> r.startsWith(LambdaResourceType.FUNCTION.prefix())).isEmpty()) {
             throw invalid("Lambda function arn for authorizer " + name + " is not in proper ARN syntax");
         }
     }
@@ -403,6 +413,25 @@ public class IotAuthorizerService {
 
     private static AwsException notFound(String message) {
         return new AwsException("ResourceNotFoundException", message, 404);
+    }
+
+    /**
+     * The tags IoT keeps on the authorizer an ARN names, read in place in the ARN's account and Region, which IAM's
+     * {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does not hold.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(IotResourceType.AUTHORIZER.prefix())) {
+            return Map.of();
+        }
+        String name = parsed.resource().substring(IotResourceType.AUTHORIZER.prefix().length());
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))
+                .filter(authorizer -> arn.equals(authorizer.getAuthorizerArn()))
+                .<Map<String, String>>map(authorizer -> new LinkedHashMap<>(authorizer.getTags()))
+                .orElse(Map.of());
     }
 
     private static String key(String region, String name) {

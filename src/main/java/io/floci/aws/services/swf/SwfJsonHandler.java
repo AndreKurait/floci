@@ -1,9 +1,6 @@
 package io.floci.aws.services.swf;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.swf.SwfService.Decision;
 import io.floci.aws.services.swf.SwfService.ExecutionFilter;
@@ -18,8 +15,13 @@ import io.floci.aws.services.swf.model.SwfWorkflowType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -44,6 +46,8 @@ import java.util.function.ToDoubleFunction;
  */
 @ApplicationScoped
 public class SwfJsonHandler {
+
+    static final Duration POLL_TIMEOUT = Duration.ofSeconds(60);
 
     private final SwfService service;
     private final ObjectMapper objectMapper;
@@ -155,7 +159,7 @@ public class SwfJsonHandler {
 
     private Response listDomains(JsonNode request, String region) {
         List<SwfDomain> domains = service.listDomains(region, text(request, "registrationStatus"));
-        if (request.path("reverseOrder").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("reverseOrder"), false)) {
             domains = new ArrayList<>(domains);
             Collections.reverse(domains);
         }
@@ -207,7 +211,7 @@ public class SwfJsonHandler {
 
     private Response listWorkflowTypes(JsonNode request, String region) {
         List<SwfWorkflowType> types = service.listWorkflowTypes(region, text(request, "domain"), text(request, "name"),
-                text(request, "registrationStatus"), request.path("reverseOrder").asBoolean(false));
+                text(request, "registrationStatus"), JsonNodes.asBoolean(request.path("reverseOrder"), false));
         return pagedList(request, "typeInfos", types, this::workflowTypeInfo);
     }
 
@@ -260,7 +264,7 @@ public class SwfJsonHandler {
 
     private Response listActivityTypes(JsonNode request, String region) {
         List<SwfActivityType> types = service.listActivityTypes(region, text(request, "domain"), text(request, "name"),
-                text(request, "registrationStatus"), request.path("reverseOrder").asBoolean(false));
+                text(request, "registrationStatus"), JsonNodes.asBoolean(request.path("reverseOrder"), false));
         return pagedList(request, "typeInfos", types, this::activityTypeInfo);
     }
 
@@ -355,7 +359,7 @@ public class SwfJsonHandler {
     }
 
     private Response getWorkflowExecutionHistory(JsonNode request, String region) {
-        boolean reverseOrder = request.path("reverseOrder").asBoolean(false);
+        boolean reverseOrder = JsonNodes.asBoolean(request.path("reverseOrder"), false);
         List<SwfHistoryEvent> events = service.getWorkflowExecutionHistory(region, text(request, "domain"),
                 nested(request, "execution", "workflowId"), nested(request, "execution", "runId"), reverseOrder);
 
@@ -365,7 +369,7 @@ public class SwfJsonHandler {
     private Response listExecutions(JsonNode request, String region, boolean closed) {
         List<SwfWorkflowExecution> executions = service.listExecutions(region, text(request, "domain"),
                 buildFilter(request, closed), closed);
-        if (request.path("reverseOrder").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("reverseOrder"), false)) {
             executions = new ArrayList<>(executions);
             Collections.reverse(executions);
         }
@@ -417,28 +421,28 @@ public class SwfJsonHandler {
 
         JsonNode executionFilter = request.path("executionFilter");
         if (executionFilter.hasNonNull("workflowId")) {
-            String workflowId = executionFilter.path("workflowId").asText();
+            String workflowId = JsonNodes.asText(executionFilter.path("workflowId"));
             filter = filter.and(execution -> workflowId.equals(execution.getWorkflowId()));
         }
 
         JsonNode typeFilter = request.path("typeFilter");
         if (typeFilter.hasNonNull("name")) {
-            String name = typeFilter.path("name").asText();
-            String version = typeFilter.path("version").asText(null);
+            String name = JsonNodes.asText(typeFilter.path("name"));
+            String version = JsonNodes.asText(typeFilter.path("version"), null);
             filter = filter.and(execution -> name.equals(execution.getWorkflowTypeName())
                     && (version == null || version.isEmpty() || version.equals(execution.getWorkflowTypeVersion())));
         }
 
         JsonNode tagFilter = request.path("tagFilter");
         if (tagFilter.hasNonNull("tag")) {
-            String tag = tagFilter.path("tag").asText();
+            String tag = JsonNodes.asText(tagFilter.path("tag"));
             filter = filter.and(execution -> execution.getTagList().contains(tag));
         }
 
         if (closed) {
             JsonNode closeStatusFilter = request.path("closeStatusFilter");
             if (closeStatusFilter.hasNonNull("status")) {
-                String status = closeStatusFilter.path("status").asText();
+                String status = JsonNodes.asText(closeStatusFilter.path("status"));
                 filter = filter.and(execution -> status.equals(execution.getCloseStatus()));
             }
             filter = filter.and(timeFilter(request.path("closeTimeFilter"),
@@ -453,8 +457,8 @@ public class SwfJsonHandler {
         if (filterNode == null || filterNode.isMissingNode() || filterNode.isNull()) {
             return ExecutionFilter.all();
         }
-        Double oldest = filterNode.hasNonNull("oldestDate") ? filterNode.path("oldestDate").asDouble() : null;
-        Double latest = filterNode.hasNonNull("latestDate") ? filterNode.path("latestDate").asDouble() : null;
+        Double oldest = filterNode.hasNonNull("oldestDate") ? JsonNodes.asDouble(filterNode.path("oldestDate"), 0.0) : null;
+        Double latest = filterNode.hasNonNull("latestDate") ? JsonNodes.asDouble(filterNode.path("latestDate"), 0.0) : null;
         if (oldest == null && latest == null) {
             return ExecutionFilter.all();
         }
@@ -477,6 +481,7 @@ public class SwfJsonHandler {
      * claiming another.
      */
     private Response pollForDecisionTask(JsonNode request, String region) {
+        int pageSize = service.pageSize(optionalInt(request, "maximumPageSize"));
         String pageToken = text(request, "nextPageToken");
         SwfDecisionTask task;
         int offset;
@@ -490,7 +495,7 @@ public class SwfJsonHandler {
         } else {
             Optional<SwfDecisionTask> maybeTask = service.pollForDecisionTask(region,
                     text(request, "domain"), nested(request, "taskList", "name"),
-                    text(request, "identity"));
+                    text(request, "identity"), POLL_TIMEOUT);
             if (maybeTask.isEmpty()) {
                 return Response.ok(emptyPollResponse()).build();
             }
@@ -498,18 +503,17 @@ public class SwfJsonHandler {
             offset = 0;
         }
 
-        boolean reverseOrder = request.path("reverseOrder").asBoolean(false);
+        boolean reverseOrder = JsonNodes.asBoolean(request.path("reverseOrder"), false);
         List<SwfHistoryEvent> events = service.getWorkflowExecutionHistory(region, task.getDomain(),
                 task.getWorkflowId(), task.getRunId(), reverseOrder);
 
         // startAtPreviousStartedEvent trims the history to what the decider has not seen,
         // starting *at* previousStartedEventId — inclusive, measured against the live service.
         long from = task.getPreviousStartedEventId();
-        if (request.path("startAtPreviousStartedEvent").asBoolean(false) && from > 0) {
+        if (JsonNodes.asBoolean(request.path("startAtPreviousStartedEvent"), false) && from > 0) {
             events = events.stream().filter(e -> e.getEventId() >= from).toList();
         }
 
-        int pageSize = service.pageSize(optionalInt(request, "maximumPageSize"));
         int end = Math.min(offset + pageSize, events.size());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -546,7 +550,7 @@ public class SwfJsonHandler {
 
     private Response pollForActivityTask(JsonNode request, String region) {
         Optional<SwfActivityTask> maybeTask = service.pollForActivityTask(region, text(request, "domain"),
-                nested(request, "taskList", "name"), text(request, "identity"));
+                nested(request, "taskList", "name"), text(request, "identity"), POLL_TIMEOUT);
         if (maybeTask.isEmpty()) {
             ObjectNode response = objectMapper.createObjectNode();
             response.put("taskToken", "");
@@ -591,7 +595,7 @@ public class SwfJsonHandler {
             return decisions;
         }
         for (JsonNode node : decisionsNode) {
-            String type = node.path("decisionType").asText(null);
+            String type = JsonNodes.asText(node.path("decisionType"), null);
             if (type == null || type.isEmpty()) {
                 throw SwfFaults.missingRequired("decisions.1.member.decisionType");
             }
@@ -670,7 +674,7 @@ public class SwfJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.get(field);
-        return node != null && !node.isNull() ? node.asText() : null;
+        return node != null && !node.isNull() ? JsonNodes.asText(node) : null;
     }
 
     private static String nested(JsonNode request, String field, String key) {
@@ -679,7 +683,7 @@ public class SwfJsonHandler {
             return null;
         }
         JsonNode node = parent.get(key);
-        return node != null && !node.isNull() ? node.asText() : null;
+        return node != null && !node.isNull() ? JsonNodes.asText(node) : null;
     }
 
     /**
@@ -694,16 +698,16 @@ public class SwfJsonHandler {
         if (!node.isIntegralNumber()) {
             throw SwfFaults.validationConstraint(node.toString(), field, "Member must be an integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode entry : tagsNode) {
-                String key = entry.path("key").asText(null);
+                String key = JsonNodes.asText(entry.path("key"), null);
                 if (key != null) {
-                    tags.put(key, entry.path("value").asText(""));
+                    tags.put(key, JsonNodes.asText(entry.path("value"), ""));
                 }
             }
         }
@@ -716,7 +720,7 @@ public class SwfJsonHandler {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode node : arrayNode) {
-            values.add(node.asText());
+            values.add(JsonNodes.asText(node));
         }
         return values;
     }

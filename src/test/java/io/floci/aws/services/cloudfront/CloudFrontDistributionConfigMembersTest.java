@@ -9,6 +9,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,7 +19,9 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.xml.HasXPath.hasXPath;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * DistributionConfig members that a caller may omit on input but still expects to read
@@ -259,6 +263,139 @@ class CloudFrontDistributionConfigMembersTest {
     }
 
     @Test
+    void tenantParameterDefinitionAcceptsNumericXmlBoolean() {
+        String originId = "origin-tenant-parameter-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, """
+                <ConnectionMode>tenant-only</ConnectionMode>
+                <TenantConfig>
+                  <ParameterDefinitions><member>
+                    <Name>tenantDomain</Name>
+                    <Definition><StringSchema><Required>1</Required></StringSchema></Definition>
+                  </member></ParameterDefinitions>
+                </TenantConfig>"""));
+
+        given()
+        .when()
+            .get(API + id + "/config")
+        .then()
+            .statusCode(200)
+            .body(hasXPath(
+                    "//*[local-name()='TenantConfig']//*[local-name()='Required']",
+                    equalTo("true")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false", "1", "0", " true ", " 0 "})
+    void tenantRequiredAcceptsXmlBooleans(String required) {
+        String originId = "origin-tenant-boolean-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig(required)));
+        boolean expected = "true".equals(required.trim()) || "1".equals(required.trim());
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='TenantConfig']//*[local-name()='Required']",
+                        equalTo(Boolean.toString(expected))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
+    void tenantInvalidRequiredCannotCreateDistribution(String required) {
+        List<String> before = cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).sorted().toList();
+
+        given().contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-invalid-" + UUID.randomUUID(),
+                        tenantRequiredConfig(required)))
+        .when().post(DISTRIBUTIONS).then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+
+        assertEquals(before, cloudFrontService.listDistributions(null, Integer.MAX_VALUE).stream()
+                .map(Distribution::getId).sorted().toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tru", "2", "TRUE", "", " "})
+    void tenantInvalidRequiredPreservesDistributionAndEtag(String required) {
+        String originId = "origin-tenant-invalid-update-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, tenantRequiredConfig("true")));
+        String before = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().asString();
+        String etag = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().header("ETag");
+
+        updateDistribution(id, distributionConfigBody(originId, tenantRequiredConfig(required)))
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200).header("ETag", equalTo(etag)).body(equalTo(before));
+    }
+
+    private static String tenantRequiredConfig(String required) {
+        return """
+                <ConnectionMode>tenant-only</ConnectionMode>
+                <TenantConfig><ParameterDefinitions><member><Name>tenantDomain</Name>
+                  <Definition><StringSchema><Required>%s</Required></StringSchema></Definition>
+                </member></ParameterDefinitions></TenantConfig>
+                """.formatted(required);
+    }
+
+    @Test
+    void tenantParameterDefinitionsEnforceTheCloudFrontQuota() {
+        String members = "<member><Name>parameter</Name></member>".repeat(6);
+
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-parameter-limit-" + UUID.randomUUID(), """
+                        <TenantConfig><ParameterDefinitions>%s</ParameterDefinitions></TenantConfig>
+                        """.formatted(members)))
+        .when()
+                .post(DISTRIBUTIONS)
+        .then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+    }
+
+    @Test
+    void tenantParameterDefinitionsAcceptTheCloudFrontQuotaOfFive() {
+        StringBuilder members = new StringBuilder();
+        for (int index = 1; index <= 5; index++) {
+            members.append("<member><Name>parameter-").append(index)
+                    .append("</Name><Definition><StringSchema><Required>false</Required>")
+                    .append("</StringSchema></Definition></member>");
+        }
+        String originId = "origin-tenant-parameter-five-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId,
+                "<ConnectionMode>tenant-only</ConnectionMode><TenantConfig><ParameterDefinitions>"
+                        + members + "</ParameterDefinitions></TenantConfig>"));
+        String response = given()
+        .when()
+                .get(API + id + "/config")
+        .then()
+                .statusCode(200)
+                .extract().asString();
+
+        XmlParser.XmlElement definitions = XmlParser.extractElementTree(response, "ParameterDefinitions");
+        assertEquals(5, definitions.children().size());
+    }
+
+    @Test
+    void tenantConfigRejectsExcessiveNesting() {
+        String nested = "<unknown>".repeat(32) + "</unknown>".repeat(32);
+
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody("origin-tenant-config-depth-" + UUID.randomUUID(),
+                        "<TenantConfig><Unknown>" + nested + "</Unknown></TenantConfig>"))
+        .when()
+                .post(DISTRIBUTIONS)
+        .then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")));
+    }
+
+    @Test
     void webAclIdRoundTripsThroughCreateUpdateAndDistributionReads() {
         String originId = "origin-web-acl-" + UUID.randomUUID();
         String firstAcl = "arn:aws:wafv2:us-east-1:000000000000:global/webacl/edge/first";
@@ -409,6 +546,78 @@ class CloudFrontDistributionConfigMembersTest {
                 .statusCode(200)
                 .body(hasXPath("count(//*[local-name()='Origin']/*[local-name()='Id' and text()='"
                         + originId + "'])", equalTo("0")));
+    }
+
+    @Test
+    void aTenantOnlyDistributionLeavesOutThePriceClassIPv6FlagAndAliasesItHasNoneOf() {
+        String id = postDistribution(distributionConfigBody("origin-tenant-only-omissions-" + UUID.randomUUID(),
+                "<ConnectionMode>tenant-only</ConnectionMode>"));
+        String direct = postDistribution(distributionConfigBody("origin-direct-fields-" + UUID.randomUUID(), ""));
+
+        for (String path : List.of(API + id, API + id + "/config")) {
+            given().when().get(path).then()
+                    .statusCode(200)
+                    .body(hasXPath("count(//*[local-name()='PriceClass'])", equalTo("0")))
+                    .body(hasXPath("count(//*[local-name()='IsIPV6Enabled'])", equalTo("0")))
+                    .body(hasXPath("count(//*[local-name()='Aliases'])", equalTo("0")));
+        }
+        given().when().get(API + id).then()
+                .body(hasXPath("/*[local-name()='Distribution']/*[local-name()='DomainName']", equalTo("-")));
+        given().when().get(API + direct + "/config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='PriceClass']", equalTo("PriceClass_All")))
+                .body(hasXPath("//*[local-name()='IsIPV6Enabled']", equalTo("true")))
+                .body(hasXPath("//*[local-name()='Aliases']/*[local-name()='Quantity']", equalTo("0")));
+    }
+
+    @Test
+    void aTenantOnlyDistributionRefusesIsIPV6Enabled() {
+        String originId = "origin-tenant-only-ipv6-" + UUID.randomUUID();
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody(originId,
+                        "<IsIPV6Enabled>true</IsIPV6Enabled><ConnectionMode>tenant-only</ConnectionMode>"))
+        .when()
+            .post(DISTRIBUTIONS)
+        .then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")))
+            .body(hasXPath("//*[local-name()='Message']",
+                    equalTo("You can't specify the IsIPV6Enabled field for a multi-tenant distribution.")));
+        given().when().get(DISTRIBUTIONS).then()
+                .statusCode(200)
+                .body(hasXPath("count(//*[local-name()='Origin']/*[local-name()='Id' and text()='"
+                        + originId + "'])", equalTo("0")));
+    }
+
+    @Test
+    void changingTheConnectionModeOnUpdateIsAnIllegalUpdateThatLeavesTheDistributionAsItWas() {
+        String originId = "origin-connection-mode-change-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, "<ConnectionMode>tenant-only</ConnectionMode>"));
+        String etag = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().header("ETag");
+
+        given().contentType(ContentType.XML).header("If-Match", etag)
+                .body(distributionConfigBody(originId, "<ConnectionMode>direct</ConnectionMode>"))
+        .when()
+            .put(API + id + "/config")
+        .then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']", equalTo("IllegalUpdate")))
+            .body(hasXPath("//*[local-name()='Message']",
+                    equalTo("You can't update the ConnectionMode field for this distribution.")));
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200)
+                .header("ETag", etag)
+                .body(hasXPath("//*[local-name()='ConnectionMode']", equalTo("tenant-only")));
+        given().contentType(ContentType.XML).header("If-Match", etag)
+                .body(distributionConfigBody(originId, "<ConnectionMode>tenant-only</ConnectionMode>"))
+        .when()
+            .put(API + id + "/config")
+        .then()
+            .statusCode(200)
+            .header("ETag", not(equalTo(etag)));
     }
 
     private static String summaryConnectionMode(String id) {

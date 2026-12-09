@@ -1,20 +1,22 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * An inline {@code Map} iteration that fails cuts the other iterations, and the history records what
@@ -27,7 +29,7 @@ class StepFunctionsMapIterationFailureIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -67,7 +69,7 @@ class StepFunctionsMapIterationFailureIntegrationTest {
         assertEquals("Boom", failed.jsonPath().getString("error"));
         JsonNode events = MAPPER.readTree(getExecutionHistory(execArn).body().asString()).path("events");
         List<String> types = new ArrayList<>();
-        events.forEach(event -> types.add(event.path("type").asText()));
+        events.forEach(event -> types.add(event.path("type").asString()));
         int failure = types.indexOf("FailStateEntered");
         assertTrue(failure > 0, types.toString());
         assertEquals(List.of("MapIterationAborted", "WaitStateAborted", "MapIterationFailed", "MapStateFailed",
@@ -77,7 +79,7 @@ class StepFunctionsMapIterationFailureIntegrationTest {
             assertEquals(failureId, events.get(i).path("previousEventId").asLong(), types.get(i));
         }
         JsonNode aborted = events.get(failure + 1).path("mapIterationAbortedEventDetails");
-        assertEquals("M", aborted.path("name").asText());
+        assertEquals("M", aborted.path("name").asString());
         assertEquals(0, aborted.path("index").asInt());
         assertEquals(1, events.get(failure + 3).path("mapIterationFailedEventDetails").path("index").asInt());
     }
@@ -108,17 +110,6 @@ class StepFunctionsMapIterationFailureIntegrationTest {
         return resp.jsonPath().getString("executionArn");
     }
 
-    private static Response describeExecution(String execArn) {
-        return given()
-                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {"executionArn": "%s"}
-                        """.formatted(execArn))
-                .when()
-                .post("/");
-    }
-
     private static Response getExecutionHistory(String execArn) {
         Response resp = given()
                 .header("X-Amz-Target", "AWSStepFunctions.GetExecutionHistory")
@@ -132,17 +123,8 @@ class StepFunctionsMapIterationFailureIntegrationTest {
         return resp;
     }
 
-    private static Response waitForTerminalExecution(String execArn, long limitMillis) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + limitMillis;
-        while (System.currentTimeMillis() < deadline) {
-            Response resp = describeExecution(execArn);
-            if (!"RUNNING".equals(resp.jsonPath().getString("status"))) {
-                return resp;
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution " + execArn + " was still RUNNING after " + limitMillis + " ms");
-        return null;
+    private static Response waitForTerminalExecution(String execArn, long limitMillis) {
+        return waitForTerminalState(execArn, Duration.ofMillis(limitMillis));
     }
 
     private static String quote(String raw) {

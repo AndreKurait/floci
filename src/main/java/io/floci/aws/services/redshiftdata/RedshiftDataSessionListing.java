@@ -1,9 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -12,6 +8,11 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.Scope;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.SessionInfo;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Objects;
@@ -22,7 +23,8 @@ final class RedshiftDataSessionListing {
     private static final Pattern CLUSTER = Pattern.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*");
     private static final Pattern WORKGROUP = Pattern.compile("[a-z0-9-]{3,63}");
     private static final Pattern WORKGROUP_RESOURCE = Pattern.compile(
-            "workgroup/(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
+            RedshiftServerlessResourceType.WORKGROUP.prefix()
+                    + "(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
     private static final Set<String> STATUSES = Set.of("AVAILABLE", "BUSY", "CLOSED");
 
     private final ObjectMapper mapper;
@@ -59,7 +61,7 @@ final class RedshiftDataSessionListing {
         if (roleValue != null && !roleValue.isBoolean()) {
             throw validation("RoleLevel must be a boolean.");
         }
-        boolean roleLevel = roleValue == null || roleValue.booleanValue();
+        boolean roleLevel = roleValue == null || roleValue.booleanValue(false);
         Integer maximum = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
         if (maximum != null && (maximum < 0 || maximum > 100)) {
             throw validation("MaxResults must be between 0 and 100.");
@@ -137,10 +139,10 @@ final class RedshiftDataSessionListing {
         if (value == null) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static AwsException validation(String message) {

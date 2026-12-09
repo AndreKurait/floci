@@ -18,7 +18,7 @@ import java.util.Optional;
 public final class S3ControlArnUtils {
 
     /** The regional form's resource prefix: {@code bucket/<name>}. */
-    private static final String BUCKET_RESOURCE_PREFIX = "bucket/";
+    private static final String BUCKET_RESOURCE_PREFIX = S3ResourceType.REGIONAL_BUCKET.prefix();
 
     private S3ControlArnUtils() {}
 

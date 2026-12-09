@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.eks.model.Cluster;
@@ -70,6 +71,9 @@ class EksIrsaWebhookNightlyIntegrationTest {
     private static final String SERVICE_ACCOUNT = "irsa-workload";
     private static final Duration API_SERVER_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration POD_TIMEOUT = Duration.ofSeconds(120);
+
+    @Inject
+    EmulatorConfig emulatorConfig;
 
     @Inject
     DockerClient dockerClient;
@@ -165,7 +169,7 @@ class EksIrsaWebhookNightlyIntegrationTest {
         assertEquals("/var/run/secrets/eks.amazonaws.com/serviceaccount/token", tokenFile);
         String token = node.kubectlOutput("exec", "irsa-pod", "--", "cat", tokenFile);
         assertFalse(token.isBlank());
-        given().contentType("application/x-www-form-urlencoded")
+        given().port(emulatorConfig.port()).contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "AssumeRoleWithWebIdentity")
                 .formParam("Version", "2011-06-15")
                 .formParam("RoleArn", roleArn)

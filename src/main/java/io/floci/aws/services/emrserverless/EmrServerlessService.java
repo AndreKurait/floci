@@ -1,10 +1,5 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -27,16 +22,21 @@ import io.floci.aws.services.emrserverless.model.ListApplicationsRequest;
 import io.floci.aws.services.emrserverless.model.SchedulerConfiguration;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.WorkerTypeSpecification;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -84,9 +84,6 @@ public class EmrServerlessService {
             Set.of("RepositoryNotFoundException", "ImageNotFoundException", "ServerException");
     // A release label's major and minor versions.
     private static final Pattern RELEASE_VERSION = Pattern.compile("emr-(\\d{1,6})\\.(\\d{1,6})(?:\\..*)?");
-    /** A tagging ARN's resource: an application's id, then {@code jobruns} or {@code sessions} and its id. */
-    static final Pattern RESOURCE =
-            Pattern.compile("/applications/([0-9a-zA-Z]+)(?:/(jobruns|sessions)/([0-9a-zA-Z]+))?");
     private static final List<String> APPLICATION_STATES =
             List.of("CREATING", "CREATED", "STARTING", "STARTED", "STOPPING", "STOPPED", "TERMINATED");
     // ApplicationStateSet holds at most 7 states; a ListApplications page holds 1 to 50 applications.
@@ -572,14 +569,14 @@ public class EmrServerlessService {
         } catch (IllegalArgumentException e) {
             throw new AwsException("ValidationException", "Invalid resourceArn: " + arn, 400);
         }
-        Matcher matcher = RESOURCE.matcher(parsed.resource());
+        Matcher matcher = EmrServerlessResourceType.RESOURCE.matcher(parsed.resource());
         if (!"emr-serverless".equals(parsed.service()) || !matcher.matches()) {
             throw new AwsException("ValidationException", "Invalid resourceArn: " + arn, 400);
         }
         if (!parsed.region().equals(regionResolver.getRegion())) {
             throw resourceNotFound(arn);
         }
-        boolean session = "sessions".equals(matcher.group(2));
+        boolean session = EmrServerlessResourceType.SESSION.prefix().equals(matcher.group(2));
         return new ResourceArn(arn, matcher.group(1), session ? null : matcher.group(3),
                 session ? matcher.group(3) : null);
     }
@@ -813,8 +810,7 @@ public class EmrServerlessService {
     static String createdBy(IamService iamService, RequestContext requestContext, RegionResolver regionResolver,
                             String accountId) {
         String accessKeyId = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, accessKeyId, accountId);
     }
 
     /**
@@ -852,7 +848,7 @@ public class EmrServerlessService {
         ObjectNode node;
         try {
             node = (ObjectNode) objectMapper.readTree(objectMapper.writeValueAsString(request));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot serialize a " + request.getClass().getSimpleName(), e);
         }
         node.remove("clientToken");
@@ -863,7 +859,8 @@ public class EmrServerlessService {
     private String buildArn(String id) {
         String region = regionResolver.getRegion();
         String accountId = requestContext != null && requestContext.getAccountId() != null ? requestContext.getAccountId() : config.defaultAccountId();
-        return AwsArnUtils.Arn.of("emr-serverless", region, accountId, "/applications/" + id).toString();
+        return AwsArnUtils.Arn.of("emr-serverless", region, accountId,
+                EmrServerlessResourceType.APPLICATION.resource(id)).toString();
     }
 
     private static boolean inRegion(Application app, String region) {

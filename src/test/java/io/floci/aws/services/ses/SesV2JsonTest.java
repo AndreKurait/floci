@@ -1,12 +1,14 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
 import io.floci.aws.services.ses.model.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -27,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SesV2JsonTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String text) {
         try {
@@ -98,6 +100,38 @@ class SesV2JsonTest {
     }
 
     @Test
+    void remapCvetWriteException_restatesTheSenderAndUrlSentencesAndRemapsTheRest() {
+        CustomVerificationEmailTemplate template = new CustomVerificationEmailTemplate();
+        template.setTemplateName("welcome");
+        template.setFromEmailAddress("alice@example.com");
+
+        AwsException sender = SesV2Json.remapCvetWriteException(
+                new AwsException("FromEmailAddressNotVerified", "v1 sentence", 400), template);
+        assertEquals("NotFoundException", sender.getErrorCode());
+        assertEquals(404, sender.getHttpStatus());
+        assertEquals("The from email address <alice@example.com> is not verified", sender.getMessage());
+
+        AwsException success = SesV2Json.remapCvetWriteException(
+                new AwsException("InvalidParameterValue", SesService.CVET_SUCCESS_URL_INVALID, 400), template);
+        assertEquals("BadRequestException", success.getErrorCode());
+        assertEquals("The success redirection URL is invalid", success.getMessage());
+
+        AwsException failure = SesV2Json.remapCvetWriteException(
+                new AwsException("InvalidParameterValue", SesService.CVET_FAILURE_URL_INVALID, 400), template);
+        assertEquals("BadRequestException", failure.getErrorCode());
+        assertEquals("The failure redirection URL is invalid", failure.getMessage());
+
+        AwsException missing = SesV2Json.remapCvetWriteException(new AwsException(
+                "CustomVerificationEmailTemplateDoesNotExist", "v1 sentence", 400), template);
+        assertEquals("Custom verification email template <welcome> does not exist", missing.getMessage());
+
+        AwsException other = SesV2Json.remapCvetWriteException(
+                new AwsException("InvalidParameterValue", "TemplateSubject is required.", 400), template);
+        assertEquals("BadRequestException", other.getErrorCode());
+        assertEquals("TemplateSubject is required.", other.getMessage());
+    }
+
+    @Test
     void requireJsonObject_rejectsNullAndNonObjects() {
         assertNull(assertAws("SerializationException", 400,
                 () -> SesV2Json.requireJsonObject(null)).getMessage());
@@ -139,7 +173,7 @@ class SesV2JsonTest {
         assertTrue(SesV2Json.readOptionBody(MAPPER, "").isObject());
         assertTrue(SesV2Json.readOptionBody(MAPPER, " {} \n").isObject());
         assertEquals("REQUIRE", SesV2Json.readOptionBody(MAPPER, "{\"HttpsPolicy\":\"REQUIRE\"}")
-                .path("HttpsPolicy").asText());
+                .path("HttpsPolicy").asString());
         assertEquals("Start of list found where not expected", assertAws("SerializationException", 400,
                 () -> SesV2Json.readOptionBody(MAPPER, "[1]")).getMessage());
         for (String body : List.of("null", "  ", "{not json", "{", "{\"a\":}", "{} x", "{}{}")) {

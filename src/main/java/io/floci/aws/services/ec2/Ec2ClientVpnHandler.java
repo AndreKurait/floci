@@ -65,6 +65,11 @@ class Ec2ClientVpnHandler {
                 boolParam(p, "ClientLoginBannerOptions.Enabled"), p.getFirst("ClientLoginBannerOptions.BannerText"),
                 boolParam(p, "ClientRouteEnforcementOptions.Enforced"), boolParam(p, "DisconnectOnSessionTimeout"),
                 p.getFirst("ClientToken"));
+        // A member that isn't a number or a boolean, or no authentication or connection log options, is refused
+        // first; an unknown certificate or VPC, or a client CIDR block the real call refuses, is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        Ec2ClientVpnService.requireAuthenticationAndConnectionLog(request);
+        Ec2QueryHandler.checkDryRun(p, "ServerCertificateArn");
         ClientVpnEndpoint endpoint = clientVpn.createEndpoint(region, request, tags);
         XmlBuilder xml = startResponse("CreateClientVpnEndpoint")
                 .elem("clientVpnEndpointId", endpoint.getClientVpnEndpointId())
@@ -74,6 +79,7 @@ class Ec2ClientVpnHandler {
     }
 
     Response describe(MultivaluedMap<String, String> p, String region) {
+        Ec2QueryHandler.checkDryRun(p);
         List<Map.Entry<String, List<String>>> filters = filters(p, ENDPOINT_FILTERS);
         List<ClientVpnEndpoint> endpoints = clientVpn.describeEndpoints(region, getList(p, "ClientVpnEndpointId"));
         XmlBuilder xml = startResponse("DescribeClientVpnEndpoints").start("clientVpnEndpoint");
@@ -104,16 +110,19 @@ class Ec2ClientVpnHandler {
                 p.getFirst("ClientConnectOptions.LambdaFunctionArn"), intParam(p, "SessionTimeoutHours"),
                 boolParam(p, "ClientLoginBannerOptions.Enabled"), p.getFirst("ClientLoginBannerOptions.BannerText"),
                 boolParam(p, "ClientRouteEnforcementOptions.Enforced"), boolParam(p, "DisconnectOnSessionTimeout"));
-        clientVpn.modifyEndpoint(region, p.getFirst("ClientVpnEndpointId"), change);
+        clientVpn.modifyEndpoint(region, p.getFirst("ClientVpnEndpointId"), change, Ec2QueryHandler.dryRun(p));
         return booleanResponse("ModifyClientVpnEndpoint");
     }
 
     Response delete(MultivaluedMap<String, String> p, String region) {
-        clientVpn.deleteEndpoint(region, p.getFirst("ClientVpnEndpointId"));
+        clientVpn.deleteEndpoint(region, p.getFirst("ClientVpnEndpointId"), Ec2QueryHandler.dryRun(p));
         return endResponse(status(startResponse("DeleteClientVpnEndpoint"), "deleting"), "DeleteClientVpnEndpoint");
     }
 
     Response associate(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1), so before the well-formed check the describe calls make.
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId");
         TargetNetwork network = clientVpn.associate(region, p.getFirst("ClientVpnEndpointId"),
                 p.getFirst("SubnetId"), p.getFirst("ClientToken"));
         XmlBuilder xml = startResponse("AssociateClientVpnTargetNetwork")
@@ -122,6 +131,7 @@ class Ec2ClientVpnHandler {
     }
 
     Response describeTargetNetworks(MultivaluedMap<String, String> p, String region) {
+        answerDryRunBeforeLookup(p);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, TARGET_NETWORK_FILTERS);
         List<TargetNetwork> networks = clientVpn.describeTargetNetworks(region, id, getList(p, "AssociationIds"));
@@ -152,13 +162,14 @@ class Ec2ClientVpnHandler {
 
     Response disassociate(MultivaluedMap<String, String> p, String region) {
         TargetNetwork network = clientVpn.disassociate(region, p.getFirst("ClientVpnEndpointId"),
-                p.getFirst("AssociationId"));
+                p.getFirst("AssociationId"), Ec2QueryHandler.dryRun(p));
         XmlBuilder xml = startResponse("DisassociateClientVpnTargetNetwork")
                 .elem("associationId", network.getAssociationId());
         return endResponse(status(xml, "disassociating"), "DisassociateClientVpnTargetNetwork");
     }
 
     Response applySecurityGroups(MultivaluedMap<String, String> p, String region) {
+        answerDryRunBeforeLookup(p);
         List<String> groups = clientVpn.applySecurityGroups(region, p.getFirst("ClientVpnEndpointId"),
                 p.getFirst("VpcId"), getList(p, "SecurityGroupId"));
         XmlBuilder xml = startResponse("ApplySecurityGroupsToClientVpnTargetNetwork");
@@ -168,11 +179,13 @@ class Ec2ClientVpnHandler {
 
     Response authorize(MultivaluedMap<String, String> p, String region) {
         clientVpn.authorize(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
-                p.getFirst("AccessGroupId"), boolParam(p, "AuthorizeAllGroups"), p.getFirst("Description"));
+                p.getFirst("AccessGroupId"), boolParam(p, "AuthorizeAllGroups"), p.getFirst("Description"),
+                Ec2QueryHandler.dryRun(p));
         return endResponse(status(startResponse("AuthorizeClientVpnIngress"), "authorizing"), "AuthorizeClientVpnIngress");
     }
 
     Response describeAuthorizationRules(MultivaluedMap<String, String> p, String region) {
+        answerDryRunBeforeLookup(p);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, AUTHORIZATION_RULE_FILTERS);
         XmlBuilder xml = startResponse("DescribeClientVpnAuthorizationRules").start("authorizationRule");
@@ -204,18 +217,23 @@ class Ec2ClientVpnHandler {
     }
 
     Response revoke(MultivaluedMap<String, String> p, String region) {
+        // As associate: an unknown or malformed endpoint still gets DryRunOperation (measured in us-east-1).
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId", "TargetNetworkCidr");
         clientVpn.revoke(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
                 p.getFirst("AccessGroupId"), boolParam(p, "RevokeAllGroups"));
         return endResponse(status(startResponse("RevokeClientVpnIngress"), "revoking"), "RevokeClientVpnIngress");
     }
 
     Response createRoute(MultivaluedMap<String, String> p, String region) {
+        // As associate: an unknown or malformed endpoint still gets DryRunOperation (measured in us-east-1).
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId", "DestinationCidrBlock");
         clientVpn.createRoute(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("DestinationCidrBlock"),
                 p.getFirst("TargetVpcSubnetId"), p.getFirst("Description"));
         return endResponse(status(startResponse("CreateClientVpnRoute"), "creating"), "CreateClientVpnRoute");
     }
 
     Response describeRoutes(MultivaluedMap<String, String> p, String region) {
+        answerDryRunBeforeLookup(p);
         String id = p.getFirst("ClientVpnEndpointId");
         List<Map.Entry<String, List<String>>> filters = filters(p, ROUTE_FILTERS);
         XmlBuilder xml = startResponse("DescribeClientVpnRoutes").start("routes");
@@ -246,14 +264,24 @@ class Ec2ClientVpnHandler {
 
     Response deleteRoute(MultivaluedMap<String, String> p, String region) {
         clientVpn.deleteRoute(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("DestinationCidrBlock"),
-                p.getFirst("TargetVpcSubnetId"));
+                p.getFirst("TargetVpcSubnetId"), Ec2QueryHandler.dryRun(p));
         return endResponse(status(startResponse("DeleteClientVpnRoute"), "deleting"), "DeleteClientVpnRoute");
     }
 
     Response exportClientConfiguration(MultivaluedMap<String, String> p, String region) {
-        String configuration = clientVpn.exportClientConfiguration(region, p.getFirst("ClientVpnEndpointId"));
+        String configuration = clientVpn.exportClientConfiguration(region, p.getFirst("ClientVpnEndpointId"),
+                Ec2QueryHandler.dryRun(p));
         return endResponse(startResponse("ExportClientVpnClientConfiguration")
                 .elem("clientConfiguration", configuration), "ExportClientVpnClientConfiguration");
+    }
+
+    /**
+     * AWS answers these calls' DryRun once the endpoint id is well formed and before the endpoint is
+     * looked up, so a well-formed id that names nothing still gets DryRunOperation.
+     */
+    private void answerDryRunBeforeLookup(MultivaluedMap<String, String> p) {
+        clientVpn.requireWellFormedId(p.getFirst("ClientVpnEndpointId"));
+        Ec2QueryHandler.checkDryRun(p);
     }
 
     /** One endpoint as DescribeClientVpnEndpoints lists it, members in AWS's order. */

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
@@ -12,12 +11,16 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -27,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -35,24 +39,19 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/**
- * The SQS CFN provisioner in isolation — the payoff of item 15's decomposition: one mocked
- * service instead of the ~30 the monolithic provisioner needed.
- */
+/** The SQS CFN provisioner with isolated service failures and literal template inputs. */
 @ResourceLock(ParallelLocks.PORTS)
 class SqsCfnProvisionerTest {
 
     private final SqsService sqs = mock(SqsService.class);
     private final SqsCfnProvisioner provisioner = new SqsCfnProvisioner(sqs);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
-        // The engine is a collaborator; for scalar properties it just returns the node's text,
-        // which is all these SQS cases exercise. Mocking keeps this a true isolated unit test.
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         // Mirrors the engine's resolveNode contract for the flat objects these tests use:
         // Fn::GetAtt collapses to a text ARN, everything else passes through untouched.
@@ -62,7 +61,7 @@ class SqsCfnProvisionerTest {
                 return node;
             }
             ObjectNode resolved = mapper.createObjectNode();
-            node.fields().forEachRemaining(e -> {
+            node.properties().iterator().forEachRemaining(e -> {
                 if (e.getValue().isObject() && e.getValue().has("Fn::GetAtt")) {
                     resolved.put(e.getKey(), "arn:aws:sqs:us-east-1:000000000000:my-stack-Dlq.fifo");
                 } else {
@@ -73,14 +72,14 @@ class SqsCfnProvisionerTest {
         });
         when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> {
             JsonNode resolved = engine.resolveNode(inv.getArgument(0));
-            return resolved != null && resolved.isTextual() ? resolved.asText() : resolved.toString();
+            return resolved != null && resolved.isString() ? resolved.asString() : resolved.toString();
         });
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> out = new ArrayList<>();
             if (node != null && node.isArray()) {
                 for (JsonNode item : node) {
-                    out.add(item.asText());
+                    out.add(item.asString());
                 }
             }
             return out;
@@ -424,6 +423,17 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void aQueuePolicyKeepsItsIdAcrossUpdates() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = queuePolicy("http://q/one");
+        provisioner.provision(r, props, updateCtx("queue-policy-1a2b3c4d"));
+        assertEquals("queue-policy-1a2b3c4d", r.getPhysicalId());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
+        verify(sqs).setQueueAttributes("http://q/one",
+                Map.of("Policy", props.path("PolicyDocument").toString()), "us-east-1");
+    }
+
+    @Test
     void aQueuePolicyKeepsItsIdAcrossUpdatesAndClearsDroppedQueues() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";
@@ -502,6 +512,109 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void aLegacyQueuePolicyWithoutRecordedTargetsDoesNotModifyQueues() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "LegacyPolicy");
+        r.setPhysicalId("queue-policy-abc");
+        provisioner.delete(r, "us-east-1");
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void aMissingDestinationIsRejectedBeforeAnyPolicyChanges() {
+        ObjectNode props = queuePolicy("http://q/one", "http://q/missing");
+        when(sqs.getQueueAttributes("http://q/one", List.of("Policy"), "us-east-1"))
+                .thenReturn(Map.of("Policy", "previous"));
+        when(sqs.getQueueAttributes("http://q/missing", List.of("Policy"), "us-east-1"))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "Missing", 400));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::QueuePolicy", "Policy"), props, ctx()));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", failure.getErrorCode());
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
+    }
+
+    @Test
+    void aFailedPolicyWriteRestoresTheOtherQueuesPreviousPolicy() {
+        ObjectNode props = queuePolicy("http://q/one", "http://q/two");
+        String policy = props.path("PolicyDocument").toString();
+        when(sqs.getQueueAttributes(anyString(), eq(List.of("Policy")), eq("us-east-1")))
+                .thenReturn(Map.of("Policy", "previous"));
+        doThrow(new AwsException("AccessDenied", "Denied", 403)).when(sqs)
+                .setQueueAttributes("http://q/two", Map.of("Policy", policy), "us-east-1");
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        verify(sqs).setQueueAttributes("http://q/one", Map.of("Policy", "previous"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aFailedPolicyRestoreRemainsAvailableToDeleteCleanup() {
+        ObjectNode props = queuePolicy("http://q/one", "http://q/two");
+        String policy = props.path("PolicyDocument").toString();
+        when(sqs.getQueueAttributes(anyString(), eq(List.of("Policy")), eq("us-east-1")))
+                .thenReturn(Map.of("Policy", "previous"));
+        doThrow(new AwsException("AccessDenied", "Write denied", 403)).when(sqs)
+                .setQueueAttributes("http://q/two", Map.of("Policy", policy), "us-east-1");
+        doThrow(new AwsException("AccessDenied", "Restore denied", 403)).when(sqs)
+                .setQueueAttributes("http://q/one", Map.of("Policy", "previous"), "us-east-1");
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals(1, failure.getSuppressed().length);
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        provisioner.clearDeleteCleanup(r);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+
+        doNothing().when(sqs).setQueueAttributes("http://q/one", Map.of("Policy", "previous"), "us-east-1");
+        provisioner.delete(r, "us-east-1");
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+        verify(sqs).setQueueAttributes("http://q/two", Map.of("Policy", "previous"), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(anyString(), eq(Map.of("Policy", "")), anyString());
+    }
+
+    @Test
+    void deletingAQueuePolicyToleratesOnlyAnAlreadyDeletedQueue() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+        provisioner.provision(r, queuePolicy("http://q/one", "http://q/two"), ctx());
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "Missing", 400)).when(sqs)
+                .setQueueAttributes("http://q/one", Map.of("Policy", ""), "us-east-1");
+        doThrow(new AwsException("AccessDenied", "Denied", 403)).when(sqs)
+                .setQueueAttributes("http://q/two", Map.of("Policy", ""), "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, "us-east-1"));
+        assertEquals("AccessDenied", failure.getErrorCode());
+    }
+
+    @Test
+    void queuePolicyRequiresDestinationsAndAnObjectDocument() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+        AwsException missingQueues = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicy(), ctx()));
+        assertEquals("AWS::SQS::QueuePolicy requires at least one queue URL.", missingQueues.getMessage());
+        ObjectNode props = queuePolicy("http://q/one");
+        props.remove("PolicyDocument");
+        AwsException missingDocument = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals("AWS::SQS::QueuePolicy requires a PolicyDocument.", missingDocument.getMessage());
+        for (String invalid : List.of("", "not-json", "null", "[]")) {
+            props.put("PolicyDocument", invalid);
+            AwsException invalidDocument = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+            assertEquals("PolicyDocument must be a JSON object.", invalidDocument.getMessage());
+        }
+        verifyNoInteractions(sqs);
+    }
+
+    private ObjectNode queuePolicy(String... queues) {
+        ObjectNode props = mapper.createObjectNode();
+        props.set("Queues", mapper.valueToTree(queues));
+        ObjectNode policy = props.putObject("PolicyDocument").put("Version", "2012-10-17");
+        policy.putArray("Statement").addObject().put("Effect", "Allow")
+                .put("Principal", "*").put("Action", "SQS:SendMessage").put("Resource", "*");
+        return props;
+    }
+
+    @Test
     void queueTagsFromTheTemplateReachTheQueue() {
         // The registry schema declares Tags on AWS::SQS::Queue, but the provisioner never read the
         // property, so a tagged template produced an untagged queue and nothing reported it.
@@ -558,5 +671,15 @@ class SqsCfnProvisionerTest {
                 argThat(keys -> keys.size() == 2 && keys.containsAll(List.of("env", "owner"))),
                 eq("us-east-1"));
         verify(sqs, never()).tagQueue(anyString(), any(), anyString());
+    }
+
+    @Test
+    void deletingAQueueThatIsAlreadyGoneIsNotAFailure() {
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                "The specified queue does not exist.", 400))
+                .when(sqs).deleteQueue("http://localhost:4566/000000000000/gone", "us-east-1");
+
+        assertDoesNotThrow(() ->
+                provisioner.delete("AWS::SQS::Queue", "http://localhost:4566/000000000000/gone", "us-east-1"));
     }
 }

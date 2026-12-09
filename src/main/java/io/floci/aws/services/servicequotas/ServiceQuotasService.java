@@ -1,25 +1,28 @@
 package io.floci.aws.services.servicequotas;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ServiceQuotasStartupValidator;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
@@ -33,8 +36,8 @@ import java.util.zip.CRC32;
  * executions"), plus a deterministic generic set for any other service code.
  * Unmodeled values are deliberately generous so local pipelines that gate on
  * quota headroom never stall on a limit the emulator does not enforce.
- * Applied EC2 Standard On-Demand vCPU values use local configuration; AWS defaults
- * retain the catalog value.
+ * Applied EC2 Standard On-Demand vCPU and VPC security group rule values use local
+ * configuration; AWS defaults retain their catalog values.
  *
  * @see <a href="https://docs.aws.amazon.com/servicequotas/2019-06-24/apireference/Welcome.html">Service Quotas API</a>
  */
@@ -60,13 +63,25 @@ public class ServiceQuotasService {
             Map.entry("vpc", "Amazon Virtual Private Cloud (Amazon VPC)"),
             Map.entry("dynamodb", "Amazon DynamoDB"),
             Map.entry("logs", "Amazon CloudWatch Logs"),
+            Map.entry("monitoring", "Amazon CloudWatch"),
             Map.entry("events", "Amazon EventBridge (CloudWatch Events)"));
 
     private static final Map<String, List<QuotaDefinition>> CURATED_QUOTAS = Map.of(
             "codebuild", List.of(
                     new QuotaDefinition("L-2DC20C30", "Concurrently running builds", GENERIC_QUOTA_VALUE, false)),
             "lambda", List.of(
-                    new QuotaDefinition("L-B99A9384", "Concurrent executions", GENERIC_QUOTA_VALUE, false)),
+                    new QuotaDefinition("L-B99A9384", "Concurrent executions", GENERIC_QUOTA_VALUE, false,
+                            "ACCOUNT", new UsageMetric("AWS/Lambda", "ConcurrentExecutions", Map.of(), null))),
+            // CloudWatch quotas: "Rate of PutMetricData requests", 500 per second, adjustable
+            // (CloudWatch User Guide, "CloudWatch service quotas"). Its usage metric: "the CallCount
+            // metric with the dimensions "Service": "CloudWatch", "Type": "API" and "Resource":
+            // "PutMetricData" indicates the number of times the CloudWatch PutMetricData API operation
+            // has been called"; "The most useful statistic for the metric is SUM" (CloudWatch User
+            // Guide, "CloudWatch usage metrics").
+            "monitoring", List.of(
+                    new QuotaDefinition("L-8BC498D4", "Rate of PutMetricData requests", 500.0, false, "ACCOUNT",
+                            new UsageMetric("AWS/Usage", "CallCount", Map.of("Service", "CloudWatch", "Type", "API",
+                                    "Resource", "PutMetricData"), "Sum"))),
             "organizations", List.of(
                     new QuotaDefinition("L-E619E033", "Maximum number of accounts", 50.0, true)),
             "ec2", List.of(
@@ -76,7 +91,8 @@ public class ServiceQuotasService {
             // compares its desired value against these before requesting an increase.
             "vpc", List.of(
                     new QuotaDefinition("L-FE5A380F", "NAT gateways per Availability Zone", 5.0, false),
-                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false)));
+                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false),
+                    new QuotaDefinition("L-0EA8095F", "Inbound or outbound rules per security group", 60.0, false)));
 
     private static final List<String> GENERIC_QUOTA_NAMES = List.of(
             "Resources per Region",
@@ -85,6 +101,7 @@ public class ServiceQuotasService {
 
     private final ObjectMapper objectMapper;
     private final int standardOnDemandVcpus;
+    private final int rulesPerSecurityGroup;
     private final StorageBackend<String, ObjectNode> requestedQuotaStore;
     private final Object openRequestLock = new Object();
 
@@ -92,7 +109,9 @@ public class ServiceQuotasService {
     public ServiceQuotasService(StorageFactory storageFactory, ObjectMapper objectMapper, EmulatorConfig config) {
         this.objectMapper = objectMapper;
         this.standardOnDemandVcpus = config.services().servicequotas().standardOnDemandVcpus();
+        this.rulesPerSecurityGroup = config.services().servicequotas().rulesPerSecurityGroup();
         ServiceQuotasStartupValidator.validateStandardOnDemandVcpus(standardOnDemandVcpus);
+        ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(rulesPerSecurityGroup);
         this.requestedQuotaStore = storageFactory.create("servicequotas",
                 "servicequotas-requested-changes.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
@@ -214,13 +233,56 @@ public class ServiceQuotasService {
         node.put("QuotaName", quota.quotaName());
         double value = applied && "ec2".equals(serviceCode) && "L-1216C47A".equals(quota.quotaCode())
                 ? standardOnDemandVcpus : quota.value();
+        if (applied && "vpc".equals(serviceCode) && "L-0EA8095F".equals(quota.quotaCode())) {
+            value = rulesPerSecurityGroup;
+        }
         node.put("Value", value);
         node.put("Unit", "None");
         node.put("Adjustable", true);
         node.put("GlobalQuota", quota.globalQuota());
+        if (quota.usageMetric() != null) {
+            UsageMetric metric = quota.usageMetric();
+            ObjectNode usage = node.putObject("UsageMetric");
+            usage.put("MetricNamespace", metric.namespace());
+            usage.put("MetricName", metric.name());
+            ObjectNode dimensions = usage.putObject("MetricDimensions");
+            metric.dimensions().entrySet().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(dimension -> dimensions.put(dimension.getKey(), dimension.getValue()));
+            if (metric.statisticRecommendation() != null) {
+                usage.put("MetricStatisticRecommendation", metric.statisticRecommendation());
+            }
+        }
         node.put("QuotaAppliedAtLevel", quota.appliedAtLevel());
         return node;
     }
+
+    /**
+     * The quota whose {@code UsageMetric} is this metric: the same namespace, name and dimensions.
+     * CloudWatch's {@code SERVICE_QUOTA(metric)} "Returns the service quota for the given usage
+     * metric" (CloudWatch User Guide, "Using metric math"). A {@code Class} dimension of
+     * {@code None} names no class ("CloudWatch API usage metrics use this dimension with a value of
+     * None", "CloudWatch usage metrics"), so the metric matches with or without it.
+     */
+    public static Optional<QuotaReference> quotaForUsageMetric(String namespace, String metricName,
+                                                               Map<String, String> metricDimensions) {
+        Map<String, String> dimensions = new HashMap<>(metricDimensions);
+        dimensions.remove("Class", "None");
+        return CURATED_QUOTAS.entrySet().stream()
+                .flatMap(service -> service.getValue().stream()
+                        .filter(quota -> quota.usageMetric() != null
+                                && quota.usageMetric().namespace().equals(namespace)
+                                && quota.usageMetric().name().equals(metricName)
+                                && quota.usageMetric().dimensions().equals(dimensions))
+                        .map(quota -> new QuotaReference(service.getKey(), quota.quotaCode())))
+                .findFirst();
+    }
+
+    /** A quota's service and quota codes. */
+    public record QuotaReference(String serviceCode, String quotaCode) {}
+
+    /** The Service Quotas {@code MetricInfo} shape: the CloudWatch metric that reflects a quota's usage. */
+    record UsageMetric(String namespace, String name, Map<String, String> dimensions,
+                       String statisticRecommendation) {}
 
     /**
      * Unknown-but-well-formed service codes deliberately generate a quota catalog, which makes the
@@ -287,8 +349,8 @@ public class ServiceQuotasService {
         }
         List<ObjectNode> matching = new ArrayList<>();
         for (ObjectNode requested : requestedQuotaStore.scan(key -> key.startsWith(region + "/"))) {
-            if (serviceCode.equals(requested.path("ServiceCode").asText())
-                    && quotaCode.equals(requested.path("QuotaCode").asText())) {
+            if (serviceCode.equals(JsonNodes.asText(requested.path("ServiceCode")))
+                    && quotaCode.equals(JsonNodes.asText(requested.path("QuotaCode")))) {
                 matching.add(requested);
             }
         }
@@ -304,9 +366,10 @@ public class ServiceQuotasService {
         return response;
     }
 
-    record QuotaDefinition(String quotaCode, String quotaName, double value, boolean globalQuota, String appliedAtLevel) {
+    record QuotaDefinition(String quotaCode, String quotaName, double value, boolean globalQuota, String appliedAtLevel,
+                           UsageMetric usageMetric) {
         public QuotaDefinition(String quotaCode, String quotaName, double value, boolean globalQuota) {
-            this(quotaCode, quotaName, value, globalQuota, "ACCOUNT");
+            this(quotaCode, quotaName, value, globalQuota, "ACCOUNT", null);
         }
     }
 
@@ -377,9 +440,9 @@ public class ServiceQuotasService {
                                   ObjectNode requestedQuota) {
         synchronized (openRequestLock) {
             boolean hasOpen = requestedQuotaStore.scan(key -> key.startsWith(region + "/")).stream()
-                    .anyMatch(r -> serviceCode.equals(r.path("ServiceCode").asText())
-                            && quotaCode.equals(r.path("QuotaCode").asText())
-                            && "PENDING".equals(r.path("Status").asText()));
+                    .anyMatch(r -> serviceCode.equals(JsonNodes.asText(r.path("ServiceCode")))
+                            && quotaCode.equals(JsonNodes.asText(r.path("QuotaCode")))
+                            && "PENDING".equals(JsonNodes.asText(r.path("Status"))));
             if (hasOpen) {
                 throw new AwsException("ResourceAlreadyExistsException",
                         "Only one open service quota increase request is allowed per quota.", 400);

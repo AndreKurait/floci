@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -10,12 +10,12 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -65,7 +65,7 @@ class LambdaTaskAuthorizerTest {
               "Principal":{"Service":"states.amazonaws.com"}}]}""";
 
     private IamService iamService;
-    private LambdaResourcePolicyProvider functionPolicies;
+    private ResourcePolicyProvider functionPolicies;
     private ResourcePolicyProvider bucketPolicies;
     private Instance<ScpProvider> scpProvider;
     private LambdaTaskAuthorizer authorizer;
@@ -74,8 +74,10 @@ class LambdaTaskAuthorizerTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         iamService = mock(IamService.class);
-        functionPolicies = mock(LambdaResourcePolicyProvider.class);
+        functionPolicies = mock(ResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call -> scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(call.getArgument(0)) : null);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))
                 .thenReturn(List.of(new ResourcePolicy(null, FUNCTION_ACCOUNT)));
         when(functionPolicies.getResourcePolicies("lambda", OWN_FUNCTION))
@@ -87,10 +89,10 @@ class LambdaTaskAuthorizerTest {
         when(bucketPolicies.resolveResourceArn(anyString(), anyString())).thenCallRealMethod();
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies, bucketPolicies).iterator());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider);
+                iamService, evaluator, providers);
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }
@@ -620,6 +622,23 @@ class LambdaTaskAuthorizerTest {
                 () -> authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of()));
 
         assertEquals("States.Permissions", refused.error);
+    }
+
+    @Test
+    void taskRoleTrustUsesTheExecutionRoleIdWithoutInventingAUserid() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        IamRole execution = new IamRole("AROAEXECUTION", "sfn-exec", "/service-role/", ROLE, STATES_TRUST);
+        when(iamService.findRole(SFN_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(execution));
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                 "Principal":{"AWS":"AROAEXECUTION"},"Condition":{"StringLike":{"aws:userid":"*"}}}]}
+                """);
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        execution.setRoleId("AROAREPLACEMENT");
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
     }
 
     private static StateMachine machine() {

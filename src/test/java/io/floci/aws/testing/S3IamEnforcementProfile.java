@@ -10,6 +10,11 @@ import java.util.Map;
  * {@link S3EnforceAuthProfile} covers the narrower case. Quarkus builds the application once per
  * distinct profile class, and keeps every one it built for the rest of the test JVM, so they share
  * this one rather than each declaring their own.
+ * {@code S3CrossAccountNotificationSdkIntegrationTest} also uses this profile for signed
+ * cross-account notification delivery.
+ *
+ * {@code S3CrossAccountNotificationSdkIntegrationTest} also uses this profile for signed
+ * cross-account notification delivery.
  *
  * <p>The overrides, and who relies on them:
  * <ul>
@@ -29,7 +34,8 @@ import java.util.Map;
  *   {@code ResourcePolicyPrincipalTypeEnforcementIntegrationTest},
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
- *   {@code S3CopyObjectSourcePermissionIntegrationTest} and
+ *   {@code S3CopyObjectSourcePermissionIntegrationTest},
+ *   {@code S3CrossAccountWriteNotificationIntegrationTest} and
  *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} call another account's bucket, and
  *   {@code StsIssuedSessionEnforcementIntegrationTest} reads one anonymously, which Floci serves as
  *   the default account.</li>

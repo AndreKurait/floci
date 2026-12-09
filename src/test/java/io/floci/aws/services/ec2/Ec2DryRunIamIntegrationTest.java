@@ -10,9 +10,12 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AttributeValue;
+import software.amazon.awssdk.services.ec2.model.ConnectivityType;
+import software.amazon.awssdk.services.ec2.model.DomainType;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.Volume;
+import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
 
 import java.net.URI;
 import java.time.Duration;
@@ -31,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * A dry run checks the caller's permission and changes nothing else: under IAM enforcement a caller the
  * policy does not allow gets UnauthorizedOperation for a dry run, as for the real call, and one it allows
- * gets DryRunOperation, with nothing created, deleted, terminated or authorized either way.
+ * gets DryRunOperation, with nothing created, deleted, terminated, authorized or released either way.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -143,6 +146,158 @@ class Ec2DryRunIamIntegrationTest {
         }
     }
 
+    @Test
+    void aReleaseAddressDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String allocationId = admin.allocateAddress(r -> r.domain(DomainType.VPC)).allocationId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("ReleaseAddress",
+                        () -> admin.describeAddresses(r -> r.allocationIds(allocationId)).addresses(),
+                        caller -> caller.releaseAddress(r -> r.allocationId(allocationId).dryRun(true)));
+            } finally {
+                admin.releaseAddress(r -> r.allocationId(allocationId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteNetworkInterfaceDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+            String subnetId = admin.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.96.1.0/24")).subnet().subnetId();
+            String interfaceId = admin.createNetworkInterface(r -> r.subnetId(subnetId)).networkInterface()
+                    .networkInterfaceId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteNetworkInterface",
+                        () -> admin.describeNetworkInterfaces(r -> r.networkInterfaceIds(interfaceId))
+                                .networkInterfaces(),
+                        caller -> caller.deleteNetworkInterface(r -> r.networkInterfaceId(interfaceId).dryRun(true)));
+            } finally {
+                admin.deleteNetworkInterface(r -> r.networkInterfaceId(interfaceId));
+                admin.deleteSubnet(r -> r.subnetId(subnetId));
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteNatGatewayDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.97.0.0/16")).vpc().vpcId();
+            String subnetId = admin.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.97.1.0/24")).subnet().subnetId();
+            String natGatewayId = admin.createNatGateway(r -> r.subnetId(subnetId)
+                    .connectivityType(ConnectivityType.PRIVATE)).natGateway().natGatewayId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteNatGateway",
+                        () -> admin.describeNatGateways(r -> r.natGatewayIds(natGatewayId)).natGateways(),
+                        caller -> caller.deleteNatGateway(r -> r.natGatewayId(natGatewayId).dryRun(true)));
+            } finally {
+                admin.deleteNatGateway(r -> r.natGatewayId(natGatewayId));
+                admin.deleteSubnet(r -> r.subnetId(subnetId));
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteEgressOnlyInternetGatewayDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.98.0.0/16")).vpc().vpcId();
+            String gatewayId = admin.createEgressOnlyInternetGateway(r -> r.vpcId(vpcId))
+                    .egressOnlyInternetGateway().egressOnlyInternetGatewayId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteEgressOnlyInternetGateway",
+                        () -> admin.describeEgressOnlyInternetGateways(r -> r.egressOnlyInternetGatewayIds(gatewayId))
+                                .egressOnlyInternetGateways(),
+                        caller -> caller.deleteEgressOnlyInternetGateway(r -> r.egressOnlyInternetGatewayId(gatewayId)
+                                .dryRun(true)));
+            } finally {
+                admin.deleteEgressOnlyInternetGateway(r -> r.egressOnlyInternetGatewayId(gatewayId));
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteVpcEndpointsDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.99.0.0/16")).vpc().vpcId();
+            try {
+                String endpointId = admin.createVpcEndpoint(r -> r.vpcId(vpcId)
+                        .serviceName("com.amazonaws.us-east-1.s3")).vpcEndpoint().vpcEndpointId();
+                try {
+                    assertADryRunNeedsTheCallersCurrentPermission("DeleteVpcEndpoints",
+                            () -> admin.describeVpcEndpoints(r -> r.vpcEndpointIds(endpointId)).vpcEndpoints(),
+                            caller -> caller.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)));
+                } finally {
+                    admin.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteVpcPeeringConnectionDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.100.0.0/16")).vpc().vpcId();
+            try {
+                String peerVpcId = admin.createVpc(r -> r.cidrBlock("10.101.0.0/16")).vpc().vpcId();
+                try {
+                    String peeringId = admin.createVpcPeeringConnection(r -> r.vpcId(vpcId).peerVpcId(peerVpcId))
+                            .vpcPeeringConnection().vpcPeeringConnectionId();
+                    try {
+                        assertADryRunNeedsTheCallersCurrentPermission("DeleteVpcPeeringConnection",
+                                () -> admin.describeVpcPeeringConnections(r -> r.vpcPeeringConnectionIds(peeringId))
+                                        .vpcPeeringConnections(),
+                                caller -> caller.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(peeringId)
+                                        .dryRun(true)));
+                    } finally {
+                        admin.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(peeringId));
+                    }
+                } finally {
+                    admin.deleteVpc(r -> r.vpcId(peerVpcId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aPrefixListDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String prefixListId = admin.createManagedPrefixList(r -> r.prefixListName("dry-run-iam-pl")
+                    .maxEntries(5).addressFamily("IPv4")).prefixList().prefixListId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteManagedPrefixList",
+                        () -> admin.describeManagedPrefixLists(r -> r.prefixListIds(prefixListId)).prefixLists(),
+                        caller -> caller.deleteManagedPrefixList(r -> r.prefixListId(prefixListId).dryRun(true)));
+            } finally {
+                admin.deleteManagedPrefixList(r -> r.prefixListId(prefixListId));
+            }
+        }
+    }
+
+    @Test
+    void aCapacityReservationDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String reservationId = admin.createCapacityReservation(r -> r.instanceType("t3.micro")
+                    .instancePlatform("Linux/UNIX").instanceCount(1).availabilityZone(ZONE))
+                    .capacityReservation().capacityReservationId();
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("CancelCapacityReservation",
+                        () -> admin.describeCapacityReservations(r -> r.capacityReservationIds(reservationId))
+                                .capacityReservations(),
+                        caller -> caller.cancelCapacityReservation(
+                                r -> r.capacityReservationId(reservationId).dryRun(true)));
+            } finally {
+                admin.cancelCapacityReservation(r -> r.capacityReservationId(reservationId));
+            }
+        }
+    }
+
     /**
      * A caller the policy allows {@code action} gets DryRunOperation for {@code dryRun} on a running instance,
      * and UnauthorizedOperation once the policy is removed; the instance is unchanged either way.
@@ -160,6 +315,21 @@ class Ec2DryRunIamIntegrationTest {
                         caller -> dryRun.accept(caller, instanceId));
             } finally {
                 admin.terminateInstances(r -> r.instanceIds(instanceId));
+            }
+        }
+    }
+
+    @Test
+    void aKeyPairDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String name = "dry-run-iam-key";
+            admin.createKeyPair(r -> r.keyName(name));
+            try {
+                assertADryRunNeedsTheCallersCurrentPermission("DeleteKeyPair",
+                        () -> admin.describeKeyPairs(r -> r.keyNames(name)).keyPairs(),
+                        caller -> caller.deleteKeyPair(r -> r.keyName(name).dryRun(true)));
+            } finally {
+                admin.deleteKeyPair(r -> r.keyName(name));
             }
         }
     }
@@ -187,6 +357,50 @@ class Ec2DryRunIamIntegrationTest {
             assertAwsError("UnauthorizedOperation", 403, () -> dryRun.accept(caller));
 
             assertEquals(before, state.get());
+        }
+    }
+
+    @Test
+    void vpcEndpointDryRunsRequireCurrentPermissionAndPreserveState() throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Action":"ec2:*VpcEndpoint*","Resource":"*"
+                }]}
+                """;
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
+                SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "endpoint-dryrun-", "endpoints", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+            try {
+                String endpointId = admin.createVpcEndpoint(r -> r.vpcId(vpcId)
+                        .serviceName("com.amazonaws.us-east-1.s3").vpcEndpointType("Gateway"))
+                        .vpcEndpoint().vpcEndpointId();
+                try {
+                    List<VpcEndpoint> before = admin.describeVpcEndpoints().vpcEndpoints();
+                    List<Runnable> requests = List.of(
+                            () -> caller.describeVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)),
+                            () -> caller.createVpcEndpoint(r -> r.vpcId(vpcId)
+                                    .serviceName("com.amazonaws.us-east-1.s3").vpcEndpointType("Gateway").dryRun(true)),
+                            () -> caller.modifyVpcEndpoint(r -> r.vpcEndpointId(endpointId)
+                                    .policyDocument("{\"Statement\":[]}").dryRun(true)),
+                            () -> caller.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)));
+                    for (Runnable request : requests) {
+                        assertAwsError("DryRunOperation", 412, request::run);
+                    }
+                    assertEquals(before, admin.describeVpcEndpoints().vpcEndpoints());
+                    SignedIamUsers.iam(endpoint, "DeleteUserPolicy",
+                            Map.of("UserName", user.name(), "PolicyName", "endpoints")).then().statusCode(200);
+                    for (Runnable request : requests) {
+                        assertAwsError("UnauthorizedOperation", 403, request::run);
+                    }
+                    assertEquals(before, admin.describeVpcEndpoints().vpcEndpoints());
+                } finally {
+                    admin.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
         }
     }
 

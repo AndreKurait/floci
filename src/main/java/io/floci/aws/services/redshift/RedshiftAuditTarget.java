@@ -36,7 +36,7 @@ public record RedshiftAuditTarget(String identifier, String name, String logGrou
         }
         String identifier = cluster.getClusterIdentifier();
         return new RedshiftAuditTarget(identifier, identifier, "/aws/redshift/cluster/" + identifier,
-                "cluster:" + identifier, cluster.isLoggingEnabled(), cluster.getLoggingDestinationType(),
+                RedshiftResourceType.CLUSTER.prefix() + identifier, cluster.isLoggingEnabled(), cluster.getLoggingDestinationType(),
                 cluster.getLoggingBucketName(), cluster.getLoggingS3KeyPrefix(), cluster.getLoggingExports(),
                 cluster.isUserActivityLoggingEnabled(), cluster.getLoggingGeneration());
     }

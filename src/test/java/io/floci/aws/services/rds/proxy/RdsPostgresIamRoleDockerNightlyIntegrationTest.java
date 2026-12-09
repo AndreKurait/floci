@@ -1,6 +1,6 @@
 package io.floci.aws.services.rds.proxy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -8,6 +8,7 @@ import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -52,6 +53,11 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
     @Inject
     IamService iamService;
 
+    @BeforeEach
+    void registerPostgresDriver() throws ClassNotFoundException {
+        Class.forName("org.postgresql.Driver");
+    }
+
     @Test
     void standardDbProxyAcceptsClientIamWithoutDatabaseIamMembership() throws Exception {
         String id = uniqueId();
@@ -78,9 +84,9 @@ class RdsPostgresIamRoleDockerNightlyIntegrationTest {
             }
             String secret = given().header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20261018/us-east-1/secretsmanager/aws4_request")
                     .header("X-Amz-Target", "secretsmanager.CreateSecret").contentType("application/x-amz-json-1.1")
-                    .body(new ObjectMapper().writeValueAsBytes(Map.of("Name", id, "SecretString", "{\"username\":\"app_user\",\"password\":\"App123!\"}")))
+                    .body(JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("Name", id, "SecretString", "{\"username\":\"app_user\",\"password\":\"App123!\"}")))
                     .post("/").then().statusCode(200).extract().jsonPath().getString("ARN");
-            byte[] deleteSecret = new ObjectMapper().writeValueAsBytes(Map.of("SecretId", secret, "ForceDeleteWithoutRecovery", true));
+            byte[] deleteSecret = JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("SecretId", secret, "ForceDeleteWithoutRecovery", true));
             cleanup.add(0, () -> given().header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20261018/us-east-1/secretsmanager/aws4_request")
                     .header("X-Amz-Target", "secretsmanager.DeleteSecret").contentType("application/x-amz-json-1.1")
                     .body(deleteSecret).post("/").then().statusCode(200));

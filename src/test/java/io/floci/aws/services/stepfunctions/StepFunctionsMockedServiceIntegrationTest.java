@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,12 +9,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Integration tests for Step Functions Local compatible mocked service integrations:
@@ -31,7 +32,7 @@ class StepFunctionsMockedServiceIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String TABLE_NAME = "sfn-mock-items";
     private static final String API_RESOURCE = "arn:aws:states:::apigateway:invoke";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String mockSmArn;
     private static String ddbSmArn;
@@ -175,8 +176,8 @@ class StepFunctionsMockedServiceIntegrationTest {
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"));
 
         JsonNode output = mapper.readTree(describe.jsonPath().getString("output"));
-        assertEquals("ApiGateway.422", output.path("error").path("Error").asText());
-        assertEquals("Unprocessable", output.path("error").path("Cause").asText());
+        assertEquals("ApiGateway.422", output.path("error").path("Error").asString());
+        assertEquals("Unprocessable", output.path("error").path("Cause").asString());
     }
 
     @Test
@@ -210,8 +211,8 @@ class StepFunctionsMockedServiceIntegrationTest {
                 .when().post("/");
         getItem.then().statusCode(200);
         JsonNode item = mapper.readTree(getItem.body().asString()).path("Item");
-        assertEquals("mocked-run", item.path("pk").path("S").asText());
-        assertEquals("200", item.path("statusCode").path("N").asText());
+        assertEquals("mocked-run", item.path("pk").path("S").asString());
+        assertEquals("200", item.path("statusCode").path("N").asString());
     }
 
     @Test
@@ -340,30 +341,6 @@ class StepFunctionsMockedServiceIntegrationTest {
                 .when().post("/");
         resp.then().statusCode(200);
         return resp.jsonPath().getString("executionArn");
-    }
-
-    private static Response waitForTerminalState(String execArn) {
-        for (int i = 0; i < 100; i++) {
-            Response resp = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("""
-                            {"executionArn": "%s"}
-                            """.formatted(execArn))
-                    .when().post("/");
-            String status = resp.jsonPath().getString("status");
-            if (!"RUNNING".equals(status)) {
-                return resp;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for execution " + execArn);
-            }
-        }
-        fail("Execution did not complete within timeout: " + execArn);
-        return null;
     }
 
     private static String quote(String raw) {

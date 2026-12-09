@@ -1,14 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,6 +17,9 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.GetMethodResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Instant;
@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 @QuarkusTest
 class SamRestApiAuthIntegrationTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -65,7 +65,7 @@ class SamRestApiAuthIntegrationTest {
         given().contentType(ContentType.JSON).queryParam("mode", "import")
                 .body(document.toString()).post("/restapis").then().statusCode(400)
                 .body("message", containsString("Only one Authorizer or IAM authorization"));
-        given().get("/restapis").then().statusCode(200)
+        given().get("/restapis?limit=500").then().statusCode(200)
                 .body("item.find { it.name == '" + title + "' }", equalTo(null));
     }
 
@@ -217,7 +217,7 @@ class SamRestApiAuthIntegrationTest {
             given().headers(signed).header("x-api-key", keyValue).post(path)
                     .then().statusCode(200).body("accepted", equalTo(true));
 
-            ObjectNode conflicting = document.deepCopy();
+            ObjectNode conflicting = (ObjectNode) document.deepCopy();
             ObjectNode schemes = (ObjectNode) (swagger ? conflicting.path("securityDefinitions")
                     : conflicting.at("/components/securitySchemes"));
             schemes.set("custom", customAuthorizer());
@@ -406,7 +406,7 @@ class SamRestApiAuthIntegrationTest {
 
     private Map<String, String> signed(String path) throws Exception {
         return ExecuteApiRequestSigner.signedHeaders("POST", path, Map.of(),
-                "localhost:" + RestAssured.port, null, "test", "test", "us-east-1", Instant.now());
+                endpoint.getRawAuthority(), null, "test", "test", "us-east-1", Instant.now());
     }
 
     private ObjectNode template(boolean swagger) throws Exception {

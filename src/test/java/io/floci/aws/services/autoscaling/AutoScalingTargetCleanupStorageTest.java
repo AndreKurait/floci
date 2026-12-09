@@ -1,7 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WalStorage;
@@ -13,9 +13,11 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.ScopedStorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -67,7 +69,9 @@ class AutoScalingTargetCleanupStorageTest {
             failNextTargetWrite(targets);
             return invocation.callRealMethod();
         }).when(elb).deregisterTargets(eq(REGION), eq(SECOND), anyList());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, mock(Ec2Service.class), elb);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        when(ec2.instanceContainerLiveness("i-owned")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, ec2, elb);
 
         assertThrows(UncheckedIOException.class, () -> reconciler.reconcile(group));
 
@@ -79,7 +83,7 @@ class AutoScalingTargetCleanupStorageTest {
         scaling = scalingService();
         AutoScalingGroup restored = scaling.requireGroup(REGION, "cleanup-group");
         assertEquals(List.of("i-owned"), restored.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        new AutoScalingReconciler(scaling, mock(Ec2Service.class), elbService()).reconcile(restored);
+        new AutoScalingReconciler(scaling, ec2, elbService()).reconcile(restored);
         factory.shutdownAll();
         factory = StorageFactories.open(directory, "wal", ACCOUNT);
 
@@ -132,7 +136,7 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private static void failNextTargetWrite(AccountAwareStorageBackend<?> store) throws Exception {
-        Object wal = field(AccountAwareStorageBackend.class, "delegate").get(store);
+        Object wal = field(ScopedStorageBackend.class, "delegate").get(store);
         Field writer = field(WalStorage.class, "walWriter");
         ((DataOutputStream) writer.get(wal)).close();
         writer.set(wal, new DataOutputStream(OutputStream.nullOutputStream()) {
@@ -144,10 +148,14 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private void closeWithoutCompaction() throws Exception {
-        List<?> stores = (List<?>) field(StorageFactory.class, "walBackends").get(factory);
+        Object base = field(StorageFactory.class, "base").get(factory);
+        // Qualified: floci-core's factory has the simple name of the AWS StorageFactory this file imports.
+        List<?> stores = (List<?>) field(io.floci.core.storage.StorageFactory.class, "allBackends").get(base);
         for (Object store : stores) {
             ((WalStorage<?, ?>) store).shutdown();
         }
+        // A crashed process leaves no lock behind: the OS drops it with the process.
+        factory.releaseDataDirectory();
         factory = null;
     }
 

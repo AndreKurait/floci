@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -13,6 +11,8 @@ import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -50,7 +51,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2SecurityGroupCfnProvisioner provisioner = new Ec2SecurityGroupCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void createPublishesGroupIdIdAndVpcId() throws Exception {
@@ -184,6 +185,58 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
+    void failedRuleAuthorizationRetiresTheGroupAllocatedByThisCreate() throws Exception {
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-new", "web", "web tier", "vpc-1"));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-new"), anyList());
+        StackResource r = resource("WebSg");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, inlineIngress(), ctx(null))));
+
+        verify(ec2).deleteSecurityGroup("us-east-1", "sg-new");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
+    void failedReplacementCleanupRemainsOwnedAndTrackedForRetry() throws Exception {
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-old"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-old", "old", "web tier", "vpc-1")));
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-new", "web", "web tier", "vpc-1"));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        AwsException cleanupFailure = new AwsException("DependencyViolation", "still in use", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-new"), anyList());
+        doThrow(cleanupFailure).when(ec2).deleteSecurityGroup("us-east-1", "sg-new");
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-old");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, inlineIngress(), ctx("sg-old"))));
+
+        assertEquals(List.of(cleanupFailure), List.of(failure.getSuppressed()));
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertTrue(r.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR).contains("sg-new"));
+        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("still in use"));
+        verify(ec2, never()).deleteSecurityGroup("us-east-1", "sg-old");
+    }
+
+    @Test
+    void failedInPlaceRuleAuthorizationNeverDeletesTheExistingGroup() throws Exception {
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-old"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-old", "web", "web tier", "vpc-1")));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-old"), anyList());
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("WebSg"), inlineIngress(), ctx("sg-old"))));
+
+        verify(ec2, never()).deleteSecurityGroup(anyString(), anyString());
+        verify(ec2, never()).createSecurityGroup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
     void inlineRuleTheGroupAlreadyCarriesIsNotAuthorizedAgain() throws Exception {
         SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
         existing.getIpPermissions().add(tcp(80, "0.0.0.0/0"));
@@ -292,8 +345,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
         provisioner.provision(r, props(untagged), ctx("sg-1"));
         assertEquals("[]", r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.TAG_KEYS_ATTR));
 
-        // An Fn::If over the next update's conditions can make the previous Tags resolve to a key
-        // that deployment never wrote; the recorded empty set keeps it from being removed.
+        // The recorded empty set wins over whatever the previous Tags resolve to now, so a key that
+        // deployment never wrote is not removed.
         provisioner.provision(r, props(untagged), ctx("sg-1", props("""
                 {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
                  "Tags": [{"Key": "external", "Value": "x"}]}
@@ -492,7 +545,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
-    void aReplacedGroupIsNotReportedAsRolledBack() throws Exception {
+    void aReplacedGroupRestoresItsPriorIdentityOnRollback() throws Exception {
         StackResource r = createdWeb();
         when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
                 .thenReturn(List.of(webBeforeUpdate()));
@@ -504,7 +557,11 @@ class Ec2SecurityGroupCfnProvisionerTest {
                 """), ctx("sg-1"));
 
         assertEquals("sg-2", r.getPhysicalId());
-        assertFalse(provisioner.rollbackUpdate(r), "a replacement is not rolled back here");
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("sg-1", r.getPhysicalId());
+        assertEquals("sg-1", r.getAttributes().get("GroupId"));
+        verify(ec2).deleteSecurityGroup("us-east-1", "sg-2");
+        verify(ec2, never()).deleteSecurityGroup("us-east-1", "sg-1");
     }
 
     @Test
@@ -545,18 +602,21 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
-        });
-        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
-                event -> {}, priorProperties);
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+                priorPhysicalId, event -> {}, priorProperties);
     }
 
     private JsonNode props(String json) throws Exception {
         return mapper.readTree(json);
+    }
+
+    private JsonNode inlineIngress() throws Exception {
+        return props("""
+                {"GroupName":"web","GroupDescription":"web tier","VpcId":"vpc-1",
+                 "SecurityGroupIngress":[
+                   {"IpProtocol":"tcp","FromPort":443,"ToPort":443,"CidrIp":"192.0.2.1/32"}
+                 ]}
+                """);
     }
 
     private static StackResource resource(String logicalId) {

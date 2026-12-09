@@ -24,6 +24,13 @@
 | `GetBackupVaultAccessPolicy` | `GET` | `/backup-vaults/{backupVaultName}/access-policy` | Read a vault's resource policy |
 | `DeleteBackupVaultAccessPolicy` | `DELETE` | `/backup-vaults/{backupVaultName}/access-policy` | Remove a vault's resource policy |
 
+With IAM enforcement enabled, the stored policy is the vault's resource-based policy: IAM evaluates it beside
+the caller's own policies for a request on the vault, so an explicit `Deny` in it refuses the request. AWS
+honours one cross-account grant in a vault policy, `backup:CopyIntoBackupVault`, and rejects every other
+request from another account whatever the policy says. Floci does not refuse the others yet: a vault policy
+that allows another account any action lets that account call it. See
+[Resource-based policies](iam.md#resource-based-policies) for the rules.
+
 ### Backup Vault Notifications
 
 | Action | Method | Path | Description |
@@ -74,6 +81,42 @@
 | `DescribeRecoveryPoint` | `GET` | `/backup-vaults/{backupVaultName}/recovery-points/{recoveryPointArn}` | Describe a recovery point |
 | `ListRecoveryPointsByBackupVault` | `GET` | `/backup-vaults/{backupVaultName}/recovery-points/` | List recovery points in a vault |
 | `DeleteRecoveryPoint` | `DELETE` | `/backup-vaults/{backupVaultName}/recovery-points/{recoveryPointArn}` | Delete a recovery point |
+
+### Framework Definitions
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| `CreateFramework` | `POST` | `/audit/frameworks` | Persist a framework definition |
+| `DescribeFramework` | `GET` | `/audit/frameworks/{frameworkName}` | Read controls, parameters and scope |
+| `ListFrameworks` | `GET` | `/audit/frameworks` | Page through framework summaries |
+| `UpdateFramework` | `PUT` | `/audit/frameworks/{frameworkName}` | Replace supplied definition members |
+| `DeleteFramework` | `DELETE` | `/audit/frameworks/{frameworkName}` | Remove a framework definition |
+
+Frameworks have account/region ownership and partition-aware `framework:<name>-<id>` ARNs.
+Definitions, creation tags and idempotency receipts use the configured Backup storage mode.
+Omitted update members are retained. Same-request retries do not reapply earlier mutations;
+reusing a token with different input is refused. Receipts remain after deletion, so a late
+retry does not restore a deleted framework. No AWS token-expiration window is emulated.
+List cursors are account/region bound; `MaxResults` accepts 1–1000. Limits are 15 frameworks
+and 50 controls per account/region. Duplicate control/parameter/scope definitions are refused.
+
+`DeploymentStatus=COMPLETED` describes completion of the local definition write.
+`FrameworkStatus=UNAVAILABLE` reports that governed Config recording coverage is not validated.
+Frameworks do not deploy Config rules, evaluate compliance, collect resource changes or generate
+reports. There is no timed transition to ACTIVE or synthetic compliant result.
+
+All 11 documented control names are accepted. The definitions validate string/map/list types,
+unique control and parameter names, scope forms, and the documented sample parameters for
+retention, minimum frequency, manual-delete role exceptions, restore time and air-gapped vault
+recovery-point age. Nonempty parameter lists for cross-account, cross-region, vault-lock and
+last-recovery-point controls are currently unsupported. Their empty/default parameter forms
+remain available. Defaults are stored as supplied rather than expanded into invented values.
+
+Frameworks support the existing `ListTags`, `TagResource` and `UntagResource` routes. An old ARN
+cannot tag a deleted-and-recreated name. IAM checks the framework ARN and resource/request tags;
+creating a tagged framework also requires `backup:TagResource`. ListFrameworks uses `*`.
+These checks are limited to framework routes and framework tagging and do not change the
+existing vault, plan or Config recording behavior.
 
 ### Tagging
 
@@ -243,12 +286,6 @@ Actual backup is simulated — no data is read from or written to the referenced
   `RESTORE_JOB_*` and `COPY_JOB_*` events -- is stored and reported by
   `GetBackupVaultNotifications` but never published. A failed publish (for example, a topic that does not
   exist) is logged and dropped without affecting the job.
-- **Access policy enforcement.** `PutBackupVaultAccessPolicy` stores a resource policy and
-  `GetBackupVaultAccessPolicy` reports it, but no authorization path consults it: a policy
-  denying a vault operation does not prevent that operation, even with IAM enforcement
-  enabled. This matches the rest of Floci rather than being specific to Backup -- S3 bucket
-  policies are the only resource policies any service enforces today. Stated here because a
-  stored-and-ignored policy is otherwise indistinguishable from an enforced one.
 - Restore jobs (`StartRestoreJob`, `DescribeRestoreJob`, `ListRestoreJobs`)
 - Copy jobs (`StartCopyJob`, `DescribeCopyJob`, `ListCopyJobs`)
 - Report plans (`CreateReportPlan`, `DescribeReportPlan`, etc.)

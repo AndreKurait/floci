@@ -62,6 +62,9 @@ public final class ContainerCaBundle {
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 
     private static final String JAVA_TOOL_OPTIONS = "JAVA_TOOL_OPTIONS";
+    // The variables a JVM reads options from, in the order it reads them; a later one's option wins.
+    private static final List<String> JVM_OPTION_VARIABLES = List.of(JAVA_TOOL_OPTIONS, "JDK_JAVA_OPTIONS",
+            "_JAVA_OPTIONS");
 
     /**
      * The JVM option that makes a JVM trust what the trust store at {@link #JAVA_TRUST_STORE_PATH} holds: its
@@ -98,9 +101,18 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
-        if (anchors.isEmpty()) {
-            throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+        return write(tlsDir, List.of(trustAnchorFile));
+    }
+
+    /** Append every configured anchor file, preserving JVM roots and never copying private keys. */
+    public static Path write(Path tlsDir, List<Path> trustAnchorFiles) throws IOException, GeneralSecurityException {
+        List<X509Certificate> anchors = new ArrayList<>();
+        for (Path trustAnchorFile : trustAnchorFiles) {
+            List<X509Certificate> certificates = parseCertificates(Files.readString(trustAnchorFile));
+            if (certificates.isEmpty()) {
+                throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+            }
+            anchors.addAll(certificates);
         }
         List<X509Certificate> roots = systemRoots();
         if (roots.isEmpty()) {
@@ -217,6 +229,43 @@ public final class ContainerCaBundle {
             }
         }
         return merged;
+    }
+
+    /**
+     * Whether a container with {@code env} names a trust store of its own, which then replaces the bundle: it sets
+     * one of the bundle's variables, which {@link #appendEnv} leaves to it, or the JVM options it gets name a
+     * {@code javax.net.ssl.trustStore}. A JVM reads {@code JAVA_TOOL_OPTIONS} first, Floci's option at its head, and
+     * {@code JDK_JAVA_OPTIONS} and {@code _JAVA_OPTIONS} after it, so a trust store any of them names wins. Each of
+     * those the container does not set is its image's, from {@code imageEnv}, as Docker merges them.
+     */
+    public static boolean namesOwnTrustStore(List<String> env, List<String> imageEnv) {
+        for (String entry : env == null ? List.<String>of() : env) {
+            for (String key : ENV_KEYS) {
+                if (entry.equals(key) || entry.startsWith(key + "=")) {
+                    return true;
+                }
+            }
+        }
+        for (String variable : JVM_OPTION_VARIABLES) {
+            Optional<String> options = lastValue(env, variable).or(() -> lastValue(imageEnv, variable));
+            if (options.filter(value -> value.contains("-Djavax.net.ssl.trustStore=")).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The value of the last entry env gives variable, the one a container gets: empty for a bare key.
+    private static Optional<String> lastValue(List<String> env, String variable) {
+        String value = null;
+        for (String entry : env == null ? List.<String>of() : env) {
+            if (entry.equals(variable)) {
+                value = "";
+            } else if (entry.startsWith(variable + "=")) {
+                value = entry.substring(variable.length() + 1);
+            }
+        }
+        return Optional.ofNullable(value);
     }
 
     /**

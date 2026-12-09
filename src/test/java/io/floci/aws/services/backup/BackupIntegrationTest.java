@@ -1,16 +1,25 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.BackupJob;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.TestTime;
+import io.quarkus.arc.Arc;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -23,13 +32,20 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Integration tests for AWS Backup via REST JSON protocol.
+ *
+ * <p>The service behind the endpoints is the real one, built on a {@link TestTime}: a job moves on
+ * when the test advances the timeline, with the delay the emulator ships with, instead of when a
+ * scheduler thread gets to it. {@code BackupJobSchedulerIntegrationTest} covers the injected
+ * service and its own executor in real time.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -39,6 +55,7 @@ class BackupIntegrationTest {
     @Inject ObjectMapper mapper;
 
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/backup/aws4_request";
+    private static final String EU_AUTH = "AWS4-HMAC-SHA256 Credential=test/20260205/eu-west-1/backup/aws4_request";
     private static final String VAULT_NAME = "test-vault";
     private static final String IAM_ROLE = "arn:aws:iam::000000000000:role/backup-role";
     private static final String RESOURCE_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/my-table";
@@ -48,32 +65,39 @@ class BackupIntegrationTest {
     private static String jobId;
     private static String recoveryPointArn;
 
-    /**
-     * Blocks until a backup job reports {@code COMPLETED}.
-     *
-     * <p>A job finishes asynchronously, so the recovery point it produces is not readable the
-     * instant PutBackupJob returns. Polling the state rather than sleeping a fixed span is what
-     * keeps this honest on a slow runner: a sleep sized for this machine only means the job is
-     * still RUNNING on a slower one, and the assertion that follows fails for a reason that has
-     * nothing to do with the behaviour under test.
-     */
-    private static void awaitJobCompleted(String backupJobId) {
-        awaitJobState(AUTH, backupJobId, "COMPLETED");
+    /** floci.services.backup.job-completion-delay-seconds as shipped in the main application.yml. */
+    private static final int JOB_COMPLETION_DELAY_SECONDS = 3;
+    private static final TestTime time = TestTime.create();
+
+    @BeforeAll
+    static void runJobsOnAControlledTimeline() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(JOB_COMPLETION_DELAY_SECONDS);
+        QuarkusMock.installMockForType(new BackupService(
+                Arc.container().instance(StorageFactory.class).get(), config,
+                Arc.container().instance(RegionResolver.class).get(),
+                Arc.container().instance(ObjectMapper.class).get(),
+                Arc.container().instance(SnsService.class).get(),
+                time.clock(), time.newScheduler()), BackupService.class);
     }
 
-    private static void awaitJobState(String auth, String backupJobId, String expected) {
-        await().atMost(Duration.ofSeconds(10))
-                .pollInterval(Duration.ofMillis(25))
-                .until(() -> {
-                    String state = given()
-                        .header("Authorization", auth)
-                    .when()
-                        .get("/backup-jobs/" + backupJobId)
-                    .then()
-                        .statusCode(200)
-                        .extract().path("State");
-                    return expected.equals(state);
-                });
+    /**
+     * Lets the completion delay pass, which runs every job transition that falls due on the calling
+     * thread, and requires the job to report {@code COMPLETED} once it has.
+     */
+    private static void completeJob(String backupJobId) {
+        passCompletionDelay(AUTH, backupJobId, "COMPLETED");
+    }
+
+    private static void passCompletionDelay(String auth, String backupJobId, String expected) {
+        time.advance(Duration.ofSeconds(JOB_COMPLETION_DELAY_SECONDS));
+        given()
+            .header("Authorization", auth)
+        .when()
+            .get("/backup-jobs/" + backupJobId)
+        .then()
+            .statusCode(200)
+            .body("State", equalTo(expected));
     }
 
     // ── Vault ──────────────────────────────────────────────────────────────────
@@ -344,14 +368,31 @@ class BackupIntegrationTest {
         .then()
             .statusCode(200)
             .body("BackupJobId", equalTo(jobId))
-            .body("State", oneOf("CREATED", "RUNNING", "COMPLETED"))
+            .body("State", equalTo("CREATED"))
+            .body("PercentDone", equalTo("0.0"))
             .body("BackupVaultName", equalTo(VAULT_NAME));
+
+        // One second in, the job is running; it stays so until the completion delay is up.
+        time.advance(Duration.ofSeconds(1).minusMillis(1));
+        given().header("Authorization", AUTH)
+        .when().get("/backup-jobs/" + jobId)
+        .then().statusCode(200).body("State", equalTo("CREATED"));
+        time.advance(Duration.ofMillis(1));
+        given().header("Authorization", AUTH)
+        .when().get("/backup-jobs/" + jobId)
+        .then().statusCode(200)
+            .body("State", equalTo("RUNNING"))
+            .body("PercentDone", equalTo("50.0"));
+        time.advance(Duration.ofSeconds(JOB_COMPLETION_DELAY_SECONDS - 1).minusMillis(1));
+        given().header("Authorization", AUTH)
+        .when().get("/backup-jobs/" + jobId)
+        .then().statusCode(200).body("State", equalTo("RUNNING"));
     }
 
     @Test
     @Order(42)
     void describeBackupJobCompleted() {
-        awaitJobCompleted(jobId);
+        time.advance(Duration.ofMillis(1));
         given()
             .header("Authorization", AUTH)
         .when()
@@ -376,7 +417,7 @@ class BackupIntegrationTest {
         given()
             .header("Authorization", AUTH)
         .when()
-            .get("/backup-jobs/?byBackupVaultName=" + VAULT_NAME)
+            .get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
         .then()
             .statusCode(200)
             .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
@@ -389,10 +430,96 @@ class BackupIntegrationTest {
         given()
             .header("Authorization", AUTH)
         .when()
-            .get("/backup-jobs/?byState=COMPLETED")
+            .get("/backup-jobs/?state=COMPLETED")
         .then()
             .statusCode(200)
             .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)));
+    }
+
+    /**
+     * The filters arrive under their AWS wire names, which are not the SDK member names: a client
+     * sending what the SDK sends has to get a filtered page rather than the whole list. Each filter is
+     * checked in both directions, because a page narrowed to nothing looks the same whether the filter
+     * matched correctly or was never read at all.
+     */
+    @Test
+    @Order(45)
+    void listBackupJobsAppliesEachAwsWireFilter() {
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?state=COMPLETED")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.State != 'COMPLETED' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?state=ABORTED")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.BackupVaultName != '" + VAULT_NAME + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?backupVaultName=no-such-vault-for-filters")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceArn=" + RESOURCE_ARN)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceArn != '" + RESOURCE_ARN + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceType=DynamoDB")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceType != 'DynamoDB' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceArn=arn:aws:ec2:us-east-1:000000000000:volume/vol-00000000000000000")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceType=VirtualMachine")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -1216,7 +1343,7 @@ class BackupIntegrationTest {
                 """.formatted(LOCK_VAULT, RESOURCE_ARN, IAM_ROLE))
         .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
 
-        awaitJobCompleted(jid);
+        completeJob(jid);
         String rpArn = given().header("Authorization", AUTH)
         .when().get("/backup-jobs/" + jid).then().statusCode(200)
             .body("State", equalTo("COMPLETED"))
@@ -1264,7 +1391,7 @@ class BackupIntegrationTest {
                 """.formatted(vault, RESOURCE_ARN, IAM_ROLE))
         .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
 
-        awaitJobCompleted(jid);
+        completeJob(jid);
         String rpArn = given().header("Authorization", AUTH)
         .when().get("/backup-jobs/" + jid).then().extract().path("RecoveryPointArn");
 
@@ -1507,7 +1634,7 @@ class BackupIntegrationTest {
                 """.formatted(vault))
         .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
 
-        awaitJobState(OTHER_ACCOUNT_AUTH, jid, "COMPLETED");
+        passCompletionDelay(OTHER_ACCOUNT_AUTH, jid, "COMPLETED");
         String rpArn = given().header("Authorization", OTHER_ACCOUNT_AUTH)
         .when().get("/backup-jobs/" + jid).then().statusCode(200)
             .extract().path("RecoveryPointArn");
@@ -1548,7 +1675,17 @@ class BackupIntegrationTest {
         given().header("Authorization", OTHER_ACCOUNT_AUTH).contentType("application/json").body("{}")
         .when().post("/backup-jobs/" + jid).then().statusCode(204);
 
-        awaitJobState(OTHER_ACCOUNT_AUTH, jid, "ABORTED");
+        // A stop takes effect one second after it is asked for.
+        time.advance(Duration.ofSeconds(1).minusMillis(1));
+        given().header("Authorization", OTHER_ACCOUNT_AUTH)
+        .when().get("/backup-jobs/" + jid).then().statusCode(200).body("State", equalTo("ABORTING"));
+        time.advance(Duration.ofMillis(1));
+        given().header("Authorization", OTHER_ACCOUNT_AUTH)
+        .when().get("/backup-jobs/" + jid).then().statusCode(200).body("State", equalTo("ABORTED"));
+        // The completion the job was started with finds it aborted and leaves it so.
+        passCompletionDelay(OTHER_ACCOUNT_AUTH, jid, "ABORTED");
+        given().header("Authorization", OTHER_ACCOUNT_AUTH)
+        .when().get("/backup-vaults/" + vault).then().statusCode(200).body("NumberOfRecoveryPoints", equalTo(0));
     }
 
 
@@ -1625,11 +1762,9 @@ class BackupIntegrationTest {
         String quietJob = startJobInNotifiedVault("notify-quiet-vault", quietTopic, "BACKUP_JOB_FAILED");
         String jid = startJobInNotifiedVault("notify-vault", notifiedTopic, "BACKUP_JOB_COMPLETED");
 
-        String[] body = new String[1];
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100))
-            .until(() -> (body[0] = receiveBody(notifiedQueue)) != null && !body[0].isEmpty());
-
-        awaitJobCompleted(jid);
+        completeJob(jid);
+        String[] body = {receiveBody(notifiedQueue)};
+        assertThat(body[0], not(emptyOrNullString()));
         String rpArn = given().header("Authorization", AUTH)
         .when().get("/backup-jobs/" + jid).then().statusCode(200)
             .extract().path("RecoveryPointArn");
@@ -1651,7 +1786,7 @@ class BackupIntegrationTest {
             "StartTime", Map.of("Type", "String", "Value", Instant.ofEpochSecond(created).toString())),
             envelope.getMap("MessageAttributes"));
 
-        awaitJobCompleted(quietJob);
+        completeJob(quietJob);
         assertThat(receiveBody(quietQueue), anyOf(nullValue(), emptyString()));
     }
 
@@ -1669,8 +1804,8 @@ class BackupIntegrationTest {
         try {
             String missingTopic = "arn:aws:sns:us-east-1:000000000000:backup-notify-no-such-topic";
             String jid = startJobInNotifiedVault("notify-broken-vault", missingTopic, "BACKUP_JOB_COMPLETED");
-            awaitJobCompleted(jid);
-            await().atMost(Duration.ofSeconds(10)).until(() -> records.stream()
+            completeJob(jid);
+            assertThat("the failed publish is logged as a warning", records.stream()
                 .anyMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()
                     && String.valueOf(r.getMessage()).contains("BACKUP_JOB_COMPLETED")));
             assertThat("the warning carries the exception, not just its message",
@@ -1715,10 +1850,9 @@ class BackupIntegrationTest {
         // old job's completion, and any publish it was going to make, has already happened.
         startJobInNotifiedVault("notify-sentinel-vault", sentinelTopic, "BACKUP_JOB_COMPLETED");
 
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100))
-            .until(() -> { String b = receiveBody(sentinelQueue); return b != null && !b.isEmpty(); });
         // Its vault is gone, so the old job fails rather than completing into the replacement.
-        awaitJobState(AUTH, oldJob, "FAILED");
+        passCompletionDelay(AUTH, oldJob, "FAILED");
+        assertThat(receiveBody(sentinelQueue), not(emptyOrNullString()));
 
         // The replacement's own job does publish; the old job must not have published too.
         String first = receiveBody(replacementQueue);
@@ -1909,7 +2043,7 @@ class BackupIntegrationTest {
                 """.formatted(vault, RESOURCE_ARN, IAM_ROLE))
         .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
 
-        awaitJobCompleted(jid);
+        completeJob(jid);
         String rpArn = given().header("Authorization", AUTH)
         .when().get("/backup-jobs/" + jid).then().statusCode(200)
             .body("State", equalTo("COMPLETED"))
@@ -1949,12 +2083,7 @@ class BackupIntegrationTest {
         given().header("Authorization", AUTH).contentType("application/json").body("{}")
         .when().put("/backup-vaults/" + vault).then().statusCode(200);
 
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25))
-            .until(() -> {
-                String state = given().header("Authorization", AUTH)
-                .when().get("/backup-jobs/" + oldJob).then().statusCode(200).extract().path("State");
-                return "FAILED".equals(state) || "COMPLETED".equals(state);
-            });
+        time.advance(Duration.ofSeconds(JOB_COMPLETION_DELAY_SECONDS));
         given().header("Authorization", AUTH)
         .when().get("/backup-jobs/" + oldJob).then().statusCode(200)
             .body("State", equalTo("FAILED"))
@@ -1982,7 +2111,7 @@ class BackupIntegrationTest {
         String capturedId = backupService.describeBackupVault(vault, "us-east-1").getVaultId();
         assertEquals(capturedId, stored.getVaultId());
         JsonNode before = mapper.valueToTree(stored);
-        assertEquals(capturedId, before.path("FlociVaultId").asText());
+        assertEquals(capturedId, before.path("FlociVaultId").asString());
         given().header("Authorization", AUTH)
                 .when().get("/backup-jobs/" + jid).then().statusCode(200)
                 .body("$", not(hasKey("FlociVaultId")))
@@ -1992,7 +2121,7 @@ class BackupIntegrationTest {
                 .body("ResourceArn", equalTo(RESOURCE_ARN))
                 .body("CreationDate", notNullValue())
                 .body("State", notNullValue());
-        given().header("Authorization", AUTH).queryParam("byBackupVaultName", vault)
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
                 .when().get("/backup-jobs/").then().statusCode(200)
                 .body("BackupJobs", hasSize(1))
                 .body("BackupJobs[0]", not(hasKey("FlociVaultId")))
@@ -2003,7 +2132,7 @@ class BackupIntegrationTest {
                 .body("BackupJobs[0].State", notNullValue());
         JsonNode after = mapper.valueToTree(backupService.describeBackupJob(jid));
         assertEquals(before.path("FlociVaultId"), after.path("FlociVaultId"));
-        awaitJobCompleted(jid);
+        completeJob(jid);
         String point = backupService.describeBackupJob(jid).getRecoveryPointArn();
         backupService.deleteRecoveryPoint(vault, point, "us-east-1");
         backupService.deleteBackupVault(vault, "us-east-1");
@@ -2039,5 +2168,92 @@ class BackupIntegrationTest {
                 .body("BackupPlan.Rules[0]", not(hasKey("TargetLogicallyAirGappedBackupVaultArn")))
                 .body("BackupPlan.Rules[1].TargetLogicallyAirGappedBackupVaultArn", equalTo(airGapped + "-2"));
         given().header("Authorization", AUTH).when().delete("/backup/plans/" + id);
+    }
+
+    @Test
+    void resourcesOfOneRegionAreInvisibleFromAnother() {
+        String vault = "region-scope-" + System.nanoTime();
+        String vaultArn = given().header("Authorization", AUTH).contentType("application/json").body("{}")
+                .when().put("/backup-vaults/" + vault).then().statusCode(200)
+                .extract().path("BackupVaultArn");
+        JsonPath plan = given().header("Authorization", AUTH).contentType("application/json")
+                .body("{\"BackupPlan\": {\"BackupPlanName\": \"%s\", \"Rules\": [{\"RuleName\": \"daily\", "
+                        .formatted(vault) + "\"TargetBackupVaultName\": \"" + vault + "\"}]}}")
+                .when().put("/backup/plans/").then().statusCode(200).extract().jsonPath();
+        String regionPlanId = plan.getString("BackupPlanId");
+        String planArn = plan.getString("BackupPlanArn");
+        String regionSelectionId = given().header("Authorization", AUTH).contentType("application/json")
+                .body("{\"BackupSelection\": {\"SelectionName\": \"sel\", \"IamRoleArn\": \"" + IAM_ROLE
+                        + "\", \"Resources\": [\"" + RESOURCE_ARN + "\"]}}")
+                .when().put("/backup/plans/" + regionPlanId + "/selections/").then().statusCode(200)
+                .extract().path("SelectionId");
+        String regionJobId = given().header("Authorization", AUTH).contentType("application/json")
+                .body("{\"BackupVaultName\": \"%s\", \"ResourceArn\": \"%s\", \"IamRoleArn\": \"%s\"}"
+                        .formatted(vault, RESOURCE_ARN, IAM_ROLE))
+                .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
+        completeJob(regionJobId);
+        String point = given().header("Authorization", AUTH).when().get("/backup-jobs/" + regionJobId)
+                .then().statusCode(200).extract().path("RecoveryPointArn");
+        given().header("Authorization", EU_AUTH).contentType("application/json").body("{}")
+                .when().put("/backup-vaults/" + vault).then().statusCode(200);
+
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().get("/backup/plans/" + regionPlanId + "/").then());
+        assertNotFound(given().header("Authorization", EU_AUTH).contentType("application/json")
+                .body("{\"BackupPlan\": {\"BackupPlanName\": \"stolen\", \"Rules\": []}}")
+                .when().post("/backup/plans/" + regionPlanId).then());
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().delete("/backup/plans/" + regionPlanId).then());
+        given().header("Authorization", EU_AUTH).when().get("/backup/plans/")
+                .then().statusCode(200).body("BackupPlansList.BackupPlanId", not(hasItem(regionPlanId)));
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().get("/backup/plans/" + regionPlanId + "/selections/" + regionSelectionId).then());
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().delete("/backup/plans/" + regionPlanId + "/selections/" + regionSelectionId).then());
+        given().header("Authorization", EU_AUTH).when().get("/backup/plans/" + regionPlanId + "/selections/")
+                .then().statusCode(200).body("BackupSelectionsList", hasSize(0));
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().get("/backup-jobs/" + regionJobId).then());
+        assertNotFound(given().header("Authorization", EU_AUTH).contentType("application/json").body("{}")
+                .when().post("/backup-jobs/" + regionJobId).then());
+        given().header("Authorization", EU_AUTH).when().get("/backup-jobs/")
+                .then().statusCode(200).body("BackupJobs.BackupJobId", not(hasItem(regionJobId)));
+        given().header("Authorization", EU_AUTH).queryParam("backupVaultName", vault)
+                .when().get("/backup-jobs/").then().statusCode(200).body("BackupJobs", hasSize(0));
+        given().header("Authorization", EU_AUTH).when().get("/backup-vaults/" + vault + "/recovery-points/")
+                .then().statusCode(200).body("RecoveryPoints", hasSize(0));
+        assertNotFound(given().header("Authorization", EU_AUTH)
+                .when().get("/backup-vaults/" + vault + "/recovery-points/" + point).then());
+        for (String arn : List.of(vaultArn, planArn)) {
+            assertNotFound(given().header("Authorization", EU_AUTH).when().get("/tags/" + arn).then());
+            assertNotFound(given().header("Authorization", EU_AUTH).contentType("application/json")
+                    .body("{\"Tags\":{\"team\":\"eu\"}}").when().post("/tags/" + arn).then());
+            assertNotFound(given().header("Authorization", EU_AUTH).contentType("application/json")
+                    .body("{\"TagKeyList\":[\"team\"]}").when().post("/untag/" + arn).then());
+        }
+
+        given().header("Authorization", AUTH).when().get("/backup/plans/" + regionPlanId + "/")
+                .then().statusCode(200).body("BackupPlan.BackupPlanName", equalTo(vault));
+        given().header("Authorization", AUTH).when().get("/backup/plans/" + regionPlanId + "/selections/")
+                .then().statusCode(200).body("BackupSelectionsList.SelectionId", hasItem(regionSelectionId));
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
+                .when().get("/backup-jobs/").then().statusCode(200).body("BackupJobs", hasSize(1));
+        given().header("Authorization", AUTH).when().get("/backup-vaults/" + vault + "/recovery-points/")
+                .then().statusCode(200).body("RecoveryPoints", hasSize(1));
+        given().header("Authorization", AUTH).contentType("application/json").body("{\"Tags\":{\"team\":\"us\"}}")
+                .when().post("/tags/" + vaultArn).then().statusCode(204);
+
+        given().header("Authorization", AUTH)
+                .when().delete("/backup-vaults/" + vault + "/recovery-points/" + point).then().statusCode(204);
+        given().header("Authorization", AUTH)
+                .when().delete("/backup/plans/" + regionPlanId + "/selections/" + regionSelectionId)
+                .then().statusCode(204);
+        given().header("Authorization", AUTH).when().delete("/backup/plans/" + regionPlanId).then().statusCode(200);
+        given().header("Authorization", AUTH).when().delete("/backup-vaults/" + vault).then().statusCode(204);
+        given().header("Authorization", EU_AUTH).when().delete("/backup-vaults/" + vault).then().statusCode(204);
+    }
+
+    private static void assertNotFound(ValidatableResponse response) {
+        response.statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
     }
 }

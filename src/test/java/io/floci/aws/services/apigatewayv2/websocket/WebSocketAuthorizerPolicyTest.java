@@ -1,8 +1,9 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -15,6 +16,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -71,7 +74,7 @@ class WebSocketAuthorizerPolicyTest {
 
     private void assertPolicy(String statements, int expectedStatus, String sourceIp, boolean secureTransport)
             throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
         LambdaService lambda = mock(LambdaService.class);
         Authorizer authorizer = new Authorizer();
@@ -84,7 +87,7 @@ class WebSocketAuthorizerPolicyTest {
         when(lambda.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "authorizer"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = mapper.readTree((byte[]) invocation.getArgument(2));
-                    String arn = event.path("methodArn").asText();
+                    String arn = event.path("methodArn").asString();
                     assertEquals("arn:aws:execute-api:us-east-1:000000000000:api/test/$connect", arn);
                     String rendered = AuthorizerPolicyFixtures.renderStatements(statements, arn);
                     String payload = "{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\","
@@ -92,7 +95,8 @@ class WebSocketAuthorizerPolicyTest {
                     return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "request");
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
+                mock(ServiceCallAuthorizer.class), builder.regionResolver, mock(ServiceRoleCallAuthorizer.class));
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate("us-east-1", "api", "test", "auth",
                 "connection", 0, Map.of(), Map.of(), sourceIp, secureTransport, "agent", Map.of());
         assertEquals(expectedStatus, result.statusCode());

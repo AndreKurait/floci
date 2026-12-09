@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,15 +26,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -66,6 +70,9 @@ class KarapaceManagerTest {
     @Mock private DockerHostResolver dockerHostResolver;
     @Mock private EmbeddedDnsServer embeddedDnsServer;
 
+    /** The readiness wait runs on the calling thread, so its pauses move this timeline themselves. */
+    private final TestTime time = TestTime.create();
+    private final AtomicInteger healthProbes = new AtomicInteger();
     private KarapaceManager manager;
     private HttpServer fakeRestServer;
 
@@ -80,7 +87,7 @@ class KarapaceManagerTest {
         lenient().when(services.pipes()).thenReturn(pipes);
         lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
-        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:latest");
+        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
         lenient().when(bridge.hostPortBase()).thenReturn(9500);
         lenient().when(bridge.hostPortMax()).thenReturn(9599);
         lenient().when(config.docker()).thenReturn(docker);
@@ -89,9 +96,18 @@ class KarapaceManagerTest {
 
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
 
+        manager = newManager(portAllocator);
+    }
+
+    private KarapaceManager newManager(PortAllocator allocator) {
+        return newManager(allocator, KarapaceManager.READY_TIMEOUT);
+    }
+
+    private KarapaceManager newManager(PortAllocator allocator, Duration readyTimeout) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
-        manager = new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, portAllocator,
-                dockerHostResolver, Duration.ofMillis(500));
+        return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
+                dockerHostResolver, readyTimeout,
+                time::nanoTime, millis -> time.sleepAdvancing(Duration.ofMillis(millis)));
     }
 
     @AfterEach
@@ -104,14 +120,19 @@ class KarapaceManagerTest {
 
     /** Stands in for Karapace's own {@code GET /_health}, which {@code isReady} polls. */
     private int startFakeRestServer() throws Exception {
-        return startFakeRestServer(new AtomicInteger(200));
+        return startFakeRestServer(0, () -> 200);
     }
 
     private int startFakeRestServer(AtomicInteger healthStatus) throws Exception {
-        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        return startFakeRestServer(0, healthStatus::get);
+    }
+
+    private int startFakeRestServer(int port, IntSupplier healthStatus) throws Exception {
+        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         fakeRestServer.createContext("/_health", exchange -> {
+            healthProbes.incrementAndGet();
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(healthStatus.get(), body.length);
+            exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -178,6 +199,55 @@ class KarapaceManagerTest {
     }
 
     @Test
+    void ensureStartedAcceptsTheLastProbeBeforeTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 4 ? 503 : 200);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        long start = time.nanoTime();
+        URI endpoint = manager.ensureStarted("broker:9092");
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(375).toNanos(), time.nanoTime() - start);
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
+    }
+
+    @Test
+    void ensureStartedRetriesARefusedConnectionUntilTheBridgeListens() throws Exception {
+        AtomicInteger healthyProbes = new AtomicInteger();
+        // A bound client socket reserves the port without listening for connections.
+        try (Socket reservation = new Socket()) {
+            reservation.bind(new InetSocketAddress("localhost", 0));
+            int port = reservation.getLocalPort();
+            URI endpoint = URI.create("http://localhost:" + port + "/");
+            when(containerDetector.isRunningInContainer()).thenReturn(false);
+            when(portAllocator.allocate(9500, 9599)).thenReturn(port);
+            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                    Map.of(REST_PORT, new EndpointInfo("localhost", port))));
+
+            time.scheduler().schedule(() -> {
+                reservation.close();
+                return startFakeRestServer(port, () -> {
+                    healthyProbes.incrementAndGet();
+                    return 200;
+                });
+            }, 1, TimeUnit.MILLISECONDS);
+
+            assertEquals(endpoint, manager.ensureStarted("broker:9092"));
+        }
+        assertEquals(1, healthyProbes.get());
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
+    }
+
+    @Test
     void ensureStartedRewritesHostLocalBrokerForTheSidecar() throws Exception {
         int hostPort = startFakeRestServer();
         when(containerDetector.isRunningInContainer()).thenReturn(false);
@@ -227,11 +297,74 @@ class KarapaceManagerTest {
                 Map.of(REST_PORT, new EndpointInfo("localhost", 1)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
+        Instant started = time.now();
         assertThrows(IllegalStateException.class,
                 () -> manager.ensureStarted("broker-1:9092"));
 
+        assertEquals(started.plus(KarapaceManager.READY_TIMEOUT), time.now(),
+                "the wait gives up when the 30 s readiness timeout is up, not before and not after");
         verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
         verify(portAllocator).release(54321);
+    }
+
+    @Test
+    void ensureStartedStopsProbingAtTheReadinessDeadline() throws Exception {
+        manager = newManager(portAllocator, Duration.ofMillis(500));
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 5 ? 503 : 200);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        long start = time.nanoTime();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker-1:9092"));
+
+        assertTrue(failure.getMessage().contains("did not become ready within 500ms"));
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(500).toNanos(), time.nanoTime() - start);
+        verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
+        verify(portAllocator).release(hostPort);
+    }
+
+    @Test
+    void readinessIsProbedEvery200MillisecondsUntilTheTimeoutIsUp() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        Instant started = time.now();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.ensureStarted("broker:9092"));
+
+        assertTrue(failure.getMessage().contains("did not become ready within 30000ms"), failure.getMessage());
+        assertEquals(started.plusSeconds(30), time.now());
+        assertEquals(150, healthProbes.get(), "one probe at the start and one every 200 ms before the 30 s mark");
+    }
+
+    @Test
+    void aProxyThatTurnsReadyOnTheLastProbeBeforeTheTimeoutIsStarted() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(503);
+        int hostPort = startFakeRestServer(healthStatus);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+        Instant started = time.now();
+        Instant lastProbe = started.plus(KarapaceManager.READY_TIMEOUT).minusMillis(200);
+        time.scheduler().schedule(() -> healthStatus.set(200),
+                Duration.between(started, lastProbe).toMillis(), TimeUnit.MILLISECONDS);
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), manager.ensureStarted("broker:9092"));
+
+        assertEquals(lastProbe, time.now());
+        assertEquals(150, healthProbes.get());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
 
     @Test
@@ -300,8 +433,7 @@ class KarapaceManagerTest {
         when(config.services().pipes().kafkaRestBridge().hostPortMax()).thenReturn(port);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         PortAllocator allocator = new PortAllocator();
-        manager = new KarapaceManager(new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer),
-                lifecycleManager, containerDetector, config, allocator, dockerHostResolver, Duration.ofMillis(500));
+        manager = newManager(allocator);
         when(lifecycleManager.createAndStart(any())).thenReturn(
                 new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", endpointPort))),
                 new ContainerInfo("container-2", Map.of(REST_PORT, new EndpointInfo("localhost", endpointPort))));
@@ -407,7 +539,7 @@ class KarapaceManagerTest {
     @Test
     void failedReadinessCleanupRetriesBeforeAllocatingAReplacement() throws Exception {
         AtomicInteger healthStatus = new AtomicInteger(503);
-        int hostPort = startFakeRestServer(healthStatus);
+        int hostPort = startFakeRestServer(0, healthStatus::get);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         when(lifecycleManager.createAndStart(any())).thenReturn(

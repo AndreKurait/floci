@@ -14,9 +14,17 @@ import regen_rest_routes as r
 
 def model(protocol: str, api_version: str, **operations: tuple[str, str]) -> dict:
     return {
-        "metadata": {"protocol": protocol, "apiVersion": api_version},
+        "metadata": {"protocol": protocol, "apiVersion": api_version, "endpointPrefix": "svc"},
         "operations": {name: {"http": {"method": method, "requestUri": uri}} for name, (method, uri) in operations.items()},
     }
+
+
+def signed(model_doc: dict, endpoint_prefix: str, signing_name: str | None = None) -> dict:
+    """The model with the endpoint prefix its metadata gives, and the signing name where it gives one."""
+    model_doc["metadata"]["endpointPrefix"] = endpoint_prefix
+    if signing_name is not None:
+        model_doc["metadata"]["signingName"] = signing_name
+    return model_doc
 
 
 def shaped(model_doc: dict, operation: str, required: dict[str, tuple[str, str]], deprecated: bool = False) -> dict:
@@ -36,13 +44,15 @@ def shaped(model_doc: dict, operation: str, required: dict[str, tuple[str, str]]
 
 def test_each_operation_keeps_its_method_and_request_uri_under_its_scope():
     doc = r.build({
-        "s3": model("rest-xml", "2006-03-01", GetObject=("GET", "/{Bucket}/{Key+}?x-id=GetObject"),
-                    DeleteBucketCors=("DELETE", "/{Bucket}?cors")),
-        "apigatewayv2": model("rest-json", "2018-11-29", GetApis=("GET", "/v2/apis")),
+        "s3": signed(model("rest-xml", "2006-03-01", GetObject=("GET", "/{Bucket}/{Key+}?x-id=GetObject"),
+                           DeleteBucketCors=("DELETE", "/{Bucket}?cors")), "s3"),
+        "apigatewayv2": signed(model("rest-json", "2018-11-29", GetApis=("GET", "/v2/apis")), "apigateway"),
+        "s3control": signed(model("rest-json", "2018-08-20", GetPublicAccessBlock=(
+            "GET", "/v20180820/configuration/publicAccessBlock")), "s3-control", "s3"),
     }, "botocore test")
 
     assert doc["_source"] == {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore test"}
-    assert list(doc["models"]) == ["apigatewayv2", "s3"]
+    assert list(doc["models"]) == ["apigatewayv2", "s3", "s3control"]
     assert doc["models"]["s3"] == {
         "credentialScope": "s3",
         "apiVersion": "2006-03-01",
@@ -51,8 +61,34 @@ def test_each_operation_keeps_its_method_and_request_uri_under_its_scope():
             "GetObject": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?x-id=GetObject"},
         },
     }
-    # A model is authorized under the scope it signs with, which need not be its own name.
+    # A model is authorized under the scope its own metadata signs with, which need not be its own name: its endpoint
+    # prefix, or the signing name it gives instead, as S3 Control signs for s3 at the s3-control prefix.
     assert doc["models"]["apigatewayv2"]["credentialScope"] == "apigateway"
+    assert doc["models"]["s3control"]["credentialScope"] == "s3"
+
+
+def test_scopes_read_each_models_latest_api_version_signing_name_or_endpoint_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "MODELS", ("apigatewayv2", "s3control", "efs"))
+    versions = {
+        # The latest API version is the one read: the older one's metadata would give another scope.
+        "apigatewayv2": {"2017-01-01": signed(model("rest-json", "2017-01-01"), "apigateway-old"),
+                         "2018-11-29": signed(model("rest-json", "2018-11-29"), "apigateway", "apigateway")},
+        # A signing name is read over the endpoint prefix, as S3 Control signs for s3 at s3-control.
+        "s3control": {"2018-08-20": signed(model("rest-json", "2018-08-20"), "s3-control", "s3")},
+        # With no signing name, the endpoint prefix is the scope.
+        "efs": {"2015-02-01": signed(model("rest-json", "2015-02-01"), "elasticfilesystem")},
+    }
+    for name, by_version in versions.items():
+        for version, found in by_version.items():
+            directory = tmp_path / name / version
+            directory.mkdir(parents=True)
+            with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+                json.dump(found, f)
+    r.scopes.cache_clear()
+    try:
+        assert r.scopes(tmp_path) == {"apigatewayv2": "apigateway", "s3control": "s3", "efs": "elasticfilesystem"}
+    finally:
+        r.scopes.cache_clear()
 
 
 def test_each_operation_is_rendered_on_a_line_of_its_own():
@@ -64,6 +100,86 @@ def test_each_operation_is_rendered_on_a_line_of_its_own():
     assert '        "GetObject": {"method": "GET", "requestUri": "/{Bucket}/{Key+}"},' in text.splitlines()
 
 
+def test_an_older_api_version_keeps_its_own_routes_beside_the_latest():
+    doc = r.build({
+        "lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/2015-03-31/functions/{FunctionName}")),
+        "lambda@2014-11-11": model("rest-json", "2014-11-11",
+                                   AddEventSource=("POST", "/2014-11-13/event-source-mappings/"),
+                                   GetFunction=("GET", "/2014-11-13/functions/{FunctionName}")),
+    }, "botocore test")
+
+    assert list(doc["models"]) == ["lambda"]
+    assert doc["models"]["lambda"] == {
+        "credentialScope": "svc",
+        "apiVersion": "2015-03-31",
+        "operations": {"GetFunction": {"method": "GET", "requestUri": "/2015-03-31/functions/{FunctionName}"}},
+        "olderVersions": {"2014-11-11": {"operations": {
+            "AddEventSource": {"method": "POST", "requestUri": "/2014-11-13/event-source-mappings/"},
+            "GetFunction": {"method": "GET", "requestUri": "/2014-11-13/functions/{FunctionName}"},
+        }}},
+    }
+    text = r.render(doc)
+    assert json.loads(text) == doc
+    assert ('            "AddEventSource": {"method": "POST", "requestUri": "/2014-11-13/event-source-mappings/"},'
+            in text.splitlines())
+
+
+def test_an_older_route_a_newer_version_gives_the_same_operation_alike_is_left_to_the_newer():
+    # A request on a route two versions give one operation alike is told apart by nothing, so it is the newer one's.
+    doc = r.build({
+        "svc": model("rest-json", "2019-01-25", ListThings=("GET", "/things"), GetThing=("GET", "/things/{Name}")),
+        "svc@2018-10-01": model("rest-json", "2018-10-01", ListThings=("GET", "/things"),
+                                GetThing=("GET", "/v1/things/{Id}")),
+        "svc@2017-01-01": model("rest-json", "2017-01-01", GetThing=("GET", "/v1/things/{ThingId}")),
+    }, "botocore test")
+    assert doc["models"]["svc"]["olderVersions"] == {
+        "2018-10-01": {"operations": {"GetThing": {"method": "GET", "requestUri": "/v1/things/{Id}"}}}}
+
+
+def test_an_older_route_requiring_other_members_than_the_newer_ones_is_kept():
+    # A request carrying the query parameter only the older version requires is told apart by it.
+    latest = model("rest-json", "2019-01-25", ListThings=("GET", "/things"))
+    older = shaped(model("rest-json", "2018-10-01", ListThings=("GET", "/things")), "ListThings",
+                   {"Kind": ("querystring", "kind")})
+    doc = r.build({"svc": latest, "svc@2018-10-01": older}, "botocore test")
+    assert doc["models"]["svc"]["olderVersions"]["2018-10-01"]["operations"] == {
+        "ListThings": {"method": "GET", "requestUri": "/things"}}
+
+
+def test_an_operation_the_latest_signs_for_another_service_is_left_out_of_its_older_versions():
+    # botocore ships endpoint rules for the latest version alone, so its signing holds for every version.
+    latest = model("rest-json", "2019-01-25", ListThings=("GET", "/things"), WriteThing=("POST", "/write"))
+    older = model("rest-json", "2018-10-01", ListThings=("GET", "/v1/things"), WriteThing=("POST", "/v1/write"))
+    doc = r.build({"svc": latest, "svc@2018-10-01": older}, "botocore test",
+                  elsewhere={"svc": {"WriteThing": "other"}})
+    assert list(doc["models"]["svc"]["operations"]) == ["ListThings"]
+    assert list(doc["models"]["svc"]["olderVersions"]["2018-10-01"]["operations"]) == ["ListThings"]
+
+
+def test_an_older_api_version_signed_for_another_scope_or_taking_anothers_route_is_refused():
+    with pytest.raises(SystemExit):
+        r.build({"lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/functions/{FunctionName}")),
+                 "lambda@2014-11-11": signed(model("rest-json", "2014-11-11", GetFunction=(
+                     "GET", "/functions/{FunctionName}")), "lambda-old")}, "botocore test")
+    # A request an SDK of either API version sends on the route is one two operations' routes take alike.
+    with pytest.raises(SystemExit):
+        r.build({"lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/functions/{FunctionName}")),
+                 "lambda@2014-11-11": model("rest-json", "2014-11-11", GetEventSource=(
+                     "GET", "/functions/{UUID}"))}, "botocore test")
+
+
+def test_every_api_version_of_a_model_is_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "MODELS", ("lambda",))
+    for version in ("2014-11-11", "2015-03-31"):
+        directory = tmp_path / "lambda" / version
+        directory.mkdir(parents=True)
+        with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+            json.dump(model("rest-json", version, Ping=("GET", f"/{version}/ping")), f)
+
+    assert {key: found["metadata"]["apiVersion"] for key, found in r.load_models(tmp_path).items()} == {
+        "lambda": "2015-03-31", "lambda@2014-11-11": "2014-11-11"}
+
+
 def test_a_model_that_is_not_rest_is_refused():
     with pytest.raises(SystemExit):
         r.build({"s3": model("json", "2006-03-01", GetObject=("POST", "/"))}, "botocore test")
@@ -71,6 +187,7 @@ def test_a_model_that_is_not_rest_is_refused():
 
 def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {})
+    monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
@@ -203,6 +320,14 @@ def test_denial_status_comes_from_the_declared_error_shape(status):
     assert json.loads(r.render(doc))["models"]["quicksight"]["accessDeniedStatus"] == status
 
 
+def test_a_declared_denial_botocore_gives_no_status_takes_smithys_client_error_default():
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": "AccessDeniedException"}]
+    service["shapes"] = {"AccessDeniedException": {"type": "structure", "exception": True}}
+    doc = r.build({"signin": service}, "botocore test")
+    assert doc["models"]["signin"]["accessDeniedStatus"] == 400
+
+
 def test_a_non_denial_error_does_not_supply_the_denial_status():
     service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
     service["operations"]["GetThing"]["errors"] = [{"shape": "ValidationException"}]
@@ -242,7 +367,7 @@ def test_shared_tag_alternative_collision_is_rejected():
 
 
 @pytest.mark.parametrize("name", ["payment-cryptography-data", "signer", "xray", "guardduty",
-                                  "resource-explorer-2"])
+                                  "resource-explorer-2", "athena"])
 def test_a_model_a_route_filter_moves_under_a_prefix_keeps_its_own_paths(name):
     # IAM matches a moved request on its path without the prefix its filter records, so the routes are the model's.
     doc = r.build({name: model("rest-json", "2020-01-01", GetThing=("GET", "/things/{ThingId}"))}, "test")
@@ -273,47 +398,225 @@ def test_an_alternative_is_keyed_by_its_own_method():
                                  PutTags=("PUT", "/tags"))}, "test")
 
 
-def test_an_arn_label_the_controller_lets_span_slashes_is_greedy():
-    # API Gateway v2's controller serves /v2/tags/{resourceArn: .+}, so an ARN sent unencoded reaches it; its other
-    # routes and labels keep the model's one segment, and it has no bare route.
-    doc = r.build({"apigatewayv2": model("rest-json", "2018-11-29", TagResource=("POST", "/v2/tags/{resource-arn}"),
-                                         GetApi=("GET", "/v2/apis/{apiId}"))}, "test")
-    operations = doc["models"]["apigatewayv2"]["operations"]
-    assert operations["TagResource"] == {"method": "POST", "requestUri": "/v2/tags/{resource-arn+}"}
-    assert operations["GetApi"] == {"method": "GET", "requestUri": "/v2/apis/{apiId}"}
-    # OAM's tag routes are served the same way, its sink and link ARNs holding a slash.
-    doc = r.build({"oam": model("rest-json", "2022-06-10", TagResource=("PUT", "/tags/{ResourceArn}"),
-                                GetSink=("POST", "/GetSink"))}, "test")
-    assert doc["models"]["oam"]["operations"]["TagResource"] == {"method": "PUT", "requestUri": "/tags/{ResourceArn+}"}
+def test_a_legacy_route_is_an_alternative_keyed_by_its_own_method():
+    # The sesv2 model moved its list operations to the POST /v2/email/list-* routes between botocore 1.43.105 and
+    # 1.43.104; an SDK built on the model before the move sends the legacy GETs still, checked as the same actions
+    # (floci-io/floci#9818).
+    held = {"release": "1.43.104", "routes": {
+        "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
+        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}}
+    doc = r.build({"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
+                                  ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
+                                  CreateEmailIdentity=("POST", "/v2/email/identities"))},
+                 "botocore test", legacy={"sesv2": held})
+    operations = doc["models"]["sesv2"]["operations"]
+    assert operations["ListEmailIdentities"] == {
+        "method": "POST", "requestUri": "/v2/email/list-identities",
+        "alternatives": [{"method": "GET", "requestUri": "/v2/email/identities", "located": {}}]}
+    assert operations["ListConfigurationSets"] == {
+        "method": "POST", "requestUri": "/v2/email/list-configuration-sets",
+        "alternatives": [{"method": "GET", "requestUri": "/v2/email/configuration-sets", "located": {}}]}
+    assert "alternatives" not in operations["CreateEmailIdentity"]
+    assert doc["models"]["sesv2"]["legacyRoutes"] == {**held, "retrieved": ""}
+    assert json.loads(r.render(doc)) == doc
+
+
+def test_a_legacy_route_of_the_operations_own_method_says_nothing_but_its_path():
+    held = {"release": "1.43.104", "routes": {"ListContactLists": [{"method": "GET",
+                                                                   "requestUri": "/v2/email/contact-lists"}]}}
+    doc = r.build({"sesv2": model("rest-json", "2019-09-27",
+                                  ListContactLists=("GET", "/v2/email/current-contact-lists"))},
+                 "test", legacy={"sesv2": held})
+    assert doc["models"]["sesv2"]["operations"]["ListContactLists"]["alternatives"] == [
+        {"requestUri": "/v2/email/contact-lists", "located": {}}]
+
+
+def vendored_legacy(routes, release="1.43.104"):
+    """The vendored file holding `routes` as the legacy routes of sesv2, read from `release`."""
+    block = {"release": release, "routes": routes, "retrieved": "2026-11-30"}
+    return json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                            "legacyRoutes": block, "operations": {}}}})
+
+
+def test_a_vendored_legacy_route_that_names_no_absolute_path_or_an_unknown_method_is_refused():
+    # The vendored block is where a legacy route is checked: build_legacy reads routes from a botocore model, which
+    # gives no other, so no second copy of these checks is kept where it hands them to the generator.
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    refused = [[{"method": "GET", "requestUri": "v2/email/identities"}],
+               [{"method": "FETCH", "requestUri": "/v2/email/identities"}], []]
+    for routes in refused:
+        with pytest.raises(SystemExit, match="no method a REST request carries or no absolute path"):
+            r.carried_legacy(vendored_legacy({"ListEmailIdentities": routes}), sesv2)
+
+
+def test_a_vendored_legacy_route_naming_no_operation_of_the_model_is_refused():
+    # An operation the model stopped serving leaves its legacy route stale: the regeneration says so.
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    with pytest.raises(SystemExit, match="sesv2 holds no operation the legacy routes name"):
+        r.carried_legacy(vendored_legacy({"ListIdentities": [{"method": "GET",
+                                                              "requestUri": "/v2/email/identities"}]}), sesv2)
+    with pytest.raises(SystemExit, match="no operation-to-routes object"):
+        r.carried_legacy(vendored_legacy([]), sesv2)
+
+
+def sesv2_at(release, operations):
+    """A fetch giving botocore `release`'s sesv2 model with `operations`, each its method and request URI, reading
+    the model from that release's own tag and recording the URL it was asked for."""
+    modelled = {name: {"http": {"method": method, "requestUri": uri}} for name, (method, uri) in operations.items()}
+    body = json.dumps({"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"}, "operations": modelled})
+
+    def fetch(url):
+        fetch.asked.append(url)
+        return body.encode("utf-8")
+
+    fetch.asked = []
+    return fetch
+
+
+def test_legacy_routes_are_read_from_the_release_and_only_an_operation_that_moved_is_one():
+    # Nothing names a route: the release's model gives each operation's route, and only an operation whose route the
+    # two models disagree on takes the older one as its legacy route.
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"),
+                    ListConfigurationSets=("POST", "/v2/email/list-configuration-sets"),
+                    CreateEmailIdentity=("POST", "/v2/email/identities"), GetEmailIdentity=("GET", "/x"))
+    older_model = sesv2_at("1.43.104", {
+        "ListEmailIdentities": ("GET", "/v2/email/identities"),
+        "ListConfigurationSets": ("GET", "/v2/email/configuration-sets"),
+        "CreateEmailIdentity": ("POST", "/v2/email/identities"),
+        "GetEmailIdentity": ("GET", "/x"),
+        "DeleteEmailIdentity": ("DELETE", "/v2/email/identities/{EmailIdentity}")})
+    older = r.build_legacy("sesv2", "1.43.104", current, older_model)
+    assert older["release"] == "1.43.104"
+    assert older["routes"] == {
+        "ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}],
+        "ListConfigurationSets": [{"method": "GET", "requestUri": "/v2/email/configuration-sets"}]}
+    assert older_model.asked == ["https://raw.githubusercontent.com/boto/botocore/1.43.104/botocore/data/sesv2/"
+                                 "2019-09-27/service-2.json"]
+
+
+def test_a_gzipped_model_of_the_release_is_read_all_the_same():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    body = json.dumps({"metadata": {"protocol": "rest-json", "apiVersion": "2019-09-27"},
+                      "operations": {"ListEmailIdentities": {"http": {"method": "GET",
+                                                                      "requestUri": "/v2/email/identities"}}}})
+    gzipped = r.build_legacy("sesv2", "1.43.104", current, lambda url: gzip.compress(body.encode("utf-8")))
+    assert gzipped["routes"] == {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}
+
+
+def test_a_release_holding_no_model_or_no_json_of_it_is_refused():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    with pytest.raises(SystemExit, match="holds no sesv2 model"):
+        r.build_legacy("sesv2", "1.43.104", current, raising(OSError("404 Not Found")))
+    with pytest.raises(SystemExit, match="no JSON model"):
+        r.build_legacy("sesv2", "1.43.104", current, lambda url: b"not json")
+
+
+def raising(error):
+    def fetch(url):
+        raise error
+    return fetch
+
+
+def test_carried_legacy_keeps_the_vendored_routes_of_the_named_release():
+    sesv2 = {"sesv2": model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))}
+    routes = {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}
+    assert r.carried_legacy(vendored_legacy(routes), sesv2) == {
+        "sesv2": {"release": "1.43.104", "routes": routes, "retrieved": "2026-11-30"}}
+    with pytest.raises(SystemExit, match="read from botocore 1.43.103, not 1.43.104"):
+        r.carried_legacy(vendored_legacy(routes, "1.43.103"), sesv2)
+    without = json.dumps({"models": {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27",
+                                               "operations": {}}}})
+    with pytest.raises(SystemExit, match="no legacy routes of sesv2"):
+        r.carried_legacy(without, sesv2)
+
+
+def test_verify_legacy_compares_the_vendored_routes_with_the_release():
+    current = model("rest-json", "2019-09-27", ListEmailIdentities=("POST", "/v2/email/list-identities"))
+    vendored = {"sesv2": {"credentialScope": "ses", "apiVersion": "2019-09-27", "operations": {}, "legacyRoutes": {
+        "release": "1.43.104", "retrieved": "2026-11-30",
+        "routes": {"ListEmailIdentities": [{"method": "GET", "requestUri": "/v2/email/identities"}]}}}}
+    same = sesv2_at("1.43.104", {"ListEmailIdentities": ("GET", "/v2/email/identities")})
+    assert r.verify_legacy(vendored, {"sesv2": current}, same) == 0
+    kept = sesv2_at("1.43.104", {"ListEmailIdentities": ("POST", "/v2/email/list-identities")})
+    assert r.verify_legacy(vendored, {"sesv2": current}, kept) == 1
+
+
+def test_a_label_its_controller_lets_span_slashes_keeps_the_models_one_segment():
+    # API Gateway v2's controller serves /v2/tags/{resourceArn: .+} and EKS's its access entries under
+    # {principalArn: .+}, so an ARN sent unencoded reaches them; the routes keep the model's labels all the same, and
+    # IAM matches such a request on the values the router gave the path parameters (IamRestRoutes).
+    doc = r.build({"apigatewayv2": model("rest-json", "2018-11-29", TagResource=("POST", "/v2/tags/{resource-arn}")),
+                   "eks": model("rest-json", "2017-11-01",
+                                DescribeAccessEntry=("GET", "/clusters/{name}/access-entries/{principalArn}"))}, "test")
+    assert doc["models"]["apigatewayv2"]["operations"]["TagResource"] == {"method": "POST",
+                                                                          "requestUri": "/v2/tags/{resource-arn}"}
+    assert doc["models"]["eks"]["operations"]["DescribeAccessEntry"] == {
+        "method": "GET", "requestUri": "/clusters/{name}/access-entries/{principalArn}"}
 
 
 PAGE = "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html"
 SPEC = "https://github.com/apache/iceberg/blob/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"
 RAW = "https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"
-DEFINITION_LINES = [
-    "paths:",                                          # 1
-    "  /v1/config:",                                   # 2
-    "    get:",                                        # 3
-    "      operationId: getConfig",                    # 4
-    "  /v1/{prefix}/namespaces:",                      # 5
-    "    parameters:",                                 # 6
-    "      - $ref: '#/components/parameters/prefix'",  # 7
-    "    get:",                                        # 8
-    "      operationId: listNamespaces",               # 9
-    "  /v1/{prefix}/namespaces/{namespace}:",          # 10
-    "    get:",                                        # 11
-    "      operationId: loadNamespaceMetadata",        # 12
-    "    delete:",                                     # 13
-    "      operationId: dropNamespace",                # 14
-    "  /v1/{prefix}/namespaces/{namespace}/tables:",   # 15
-    "    post:",                                       # 16
-    "      operationId: createTable",                  # 17
-    "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",  # 18
-    "    get:",                                        # 19
-    "      operationId: loadTable",                    # 20
-    "    head:",                                       # 21
-    "      operationId: tableExists",                  # 22
+FORBIDDEN = ["      responses:", "        403:", "          $ref: '#/components/responses/ForbiddenResponse'"]
+COMPONENTS = [
+    "components:",
+    "  responses:",
+    "    ForbiddenResponse:",
+    "      description: Forbidden. Authenticated user does not have the necessary permissions.",
+    "      content:",
+    "        application/json:",
+    "          schema:",
+    "            $ref: '#/components/schemas/IcebergErrorResponse'",
+    "  schemas:",
+    "    ErrorModel:",
+    "      type: object",
+    "      required:",
+    "        - message",
+    "        - type",
+    "        - code",
+    "    IcebergErrorResponse:",
+    "      type: object",
+    "      required:",
+    "        - error",
+    "      properties:",
+    "        error:",
+    "          $ref: '#/components/schemas/ErrorModel'",
 ]
+DEFINITION_LINES = [
+    "paths:",
+    "  /v1/config:",
+    "    get:",
+    "      operationId: getConfig",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces:",
+    "    parameters:",
+    "      - $ref: '#/components/parameters/prefix'",
+    "    get:",
+    "      operationId: listNamespaces",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}:",
+    "    get:",
+    "      operationId: loadNamespaceMetadata",
+    *FORBIDDEN,
+    "    delete:",
+    "      operationId: dropNamespace",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}/tables:",
+    "    post:",
+    "      operationId: createTable",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",
+    "    get:",
+    "      operationId: loadTable",
+    *FORBIDDEN,
+    "    head:",
+    "      operationId: tableExists",
+    *FORBIDDEN,
+    *COMPONENTS,
+]
+# The line of each operation's method key, the line its definition link anchors.
+LINE = {line.split(": ", 1)[1]: number - 1 for number, line in enumerate(DEFINITION_LINES, 1)
+        if line.startswith("      operationId: ")}
 
 
 def operation_table(name: str, kind: str, path: str, action: str, event: str, line: int,
@@ -332,25 +635,25 @@ def page(*tables: str) -> str:
 
 ICEBERG = "Iceberg REST Catalog API"
 SERVED = page(
-    operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog", "glue:GetCatalog", 3),
+    operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog", "glue:GetCatalog", LINE["getConfig"]),
     operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces", "glue:GetDatabase",
-                    "glue:GetDatabase", 8),
+                    "glue:GetDatabase", LINE["listNamespaces"]),
     operation_table("LoadNamespaceMetadata", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces/{ns}",
-                    "glue:GetDatabase", "glue:GetDatabase", 11),
+                    "glue:GetDatabase", "glue:GetDatabase", LINE["loadNamespaceMetadata"]),
     operation_table("DeleteNamespace", ICEBERG, "DELETE/iceberg/v1/catalogs/{catalog}/namespces/{ns}",
-                    "glue:DeleteDatabase", "glue:DeleteDatabase", 13),
+                    "glue:DeleteDatabase", "glue:DeleteDatabase", LINE["dropNamespace"]),
     operation_table("CreateTable", ICEBERG, "GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables",
-                    "glue:CreateTable", "glue:CreateTable", 16),
+                    "glue:CreateTable", "glue:CreateTable", LINE["createTable"]),
     operation_table("CreateTable", "AWS Glue extensions API",
                     "POST/extensions/v1/catalogs/{catalog}/namespaces/{ns}/tables", "glue:CreateTable",
                     "glue:CreateTable", 107,
                     "https://github.com/awslabs/glue-extensions-for-iceberg/blob/main/glue-extensions-api.yaml"),
     operation_table("LoadTable", ICEBERG, "GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                    "glue:GetTable", "glue:GetTable", 19),
+                    "glue:GetTable", "glue:GetTable", LINE["loadTable"]),
     operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                    "glue:GetTable", "glue:GetTable", 21),
+                    "glue:GetTable", "glue:GetTable", LINE["tableExists"]),
 )
-GLUE = {"credentialScope": "glue", "page": PAGE, "type": ICEBERG}
+GLUE = {"page": PAGE, "type": ICEBERG}
 
 
 def fetcher(pages: dict[str, str]):
@@ -386,18 +689,55 @@ def test_a_documented_endpoint_takes_each_rows_route_from_the_definition_it_link
         "CreateTable: the page gives GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables, its definition "
         "POST /v1/{prefix}/namespaces/{namespace}/tables",
     ]
+    # A refused request is answered as the definition answers a 403: its ErrorModel, wrapped in `error`.
+    assert model["documented"]["accessDenied"] == {"status": 403, "response": "ForbiddenResponse",
+                                                   "errorWrapperMember": "error"}
+
+
+def test_a_documented_endpoint_whose_operations_answer_a_403_otherwise_or_not_at_all_is_refused():
+    definition = "\n".join(DEFINITION_LINES)
+    # An operation the page serves that answers no 403 leaves a refusal of it unanswered.
+    unanswered = definition.replace("      operationId: tableExists\n" + "\n".join(FORBIDDEN),
+                                    "      operationId: tableExists")
+    with pytest.raises(SystemExit, match="answers no 403"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: unanswered}))
+    # Two responses for one refusal give it no one shape.
+    other = definition.replace("      operationId: tableExists\n" + "\n".join(FORBIDDEN),
+                               "      operationId: tableExists\n" + "\n".join(FORBIDDEN).replace(
+                                   "ForbiddenResponse", "OtherForbiddenResponse")).replace(
+        "  schemas:", "\n".join(COMPONENTS[2:8]).replace("ForbiddenResponse", "OtherForbiddenResponse")
+        + "\n  schemas:")
+    with pytest.raises(SystemExit, match="more than one response"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: other}))
+    # A wrapper whose error lacks a member a refusal fills is not the specification's ErrorModel.
+    untyped = definition.replace("        - type\n", "")
+    with pytest.raises(SystemExit, match="does not wrap an error requiring message, type, code"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: untyped}))
 
 
 def test_a_row_whose_iam_action_is_not_its_cloudtrail_event_is_refused():
     served = page(operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
-                                  "glue:GetDatabases", "glue:GetDatabase", 8))
+                                  "glue:GetDatabases", "glue:GetDatabase", LINE["listNamespaces"]))
     with pytest.raises(SystemExit, match="is not its CloudTrail event"):
+        r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
+
+
+def test_a_documented_endpoint_is_authorized_under_the_one_namespace_its_rows_iam_actions_share():
+    # The page's rows give glue actions, so the endpoint is checked under glue.
+    documented = r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: "\n".join(DEFINITION_LINES)}))
+    assert documented["credentialScope"] == "glue"
+    # Rows giving actions of two namespaces name no one scope, and are refused.
+    served = page(operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog",
+                                  "glue:GetCatalog", LINE["getConfig"]),
+                  operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
+                                  "lakeformation:GetDatabase", "lakeformation:GetDatabase", LINE["listNamespaces"]))
+    with pytest.raises(SystemExit, match="IAM actions of more than one namespace"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
 
 
 def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refused():
     served = page(operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
-                                  "glue:GetDatabase", "glue:GetDatabase", 9))
+                                  "glue:GetDatabase", "glue:GetDatabase", LINE["listNamespaces"] + 1))
     with pytest.raises(SystemExit, match="does not anchor an operation's method"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
     with pytest.raises(SystemExit, match="documents no operation"):
@@ -406,6 +746,7 @@ def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refu
 
 def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_the_page(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": GLUE})
+    monkeypatch.setattr(r, "LEGACY", {})
     for name in r.MODELS:
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
@@ -429,7 +770,7 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
     assert r.verify_documented(vendored, fetcher({PAGE: moved, RAW: "\n".join(DEFINITION_LINES)})) == 1
     fewer = SERVED.replace(
         operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                        "glue:GetTable", "glue:GetTable", 21), "")
+                        "glue:GetTable", "glue:GetTable", LINE["tableExists"]), "")
     assert r.verify_documented(vendored, fetcher({PAGE: fewer, RAW: "\n".join(DEFINITION_LINES)})) == 1
 
 

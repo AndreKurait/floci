@@ -1,13 +1,8 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -32,7 +27,14 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -61,6 +63,12 @@ public class CloudControlService {
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<PersistedRequest> requestStore;
     private final AccountAwareStorageBackend<PersistedCreatedResource> createdStore;
+    private final Clock clock;
+    /**
+     * The last order stamp handed out. Stamps are the clock's milliseconds, pushed past the previous
+     * one when the clock has not moved, so requests recorded in one millisecond keep their order.
+     */
+    private final AtomicLong lastOrderStamp = new AtomicLong();
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
 
@@ -134,6 +142,7 @@ public class CloudControlService {
                 .thenComparing(entry -> entry.value().event().requestToken()));
         for (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry : persistedRequests) {
             PersistedRequest persisted = entry.value();
+            lastOrderStamp.accumulateAndGet(persisted.createdAt(), Math::max);
             ProgressEvent event = persisted.event();
             String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
             ProgressEvent normalized = event.accountId() == null
@@ -166,7 +175,7 @@ public class CloudControlService {
                 JsonNode props;
                 try {
                     props = mapper.readTree(persisted.desiredStateJson());
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     record(normalized.failed("Persisted DesiredState is not valid JSON."));
                     continue;
                 }
@@ -175,6 +184,11 @@ public class CloudControlService {
             }
         }
         trimPersistedRequests();
+    }
+
+    private long nextOrderStamp() {
+        long now = clock.millis();
+        return lastOrderStamp.updateAndGet(previous -> Math.max(previous + 1, now));
     }
 
     private void persistRequest(PersistedRequest persisted) {
@@ -217,14 +231,15 @@ public class CloudControlService {
     @Inject
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
                                IamService iamService, CfnResourceDispatcher provisioner,
-                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config) {
+                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config,
+                               Clock clock) {
         this(s3Service, ec2Service, iamService, provisioner, mapper,
                 storageFactory.create("cloudcontrol", "cloudcontrol-requests.json",
                         new TypeReference<Map<String, PersistedRequest>>() {}),
                 storageFactory.create("cloudcontrol", "cloudcontrol-created.json",
                         new TypeReference<Map<String, PersistedCreatedResource>>() {}),
                 config.services().cloudcontrol().createWorkerThreads(),
-                config.services().cloudcontrol().createQueueCapacity());
+                config.services().cloudcontrol().createQueueCapacity(), clock);
     }
 
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
@@ -250,6 +265,17 @@ public class CloudControlService {
                                 AccountAwareStorageBackend<PersistedRequest> requestStore,
                                 AccountAwareStorageBackend<PersistedCreatedResource> createdStore,
                                 int workerCount, int queueCapacity) {
+        this(s3Service, ec2Service, iamService, provisioner, mapper, requestStore, createdStore,
+                workerCount, queueCapacity, Clock.systemUTC());
+    }
+
+    CloudControlService(S3Service s3Service, Ec2Service ec2Service,
+                                IamService iamService, CfnResourceDispatcher provisioner,
+                                ObjectMapper mapper,
+                                AccountAwareStorageBackend<PersistedRequest> requestStore,
+                                AccountAwareStorageBackend<PersistedCreatedResource> createdStore,
+                                int workerCount, int queueCapacity, Clock clock) {
+        this.clock = clock;
         this.s3Service = s3Service;
         this.ec2Service = ec2Service;
         this.iamService = iamService;
@@ -315,7 +341,12 @@ public class CloudControlService {
 
     private void submitCreate(String region, String accountId, String typeName, String desiredStateJson,
                               String token, ProgressEvent pending, JsonNode props, boolean replay) {
-        persistRequest(new PersistedRequest(pending, region, desiredStateJson, System.currentTimeMillis()));
+        // A create is recorded before it is submitted, and a replayed one was recorded by an earlier
+        // run: either way it keeps the stamp it already has.
+        PersistedRequest recorded = requestStore.getForAccount(
+                accountId == null ? DEFAULT_ACCOUNT : accountId, token).orElse(null);
+        persistRequest(new PersistedRequest(pending, region, desiredStateJson,
+                recorded == null ? nextOrderStamp() : recorded.createdAt()));
         Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
             try {
                 StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
@@ -469,12 +500,12 @@ public class CloudControlService {
      */
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
         if ("AWS::ApiGatewayV2::ApiMapping".equals(typeName) && desiredState != null
-                && desiredState.path("DomainName").isTextual()) {
-            return physicalId + "|" + desiredState.path("DomainName").asText();
+                && desiredState.path("DomainName").isString()) {
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
         }
         if ("AWS::VerifiedPermissions::Policy".equals(typeName) && desiredState != null
-                && desiredState.path("PolicyStoreId").isTextual()) {
-            return physicalId + "|" + desiredState.path("PolicyStoreId").asText();
+                && desiredState.path("PolicyStoreId").isString()) {
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("PolicyStoreId"));
         }
         return physicalId;
     }
@@ -585,7 +616,7 @@ public class CloudControlService {
         persistRequest(new PersistedRequest(event,
                 previous == null ? null : previous.region(),
                 previous == null ? null : previous.desiredStateJson(),
-                previous == null ? System.currentTimeMillis() : previous.createdAt()));
+                previous == null ? nextOrderStamp() : previous.createdAt()));
         trimPersistedRequests();
         return event;
     }
@@ -810,7 +841,7 @@ public class CloudControlService {
     private String propertiesString(ObjectNode properties) {
         try {
             return mapper.writeValueAsString(properties);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Failed to serialize CloudControl resource properties.", 500);
         }

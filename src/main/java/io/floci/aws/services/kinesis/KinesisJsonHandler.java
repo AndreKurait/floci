@@ -1,9 +1,5 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsEventStreamEncoder;
@@ -11,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -18,9 +15,14 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -35,6 +37,8 @@ import java.util.function.Supplier;
 public class KinesisJsonHandler {
 
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
+    private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
+    private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
     private static final String EXPLICIT_HASH_KEY_FIELD = "ExplicitHashKey";
     private static final String EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE =
             "ExplicitHashKey must be a string.";
@@ -42,6 +46,7 @@ public class KinesisJsonHandler {
     private final KinesisService service;
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
+    private final Clock clock;
 
     @Inject
     public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config) {
@@ -49,9 +54,15 @@ public class KinesisJsonHandler {
     }
 
     KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis) {
+        this(service, objectMapper, nextTokenTtlMillis, Clock.systemUTC());
+    }
+
+    /** As above, with the clock a NextToken is issued on and its age is measured on. */
+    KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis, Clock clock) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
+        this.clock = clock;
     }
 
     /**
@@ -71,6 +82,9 @@ public class KinesisJsonHandler {
             case "ListStreams" -> () -> handleListStreams(request, region);
             case "DescribeStream" -> () -> handleDescribeStream(request, region);
             case "DescribeStreamSummary" -> () -> handleDescribeStreamSummary(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "RegisterStreamConsumer" -> () -> handleRegisterStreamConsumer(request, region);
             case "DeregisterStreamConsumer" -> () -> handleDeregisterStreamConsumer(request, region);
             case "DescribeStreamConsumer" -> () -> handleDescribeStreamConsumer(request, region);
@@ -112,12 +126,12 @@ public class KinesisJsonHandler {
     }
 
     private String resolveStreamName(JsonNode request) {
-        String streamName = request.path("StreamName").asText(null);
+        String streamName = JsonNodes.asText(request.path("StreamName"), null);
         if (streamName != null && !streamName.isBlank()) {
             return streamName;
         }
 
-        String streamArn = request.path("StreamARN").asText(null);
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
         if (streamArn != null) {
             String name = parseStreamNameFromArn(streamArn);
             if (name != null) {
@@ -130,23 +144,23 @@ public class KinesisJsonHandler {
     }
 
     private String parseStreamNameFromArn(String streamArn) {
-        int streamIdx = streamArn.indexOf(":stream/");
+        int streamIdx = streamArn.indexOf((":" + KinesisResourceType.STREAM.prefix()));
         if (streamIdx < 0) {
             return null;
         }
-        String after = streamArn.substring(streamIdx + 8);
+        String after = streamArn.substring(streamIdx + 1 + KinesisResourceType.STREAM.prefix().length());
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;
     }
 
     private Response handleCreateStream(JsonNode request, String region) {
-        String streamName = request.path("StreamName").asText();
-        int shardCount = request.path("ShardCount").asInt(1);
+        String streamName = JsonNodes.asText(request.path("StreamName"));
+        int shardCount = JsonNodes.asInt(request.path("ShardCount"), 1);
         String streamMode = null;
         JsonNode modeDetails = request.path("StreamModeDetails");
         if (modeDetails.isObject()) {
-            String mode = modeDetails.path("StreamMode").asText(null);
+            String mode = JsonNodes.asText(modeDetails.path("StreamMode"), null);
             if (mode != null && !mode.isBlank()) {
                 streamMode = mode;
             }
@@ -165,7 +179,7 @@ public class KinesisJsonHandler {
 
     private Response handleUpdateStreamMode(JsonNode request, String region) {
         // UpdateStreamMode accepts only StreamARN per the AWS API; StreamName is not valid.
-        String streamArn = request.path("StreamARN").asText(null);
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
         if (streamArn == null || streamArn.isBlank()) {
             throw new AwsException("InvalidArgumentException", "StreamARN is required", 400);
         }
@@ -173,7 +187,7 @@ public class KinesisJsonHandler {
         if (!modeDetails.isObject()) {
             throw new AwsException("InvalidArgumentException", "StreamModeDetails is required", 400);
         }
-        String streamMode = modeDetails.path("StreamMode").asText(null);
+        String streamMode = JsonNodes.asText(modeDetails.path("StreamMode"), null);
         if (streamMode == null || streamMode.isBlank()) {
             throw new AwsException("InvalidArgumentException", "StreamModeDetails.StreamMode is required", 400);
         }
@@ -187,25 +201,25 @@ public class KinesisJsonHandler {
         if (size.isMissingNode() || size.isNull()) {
             return null;
         }
-        return size.intValue();
+        return JsonNodes.intValue(size);
     }
 
     private Response handleUpdateMaxRecordSize(JsonNode request, String region) {
         // UpdateMaxRecordSize identifies the stream by StreamARN only per the AWS API; StreamName is not valid.
-        String streamArn = request.path("StreamARN").asText(null);
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
         if (streamArn == null || streamArn.isBlank()) {
             throw new AwsException("InvalidArgumentException", "StreamARN is required", 400);
         }
         service.updateMaxRecordSize(extractStreamNameFromArn(streamArn),
-                request.path("MaxRecordSizeInKiB").intValue(), region);
+                JsonNodes.intValue(request.path("MaxRecordSizeInKiB")), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUpdateShardCount(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        String scalingType = request.path("ScalingType").asText(null);
+        String scalingType = JsonNodes.asText(request.path("ScalingType"), null);
         KinesisService.UpdateShardCountResult result =
-                service.updateShardCount(streamName, request.path("TargetShardCount").intValue(), scalingType, region);
+                service.updateShardCount(streamName, JsonNodes.intValue(request.path("TargetShardCount")), scalingType, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("StreamName", result.streamName());
@@ -226,7 +240,7 @@ public class KinesisJsonHandler {
 
     private Response handleDeleteStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        boolean enforceConsumerDeletion = request.path("EnforceConsumerDeletion").asBoolean(false);
+        boolean enforceConsumerDeletion = JsonNodes.asBoolean(request.path("EnforceConsumerDeletion"), false);
         service.deleteStream(streamName, enforceConsumerDeletion, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -234,11 +248,11 @@ public class KinesisJsonHandler {
     private Response handleListStreams(JsonNode request, String region) {
         int limit = 100;
         if (request.hasNonNull("Limit")) {
-            limit = Math.min(request.get("Limit").intValue(), 100);
+            limit = Math.min(JsonNodes.intValue(request.get("Limit")), 100);
         }
-        String startName = request.path("ExclusiveStartStreamName").asText(null);
+        String startName = JsonNodes.asText(request.path("ExclusiveStartStreamName"), null);
         String after = request.hasNonNull("NextToken")
-                ? streamCursorFromToken(decodeNextToken(request.get("NextToken").textValue()), region)
+                ? streamCursorFromToken(decodeNextToken(request.get("NextToken").stringValue(null)), region)
                 : startName;
         List<KinesisStream> streams = service.listStreamDetails(region).stream()
                 .filter(stream -> after == null || stream.getStreamName().compareTo(after) > 0)
@@ -259,7 +273,7 @@ public class KinesisJsonHandler {
         response.put("HasMoreStreams", streams.size() > limit);
         if (streams.size() > limit) {
             response.put("NextToken", encodeNextToken("ListStreams|" + region,
-                    Base64Url.encode(page.getLast().getStreamName()), System.currentTimeMillis()));
+                    Base64Url.encode(page.getLast().getStreamName()), clock.millis()));
         }
         return Response.ok(response).build();
     }
@@ -282,13 +296,22 @@ public class KinesisJsonHandler {
     private Response handleDescribeStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         KinesisStream stream = service.describeStream(streamName, region);
+        String exclusiveStartShardId = JsonNodes.asText(request.path("ExclusiveStartShardId"), null);
+        int limit = request.hasNonNull("Limit")
+                ? Math.min(JsonNodes.intValue(request.get("Limit")), DESCRIBE_STREAM_MAX_PAGE_SIZE)
+                : DESCRIBE_STREAM_MAX_PAGE_SIZE;
+        List<KinesisShard> afterStart = stream.getShards().stream()
+                .filter(shard -> exclusiveStartShardId == null
+                        || shard.getShardId().compareTo(exclusiveStartShardId) > 0)
+                .toList();
+        List<KinesisShard> page = afterStart.stream().limit(limit).toList();
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode desc = response.putObject("StreamDescription");
         desc.put("StreamName", stream.getStreamName());
         desc.put("StreamARN", stream.getStreamArn());
         desc.put("StreamStatus", service.streamStatus(stream));
-        desc.put("HasMoreShards", false);
+        desc.put("HasMoreShards", afterStart.size() > page.size());
         desc.put("RetentionPeriodHours", stream.getRetentionPeriodHours());
         desc.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
         desc.put("EncryptionType", stream.getEncryptionType());
@@ -300,7 +323,7 @@ public class KinesisJsonHandler {
         addEnhancedMonitoringNode(desc, stream);
 
         ArrayNode shards = desc.putArray("Shards");
-        for (KinesisShard shard : stream.getShards()) {
+        for (KinesisShard shard : page) {
             ObjectNode sNode = shards.addObject();
             sNode.put("ShardId", shard.getShardId());
             if (shard.getParentShardId() != null) {
@@ -358,9 +381,25 @@ public class KinesisJsonHandler {
         return BigDecimal.valueOf(timestamp.toEpochMilli(), 3);
     }
 
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        String policy = service.getResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"), region);
+        return Response.ok(objectMapper.createObjectNode().put("Policy", policy)).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        service.putResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"),
+                KinesisResourcePolicies.requiredString(request, "Policy"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(KinesisResourcePolicies.requiredString(request, "ResourceARN"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
     private Response handleRegisterStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.path("StreamARN").asText();
-        String consumerName = request.path("ConsumerName").asText();
+        String streamArn = JsonNodes.asText(request.path("StreamARN"));
+        String consumerName = JsonNodes.asText(request.path("ConsumerName"));
         Map<String, String> tags = parseTags(request);
         KinesisConsumer consumer = service.registerStreamConsumer(streamArn, consumerName, tags, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -369,17 +408,17 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDeregisterStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? request.path("StreamARN").asText() : null;
-        String consumerName = request.has("ConsumerName") ? request.path("ConsumerName").asText() : null;
-        String consumerArn = request.has("ConsumerARN") ? request.path("ConsumerARN").asText() : null;
+        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
+        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
+        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         service.deregisterStreamConsumer(streamArn, consumerName, consumerArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? request.path("StreamARN").asText() : null;
-        String consumerName = request.has("ConsumerName") ? request.path("ConsumerName").asText() : null;
-        String consumerArn = request.has("ConsumerARN") ? request.path("ConsumerARN").asText() : null;
+        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
+        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
+        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         KinesisConsumer consumer = service.describeStreamConsumer(streamArn, consumerName, consumerArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConsumerDescription", consumerToNode(consumer));
@@ -387,7 +426,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleListStreamConsumers(JsonNode request, String region) {
-        String streamArn = request.path("StreamARN").asText();
+        String streamArn = JsonNodes.asText(request.path("StreamARN"));
         List<KinesisConsumer> consumers = service.listStreamConsumers(streamArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Consumers");
@@ -397,13 +436,13 @@ public class KinesisJsonHandler {
 
     @SuppressWarnings("unchecked")
     private Response handleSubscribeToShard(JsonNode request, String region, boolean dryRun) {
-        String consumerArn = request.path("ConsumerARN").asText(null);
-        String shardId = request.path("ShardId").asText(null);
+        String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
+        String shardId = JsonNodes.asText(request.path("ShardId"), null);
         JsonNode startPos = request.path("StartingPosition");
-        String startType = startPos.path("Type").asText("TRIM_HORIZON");
-        String seqNumber = startPos.has("SequenceNumber") ? startPos.path("SequenceNumber").asText(null) : null;
+        String startType = JsonNodes.asText(startPos.path("Type"), "TRIM_HORIZON");
+        String seqNumber = startPos.has("SequenceNumber") ? JsonNodes.asText(startPos.path("SequenceNumber"), null) : null;
         Long timestampMs = startPos.has("Timestamp")
-                ? Math.round(startPos.path("Timestamp").asDouble() * 1000) : null;
+                ? Math.round(JsonNodes.asDouble(startPos.path("Timestamp"), 0.0) * 1000) : null;
 
         KinesisConsumer consumer = service.describeStreamConsumer(null, null, consumerArn, region);
         if (dryRun) {
@@ -493,7 +532,7 @@ public class KinesisJsonHandler {
     private List<String> parseTagKeys(JsonNode tagKeysNode) {
         List<String> tagKeys = new ArrayList<>();
         for (JsonNode node : tagKeysNode) {
-            tagKeys.add(node.textValue());
+            tagKeys.add(node.stringValue(null));
         }
         return tagKeys;
     }
@@ -501,26 +540,39 @@ public class KinesisJsonHandler {
     private Response handleListTagsForStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         Map<String, String> tags = service.listTagsForStream(streamName, region);
+        int limit = LIST_TAGS_MAX_PAGE_SIZE;
+        if (request.hasNonNull("Limit")) {
+            limit = Math.min(JsonNodes.intValue(request.get("Limit")), LIST_TAGS_MAX_PAGE_SIZE);
+        }
+        String startKey = JsonNodes.asText(request.path("ExclusiveStartTagKey"), null);
+        List<Map.Entry<String, String>> remaining = tags.entrySet().stream()
+                .sorted(Map.Entry.<String, String>comparingByKey())
+                .filter(entry -> startKey == null || entry.getKey().compareTo(startKey) > 0)
+                .toList();
+        Map<String, String> page = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : remaining.stream().limit(limit).toList()) {
+            page.put(entry.getKey(), entry.getValue());
+        }
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Tags", tagsToArray(tags));
-        response.put("HasMoreTags", false);
+        response.set("Tags", tagsToArray(page));
+        response.put("HasMoreTags", remaining.size() > limit);
         return Response.ok(response).build();
     }
 
     private Response handleTagResource(JsonNode request, String region) {
         Map<String, String> tags = parseTags(request);
-        service.tagResource(request.path("ResourceARN").asText(null), tags, region);
+        service.tagResource(JsonNodes.asText(request.path("ResourceARN"), null), tags, region);
         return Response.ok().build();
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
         List<String> keys = parseTagKeys(request.path("TagKeys"));
-        service.untagResource(request.path("ResourceARN").asText(null), keys, region);
+        service.untagResource(JsonNodes.asText(request.path("ResourceARN"), null), keys, region);
         return Response.ok().build();
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        Map<String, String> tags = service.listTagsForResource(request.path("ResourceARN").asText(null), region);
+        Map<String, String> tags = service.listTagsForResource(JsonNodes.asText(request.path("ResourceARN"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
@@ -542,16 +594,16 @@ public class KinesisJsonHandler {
         if (tagsNode.isMissingNode() || tagsNode.isNull()) {
             return tags;
         }
-        tagsNode.fields().forEachRemaining(entry -> {
-            tags.put(entry.getKey(), entry.getValue().textValue());
+        tagsNode.properties().iterator().forEachRemaining(entry -> {
+            tags.put(entry.getKey(), entry.getValue().stringValue(null));
         });
         return tags;
     }
 
     private Response handleStartStreamEncryption(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        String type = request.path("EncryptionType").asText();
-        String keyId = request.path("KeyId").asText();
+        String type = JsonNodes.asText(request.path("EncryptionType"));
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         service.startStreamEncryption(streamName, type, keyId, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -564,16 +616,16 @@ public class KinesisJsonHandler {
 
     private Response handleSplitShard(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        String shardId = request.path("ShardToSplit").asText();
-        String newStart = request.path("NewStartingHashKey").asText();
+        String shardId = JsonNodes.asText(request.path("ShardToSplit"));
+        String newStart = JsonNodes.asText(request.path("NewStartingHashKey"));
         service.splitShard(streamName, shardId, newStart, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleMergeShards(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        String shard1 = request.path("ShardToMerge").asText();
-        String shard2 = request.path("AdjacentShardToMerge").asText();
+        String shard1 = JsonNodes.asText(request.path("ShardToMerge"));
+        String shard2 = JsonNodes.asText(request.path("AdjacentShardToMerge"));
         service.mergeShards(streamName, shard1, shard2, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -587,10 +639,10 @@ public class KinesisJsonHandler {
         if (explicitHashKeyNode.isMissingNode() || explicitHashKeyNode.isNull()) {
             return null;
         }
-        if (!explicitHashKeyNode.isTextual()) {
+        if (!explicitHashKeyNode.isString()) {
             throw new AwsException("SerializationException", EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE, 400);
         }
-        return explicitHashKeyNode.asText();
+        return JsonNodes.asText(explicitHashKeyNode);
     }
 
     private static JsonNode dryRunRead(String action, JsonNode request) {
@@ -607,16 +659,16 @@ public class KinesisJsonHandler {
         JsonNode dataNode = request.path("Data");
         // The CBOR transports (the AWS SDK for Java's default for Kinesis) decode Data
         // as a binary node rather than base64 text, so both blob shapes are accepted.
-        if (!dataNode.isTextual() && !dataNode.isBinary()) {
+        if (!dataNode.isString() && !dataNode.isBinary()) {
             throw new AwsException("SerializationException", "Data must be a base64-encoded string.", 400);
         }
         byte[] data;
         try {
-            data = Base64.getDecoder().decode(dataNode.asText());
+            data = Base64.getDecoder().decode(JsonNodes.asText(dataNode));
         } catch (IllegalArgumentException e) {
             throw new AwsException("SerializationException", "Data is not valid base64.", 400);
         }
-        String partitionKey = request.path("PartitionKey").asText();
+        String partitionKey = JsonNodes.asText(request.path("PartitionKey"));
         String explicitHashKey = readExplicitHashKey(request);
         if (dryRun) {
             service.checkPutRecord(streamName, data, partitionKey, explicitHashKey, region);
@@ -653,14 +705,14 @@ public class KinesisJsonHandler {
         for (JsonNode node : recordsNode) {
             JsonNode dataNode = node.path("Data");
             byte[] data = null;
-            if (dataNode.isTextual() || dataNode.isBinary()) {
+            if (dataNode.isString() || dataNode.isBinary()) {
                 try {
-                    data = Base64.getDecoder().decode(dataNode.asText());
+                    data = Base64.getDecoder().decode(JsonNodes.asText(dataNode));
                 } catch (IllegalArgumentException e) {
                     data = null;
                 }
             }
-            String partitionKey = node.path("PartitionKey").asText();
+            String partitionKey = JsonNodes.asText(node.path("PartitionKey"));
             String explicitHashKey = readExplicitHashKey(node);
             service.validateExplicitHashKey(explicitHashKey);
             service.validateRecordSize(stream, data, partitionKey);
@@ -689,12 +741,12 @@ public class KinesisJsonHandler {
                 byte[] data = entry.data();
                 if (data == null) {
                     JsonNode dataNode = entry.node().path("Data");
-                    if (!dataNode.isTextual() && !dataNode.isBinary()) {
+                    if (!dataNode.isString() && !dataNode.isBinary()) {
                         throw new IllegalArgumentException("Data must be a base64-encoded string.");
                     }
-                    data = Base64.getDecoder().decode(dataNode.asText());
+                    data = Base64.getDecoder().decode(JsonNodes.asText(dataNode));
                 }
-                String partitionKey = entry.node().path("PartitionKey").asText();
+                String partitionKey = JsonNodes.asText(entry.node().path("PartitionKey"));
                 KinesisService.PutRecordResult result = service.putRecordWithShardId(
                         streamName, data, partitionKey, entry.explicitHashKey(), region);
                 results.addObject()
@@ -713,9 +765,9 @@ public class KinesisJsonHandler {
 
     private Response handleGetShardIterator(JsonNode request, String region, boolean dryRun) {
         String streamName = resolveStreamName(request);
-        String shardId = request.path("ShardId").asText();
-        String type = request.path("ShardIteratorType").asText();
-        String seq = request.has("StartingSequenceNumber") ? request.path("StartingSequenceNumber").asText() : null;
+        String shardId = JsonNodes.asText(request.path("ShardId"));
+        String type = JsonNodes.asText(request.path("ShardIteratorType"));
+        String seq = request.has("StartingSequenceNumber") ? JsonNodes.asText(request.path("StartingSequenceNumber")) : null;
         // AWS sends Timestamp as epoch seconds (double with fractional ms).
         // Convert to long millis at the boundary; the emulator stores time in ms everywhere.
         // Use Math.round to avoid 1ms drift from FP multiplication (e.g. X.999...).
@@ -726,7 +778,7 @@ public class KinesisJsonHandler {
                 throw new AwsException("InvalidArgumentException",
                         "Timestamp must be a number (epoch seconds)", 400);
             }
-            timestampMillis = Math.round(tsNode.asDouble() * 1000);
+            timestampMillis = Math.round(JsonNodes.asDouble(tsNode, 0.0) * 1000);
         }
         if ("AT_TIMESTAMP".equals(type) && timestampMillis == null) {
             throw new AwsException("InvalidArgumentException",
@@ -747,8 +799,8 @@ public class KinesisJsonHandler {
 
     @SuppressWarnings("unchecked")
     private Response handleGetRecords(JsonNode request, String region, boolean dryRun) {
-        String iterator = request.path("ShardIterator").asText();
-        Integer limit = request.has("Limit") ? request.path("Limit").asInt() : null;
+        String iterator = JsonNodes.asText(request.path("ShardIterator"));
+        Integer limit = request.has("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
         // Reading changes nothing, so a dry run reads, refusing an invalid iterator as the call does, and answers
         // in place of the records.
@@ -795,20 +847,20 @@ public class KinesisJsonHandler {
 
     private Response handleIncreaseStreamRetentionPeriod(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        int retentionPeriodHours = request.path("RetentionPeriodHours").asInt();
+        int retentionPeriodHours = JsonNodes.asInt(request.path("RetentionPeriodHours"), 0);
         service.increaseStreamRetentionPeriod(streamName, retentionPeriodHours, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDecreaseStreamRetentionPeriod(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
-        int retentionPeriodHours = request.path("RetentionPeriodHours").asInt();
+        int retentionPeriodHours = JsonNodes.asInt(request.path("RetentionPeriodHours"), 0);
         service.decreaseStreamRetentionPeriod(streamName, retentionPeriodHours, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListShards(JsonNode request, String region) {
-        String nextToken = request.hasNonNull("NextToken") ? request.path("NextToken").asText() : null;
+        String nextToken = request.hasNonNull("NextToken") ? JsonNodes.asText(request.path("NextToken")) : null;
         PaginationToken token = nextToken == null ? null : decodeNextToken(nextToken);
         String resolvedStreamName = token == null
                 ? resolveStreamName(request)
@@ -819,14 +871,14 @@ public class KinesisJsonHandler {
         List<KinesisShard> shards = stream.getShards();
         if (request.has("ShardFilter")) {
             JsonNode filter = request.path("ShardFilter");
-            String filterType = filter.path("Type").asText(null);
+            String filterType = JsonNodes.asText(filter.path("Type"), null);
             if ("AT_LATEST".equals(filterType)) {
                 shards = shards.stream().filter(s -> !s.isClosed()).toList();
             }
         }
 
         int maxResults = request.has("MaxResults")
-                ? Math.min(request.path("MaxResults").asInt(LIST_SHARDS_MAX_PAGE_SIZE), LIST_SHARDS_MAX_PAGE_SIZE)
+                ? Math.min(JsonNodes.asInt(request.path("MaxResults"), LIST_SHARDS_MAX_PAGE_SIZE), LIST_SHARDS_MAX_PAGE_SIZE)
                 : LIST_SHARDS_MAX_PAGE_SIZE;
 
         List<KinesisShard> snapshot = List.copyOf(shards);
@@ -834,7 +886,7 @@ public class KinesisJsonHandler {
         List<KinesisShard> page = paginateShards(snapshot.subList(start, snapshot.size()), maxResults);
         String nextCursor = start + page.size() < snapshot.size() && !page.isEmpty()
                 ? encodeNextToken(resolvedStreamName, page.get(page.size() - 1).getShardId(),
-                        System.currentTimeMillis())
+                        clock.millis())
                 : null;
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -892,7 +944,7 @@ public class KinesisJsonHandler {
         } catch (NumberFormatException e) {
             throw invalidNextToken();
         }
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         if (issuedAtEpochMilli > now) {
             throw invalidNextToken();
         }
@@ -918,7 +970,7 @@ public class KinesisJsonHandler {
                     "StreamName cannot be specified together with NextToken.", 400);
         }
         if (request.hasNonNull("StreamARN")) {
-            String arnStreamName = parseStreamNameFromArn(request.path("StreamARN").asText());
+            String arnStreamName = parseStreamNameFromArn(JsonNodes.asText(request.path("StreamARN")));
             if (!token.scope().equals(arnStreamName)) {
                 throw new AwsException("InvalidArgumentException",
                         "The NextToken does not belong to the stream named by StreamARN.", 400);
@@ -962,7 +1014,7 @@ public class KinesisJsonHandler {
         String streamName = resolveStreamName(request);
 
         List<String> metrics = new ArrayList<>();
-        request.path("ShardLevelMetrics").forEach(m -> metrics.add(m.asText()));
+        request.path("ShardLevelMetrics").forEach(m -> metrics.add(JsonNodes.asText(m)));
 
         Set<String> currentMetrics = service.enableEnhancedMonitoring(streamName, metrics, region);
         KinesisStream updated = service.describeStream(streamName, region);
@@ -981,7 +1033,7 @@ public class KinesisJsonHandler {
         String streamName = resolveStreamName(request);
 
         List<String> metrics = new ArrayList<>();
-        request.path("ShardLevelMetrics").forEach(m -> metrics.add(m.asText()));
+        request.path("ShardLevelMetrics").forEach(m -> metrics.add(JsonNodes.asText(m)));
 
         Set<String> currentMetrics = service.disableEnhancedMonitoring(streamName, metrics, region);
         KinesisStream updated = service.describeStream(streamName, region);

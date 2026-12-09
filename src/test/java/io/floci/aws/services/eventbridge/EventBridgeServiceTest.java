@@ -1,16 +1,15 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.ApiDestinationState;
 import io.floci.aws.services.eventbridge.model.Archive;
+import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Replay;
@@ -18,8 +17,14 @@ import io.floci.aws.services.eventbridge.model.ReplayState;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.PartitionMatrix;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -31,7 +36,13 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,12 +59,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class EventBridgeServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_BUS = "arn:aws:events:us-east-1:000000000000:event-bus/default";
 
     private EventBridgeService service;
@@ -63,9 +75,12 @@ class EventBridgeServiceTest {
     private StorageBackend<String, Archive> archiveStore;
     private StorageBackend<String, Replay> replayStore;
     private ReplayDispatcher replayDispatcherMock;
+    private Instance<EventBridgeV2Service> v2Service;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
+        v2Service = mock(Instance.class);
         dispatcherMock = mock(TargetDispatcher.class);
         busStore = spy(new InMemoryStorage<>());
         ruleStore = spy(new InMemoryStorage<>());
@@ -82,12 +97,13 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
                 new ResourceGroupsTaggingService(null),
-                mock(AppSyncTargetValidator.class)
+                mock(AppSyncTargetValidator.class),
+                v2Service
         );
     }
 
@@ -1342,11 +1358,11 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> eventJson = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(eq(rule.getArn()), eq(target), eventJson.capture(), eq(REGION), any());
         JsonNode event = OBJECT_MAPPER.readTree(eventJson.getValue());
-        assertEquals("aws.emr", event.path("source").asText());
-        assertEquals("EMR Cluster State Change", event.path("detail-type").asText());
-        assertEquals(REGION, event.path("region").asText());
+        assertEquals("aws.emr", event.path("source").asString());
+        assertEquals("EMR Cluster State Change", event.path("detail-type").asString());
+        assertEquals(REGION, event.path("region").asString());
         assertEquals(0, event.path("resources").size());
-        assertEquals("WAITING", event.path("detail").path("state").asText());
+        assertEquals("WAITING", event.path("detail").path("state").asString());
     }
 
     @Test
@@ -1620,7 +1636,7 @@ class EventBridgeServiceTest {
         JsonNode envelope = OBJECT_MAPPER.readTree(payloadCaptor.getValue());
         assertFalse(envelope.has("event-bus-name"));
         Set<String> fieldNames = new HashSet<>();
-        envelope.fieldNames().forEachRemaining(fieldNames::add);
+        envelope.propertyNames().iterator().forEachRemaining(fieldNames::add);
         assertEquals(Set.of("version", "id", "source", "detail-type", "account", "time", "region", "resources", "detail"),
                 fieldNames);
     }
@@ -1713,6 +1729,50 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "EventBridge", "DetailType", "Order"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "eventbridge", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "lambda", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "event", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.PNG"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "a.jpg"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "PNG"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAffixObjectWithoutEqualsIgnoreCase_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event, "{\"source\":[{\"prefix\":{\"anything\":\"my\"}}]}"));
+        assertFalse(service.matchesPattern(event, "{\"detail-type\":[{\"suffix\":{}}]}"));
+    }
+
+    @Test
+    void matchesPatternByAffixEqualsIgnoreCaseWithAnotherKey_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event,
+                "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"MY\",\"extra\":1}}]}"));
+        assertFalse(service.matchesPattern(event,
+                "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".JSON\",\"extra\":1}}]}"));
+    }
+
+    @Test
     void matchesPatternByWildcard_matchesOnlyTheKeysItsStarsCover() {
         String pattern = "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"templates/*/v*/.switchboard.yaml\"}]}}}";
         assertTrue(service.matchesPattern(objectCreated("templates/switchboard/v1.2.3/.switchboard.yaml"), pattern));
@@ -1757,6 +1817,16 @@ class EventBridgeServiceTest {
         }
     }
 
+    private static Map<String, Object> executionStatusChange(String executionArn) {
+        try {
+            String detail = OBJECT_MAPPER.writeValueAsString(Map.of("executionArn", executionArn, "status", "SUCCEEDED"));
+            return Map.of("Source", "aws.states", "DetailType", "Step Functions Execution Status Change",
+                    "Detail", detail);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String wildcardOnKey(String wildcardJson) {
         return "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"" + wildcardJson + "\"}]}}}";
     }
@@ -1795,6 +1865,88 @@ class EventBridgeServiceTest {
     void matchesPatternByAnythingButPrefix_noMatch() {
         Map<String, Object> event = Map.of("Source", "aws.events", "DetailType", "Order");
         assertFalse(service.matchesPattern(event, "{\"source\":[{\"anything-but\":{\"prefix\":\"aws.\"}}]}"));
+    }
+
+    @Test
+    void matchesPatternByAnythingButPrefixList_excludesEveryListedPrefix() {
+        String pattern = "{\"source\":[{\"anything-but\":{\"prefix\":[\"aws.\",\"fds.\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "com.example.app", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "aws.events", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "fds.wm", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffix_excludesTheSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":\".txt\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffixList_excludesEveryListedSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":[\".txt\",\".rtf\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.rtf"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCase_excludesAnyCasing() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":\"initializing\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "INITIALIZING"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "initializing"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCaseList_excludesEveryListedValue() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":[\"initializing\",\"stopped\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "Initializing"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "STOPPED"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_excludesTheKeysItsStarsCover() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"*/lib/*\"}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_matchesAnExecutionArnWithoutASlash() {
+        // Step Functions publishes Distributed Map child executions as ...:execution:<machine>/<runLabel>:<id>.
+        // Rules exclude them with this pattern, so a top-level execution must still match.
+        String pattern = "{\"detail\":{\"executionArn\":[{\"anything-but\":{\"wildcard\":\"*:execution:*/*\"}}]}}";
+        assertTrue(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe:abc"), pattern));
+        assertFalse(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcardList_excludesEveryListedWildcard() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":[\"*/lib/*\",\"*/bin/*\"]}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/bin/run.sh"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_honoursEscapedStars() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"dir/\\\\*.png\"}}]}}}";
+        assertFalse(service.matchesPattern(objectCreated("dir/*.png"), pattern));
+        assertTrue(service.matchesPattern(objectCreated("dir/a.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButObjectForms_requireAStringField() {
+        Map<String, Object> noKey = Map.of("Source", "aws.s3", "DetailType", "Object Created", "Detail", "{}");
+        for (String form : List.of(
+                "{\"prefix\":\"a\"}", "{\"suffix\":\"a\"}", "{\"equals-ignore-case\":\"a\"}", "{\"wildcard\":\"*a*\"}")) {
+            String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":" + form + "}]}}}";
+            assertFalse(service.matchesPattern(noKey, pattern), form + " must not match a missing field");
+        }
     }
 
     @Test
@@ -2022,6 +2174,71 @@ class EventBridgeServiceTest {
 
     // ─────────────── Envelope region/account propagation ───────────────
 
+    @ParameterizedTest
+    @MethodSource("eventTimestampCases")
+    void eventEnvelopeUsesWholeSecondsForGeneratedTimeAndPreservesExplicitTime(
+            String now, Object supplied, boolean request, String expected) throws Exception {
+        service = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                new ObjectMapper(), null, dispatcherMock, replayDispatcherMock,
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class),
+                new ManualClock(Instant.parse(now)));
+        service.putRule("timestamp-rule", null, "{\"source\":[\"example.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
+        Target target = new Target();
+        target.setId("queue");
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:events");
+        service.putTargets("timestamp-rule", null, List.of(target), REGION);
+        Map<String, Object> entry = new HashMap<>(Map.of(
+                "Source", "example.app", "DetailType", "Example", "Detail", "{}"));
+        if (supplied != null) {
+            entry.put("Time", supplied);
+        }
+
+        if (request) {
+            EventBridgeHandler handler = new EventBridgeHandler(service, OBJECT_MAPPER);
+            try (Response response = handler.handle("PutEvents",
+                    OBJECT_MAPPER.valueToTree(Map.of("Entries", List.of(entry))), REGION)) {
+                assertEquals(200, response.getStatus());
+                assertEquals(0, ((JsonNode) response.getEntity()).path("FailedEntryCount").asInt());
+            }
+        } else {
+            assertEquals(0, service.putEvents(List.of(entry), REGION).failedCount());
+        }
+
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
+        assertEquals(expected, JsonNodes.asText(OBJECT_MAPPER.readTree(json.getValue()).path("time")));
+    }
+
+    static Stream<Arguments> eventTimestampCases() {
+        String now = "2030-04-05T06:07:08.123456789Z";
+        return Stream.of(
+                Arguments.of(now, null, false, "2030-04-05T06:07:08Z"),
+                Arguments.of("2030-04-05T06:07:59.999999999Z", null, true, "2030-04-05T06:07:59Z"),
+                Arguments.of("2030-04-05T06:07:08Z", null, true, "2030-04-05T06:07:08Z"),
+                Arguments.of(now, Instant.parse("2026-01-02T03:04:05.123456789Z"), false,
+                        "2026-01-02T03:04:05.123456789Z"),
+                Arguments.of(now, new BigDecimal("1700000000.125"), true, "2023-11-14T22:13:20.125Z"),
+                Arguments.of(now, BigDecimal.ZERO, true, "1970-01-01T00:00:00Z"),
+                Arguments.of(now, new BigDecimal("-0.125"), true, "1969-12-31T23:59:59.875Z")
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"not-a-timestamp\"", "\"2026-01-02T03:04:05Z\"", "{}", "true", "1e100"})
+    void putEventsRejectsInvalidExplicitTimeInsteadOfReplacingItWithNow(String supplied) throws Exception {
+        EventBridgeHandler handler = new EventBridgeHandler(service, OBJECT_MAPPER);
+        JsonNode request = OBJECT_MAPPER.readTree("{\"Entries\":[{\"Source\":\"example.app\","
+                + "\"DetailType\":\"Example\",\"Detail\":\"{}\",\"Time\":" + supplied + "}]}");
+        try (Response response = handler.handle("PutEvents", request, REGION)) {
+            assertEquals(400, response.getStatus());
+            assertEquals("SerializationException", ((AwsErrorResponse) response.getEntity()).type());
+        }
+        verifyNoInteractions(dispatcherMock);
+    }
+
     @Test
     void putEvents_envelopeRegionMatchesPutEventsCallRegion() throws Exception {
         service.putRule("my-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
@@ -2041,9 +2258,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope.region should reflect the PutEvents call's region, not the resolver default");
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2069,9 +2286,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("us-west-2"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("ap-northeast-1", envelope.path("region").asText(),
+        assertEquals("ap-northeast-1", envelope.path("region").asString(),
                 "entry.Region should win over the PutEvents call region");
-        assertEquals("111111111111", envelope.path("account").asText(),
+        assertEquals("111111111111", envelope.path("account").asString(),
                 "entry.Account should win over the resolver default");
     }
 
@@ -2096,7 +2313,7 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope and pattern matching must agree on the entry's effective region");
     }
 
@@ -2139,8 +2356,8 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals(REGION, envelope.path("region").asText());
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals(REGION, envelope.path("region").asString());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2347,6 +2564,49 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void putEventsAcceptsAnEntryAboveTheOld256KiBLimit() {
+        Map<String, Object> entry = Map.of("Source", "s", "DetailType", "d",
+                "Detail", "{\"value\":\"" + "x".repeat(300 * 1024) + "\"}");
+        assertEquals(0, service.putEventsFromRequest(List.of(entry), REGION).failedCount());
+    }
+
+    @Test
+    void putEventsRejectsAnOversizedEntryBeforePublishing() {
+        Map<String, Object> entry = Map.of("Source", "s", "DetailType", "d",
+                "Detail", "\"" + "x".repeat(1100 * 1024) + "\"");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.putEventsFromRequest(List.of(entry), REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("Total size of the entries in the request is over the limit.", error.getMessage());
+    }
+
+    @Test
+    void putEventsAppliesTheSizeLimitToTheWholeBatch() {
+        Map<String, Object> entry = Map.of("Source", "s", "DetailType", "d",
+                "Detail", "\"" + "x".repeat(600 * 1024) + "\"");
+        assertThrows(AwsException.class, () -> service.putEventsFromRequest(List.of(entry, entry), REGION));
+    }
+
+    @Test
+    void putEventsCountsUtf8BytesInsteadOfCharacters() {
+        Map<String, Object> entry = Map.of("Source", "s", "DetailType", "d",
+                "Detail", "\"" + "界".repeat(400_000) + "\"");
+        assertThrows(AwsException.class, () -> service.putEventsFromRequest(List.of(entry), REGION));
+    }
+
+    @Test
+    void putEventsCountsResourcesAndExplicitTimeAtTheBoundary() {
+        Map<String, Object> entry = new HashMap<>(Map.of("Source", "s", "DetailType", "d",
+                "Detail", "{\"x\":\"" + "x".repeat(1_048_549) + "\"}",
+                "Time", Instant.EPOCH,
+                "Resources", OBJECT_MAPPER.createArrayNode().add("界").addNull()));
+        assertEquals(0, service.putEventsFromRequest(List.of(entry), REGION).failedCount());
+        entry.put("Resources", OBJECT_MAPPER.createArrayNode().add("界x"));
+        assertThrows(AwsException.class, () -> service.putEventsFromRequest(List.of(entry), REGION));
+    }
+
+    @Test
     void putEventsMalformedDetailDoesNotBlockValidEntriesInSameBatch() {
         List<Map<String, Object>> entries = List.of(
                 Map.of("Source", "good", "DetailType", "d", "Detail", "{\"ok\":true}"),
@@ -2492,9 +2752,77 @@ class EventBridgeServiceTest {
 
         assertEquals(Map.of("Source", "aws.ssm", "DetailType", "Parameter Store Change",
                 "Detail", "{\"operation\":\"Create\"}",
-                "Resources", new ObjectMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
+                "Resources", JacksonConfig.jsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
                 entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());
+    }
+
+
+    // The instant an event is archived decides whether a replay window covers it, so it is read
+    // from the same clock as the dates of the bus, the archive and the replay.
+    @Test
+    @SuppressWarnings("unchecked")
+    void busesArchivesArchivedEventsAndReplaysAreDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        ManualClock clock = new ManualClock(start);
+        ReplayDispatcher replays = mock(ReplayDispatcher.class);
+        EventBridgeService timed = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                new ObjectMapper(), null, mock(TargetDispatcher.class), replays,
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock);
+
+        EventBus bus = timed.createEventBus("orders", null, null, REGION);
+        Archive archive = timed.createArchive("kept", bus.getArn(), null, null, 0, REGION);
+        assertEquals(start, bus.getCreatedTime());
+        assertEquals(start, archive.getCreationTime());
+
+        clock.advance(Duration.ofSeconds(90));
+        Map<String, Object> entry = Map.of("Source", "app", "DetailType", "placed", "Detail", "{}",
+                "EventBusName", "orders");
+        assertEquals(0, timed.putEvents(List.of(entry), REGION).failedCount());
+
+        clock.advance(Duration.ofSeconds(30));
+        Replay replay = timed.startReplay("again", null, archive.getArchiveArn(), start, start.plusSeconds(120),
+                bus.getArn(), REGION);
+
+        assertEquals(start.plusSeconds(120), replay.getReplayStartTime());
+        ArgumentCaptor<List<ArchivedEvent>> archived = ArgumentCaptor.forClass(List.class);
+        verify(replays).dispatch(any(), archived.capture(), any(), any(), any());
+        assertEquals(List.of(start.plusSeconds(90)),
+                archived.getValue().stream().map(ArchivedEvent::getEventTime).toList());
+    }
+
+    @Test
+    void findConnectionByArnKeepsThePlainMessageForInternalCallers() {
+        String arn = "arn:aws:events:us-east-1:000000000000:connection/nope/abc";
+        AwsException e = assertThrows(AwsException.class, () -> service.findConnectionByArn(arn, "us-east-1"));
+        assertEquals("Connection " + arn + " does not exist.", e.getMessage());
+    }
+
+    @Test
+    void storedTagsAnswersAV2ArnFromTheV2Service() {
+        String arn = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/abcdefghijklmnopqrstuvwxy";
+        EventBridgeV2Service v2 = mock(EventBridgeV2Service.class);
+        when(v2Service.isResolvable()).thenReturn(true);
+        when(v2Service.get()).thenReturn(v2);
+        when(v2.storedTags(arn)).thenReturn(Map.of("floci", "deny"));
+
+        assertEquals(Map.of("floci", "deny"), service.storedTags(arn));
+    }
+
+    @Test
+    void storedTagsAnswersEmptyForAV2ArnWhenV2IsDisabledOrAbsent() {
+        String arn = "arn:aws:events:us-east-1:000000000000:subscriber/sub/abcdefghijklmnopqrstuvwxy";
+        EventBridgeV2Service v2 = mock(EventBridgeV2Service.class);
+        when(v2.isDisabled()).thenReturn(true);
+        when(v2.storedTags(arn)).thenReturn(Map.of("floci", "deny"));
+        when(v2Service.isResolvable()).thenReturn(true);
+        when(v2Service.get()).thenReturn(v2);
+        assertTrue(service.storedTags(arn).isEmpty());
+
+        when(v2Service.isResolvable()).thenReturn(false);
+        assertTrue(service.storedTags(arn).isEmpty());
     }
 }

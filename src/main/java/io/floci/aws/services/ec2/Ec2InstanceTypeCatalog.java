@@ -1,10 +1,11 @@
 package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,7 +20,7 @@ import java.util.Set;
 public class Ec2InstanceTypeCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "ec2/instance-type-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
     /**
      * The burstable performance families and the credit option each one launches with when the
@@ -126,7 +127,7 @@ public class Ec2InstanceTypeCatalog {
                 throw new IllegalStateException("Missing EC2 instance type catalog resource: " + resourceName);
             }
             return YAML_MAPPER.readValue(input, type);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to load EC2 instance type catalog resource: " + resourceName, e);
         }
     }
@@ -226,6 +227,8 @@ public class Ec2InstanceTypeCatalog {
         public int vcpu;
         public int memoryMib;
         public int localStorageGiB;
+        public String instanceStoreNvmeSupport;
+        public List<CatalogDisk> disks = List.of();
         public List<String> supportedArchitectures = List.of();
         public String processorManufacturer;
         public List<String> supportedUsageClasses = List.of("on-demand", "spot");
@@ -240,8 +243,12 @@ public class Ec2InstanceTypeCatalog {
             type.put("instanceType", instanceType);
             type.put("vcpu", vcpu);
             type.put("memoryMib", memoryMib);
-            type.put("instanceStorageSupported", localStorageGiB > 0);
-            type.put("localStorageGiB", localStorageGiB);
+            int storageGB = disks.isEmpty() ? localStorageGiB
+                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+            type.put("instanceStorageSupported", storageGB > 0);
+            type.put("localStorageGiB", storageGB);
+            type.put("instanceStoreNvmeSupport", instanceStoreNvmeSupport);
+            type.put("disks", disks);
             type.put("supportedArchitectures", List.copyOf(supportedArchitectures));
             type.put("processorManufacturer", processorManufacturer);
             type.put("supportedUsageClasses", List.copyOf(supportedUsageClasses));
@@ -257,6 +264,10 @@ public class Ec2InstanceTypeCatalog {
             type.put("networkInfo", networkInfo);
             return type;
         }
+    }
+
+    @RegisterForReflection
+    public record CatalogDisk(int count, int sizeInGB, String type) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

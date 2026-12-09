@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PaginatedResult;
@@ -19,6 +18,7 @@ import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -48,7 +48,7 @@ public class EmrStudioService {
     // "A Studio can have a maximum of 5 subnets."
     static final int MAX_SUBNETS = 5;
     // A Studio's ARN's resource, before its id.
-    static final String STUDIO_RESOURCE = "studio/";
+    static final String STUDIO_RESOURCE = EmrResourceType.STUDIO.prefix();
     // Where a Studio's URL points; nothing answers there, as Floci serves no Studio.
     static final String URL_PATH = "/_aws/emr/studios/";
     // A page of ListStudios or ListStudioSessionMappings: no source gives AWS's size; EMR's other Marker lists give 50.

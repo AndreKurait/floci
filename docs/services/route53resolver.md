@@ -9,10 +9,11 @@
 | `GetFirewallDomainList` | Returns a single DNS Firewall domain list by id, whether AWS-managed or custom. |
 | `CreateFirewallDomainList` | Creates a custom DNS Firewall domain list with a random-suffix `rslvr-fdl-` id. |
 | `DeleteFirewallDomainList` | Deletes a custom DNS Firewall domain list; AWS-managed lists cannot be deleted. |
+| `GetFirewallConfig` | Returns the VPC's DNS Firewall configuration, derived rather than stored: `Id` comes from region plus VPC and `FirewallFailOpen` is AWS's default `DISABLED`. A missing `ResourceId` is `ValidationException` and a VPC EC2 does not know is `ResourceNotFoundException`, not the `AccessDeniedException` the DNSSEC reads answer there. |
 | `CreateResolverEndpoint` | Creates an inbound (`rslvr-in-`) or outbound (`rslvr-out-`) resolver endpoint, returned immediately as `OPERATIONAL`. `HostVPCId` is the VPC of its subnets. Each address in a subnet EC2 knows gets its own EC2 network interface, with the requested `Ip` or one EC2 picks and the endpoint's security groups, held `in-use` for the endpoint; an `Ip` already in use is refused with `InvalidRequestException`. |
 | `DeleteResolverEndpoint` | Deletes a resolver endpoint and its network interfaces, and returns its final description. |
 | `GetResolverEndpoint` | Returns a resolver endpoint by id. |
-| `ListResolverEndpoints` | Lists all resolver endpoints. |
+| `ListResolverEndpoints` | Lists the region's resolver endpoints, filtered by `Filters` (`CreatorRequestId`, `Direction`, `HostVPCId`, `IpAddressCount`, `Name`, `SecurityGroupIds`, `Status`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. A `SecurityGroupIds` value matches an endpoint that has that group. |
 | `ListResolverEndpointIpAddresses` | Lists a resolver endpoint's IP addresses, each `ATTACHED`, with the address of the network interface behind it; an address in a subnet EC2 does not know keeps the requested `Ip`, or none. Not paginated. |
 | `UpdateResolverEndpoint` | Updates a resolver endpoint's `Name` and `ResolverEndpointType`; `IpAddresses` changes are not modelled. |
 | `CreateResolverRule` | Creates a resolver rule, returned immediately as `COMPLETE`; `ResolverEndpointId` is not validated against an existing endpoint. |
@@ -23,7 +24,7 @@
 | `AssociateResolverRule` | Associates a resolver rule with a VPC, returned immediately as `COMPLETE`. |
 | `DisassociateResolverRule` | Removes the association between a resolver rule and a VPC. |
 | `GetResolverRuleAssociation` | Returns a resolver rule association by id. |
-| `ListResolverRuleAssociations` | Lists all resolver rule associations. |
+| `ListResolverRuleAssociations` | Lists the region's resolver rule associations, filtered by `Filters` (`Name`, `ResolverRuleId`, `Status`, `VPCId`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 | `UpdateResolverDnssecConfig` | Creates or updates a VPC's DNSSEC validation configuration and returns its terminal validation status. |
 | `GetResolverDnssecConfig` | Returns a stable DNSSEC validation configuration for an existing VPC, defaulting to `DISABLED` before its first update. |
 | `ListResolverDnssecConfigs` | Lists the region's DNSSEC validation configurations, leaving out disabled ones, filtered by `Filters` and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
@@ -91,7 +92,7 @@ Resolver rules steer the DNS resolution Floci performs for containers wired to i
 server, which is how cluster containers resolve (see
 [Route 53](route53.md#private-hosted-zone-dns-resolution)). What each rule type does:
 
-- **`FORWARD`** sends a matching query to the rule's `TargetIps` over UDP, each target on its own
+- **`FORWARD`** sends a matching query to the rule's `TargetIps` using the client's UDP or TCP transport, each target on its own
   `Port` (default 53), in a random order with the next target tried when one does not answer, as in
   AWS. Only IPv4 targets are used, and a rule left with no usable target is ignored.
 - **`SYSTEM`** carries no targets and hands the query back to Floci's own resolution, which is how
@@ -108,8 +109,14 @@ labels in its domain name wins.
 
 **Association, account and region** all have to line up. A rule does nothing in AWS until it is
 associated with a VPC, and Route 53 Resolver is regional, so a rule created in one region governs
-nothing in another. Floci reads all three from the query's source address: a cluster container's
-address maps to the account that owns the cluster, the cluster's region, and its
+nothing in another. Floci reads all three from the query's source address. A registered protected
+ENI's Docker transport address identifies its account, region and VPC; its logical private address
+does not, because different VPCs can reuse it. Removing the namespace's registration also removes
+its DNS identity, before Docker cleanup finishes. DNS reads an address index without waiting for
+firewall updates or inspecting Docker. A background worker checks registered helpers once per
+second and retires an identity when its helper stops, disappears, or loses that transport address.
+External Docker changes are therefore observed asynchronously; an unrelated container reusing the
+address does not acquire the retired identity. EKS cluster container addresses identify the cluster's account, region and
 `resourcesVpcConfig.vpcId`. Only that account's associations are consulted, and only rules from the
 querying region among them. `AssociateResolverRule` stores whatever `VPCId` the caller names without
 proving ownership of it, so scoping the lookup to the querying account's own partition is what stops
@@ -181,6 +188,10 @@ resource and are checked on `*`.
   it through RAM; Floci reports every rule as `NOT_SHARED` and models no rule policy, so a rule and
   its associations always live in one account and resolution only ever consults that account's own.
 - **DNS Firewall rule groups, query logging and DNSSEC validation do not affect resolution.**
+- **The DNS Firewall failure mode cannot be changed.** `UpdateFirewallConfig` and
+  `ListFirewallConfigs` are not modelled, so `GetFirewallConfig` reports the default
+  `DISABLED` for every VPC. Nothing sits behind that configuration, which is why its id is
+  derived from region plus VPC instead of allocated.
 
 Tags passed to `CreateResolverEndpoint`, `CreateResolverRule` and `CreateFirewallDomainList`
 are stored and read back through `ListTagsForResource`; they never appear on the resource

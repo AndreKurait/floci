@@ -798,7 +798,7 @@ public class ElastiCacheQueryHandler {
         xml.end("Subnets")
                 .start("SupportedNetworkTypes").elem("member", "ipv4").end("SupportedNetworkTypes")
                 .elem("ARN", AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                        regionResolver.getAccountId(), "subnetgroup:" + group.getName()).toString())
+                        regionResolver.getAccountId(), ElastiCacheResourceType.SUBNET_GROUP.prefix() + group.getName()).toString())
                 .end("CacheSubnetGroup");
     }
 
@@ -938,10 +938,10 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             }
 
             Map<String, String> tags = Map.of();
-            if ("serverlesscache".equals(arn[5])) {
+            if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])) {
                 tags = serverlessHandler.getTags(arn[6]);
             }
-            if ("replicationgroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.REPLICATION_GROUP.stem().equals(arn[5])) {
                 // the store keys groups by id alone; the record must be the one the ARN names
                 ReplicationGroup group = service.getReplicationGroup(arn[6]);
                 if (group.getArn() != null && !group.getArn().equalsIgnoreCase(resourceName)) {
@@ -950,7 +950,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                 }
                 tags = group.getTags();
             }
-            if ("cluster".equals(arn[5])) {
+            if (ElastiCacheResourceType.CLUSTER.stem().equals(arn[5])) {
                 CacheCluster cluster = service.findCacheClusters(arn[6]).stream().findFirst().orElse(null);
                 if (cluster != null) {
                     // Same shape as the replicationgroup arm: the store keys clusters by id
@@ -969,30 +969,30 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                     tags = mcCluster.getTags();
                 }
             }
-            if ("subnetgroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.SUBNET_GROUP.stem().equals(arn[5])) {
                 tags = service.describeCacheSubnetGroups(arn[6]).getFirst().getTags();
             }
-            if ("parametergroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.PARAMETER_GROUP.stem().equals(arn[5])) {
                 tags = service.findParameterGroup(arn[6])
                         .orElseThrow(() -> new AwsException("CacheParameterGroupNotFound",
                                 arn[6] + " is not present", 404))
                         .getTags();
             }
-            if ("user".equals(arn[5])) {
+            if (ElastiCacheResourceType.USER.stem().equals(arn[5])) {
                 ElastiCacheUser user = service.getUser(arn[6]);
                 if (user.getArn() != null && !user.getArn().equalsIgnoreCase(resourceName)) {
                     throw new AwsException("UserNotFound", "User " + arn[6] + " not found.", 404);
                 }
                 tags = user.getTags();
             }
-            if ("snapshot".equals(arn[5])) {
+            if (ElastiCacheResourceType.SNAPSHOT.stem().equals(arn[5])) {
                 ElastiCacheSnapshot snapshot = service.getSnapshot(arn[6]);
                 if (snapshot.getArn() != null && !snapshot.getArn().equalsIgnoreCase(resourceName)) {
                     throw new AwsException("SnapshotNotFoundFault", "Snapshot " + arn[6] + " not found.", 404);
                 }
                 tags = snapshot.getTags();
             }
-            if ("usergroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.USER_GROUP.stem().equals(arn[5])) {
                 ElastiCacheUserGroup userGroup = service.getUserGroup(arn[6]);
                 if (userGroup.getArn() != null && !userGroup.getArn().equalsIgnoreCase(resourceName)) {
                     throw new AwsException("UserGroupNotFound", "User group " + arn[6] + " not found.", 404);
@@ -1064,7 +1064,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
             String resource = arn.resource();
             int separator = resource.indexOf(':');
-            return separator > 0 && "serverlesscache".equals(resource.substring(0, separator));
+            return separator > 0 && ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(resource.substring(0, separator));
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -1091,7 +1091,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     private String parameterGroupArn(String name) {
         return AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                regionResolver.getAccountId(), "parametergroup:" + name).toString();
+                regionResolver.getAccountId(), ElastiCacheResourceType.PARAMETER_GROUP.prefix() + name).toString();
     }
 
     /**
@@ -1480,7 +1480,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             return u.getArn();
         }
         return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(),
-                regionResolver.getAccountId(), "user:" + u.getUserId()).toString();
+                regionResolver.getAccountId(), ElastiCacheResourceType.USER.prefix() + u.getUserId()).toString();
     }
 
     private static UserAuthentication resolveUserAuthentication(MultivaluedMap<String, String> params) {

@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -255,11 +255,11 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                     .body("Error.Code", equalTo("AccessDenied"));
             trailWriter.flushNow();
 
-            List<JsonNode> records = trailRecords(logBucket);
-            assertTrue(records.stream().anyMatch(record -> "PostObject".equals(record.path("eventName").asText())
-                            && "AccessDenied".equals(record.path("errorCode").asText())
-                            && bucket.equals(record.path("requestParameters").path("bucketName").asText())
-                            && "trailed.txt".equals(record.path("requestParameters").path("key").asText())),
+            List<JsonNode> records = trailRecords(logBucket, region);
+            assertTrue(records.stream().anyMatch(record -> "PostObject".equals(record.path("eventName").asString())
+                            && "AccessDenied".equals(record.path("errorCode").asString())
+                            && bucket.equals(record.path("requestParameters").path("bucketName").asString())
+                            && "trailed.txt".equals(record.path("requestParameters").path("key").asString())),
                     "Expected a PostObject AccessDenied record for " + bucket + "/trailed.txt: " + records);
         } finally {
             cloudTrail(region, "DeleteTrail", "{\"Name\":\"" + trail + "\"}");
@@ -279,40 +279,55 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "presigned-post-encryption-" + suffix;
         String userName = "presigned-post-encryption-user-" + suffix;
-        String value = field.endsWith("key-id") ? "approved-key" : "aws:kms";
-        boolean isDenied = "Deny".equals(effect);
-        createBucketAsRoot(bucket);
-        String accessKeyId = createUser(userName);
-        if (isDenied) {
-            putUserPolicy(userName, "AllowPutObject", """
+        String keyArn = given().header("Authorization", auth("test", "kms"))
+                .header("X-Amz-Target", "TrentService.CreateKey").contentType("application/x-amz-json-1.1")
+                .body("{}").post("/").then().statusCode(200).extract().path("KeyMetadata.Arn");
+        try {
+            String value = field.endsWith("key-id") ? keyArn : "aws:kms";
+            boolean isDenied = "Deny".equals(effect);
+            createBucketAsRoot(bucket);
+            String accessKeyId = createUser(userName);
+            putUserPolicy(userName, "EncryptOwnedKey", """
                     {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
-                    ]}""");
+                      {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s"}
+                    ]}""".formatted(keyArn));
+            if (isDenied) {
+                putUserPolicy(userName, "AllowPutObject", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+                        ]}""");
+            }
+            putUserPolicy(userName, "EncryptionCondition", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                       "Condition":{"StringEquals":{"s3:%s":"%s"}}}
+                    ]}""".formatted(effect, bucket, field, value));
+
+            given()
+                    .header(field, "header-only-value")
+                    .multiPart("key", "encrypted.txt")
+                    .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                    .multiPart("X-Amz-Server-Side-Encryption", encryption)
+                    .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", keyArn)
+                    .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .when()
+                    .post("/" + bucket)
+            .then()
+                    .statusCode(isDenied ? 403 : 204);
+
+            given()
+                    .header("Authorization", auth("test", "s3"))
+            .when()
+                    .get("/" + bucket + "/encrypted.txt")
+            .then()
+                    .statusCode(isDenied ? 404 : 200);
+        } finally {
+            given().header("Authorization", auth("test", "kms"))
+                    .header("X-Amz-Target", "TrentService.ScheduleKeyDeletion")
+                    .contentType("application/x-amz-json-1.1")
+                    .body("{\"KeyId\":\"" + keyArn + "\",\"PendingWindowInDays\":7}")
+                    .post("/").then().statusCode(200);
         }
-        putUserPolicy(userName, "EncryptionCondition", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
-                   "Condition":{"StringEquals":{"s3:%s":"%s"}}}
-                ]}""".formatted(effect, bucket, field, value));
-
-        given()
-                .header(field, "header-only-value")
-                .multiPart("key", "encrypted.txt")
-                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
-                .multiPart("X-Amz-Server-Side-Encryption", encryption)
-                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
-                .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
-        .when()
-                .post("/" + bucket)
-        .then()
-                .statusCode(isDenied ? 403 : 204);
-
-        given()
-                .header("Authorization", auth("test", "s3"))
-        .when()
-                .get("/" + bucket + "/encrypted.txt")
-        .then()
-                .statusCode(isDenied ? 404 : 200);
     }
 
     @ParameterizedTest
@@ -375,10 +390,13 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .statusCode(200);
     }
 
-    /** Every record in the log files the trail delivered to {@code logBucket}. */
-    private static List<JsonNode> trailRecords(String logBucket) throws IOException {
+    /**
+     * Every record in the log files the trail delivered to {@code logBucket}, read with requests signed for the
+     * bucket's {@code region}: S3 redirects a request signed for any other.
+     */
+    private static List<JsonNode> trailRecords(String logBucket, String region) throws IOException {
         String listing = given()
-                .header("Authorization", auth("test", "s3"))
+                .header("Authorization", auth("test", "s3", region))
         .when()
                 .get("/" + logBucket + "?list-type=2")
         .then()
@@ -388,14 +406,14 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         Matcher key = Pattern.compile("<Key>([^<]+\\.json\\.gz)</Key>").matcher(listing);
         while (key.find()) {
             byte[] compressed = given()
-                    .header("Authorization", auth("test", "s3"))
+                    .header("Authorization", auth("test", "s3", region))
             .when()
                     .get("/" + logBucket + "/" + key.group(1))
             .then()
                     .statusCode(200)
                     .extract().asByteArray();
             try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
-                new ObjectMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
+                JacksonConfig.jsonMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
             }
         }
         return records;

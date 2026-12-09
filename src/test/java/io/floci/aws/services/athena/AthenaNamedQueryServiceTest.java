@@ -1,14 +1,14 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.NamedQuery;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -76,6 +76,8 @@ class AthenaNamedQueryServiceTest {
         });
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn("741680800000");
-        return new AthenaNamedQueryService(factory, mock(AthenaService.class), resolver);
+        AthenaService athena = mock(AthenaService.class);
+        when(athena.workGroupLock()).thenReturn(athena);
+        return new AthenaNamedQueryService(factory, athena, resolver);
     }
 }

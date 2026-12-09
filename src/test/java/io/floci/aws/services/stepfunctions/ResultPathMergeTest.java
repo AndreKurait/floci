@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class ResultPathMergeTest {
 
-    private static final ObjectMapper OM = new ObjectMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     private static String j(String singleQuoted) {
         return singleQuoted.replace('\'', '"');
@@ -114,4 +115,11 @@ class ResultPathMergeTest {
 
     // Note: a $.a.b path whose $.a is a scalar (the pre-existing, documented residual) is
     // intentionally NOT asserted here; it is unchanged by this fix and remains a silent overwrite.
+
+
+    @Test
+    void anArrayIndexTooLargeForAnIntIsAResultPathMatchFailure() {
+        assertThrows(ResultPathMerge.ResultPathMatchException.class,
+                () -> ResultPathMerge.merge(n("[1,2]"), "$[99999999999]", n("1"), OM));
+    }
 }

@@ -1,11 +1,8 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -26,6 +23,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -180,7 +181,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         instance.setId(newId());
         instance.setDockerVolumeName(containerManager.volumeName(instance.getId()));
         instance.setName(name);
-        instance.setArn(arn(region, "db-instance", instance.getId()));
+        instance.setArn(arn(region, TimestreamInfluxDbResourceType.INSTANCE, instance.getId()));
         instance.setAccountId(accountId);
         instance.setRegion(region);
         instance.setDbInstanceType(instanceType);
@@ -357,7 +358,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         cluster.setId(newId());
         cluster.setDockerVolumeName(containerManager.volumeName(cluster.getId()));
         cluster.setName(name);
-        cluster.setArn(arn(region, "db-cluster", cluster.getId()));
+        cluster.setArn(arn(region, TimestreamInfluxDbResourceType.CLUSTER, cluster.getId()));
         cluster.setAccountId(accountId);
         cluster.setRegion(region);
         cluster.setEngineType(engineType);
@@ -524,7 +525,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         DbParameterGroup group = new DbParameterGroup();
         group.setId(newId());
         group.setName(name);
-        group.setArn(arn(region, "db-parameter-group", group.getId()));
+        group.setArn(arn(region, TimestreamInfluxDbResourceType.PARAMETER_GROUP, group.getId()));
         group.setDescription(description);
         group.setParameters(parameters == null || parameters.isNull() ? null : parameters);
         group.setEngineType(engineType);
@@ -583,7 +584,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         Instant now = Instant.now();
         backup.setId(newId());
         backup.setName(name);
-        backup.setArn(arn(region, "db-backup", backup.getId()));
+        backup.setArn(arn(region, TimestreamInfluxDbResourceType.BACKUP, backup.getId()));
         backup.setAccountId(regionResolver.getAccountId());
         backup.setRegion(region);
         backup.setCreatedAt(now);
@@ -633,7 +634,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         DbBackup backup = requireBackup(region, backupIdentifier(request, "dbBackupId"));
         JsonNode restoreToTime = request.get("restoreToTime");
-        if (restoreToTime != null && !restoreToTime.isNull() && !restoreToTime.isNumber() && !restoreToTime.isTextual()) {
+        if (restoreToTime != null && !restoreToTime.isNull() && !restoreToTime.isNumber() && !restoreToTime.isString()) {
             throw validation("restoreToTime must be a timestamp.");
         }
         if (restoreToTime != null && !restoreToTime.isNull()) {
@@ -677,7 +678,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             cluster.setId(newId());
             cluster.setDockerVolumeName(containerManager.volumeName(cluster.getId()));
             cluster.setName(name);
-            cluster.setArn(arn(region, "db-cluster", cluster.getId()));
+            cluster.setArn(arn(region, TimestreamInfluxDbResourceType.CLUSTER, cluster.getId()));
             cluster.setAccountId(backup.getAccountId());
             cluster.setRegion(region);
             cluster.setEngineType(backup.getEngineType());
@@ -723,7 +724,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         instance.setId(newId());
         instance.setDockerVolumeName(containerManager.volumeName(instance.getId()));
         instance.setName(name);
-        instance.setArn(arn(region, "db-instance", instance.getId()));
+        instance.setArn(arn(region, TimestreamInfluxDbResourceType.INSTANCE, instance.getId()));
         instance.setAccountId(backup.getAccountId());
         instance.setRegion(region);
         instance.setEngineType(backup.getEngineType());
@@ -811,12 +812,12 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         }
         String account = matcher.group(2);
         String storageKey = key(matcher.group(1), matcher.group(4));
-        Optional<Map<String, String>> tags = switch (matcher.group(3)) {
-            case "db-instance" -> AccountAwareStorageBackend.readInAccount(instances, account, storageKey)
+        Optional<Map<String, String>> tags = switch (TimestreamInfluxDbResourceType.fromTypeName(matcher.group(3))) {
+            case INSTANCE -> AccountAwareStorageBackend.readInAccount(instances, account, storageKey)
                     .filter(instance -> arn.equals(instance.getArn())).map(DbInstance::getTags);
-            case "db-cluster" -> AccountAwareStorageBackend.readInAccount(clusters, account, storageKey)
+            case CLUSTER -> AccountAwareStorageBackend.readInAccount(clusters, account, storageKey)
                     .filter(cluster -> arn.equals(cluster.getArn())).map(DbCluster::getTags);
-            case "db-parameter-group" -> AccountAwareStorageBackend.readInAccount(parameterGroups, account, storageKey)
+            case PARAMETER_GROUP -> AccountAwareStorageBackend.readInAccount(parameterGroups, account, storageKey)
                     .filter(group -> arn.equals(group.getArn())).map(DbParameterGroup::getTags);
             default -> AccountAwareStorageBackend.readInAccount(backups, account, storageKey)
                     .filter(backup -> arn.equals(backup.getArn())).map(DbBackup::getTags);
@@ -1093,9 +1094,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             case ENGINE_V3_CORE -> modes.add(List.of("INGEST", "QUERY", "COMPACT", "PROCESS"));
             case ENGINE_V3_ENTERPRISE -> {
                 JsonNode configuration = cluster.getClusterConfiguration();
-                int ingestQuery = configuration.path("ingestQueryInstances").asInt(1);
-                int queryOnly = configuration.path("queryOnlyInstances").asInt(0);
-                boolean dedicatedCompactor = configuration.path("dedicatedCompactor").asBoolean(false);
+                int ingestQuery = JsonNodes.asInt(configuration.path("ingestQueryInstances"), 1);
+                int queryOnly = JsonNodes.asInt(configuration.path("queryOnlyInstances"), 0);
+                boolean dedicatedCompactor = JsonNodes.asBoolean(configuration.path("dedicatedCompactor"), false);
                 for (int i = 0; i < ingestQuery; i++) {
                     modes.add(i == 0 && !dedicatedCompactor
                             ? List.of("INGEST", "QUERY", "COMPACT") : List.of("INGEST", "QUERY"));
@@ -1118,7 +1119,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             DbInstance member = new DbInstance();
             member.setId(newId());
             member.setName(baseName + "-" + (i + 1));
-            member.setArn(arn(cluster.getRegion(), "db-instance", member.getId()));
+            member.setArn(arn(cluster.getRegion(), TimestreamInfluxDbResourceType.INSTANCE, member.getId()));
             member.setAccountId(cluster.getAccountId());
             member.setRegion(cluster.getRegion());
             member.setStatus(cluster.getStatus());
@@ -1149,9 +1150,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
 
     private ObjectNode clusterConfiguration(JsonNode enterpriseParameters) {
         ObjectNode configuration = objectMapper.createObjectNode();
-        configuration.put("ingestQueryInstances", enterpriseParameters.path("ingestQueryInstances").asInt());
-        configuration.put("queryOnlyInstances", enterpriseParameters.path("queryOnlyInstances").asInt());
-        configuration.put("dedicatedCompactor", enterpriseParameters.path("dedicatedCompactor").asBoolean());
+        configuration.put("ingestQueryInstances", JsonNodes.asInt(enterpriseParameters.path("ingestQueryInstances"), 0));
+        configuration.put("queryOnlyInstances", JsonNodes.asInt(enterpriseParameters.path("queryOnlyInstances"), 0));
+        configuration.put("dedicatedCompactor", JsonNodes.asBoolean(enterpriseParameters.path("dedicatedCompactor"), false));
         return configuration;
     }
 
@@ -1224,9 +1225,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
     private Map<String, String> tagsOf(String arn) {
         ArnReference reference = parseArn(arn);
         return switch (reference.type()) {
-            case "db-instance" -> new LinkedHashMap<>(requireInstance(reference.region(), reference.id()).getTags());
-            case "db-cluster" -> new LinkedHashMap<>(requireCluster(reference.region(), reference.id()).getTags());
-            case "db-parameter-group" -> new LinkedHashMap<>(
+            case INSTANCE -> new LinkedHashMap<>(requireInstance(reference.region(), reference.id()).getTags());
+            case CLUSTER -> new LinkedHashMap<>(requireCluster(reference.region(), reference.id()).getTags());
+            case PARAMETER_GROUP -> new LinkedHashMap<>(
                     requireParameterGroup(reference.region(), reference.id()).getTags());
             default -> new LinkedHashMap<>(requireBackup(reference.region(), reference.id()).getTags());
         };
@@ -1236,17 +1237,17 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         ArnReference reference = parseArn(arn);
         String storageKey = key(reference.region(), reference.id());
         switch (reference.type()) {
-            case "db-instance" -> {
+            case INSTANCE -> {
                 DbInstance instance = requireInstance(reference.region(), reference.id());
                 instance.setTags(tags);
                 instances.put(storageKey, instance);
             }
-            case "db-cluster" -> {
+            case CLUSTER -> {
                 DbCluster cluster = requireCluster(reference.region(), reference.id());
                 cluster.setTags(tags);
                 clusters.put(storageKey, cluster);
             }
-            case "db-parameter-group" -> {
+            case PARAMETER_GROUP -> {
                 DbParameterGroup group = requireParameterGroup(reference.region(), reference.id());
                 group.setTags(tags);
                 parameterGroups.put(storageKey, group);
@@ -1259,7 +1260,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         }
     }
 
-    private record ArnReference(String region, String accountId, String type, String id) {
+    private record ArnReference(String region, String accountId, TimestreamInfluxDbResourceType type, String id) {
     }
 
     private ArnReference parseArn(String arn) {
@@ -1267,18 +1268,19 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         if (!matcher.matches()) {
             throw validation("resourceArn is not a valid Timestream for InfluxDB ARN.");
         }
-        ArnReference reference = new ArnReference(matcher.group(1), matcher.group(2), matcher.group(3), matcher.group(4));
+        ArnReference reference = new ArnReference(matcher.group(1), matcher.group(2),
+                TimestreamInfluxDbResourceType.fromTypeName(matcher.group(3)), matcher.group(4));
         if (!reference.accountId().equals(regionResolver.getAccountId())) {
             throw notFound(resourceTypeFor(reference.type()), reference.id());
         }
         return reference;
     }
 
-    private static String resourceTypeFor(String arnType) {
+    private static String resourceTypeFor(TimestreamInfluxDbResourceType arnType) {
         return switch (arnType) {
-            case "db-instance" -> DB_INSTANCE;
-            case "db-cluster" -> DB_CLUSTER;
-            case "db-parameter-group" -> DB_PARAMETER_GROUP;
+            case INSTANCE -> DB_INSTANCE;
+            case CLUSTER -> DB_CLUSTER;
+            case PARAMETER_GROUP -> DB_PARAMETER_GROUP;
             default -> DB_BACKUP;
         };
     }
@@ -1373,8 +1375,8 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         }
     }
 
-    private String arn(String region, String resourceType, String id) {
-        return regionResolver.buildArn(ARN_SERVICE, region, resourceType + "/" + id);
+    private String arn(String region, TimestreamInfluxDbResourceType resourceType, String id) {
+        return regionResolver.buildArn(ARN_SERVICE, region, resourceType.resource(id));
     }
 
     private static String newId() {

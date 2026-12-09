@@ -1,6 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.testing.AwsTestClients;
@@ -16,6 +15,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 import java.util.UUID;
@@ -100,6 +100,7 @@ class SsmGetParameterArnIamEnforcementIntegrationTest {
                     SsmException error = assertThrows(SsmException.class,
                             () -> user.getParameter(request -> request.name(deniedArn)));
                     assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
+                    assertEquals(403, error.statusCode());
                 }
             } finally {
                 root.deleteParameter(request -> request.name(allowed));

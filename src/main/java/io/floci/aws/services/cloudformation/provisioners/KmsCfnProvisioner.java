@@ -1,14 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,7 +30,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static final String KEY = "AWS::KMS::Key";
     private static final String ALIAS = "AWS::KMS::Alias";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";
@@ -116,7 +119,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
-    /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
+    /** The template's KeyPolicy as JSON, or null when it has none. */
     private static String keyPolicy(JsonNode props, ProvisionContext ctx) {
         String policy = props == null ? null : ctx.engine().resolveJsonAttributeStrict(props.path("KeyPolicy"));
         return policy == null || policy.isBlank() ? null : policy;
@@ -154,7 +157,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         // A property the template drops goes back to its create default; one it never declared keeps
         // the value set outside the stack (null: leave as is).
-        Set<String> dropped = ctx.droppedProperties(props);
+        Set<String> dropped = changes.dropped();
         String description = ctx.resolveOptional(props, "Description");
         if (description == null && dropped.contains("Description")) {
             description = "";
@@ -168,14 +171,22 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (rotation == null && dropped.contains("EnableKeyRotation")) {
             rotation = Boolean.FALSE;
         }
-        Map<String, String> desiredTags = ReservedTags.stripReservedTags(
-                parseCfnTags(props != null ? props.get("Tags") : null, ctx));
+        Map<String, String> requestedTags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
+        String overrideId = ReservedTags.extractOverrideKeyId(requestedTags);
+        if (overrideId != null && !overrideId.equals(keyId)) {
+            throw new AwsException("ValidationError", "The key ID override cannot be changed.", 400);
+        }
+        Map<String, String> desiredTags = ReservedTags.stripReservedTags(requestedTags);
         // Only the keys the previous template or this one sets are the stack's to change or drop.
         Set<String> priorTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
-        String policy = keyPolicy(props, ctx);
+        String declaredPolicy = keyPolicy(props, ctx);
+        // AWS's KMS resource provider defaults both models before comparing their policies.
+        // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
+        String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
+                ? kmsService.buildDefaultKeyPolicy() : declaredPolicy;
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("keyId", keyId);
         snapshot.put("region", region);
@@ -191,7 +202,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String finalDescription = description;
         Boolean finalEnabled = enabled;
         Boolean finalRotation = rotation;
-        // A dropped KeyPolicy keeps the current policy: no AWS documentation says it resets to the default.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, desiredTags,
                         managedTagKeys, region));
@@ -264,18 +274,18 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String keyId = snapshot.path("keyId").asText();
-        String region = snapshot.path("region").asText();
+        String keyId = JsonNodes.asText(snapshot.path("keyId"));
+        String region = JsonNodes.asText(snapshot.path("region"));
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
-                CfnRollback.snapshotText(snapshot, "policy"), snapshot.path("enabled").asBoolean(),
-                snapshot.path("rotation").asBoolean(), CfnRollback.snapshotTags(snapshot),
+                CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                JsonNodes.asBoolean(snapshot.path("rotation"), false), CfnRollback.snapshotTags(snapshot),
                 touchedKeys(snapshot), region);
     }
 
     private static List<String> touchedKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> keys.add(key.asText()));
+        snapshot.path("touched").forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
@@ -314,6 +324,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
         if (aliasName != null && targetKeyId != null) {
             if (ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId())) {
+                // The alias keeps its name, so the stack already owns it: a changed TargetKeyId
+                // repoints it in place. CreateAlias refuses a name that exists.
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
@@ -321,7 +333,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(aliasName != null
                 ? aliasName
-                : "alias/cfn-" + UUID.randomUUID().toString().substring(0, 8));
+                : KmsResourceType.ALIAS.resource("cfn-" + UUID.randomUUID().toString().substring(0, 8)));
     }
 
     @Override
@@ -344,8 +356,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -18,10 +17,13 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.floci.aws.testing.CodeArtifactRequests.npmPublishEnvelope;
 import static io.floci.aws.testing.CodeArtifactRequests.putPackageOriginConfiguration;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -80,14 +83,39 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
         SidecarContainersProfile.requireDockerAndImage("floci.services.codeartifact.npm-image");
         RestAssuredJsonUtils.configureAwsContentTypes();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         try (InputStream in = CodeArtifactNpmDockerNightlyIntegrationTest.class
                 .getResourceAsStream("/codeartifact/npm-publish-fixture.json")) {
             publishFixture = in.readAllBytes();
         }
         JsonNode fixture = mapper.readTree(publishFixture);
-        String base64Tarball = fixture.path("_attachments").path(PACKAGE_NAME + "-1.0.0.tgz").path("data").asText();
+        String base64Tarball = fixture.path("_attachments").path(PACKAGE_NAME + "-1.0.0.tgz").path("data").asString();
         expectedTarballBytes = Base64.getDecoder().decode(base64Tarball);
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void deleteDomainsAndRepositories() {
+        String westAuth = "AWS4-HMAC-SHA256 Credential=AKID/20260904/us-west-2/codeartifact/aws4_request";
+        String otherAccountAuth = "AWS4-HMAC-SHA256 Credential=111122223333/20260904/us-east-1/codeartifact/aws4_request";
+        deleteDomain(AUTH, DOMAIN);
+        deleteDomain(AUTH, "other-npm-token-domain");
+        deleteDomain(westAuth, "npm-sidecar-non-default-region-domain");
+        deleteDomain(otherAccountAuth, "npm-sidecar-cross-account-domain");
+    }
+
+    private static void deleteDomain(String auth, String domain) {
+        List<String> repositories = given().contentType("application/json").header("Authorization", auth)
+                .body("{}")
+                .post("/v1/domain/repositories?domain=" + domain)
+                .then().statusCode(200)
+                .extract().jsonPath().getList("repositories.name", String.class);
+        for (String repository : repositories) {
+            given().header("Authorization", auth)
+                    .delete("/v1/repository?domain=" + domain + "&repository=" + repository)
+                    .then().statusCode(200);
+        }
+        given().header("Authorization", auth).delete("/v1/domain?domain=" + domain).then().statusCode(200);
     }
 
     @Test
@@ -125,8 +153,8 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/" + PACKAGE_NAME)
                 .then().statusCode(200)
                 .extract().asString();
-        String tarballUrl = new ObjectMapper().readTree(metadataBody)
-                .path("versions").path("1.0.0").path("dist").path("tarball").asText();
+        String tarballUrl = JacksonConfig.jsonMapper().readTree(metadataBody)
+                .path("versions").path("1.0.0").path("dist").path("tarball").asString();
 
         // Pins VERDACCIO_PUBLIC_URL: without it this would be the container's own internal,
         // client-unreachable address instead of a URL back through this same proxy.
@@ -266,7 +294,8 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
 
     @Test
     @Order(7)
-    void recreatingASameNamedRepositoryDoesNotInheritThePreviousOnesPackages() {
+    void recreatingASameNamedRepositoryDoesNotInheritThePreviousOnesPackages() throws Exception {
+        int baseline = runningVerdaccioTestContainerCount();
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .post("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
@@ -274,10 +303,15 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .body(publishFixture)
                 .put("/codeartifact/npm/" + DOMAIN + "/reused-name/" + PACKAGE_NAME)
                 .then().statusCode(anyOf201Or200());
+        assertEquals(baseline + 1, runningVerdaccioTestContainerCount());
 
         given().header("Authorization", AUTH)
                 .delete("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
+        // A forwarded publish once left its sidecar use open, so the deleted repository's
+        // container kept running through reset and shutdown.
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> runningVerdaccioTestContainerCount() == baseline);
         given().contentType("application/json").header("Authorization", AUTH).body("{}")
                 .post("/v1/repository?domain=" + DOMAIN + "&repository=reused-name")
                 .then().statusCode(200);
@@ -712,12 +746,12 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/other-repo/" + packageName)
                 .then().statusCode(200)
                 .extract().asString();
-        JsonNode copiedVersion = new ObjectMapper().readTree(metadataBody).path("versions").path("1.0.0");
-        assertEquals("^1.3.0", copiedVersion.path("dependencies").path("left-pad").asText());
+        JsonNode copiedVersion = JacksonConfig.jsonMapper().readTree(metadataBody).path("versions").path("1.0.0");
+        assertEquals("^1.3.0", copiedVersion.path("dependencies").path("left-pad").asString());
         // dist must still point at the copy's own tarball, not the source's.
-        assertTrue(copiedVersion.path("dist").path("tarball").asText().contains("other-repo"),
+        assertTrue(copiedVersion.path("dist").path("tarball").asString().contains("other-repo"),
                 "copied dist.tarball must point back at the destination repository, was: "
-                        + copiedVersion.path("dist").path("tarball").asText());
+                        + copiedVersion.path("dist").path("tarball").asString());
     }
 
     @Test

@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -115,6 +117,13 @@ class CloudWatchLogsMetricFilterResetTest {
         when(resettables.iterator()).thenAnswer(call -> List.of(resettable).iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, f.factory, resettables, teardowns, null, null, null);
+        // The controller wipes through the generic factory; route that to the services' factory stubs.
+        StorageFactory storage = mock(StorageFactory.class);
+        doAnswer(call -> {
+            f.factory.clearAll();
+            return null;
+        }).when(storage).clearAll();
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null,
+                (Instance<InfoContributor>) null);
     }
 }

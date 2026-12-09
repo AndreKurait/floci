@@ -1,17 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
@@ -28,6 +27,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -54,10 +59,10 @@ import java.util.Set;
  *
  * <p>A table's {@code TimeToLiveSpecification} is reconciled against what DescribeTimeToLive
  * reports, so UpdateTimeToLive is called only when the setting differs. Its
- * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
- * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} keeps the tags,
- * stream, TTL setting and Kinesis streaming destinations it replaces, so a failed stack update can
- * put all four back.
+ * {@code KinesisStreamSpecification} is reconciled against active streaming destinations.
+ * In-place updates retain tags, stream, TTL, deletion protection and Kinesis destinations
+ * for rollback. Stack deletion uses the public DynamoDB operation and respects protection
+ * enabled either by the stack or through the DynamoDB API.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -67,7 +72,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     static final String REPLICA = "Custom::DynamoDBReplica";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TimeToLive TIME_TO_LIVE_OFF = new TimeToLive(false, null);
     private static final ThroughputSpec NO_THROUGHPUT = new ThroughputSpec(null, null);
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
@@ -86,10 +91,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private final DynamoDbFacade dynamoDb;
+    private final DynamoDbOperations operations;
 
     @Inject
-    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb) {
+    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
         this.dynamoDb = dynamoDb;
+        this.operations = operations;
     }
 
     @Override
@@ -125,7 +132,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable" -> CfnDeletes.safeDelete(
                     "DynamoDB table", physicalId,
                     // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
-                    () -> dynamoDb.tables().deleteTable(dynamoDb.scope(region), physicalId),
+                    () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
+                            MAPPER.createObjectNode().put("TableName", physicalId)),
                     "ResourceNotFoundException");
             // Nothing to derive from the id alone once the attributes are gone; the replica stays.
             case "Custom::DynamoDBReplica" -> LOG.warnv(
@@ -147,6 +155,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
+        JsonNode protection = TABLE.equals(r.getResourceType()) && props != null
+                ? types.read("DeletionProtectionEnabled", props.get("DeletionProtectionEnabled"),
+                        CfnPropertyTypes.propertyShape(TABLE, "DeletionProtectionEnabled")) : null;
+        types.finish();
+        boolean protectionManaged = TABLE.equals(r.getResourceType())
+                && (protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled"));
+        boolean desiredProtection = protection != null && protection.booleanValue();
         // The engine's change decides whether the update replaces the table: TableName and
         // ImportSourceSpecification are create-only in the registry. A named table cannot be
         // replaced under the same name.
@@ -227,7 +243,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     JsonNode nonKeyAttrArray = projection.path("NonKeyAttributes");
                     if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()) {
                         for (JsonNode nonKeyAttr : nonKeyAttrArray) {
-                            nonKeyAttributes.add(nonKeyAttr.asText());
+                            nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
                         }
                     }
                 }
@@ -379,6 +395,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().put("TableId", table.getTableId());
                 reconcileGlobalTableReplicas(tableName, props, ctx);
             }
+            if (protectionManaged) {
+                reconcileDeletionProtection(scope, tableName, table, desiredProtection);
+            }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
             // has since been switched off would resolve to something no longer running. An update
@@ -464,7 +483,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean sameUnits(Long desired, JsonNode prior) {
         boolean priorDeclared = prior != null && !prior.isNull();
-        return desired == null ? !priorDeclared : priorDeclared && prior.asLong() == desired;
+        return desired == null ? !priorDeclared : priorDeclared && JsonNodes.asLong(prior, 0L) == desired;
     }
 
     private static JsonNode priorIndex(JsonNode priorProperties, String indexName, ProvisionContext ctx) {
@@ -571,6 +590,23 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 r.setPhysicalId(tableName);
                 r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
             }
+        }
+    }
+
+    private void callDynamoDb(Scope scope, String action, ObjectNode request) {
+        try {
+            operations.execute(new Call(scope, Api.DYNAMODB, action, request)).successBody();
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("DynamoDB " + action + " failed", failure);
+        }
+    }
+
+    private void reconcileDeletionProtection(Scope scope, String tableName, TableDefinition table, boolean enabled) {
+        if (table.isDeletionProtectionEnabled() != enabled) {
+            callDynamoDb(scope, "UpdateTable", MAPPER.createObjectNode()
+                    .put("TableName", tableName).put("DeletionProtectionEnabled", enabled));
         }
     }
 
@@ -781,6 +817,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 indexCapacities.set(gsi.getIndexName(), capacityNode(gsi.getProvisionedThroughput()));
             }
         }
+        snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         if (kinesisManaged) {
             ArrayNode destinations = snapshot.putArray("kinesisDestinations");
             for (KinesisDestinationSpec destination : activeKinesisDestinations(table)) {
@@ -799,7 +836,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static CapacityUnits capacityUnits(JsonNode node) {
-        return new CapacityUnits(node.path("read").asLong(), node.path("write").asLong());
+        return new CapacityUnits(JsonNodes.asLong(node.path("read"), 0L), JsonNodes.asLong(node.path("write"), 0L));
     }
 
     /**
@@ -856,16 +893,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the DynamoDB table update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        Scope scope = new Scope(snapshot.path("accountId").asText(), snapshot.path("region").asText());
-        String tableName = snapshot.path("tableName").asText();
+        Scope scope = new Scope(JsonNodes.asText(snapshot.path("accountId")), JsonNodes.asText(snapshot.path("region")));
+        String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
 
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(scope, table.getTableArn(),
                 dynamoDb.tables().listTagsOfResource(scope, table.getTableArn()), tags);
 
@@ -877,14 +914,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     new ThroughputSpec(capacityUnits(snapshot.get("tableCapacity")), null), priorIndexes);
         }
 
-        if (snapshot.path("streamEnabled").asBoolean()) {
-            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").textValue());
+        if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {
+            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").stringValue(null));
         } else if (table.isStreamEnabled()) {
             table = dynamoDb.tables().disableStream(scope, tableName);
         }
 
-        TimeToLive priorTtl = new TimeToLive(snapshot.path("ttlEnabled").asBoolean(),
-                snapshot.path("ttlAttributeName").textValue());
+        TimeToLive priorTtl = new TimeToLive(JsonNodes.asBoolean(snapshot.path("ttlEnabled"), false),
+                snapshot.path("ttlAttributeName").stringValue(null));
         TimeToLive currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
         requireTimeToLiveChangeAllowed(currentTtl, priorTtl);
         reconcileTimeToLive(scope, tableName, currentTtl, priorTtl);
@@ -892,12 +929,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.has("kinesisDestinations")) {
             List<KinesisDestinationSpec> priorDestinations = new ArrayList<>();
             for (JsonNode destination : snapshot.path("kinesisDestinations")) {
-                priorDestinations.add(new KinesisDestinationSpec(destination.path("streamArn").asText(),
-                        destination.path("precision").asText()));
+                priorDestinations.add(new KinesisDestinationSpec(JsonNodes.asText(destination.path("streamArn")),
+                        JsonNodes.asText(destination.path("precision"))));
             }
             table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
         }
 
+        if (snapshot.has("deletionProtectionEnabled")) {
+            reconcileDeletionProtection(scope, tableName, table,
+                    snapshot.path("deletionProtectionEnabled").asBoolean());
+        }
         publishStreamArn(resource, table);
         resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
         return true;
@@ -1033,8 +1074,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = engine.resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

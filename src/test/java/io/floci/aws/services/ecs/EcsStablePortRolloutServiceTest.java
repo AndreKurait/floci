@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.SecurityGroupDnsFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -31,17 +32,25 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ecs.EcsTestExecutors.inlineExecutor;
+import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -72,7 +81,7 @@ class EcsStablePortRolloutServiceTest {
 
     @ParameterizedTest
     @MethodSource("stablePortDeployments")
-    void deploymentReleasesStablePortBeforeStartingReplacement(PublicationMode publication, boolean force) {
+    void deploymentReleasesStablePortBeforeStartingReplacement(PublicationMode publication, boolean force) throws Exception {
         try (Harness harness = new Harness(publication)) {
             EcsServiceModel service = harness.createService("web", Map.of("minimumHealthyPercent", 0));
             harness.ecs.reconcileServices();
@@ -91,7 +100,8 @@ class EcsStablePortRolloutServiceTest {
 
             assertEquals("STOPPED", original.getDesiredStatus());
             assertEquals(0, harness.runningTasks("web").size());
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
             harness.ecs.reconcileServices();
 
             EcsTask replacement = harness.runningTasks("web").getFirst();
@@ -140,7 +150,7 @@ class EcsStablePortRolloutServiceTest {
     }
 
     @Test
-    void protocolChangeStillWaitsForTheCurrentTcpPublisherToReleaseTheHostPort() {
+    void protocolChangeStillWaitsForTheCurrentTcpPublisherToReleaseTheHostPort() throws Exception {
         try (Harness harness = new Harness()) {
             harness.createService("web", Map.of("minimumHealthyPercent", 0));
             harness.ecs.reconcileServices();
@@ -152,14 +162,15 @@ class EcsStablePortRolloutServiceTest {
 
             assertEquals("STOPPED", original.getDesiredStatus());
             assertEquals(0, harness.runningTasks("web").size());
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
             harness.ecs.reconcileServices();
             assertEquals(revision.getTaskDefinitionArn(), harness.runningTasks("web").getFirst().getTaskDefinitionArn());
         }
     }
 
     @Test
-    void retainedStoppingTaskIsRetriedBeforeAnyReplacementIsPlaced() {
+    void retainedStoppingTaskIsRetriedBeforeAnyReplacementIsPlaced() throws Exception {
         try (Harness harness = new Harness()) {
             harness.createService("web", Map.of("minimumHealthyPercent", 0));
             harness.ecs.reconcileServices();
@@ -178,20 +189,22 @@ class EcsStablePortRolloutServiceTest {
 
             harness.forceDeployment("web");
             harness.ecs.reconcileServices();
-            await().atMost(TIMEOUT).until(() -> stops.get() > 0);
-            await().atMost(TIMEOUT).untilAsserted(() -> {
-                harness.ecs.reconcileServices();
-                assertEquals("STOPPING", original.getLastStatus());
-                assertEquals(0, harness.runningTasks("web").size());
-                assertTrue(stops.get() >= 2, "incomplete removal is retried");
-            });
+            harness.ecs.awaitPendingStops();
+            assertEquals(1, stops.get());
+            assertEquals("STOPPING", original.getLastStatus());
+            // Each later pass retries the stop once, and places no replacement while it is incomplete.
+            harness.ecs.reconcileServices();
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPING", original.getLastStatus());
+            assertEquals(0, harness.runningTasks("web").size());
+            assertEquals(2, stops.get(), "incomplete removal is retried");
             verify(harness.manager, times(1)).startTask(any(), any(), any(), anyString());
 
             removalAllowed.set(true);
-            await().atMost(TIMEOUT).untilAsserted(() -> {
-                harness.ecs.reconcileServices();
-                assertEquals("STOPPED", original.getLastStatus());
-            });
+            harness.ecs.reconcileServices();
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
+            assertEquals(3, stops.get());
             harness.ecs.reconcileServices();
             assertEquals(1, harness.runningTasks("web").size());
             assertNotEquals(original.getTaskArn(), harness.runningTasks("web").getFirst().getTaskArn());
@@ -199,7 +212,7 @@ class EcsStablePortRolloutServiceTest {
     }
 
     @Test
-    void retainedNamespaceHelperKeepsTaskStoppingUntilItsPublishedPortIsReleased() {
+    void retainedNamespaceHelperKeepsTaskStoppingUntilItsPublishedPortIsReleased() throws Exception {
         try (Harness harness = new Harness()) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             EcsTaskRoleCredentials credentials = mock(EcsTaskRoleCredentials.class);
@@ -218,20 +231,22 @@ class EcsStablePortRolloutServiceTest {
             EcsTask original = harness.runningTasks("web").getFirst();
 
             harness.forceDeployment("web");
-            await().atMost(TIMEOUT).untilAsserted(() -> {
-                harness.ecs.reconcileServices();
-                assertEquals("STOPPING", original.getLastStatus());
-                assertEquals(0, harness.runningTasks("web").size());
-                assertTrue(attempts.get() >= 2, "namespace removal remains retryable");
-                verify(credentials, atLeastOnce()).revoke(original.getTaskArn());
-            });
+            harness.ecs.reconcileServices();
+            harness.ecs.awaitPendingStops();
+            assertEquals(1, attempts.get());
+            assertEquals("STOPPING", original.getLastStatus());
+            harness.ecs.reconcileServices();
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPING", original.getLastStatus());
+            assertEquals(0, harness.runningTasks("web").size());
+            assertEquals(2, attempts.get(), "namespace removal remains retryable");
+            verify(credentials, atLeastOnce()).revoke(original.getTaskArn());
             verify(harness.manager, times(1)).startTask(any(), any(), any(), anyString());
 
             removalAllowed.set(true);
-            await().atMost(TIMEOUT).untilAsserted(() -> {
-                harness.ecs.reconcileServices();
-                assertEquals("STOPPED", original.getLastStatus());
-            });
+            harness.ecs.reconcileServices();
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
             harness.ecs.reconcileServices();
             assertEquals(1, harness.runningTasks("web").size());
         }
@@ -273,7 +288,8 @@ class EcsStablePortRolloutServiceTest {
             } finally {
                 release.countDown();
             }
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
         }
     }
 
@@ -314,7 +330,7 @@ class EcsStablePortRolloutServiceTest {
     }
 
     @Test
-    void protectedTaskDelaysStablePortReplacementUntilProtectionIsRemoved() {
+    void protectedTaskDelaysStablePortReplacementUntilProtectionIsRemoved() throws Exception {
         try (Harness harness = new Harness()) {
             harness.createService("web", Map.of("minimumHealthyPercent", 0));
             harness.ecs.reconcileServices();
@@ -329,7 +345,8 @@ class EcsStablePortRolloutServiceTest {
 
             harness.ecs.updateTaskProtection(CLUSTER, List.of(original.getTaskArn()), false, null, REGION);
             harness.ecs.reconcileServices();
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
             harness.ecs.reconcileServices();
             assertEquals(1, harness.runningTasks("web").size());
             assertNotEquals(original.getTaskArn(), harness.runningTasks("web").getFirst().getTaskArn());
@@ -343,7 +360,7 @@ class EcsStablePortRolloutServiceTest {
 
     @ParameterizedTest
     @MethodSource("replacementFirstMinima")
-    void positiveAndDefaultMinimaKeepReplacementFirst(Map<String, Object> configuration) {
+    void positiveAndDefaultMinimaKeepReplacementFirst(Map<String, Object> configuration) throws Exception {
         try (Harness harness = new Harness()) {
             harness.createService("web", configuration);
             harness.ecs.reconcileServices();
@@ -355,7 +372,8 @@ class EcsStablePortRolloutServiceTest {
             assertEquals(2, harness.runningTasks("web").size());
 
             harness.ecs.reconcileServices();
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            harness.ecs.awaitPendingStops();
+            assertEquals("STOPPED", original.getLastStatus());
             assertEquals(1, harness.runningTasks("web").size());
         }
     }
@@ -377,10 +395,13 @@ class EcsStablePortRolloutServiceTest {
         }
     }
 
-    @Test
-    void daemonStillReplacesItsTaskAfterStoppingItWithoutHostPublishing() {
-        try (Harness harness = new Harness(PublicationMode.PRIVATE_AWSVPC)) {
-            harness.ecs.registerContainerInstance(CLUSTER, null, List.of(), REGION);
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void daemonStillReplacesItsTaskAfterStoppingItWithoutHostPublishing(boolean stopDuringReconciliation)
+            throws InterruptedException {
+        Queue<Runnable> stops = new ArrayDeque<>();
+        ExecutorService stopper = stopDuringReconciliation ? inlineExecutor() : queuedExecutor(stops);
+        try (Harness harness = new Harness(PublicationMode.PRIVATE_AWSVPC, stopper)) {
             harness.createService("web", Map.of("minimumHealthyPercent", 0), "DAEMON");
             harness.ecs.reconcileServices();
             EcsTask original = harness.runningTasks("web").getFirst();
@@ -388,13 +409,21 @@ class EcsStablePortRolloutServiceTest {
             harness.forceDeployment("web");
             harness.ecs.reconcileServices();
             assertEquals("STOPPED", original.getDesiredStatus());
-            assertEquals(0, harness.runningTasks("web").size());
-            await().atMost(TIMEOUT).until(() -> "STOPPED".equals(original.getLastStatus()));
+            if (!stopDuringReconciliation) {
+                assertEquals("STOPPING", original.getLastStatus());
+                assertEquals(0, harness.runningTasks("web").size());
+                verify(harness.manager, times(1)).startTask(any(), any(), any(), anyString());
+                assertEquals(1, stops.size());
+                stops.remove().run();
+            }
+            assertEquals("STOPPED", original.getLastStatus());
             harness.ecs.reconcileServices();
 
+            assertEquals(1, harness.runningTasks("web").size());
             EcsTask replacement = harness.runningTasks("web").getFirst();
             assertNotEquals(original.getTaskArn(), replacement.getTaskArn());
             assertEquals(original.getContainerInstanceArn(), replacement.getContainerInstanceArn());
+            verify(harness.manager, times(2)).startTask(any(), any(), any(), anyString());
         }
     }
 
@@ -403,7 +432,7 @@ class EcsStablePortRolloutServiceTest {
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycle.getDockerClient()).thenReturn(docker);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        SecurityGroupFirewallManager firewall = new SecurityGroupFirewallManager(docker, null, lifecycle,
+        SecurityGroupFirewallManager firewall = SecurityGroupDnsFixture.rawManager(docker, null, lifecycle,
                 config, mock(EmbeddedDnsServer.class));
         NamespaceStops namespaces = new NamespaceStops(docker, firewall);
         namespaces.register("eni-web", "helper", "172.18.0.2");
@@ -421,6 +450,7 @@ class EcsStablePortRolloutServiceTest {
 
     private record NamespaceStops(DockerClient docker, SecurityGroupFirewallManager firewall) {
         private void register(String eniId, String helperId, String address) {
+            when(docker.inspectContainerCmd(helperId).exec().getId()).thenReturn(helperId);
             when(docker.inspectContainerCmd(helperId).exec().getState().getRunning()).thenReturn(true);
             ContainerExecStubs.completeEveryExec(docker, helperId, 0, "", "");
             SecurityGroup group = new SecurityGroup();
@@ -445,6 +475,10 @@ class EcsStablePortRolloutServiceTest {
         }
 
         private Harness(PublicationMode publication) {
+            this(publication, null);
+        }
+
+        private Harness(PublicationMode publication, ExecutorService stopper) {
             networkMode = switch (publication) {
                 case BRIDGE_FIXED, BRIDGE_DYNAMIC -> NetworkMode.bridge;
                 case HOST_FIXED -> NetworkMode.host;
@@ -467,10 +501,19 @@ class EcsStablePortRolloutServiceTest {
                 handle.recordContainerRemoved("app");
                 return Map.of("app", 0);
             });
-            ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
-                    mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"), null);
+            if (stopper == null) {
+                ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
+                        mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"), null);
+            } else {
+                ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
+                        mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"),
+                        null, null, null, null, Clock.systemUTC(),
+                        Executors.newVirtualThreadPerTaskExecutor(), stopper);
+            }
             ecs.initializeStorage();
             ecs.createCluster(CLUSTER, REGION);
+            // EC2 tasks are placed on a registered container instance, as on ECS.
+            ecs.registerContainerInstance(CLUSTER, null, List.of(), REGION);
             registerTaskDefinition(publication == PublicationMode.BRIDGE_DYNAMIC
                     || publication == PublicationMode.STABLE_AWSVPC_IMPLICIT
                     ? List.of(new PortMapping(8080)) : List.of(new PortMapping(8080, 8080, "tcp")));

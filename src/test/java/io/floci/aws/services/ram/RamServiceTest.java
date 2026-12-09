@@ -1,11 +1,8 @@
 package io.floci.aws.services.ram;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
@@ -14,9 +11,12 @@ import io.floci.aws.services.ram.model.ResourceShareAssociation;
 import io.floci.aws.services.ram.model.ResourceShareInvitation;
 import io.floci.aws.services.ram.model.SharedResource;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -89,6 +89,44 @@ class RamServiceTest {
         assertEquals(Map.of(), service.storedTags(hidden.getResourceShareArn()));
         assertEquals(Map.of(), service.storedTags(own.getResourceShareArn() + "0"));
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
+    }
+
+    @Test
+    void organizationPrincipalRequiresOwnerOrganizationSharingBeforeResourceUse() {
+        service.createResourceShare("organization", List.of(OU_ARN), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.enableSharingWithAwsOrganization(OWNER);
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void resourceUseRequiresAcceptanceAndCurrentOwnerRegionAndAssociation() {
+        ResourceShare share = service.createResourceShare("capacity", List.of(ACCEPTER),
+                List.of(TGW_ARN), true, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        ResourceShareInvitation invitation = service.getResourceShareInvitations(ACCEPTER,
+                List.of(share.getResourceShareArn()), List.of(), "us-east-1").getFirst();
+        service.acceptResourceShareInvitation(invitation.resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-west-2"));
+        assertFalse(service.canUseResource(TGW_ARN, "333333333333", ACCEPTER, "us-east-1"));
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, "333333333333", "us-east-1"));
+        service.disassociateResourceShare(share.getResourceShareArn(), List.of(TGW_ARN), List.of(),
+                OWNER, "us-east-1");
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.associateResourceShare(share.getResourceShareArn(), List.of(TGW_ARN), List.of(),
+                OWNER, "us-east-1");
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.deleteResourceShare(share.getResourceShareArn(), OWNER, "us-east-1");
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void organizationResourceUseRequiresMembershipAndAccountAutoAcceptanceRequiresOptIn() {
+        service.createResourceShare("account", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.enableSharingWithAwsOrganization(OWNER);
+        assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
     }
 
     @Test
@@ -580,6 +618,26 @@ class RamServiceTest {
     }
 
     @Test
+    void shareAndInvitationTimestampsComeFromTheInjectedClock() {
+        Instant createdAt = Instant.parse("2030-01-01T00:00:00Z");
+        RamService fixedClockService = new RamService(
+                new SharedStorageFactory(), null, Clock.fixed(createdAt, ZoneOffset.UTC));
+        fixedClockService.initializeStorage();
+
+        ResourceShare created = fixedClockService.createResourceShare(
+                "stamped", List.of(ACCEPTER), List.of(), true, "us-east-1", OWNER);
+
+        assertEquals(createdAt, created.getCreationTime());
+        assertEquals(createdAt, created.getLastUpdatedTime());
+        assertEquals(createdAt, fixedClockService.getResourceShareInvitations(
+                ACCEPTER, List.of(), List.of(), "us-east-1").get(0).invitationTimestamp());
+        // A write inside the creation tick moves exactly one millisecond past it.
+        ResourceShare updated = fixedClockService.updateResourceShare(
+                created.getResourceShareArn(), "renamed", null, OWNER, "us-east-1");
+        assertEquals(createdAt.plusMillis(1), updated.getLastUpdatedTime());
+    }
+
+    @Test
     void updateOfLegacyUnprefixedShareAdvancesLastUpdatedTime() {
         TestStorageFactory storage = new TestStorageFactory(false);
         Instant creationTime = Instant.parse("2029-01-01T00:00:00Z");
@@ -749,6 +807,43 @@ class RamServiceTest {
         AwsException repeat = assertThrows(AwsException.class,
                 () -> service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1"));
         assertEquals("ResourceShareInvitationAlreadyAcceptedException", repeat.getErrorCode());
+    }
+
+    @Test
+    void consumingASharedResourceRequiresAnAcceptedInvitation() {
+        ResourceShare share = service.createResourceShare(
+                "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+        String shareArn = share.getResourceShareArn();
+
+        // ListResources keeps a pending resource discoverable, but it is not consumable yet.
+        assertEquals(TGW_ARN, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(shareArn), "us-east-1")
+                .getFirst().arn());
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertTrue(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, "333333333333", "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "eu-west-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, OWNER, "us-east-1"));
+    }
+
+    @Test
+    void aShareCannotGrantAnArnItsOwnerDoesNotOwn() {
+        String attacker = "333333333333";
+        service.createResourceShare("forged", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", attacker);
+        String invitationArn = service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .getFirst().resourceShareInvitationArn();
+        service.acceptResourceShareInvitation(invitationArn, ACCEPTER, "us-east-1");
+
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+
+        // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
+        // ARN into a resource the attacker owns either.
+        service.enableSharingWithAwsOrganization(attacker);
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
     }
 
     @Test

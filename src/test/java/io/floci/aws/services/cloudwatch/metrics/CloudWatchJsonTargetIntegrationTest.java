@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -130,15 +129,16 @@ class CloudWatchJsonTargetIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            SetAlarmState       | {"AlarmName":"json-target-none","StateValue":"OK","StateReason":"test"}
-            PutDashboard        | {"DashboardName":"json-target-none","DashboardBody":"{}"}
-            ListTagsForResource | {"ResourceARN":"arn:aws:cloudwatch:us-east-1:000000000000:alarm:json-target-none"}
-            ListMetricStreams   | {}
-            getMetricData       | {}
+            SetAlarmState       | {"AlarmName":"json-target-none","StateValue":"OK","StateReason":"test"} | 400 | UnsupportedOperation
+            PutDashboard        | {"DashboardName":"json-target-none","DashboardBody":"{}"} | 400 | UnsupportedOperation
+            ListTagsForResource | {"ResourceARN":"arn:aws:cloudwatch:us-east-1:000000000000:alarm:json-target-none"} | 404 | UnknownOperationException
+            ListMetricStreams   | {} | 404 | UnknownOperationException
+            getMetricData       | {} | 404 | UnknownOperationException
             """)
-    void operationsTheConsoleTargetDoesNotShareAreRefused(String operation, String body) {
-        json(CONSOLE_TARGET, operation, body).then().statusCode(400)
-                .body("__type", equalTo("UnsupportedOperation"));
+    void operationsTheConsoleTargetDoesNotShareAreRefused(String operation, String body,
+                                                        int status, String errorCode) {
+        json(CONSOLE_TARGET, operation, body).then().statusCode(status)
+                .body("__type", equalTo(errorCode));
     }
 
     @ParameterizedTest
@@ -254,19 +254,19 @@ class CloudWatchJsonTargetIntegrationTest {
         byte[] response = given().contentType("application/x-amz-cbor-1.1")
                 .header("Authorization", AUTHORIZATION)
                 .header("X-Amz-Target", CONSOLE_TARGET + "ListMetrics")
-                .body(new ObjectMapper(new CBORFactory()).writeValueAsBytes(Map.of()))
+                .body(JacksonConfig.cborMapper().writeValueAsBytes(Map.of()))
                 .post("/").then().statusCode(404).contentType("application/x-amz-cbor-1.1")
                 .extract().asByteArray();
 
         assertEquals("UnknownOperationException",
-                new ObjectMapper(new CBORFactory()).readTree(response).path("__type").asText());
+                JacksonConfig.cborMapper().readTree(response).path("__type").asString());
     }
 
     @Test
     void smithyRpcV2CannotNameTheConsoleService() throws Exception {
         given().contentType("application/cbor").header("smithy-protocol", "rpc-v2-cbor")
                 .header("Authorization", AUTHORIZATION)
-                .body(new ObjectMapper(new CBORFactory()).writeValueAsBytes(Map.of()))
+                .body(JacksonConfig.cborMapper().writeValueAsBytes(Map.of()))
                 .post("/service/CloudWatchVersion20130116/operation/ListMetrics")
                 .then().statusCode(404);
     }

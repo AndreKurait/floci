@@ -1,9 +1,8 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbCapacityMetrics;
 import io.floci.aws.services.dynamodb.DynamoDbMapOrder;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -21,6 +20,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -41,13 +42,25 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     private final DynamoDbStreamService streamService;
     private final DynamoDbTtlService ttlService;
     private final ObjectMapper objectMapper;
+    private final DynamoDbCapacityMetrics capacityMetrics;
+
+    public NativeDynamoDbBackend(NativeDynamoDbJsonHandler jsonHandler,
+                                 NativeDynamoDbStreamsJsonHandler streamsHandler,
+                                 NativeDynamoDbTableService tableService,
+                                 DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
+                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper) {
+        this(jsonHandler, streamsHandler, tableService, dynamoDbService, streamService,
+                ttlService, objectMapper, null);
+    }
 
     @Inject
     public NativeDynamoDbBackend(NativeDynamoDbJsonHandler jsonHandler,
                                  NativeDynamoDbStreamsJsonHandler streamsHandler,
                                  NativeDynamoDbTableService tableService,
                                  DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
-                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper) {
+                                 DynamoDbTtlService ttlService, ObjectMapper objectMapper,
+                                 DynamoDbCapacityMetrics capacityMetrics) {
+        this.capacityMetrics = capacityMetrics;
         this.jsonHandler = jsonHandler;
         this.streamsHandler = streamsHandler;
         this.tableService = tableService;
@@ -66,6 +79,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         ClientProxy.unwrap(dynamoDbService);
         ClientProxy.unwrap(streamService);
         ttlService.start();
+        if (capacityMetrics != null) {
+            capacityMetrics.start();
+        }
     }
 
     /** A native reset is always allowed. */
@@ -90,6 +106,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void stop() {
+        if (capacityMetrics != null) {
+            capacityMetrics.stop();
+        }
         ttlService.stop();
         dynamoDbService.stopKinesisForwarding();
     }

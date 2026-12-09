@@ -1,11 +1,9 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -13,8 +11,8 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -24,14 +22,20 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -75,6 +79,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     public static final String SCHEDULED_DELETION_ERROR_MESSAGE =
         "You can't perform this operation on the secret because it was marked for deletion.";
 
+    private final Clock clock;
     private final StorageBackend<String, Secret> store;
     private final int defaultRecoveryWindowDays;
     private final RegionResolver regionResolver;
@@ -160,7 +165,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays) {
         this(store, defaultRecoveryWindowDays, new RegionResolver("us-east-1", "000000000000"), null, // partition-literal: test-shaped constructor default
-                new ObjectMapper(), null);
+                JacksonConfig.jsonMapper(), null);
     }
 
     SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
@@ -178,6 +183,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                           RegionResolver regionResolver, LambdaService lambdaService,
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators) {
+        this(store, defaultRecoveryWindowDays, regionResolver, lambdaService, objectMapper, kmsService,
+                managedSecretRotators, Clock.systemUTC());
+    }
+
+    /** Package-private so tests can stamp and schedule secrets on a clock they control. */
+    SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
+                          RegionResolver regionResolver, LambdaService lambdaService,
+                          ObjectMapper objectMapper, KmsService kmsService,
+                          List<ManagedSecretRotator> managedSecretRotators, Clock clock) {
+        this.clock = clock;
         this.store = store;
         this.defaultRecoveryWindowDays = defaultRecoveryWindowDays;
         this.regionResolver = regionResolver;
@@ -265,7 +280,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
 
         String arn = buildSecretArn(region, name);
-        Instant now = Instant.now();
+        Instant now = clock.instant();
 
         // AWS creates the first version only when the request carries a value; a secret created
         // without one has no version until its first PutSecretValue.
@@ -327,8 +342,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
         }
 
-        version.setLastAccessedDate(Instant.now());
-        secret.setLastAccessedDate(Instant.now());
+        // AWS records the access as the UTC day, truncated to midnight.
+        Instant accessedDay = clock.instant().truncatedTo(ChronoUnit.DAYS);
+        version.setLastAccessedDate(accessedDay);
+        secret.setLastAccessedDate(accessedDay);
         // Deliberately not persist(): reading a secret is not a change to replicate, and pushing
         // the primary out to every replica on each read would rebuild them constantly and
         // clobber each replica's own last-accessed bookkeeping.
@@ -368,7 +385,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 }
             }
 
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             String newVersionId = clientRequestToken != null ? clientRequestToken : UUID.randomUUID().toString();
 
             List<String> stages;
@@ -426,9 +443,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                     version.setVersionStages(newStages);
                 }
 
-                List<String> newStages = new ArrayList<>(previousCurrent.getVersionStages());
-                newStages.add(AWSPREVIOUS);
-                previousCurrent.setVersionStages(newStages);
+                if (!stages.contains(AWSPREVIOUS)) {
+                    List<String> newStages = new ArrayList<>(previousCurrent.getVersionStages());
+                    newStages.add(AWSPREVIOUS);
+                    previousCurrent.setVersionStages(newStages);
+                }
             }
 
             SecretVersion newVersion = new SecretVersion();
@@ -465,6 +484,31 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return secret;
     }
 
+    /** Updates a service-owned secret's key and its owner's record together, restoring the secret on failure. */
+    public void updateManagedSecretKey(String secretId, String kmsKeyId, String region, Runnable storeOwner) {
+        Secret secret = resolveSecret(secretId, region);
+        synchronized (lockFor(secret.getArn())) {
+            Secret current = resolveSecret(secretId, region);
+            if (current.getOwningService() == null) {
+                throw new IllegalArgumentException("A managed secret must have an owning service");
+            }
+            Secret snapshot = objectMapper.rebuild().findAndAddModules().build().convertValue(current, Secret.class);
+            try {
+                updateSecret(secretId, null, kmsKeyId, region);
+                storeOwner.run();
+            } catch (RuntimeException failure) {
+                try {
+                    restoreManagedSecret(snapshot, region);
+                } catch (RuntimeException rollbackFailure) {
+                    if (rollbackFailure != failure) {
+                        failure.addSuppressed(rollbackFailure);
+                    }
+                }
+                throw failure;
+            }
+        }
+    }
+
     /**
      * Writes the description exactly as given, null included, which {@link #updateSecret} reads as
      * "keep". Only a CloudFormation update that drops the description calls it.
@@ -489,7 +533,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         synchronized (lockFor(secret.getArn())) {
             throwIfManagedRelease(secret.getArn());
             change.accept(secret);
-            secret.setLastChangedDate(Instant.now());
+            secret.setLastChangedDate(clock.instant());
 
             persist(secret, region);
             return secret;
@@ -579,6 +623,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             tags.put(tag.key(), tag.value() == null ? "" : tag.value());
         }
         return tags;
+    }
+
+    /**
+     * The resource policy of the secret stored under the full ARN {@code arn}, in the account and Region it names,
+     * whichever account asks, read as {@link #storedTags} reads its tags; empty when there is none, or the secret has
+     * no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        AwsArnUtils.Arn parsed = parseOrNull(arn);
+        String name = secretNameOrNull(parsed);
+        int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
+        if (named < 1 || name.charAt(named) != '-') {
+            return Optional.empty();
+        }
+        return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
+                .filter(candidate -> arn.equals(candidate.getArn()))
+                .map(Secret::getResourcePolicy);
     }
 
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */
@@ -941,8 +1002,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             credentialsChanged = true;
             synchronized (lockFor(secretArn)) {
                 putManagedRotationVersion(secret, UUID.randomUUID().toString(), previousCurrent, value);
-                secret.setLastChangedDate(Instant.now());
-                secret.setLastRotatedDate(Instant.now());
+                secret.setLastChangedDate(clock.instant());
+                secret.setLastRotatedDate(clock.instant());
                 persist(secret, region);
             }
         } catch (RuntimeException failure) {
@@ -1012,7 +1073,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (forceDelete) {
                 store.delete(storageKey);
                 LOG.infov("Force-deleted secret: {0}", secret.getName());
-                secret.setDeletedDate(Instant.now());
+                secret.setDeletedDate(clock.instant());
                 return secret;
             }
 
@@ -1024,7 +1085,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throwIfPendingDeletion(secret);
 
             int windowDays = (recoveryWindowInDays != null) ? recoveryWindowInDays : defaultRecoveryWindowDays;
-            Instant deletedDate = Instant.now().plusSeconds((long) windowDays * 86400);
+            Instant deletedDate = clock.instant().plusSeconds((long) windowDays * 86400);
             secret.setDeletedDate(deletedDate);
             store.put(storageKey, secret);
             LOG.infov("Scheduled deletion of secret: {0} at {1}", secret.getName(), deletedDate);
@@ -1213,7 +1274,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
 
             primary.setReplicationStatus(statuses);
-            primary.setLastChangedDate(Instant.now());
+            primary.setLastChangedDate(clock.instant());
             putSecret(region, primary);
             return primary;
         }
@@ -1251,6 +1312,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         replica.setLastChangedDate(primary.getLastChangedDate());
         replica.setLastRotatedDate(primary.getLastRotatedDate());
         replica.setRotationEnabled(primary.isRotationEnabled());
+        replica.setRotationConfigured(primary.isRotationConfigured());
         replica.setRotationLambdaArn(primary.getRotationLambdaArn());
         replica.setRotationRules(primary.getRotationRules());
         replica.setNextRotationDate(primary.getNextRotationDate());
@@ -1314,7 +1376,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
 
             primary.setReplicationStatus(statuses);
-            primary.setLastChangedDate(Instant.now());
+            primary.setLastChangedDate(clock.instant());
             putSecret(region, primary);
             return primary;
         }
@@ -1354,7 +1416,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
             throwIfManagedRelease(replica.getArn());
             replica.setPrimaryRegion(null);
-            replica.setLastChangedDate(Instant.now());
+            replica.setLastChangedDate(clock.instant());
             putSecret(region, replica);
 
             // Detach from the old primary too, so it stops syncing over the promoted copy and can
@@ -1588,11 +1650,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                     secret.setRotationRules(rotationRules);
                 }
                 secret.setRotationEnabled(true);
-                secret.setLastChangedDate(Instant.now());
+                secret.setLastChangedDate(clock.instant());
                 // Scheduled from now rather than from the rotation's completion on purpose: the
                 // rotation itself runs asynchronously and may fail, and a schedule that only advanced
                 // on success would leave the background sweep retrying it on every tick forever.
-                secret.setNextRotationDate(computeNextRotationDate(secret.getRotationRules(), Instant.now()));
+                secret.setNextRotationDate(computeNextRotationDate(secret.getRotationRules(), clock.instant()));
                 persist(secret, region);
                 rotationPrepared = true;
             }
@@ -1658,8 +1720,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                         synchronized (lockFor(secretArn)) {
                             Secret current = resolveSecret(secretArn, region);
                             putManagedRotationVersion(current, token, current.getCurrentVersionId(), newValue);
-                            current.setLastRotatedDate(Instant.now());
-                            current.setLastChangedDate(Instant.now());
+                            current.setLastRotatedDate(clock.instant());
+                            current.setLastChangedDate(clock.instant());
                             persist(current, region);
                         }
                         committed.set(1);
@@ -1746,7 +1808,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         rotated.setVersionId(token);
         rotated.setSecretString(secretString);
         rotated.setVersionStages(List.of(AWSCURRENT));
-        rotated.setCreatedDate(Instant.now());
+        rotated.setCreatedDate(clock.instant());
         secret.getVersions().put(token, rotated);
         secret.setCurrentVersionId(token);
     }
@@ -1817,7 +1879,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             // The schedule goes with the rotation; leaving it set would keep the background sweep
             // firing a rotation the caller just turned off.
             secret.setNextRotationDate(null);
-            secret.setLastChangedDate(Instant.now());
+            secret.setLastChangedDate(clock.instant());
             persist(secret, region);
 
             // AWSPENDING sitting on the AWSCURRENT version is the signature of a rotation that
@@ -1888,7 +1950,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
             synchronized (lockFor(secretArn)) {
                 Secret refreshed = resolveSecret(secretArn, region);
-                refreshed.setLastRotatedDate(Instant.now());
+                refreshed.setLastRotatedDate(clock.instant());
                 persist(refreshed, region);
             }
         } catch (Exception e) {
@@ -1910,7 +1972,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             SecretVersion pendingVersion = new SecretVersion();
             pendingVersion.setVersionId(clientRequestToken);
             pendingVersion.setVersionStages(List.of("AWSPENDING"));
-            pendingVersion.setCreatedDate(Instant.now());
+            pendingVersion.setCreatedDate(clock.instant());
             if (secret.getVersions() == null) {
                 secret.setVersions(new HashMap<>());
             }
@@ -2020,13 +2082,26 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         Map<String, List<String>> result = new HashMap<>();
         if (secret.getVersions() != null) {
             for (Map.Entry<String, SecretVersion> entry : secret.getVersions().entrySet()) {
-                result.put(entry.getKey(), entry.getValue().getVersionStages());
+                SecretVersion version = entry.getValue();
+                if (version.getSecretString() == null && version.getSecretBinary() == null) {
+                    continue;
+                }
+                result.put(entry.getKey(), version.getVersionStages());
             }
         }
         return result;
     }
 
     public BatchGetSecretValueResult batchGetSecretValue(List<String> secretIdList, String region) {
+        return batchGetSecretValue(secretIdList, region, secret -> { });
+    }
+
+    /**
+     * The secrets {@code secretIdList} names, each authorized by {@code authorizeEntry} once it resolves: a secret it
+     * refuses goes to the result's errors under the id it was requested as, as any other secret that cannot be read.
+     */
+    public BatchGetSecretValueResult batchGetSecretValue(List<String> secretIdList, String region,
+                                                         Consumer<Secret> authorizeEntry) {
         List<BatchSecretValue> secretValues = new ArrayList<>();
         List<BatchGetSecretValueError> errors = new ArrayList<>();
 
@@ -2037,6 +2112,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         for (String secretId : secretIdList) {
             try {
                 Secret secret = resolveSecret(secretId, region);
+                authorizeEntry.accept(secret);
                 if (secret.getDeletedDate() != null) {
                     errors.add(new BatchGetSecretValueError(secretId, "InvalidRequestException",
                             SCHEDULED_DELETION_ERROR_MESSAGE));
@@ -2222,7 +2298,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     private void validateKmsKey(String kmsKeyId, String region) {
         if (kmsService == null || kmsKeyId == null || kmsKeyId.isBlank()
-                || AWS_MANAGED_KEY.equals(kmsKeyId) || ("alias/" + AWS_MANAGED_KEY).equals(kmsKeyId)) {
+                || AWS_MANAGED_KEY.equals(kmsKeyId) || (KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY).equals(kmsKeyId)) {
             return;
         }
 
@@ -2331,7 +2407,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     private String buildSecretArn(String region, String name) {
         String suffix = randomSuffix();
-        return regionResolver.buildArn("secretsmanager", region, "secret:" + name + "-" + suffix);
+        return regionResolver.buildArn("secretsmanager", region, SecretsManagerResourceType.SECRET.prefix() + name + "-" + suffix);
     }
 
     /** {@link AwsArnUtils#parse} result, or {@code null} when the value is not an ARN. */
@@ -2348,7 +2424,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * second split because a name may itself contain colons, or {@code null} for any other ARN.
      */
     private static String secretNameOrNull(AwsArnUtils.Arn arn) {
-        String secretResourcePrefix = "secret:";
+        String secretResourcePrefix = SecretsManagerResourceType.SECRET.prefix();
         if (arn == null || !"secretsmanager".equals(arn.service())
                 || !arn.resource().startsWith(secretResourcePrefix)) {
             return null;
@@ -2389,7 +2465,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             resources.add(new ExplorerResource(
                     arn, "secretsmanager:secret", "secretsmanager",
                     parsed.region(), parsed.accountId(),
-                    secret.getCreatedDate() != null ? secret.getCreatedDate() : Instant.now(),
+                    secret.getCreatedDate() != null ? secret.getCreatedDate() : clock.instant(),
                     tags));
         }
         return resources;

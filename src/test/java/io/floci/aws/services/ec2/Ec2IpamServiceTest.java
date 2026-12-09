@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.AsnAssociation;
 import io.floci.aws.services.ec2.model.Ipam;
 import io.floci.aws.services.ec2.model.IpamPool;
@@ -13,6 +12,7 @@ import io.floci.aws.services.ec2.model.IpamPoolCidr;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -272,6 +272,45 @@ class Ec2IpamServiceTest {
         service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), "10.0.0.0/12");
         assertThrows(AwsException.class,
                 () -> service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), "192.168.0.0/16"));
+    }
+
+    @Test
+    void spaceOfTheSourcePoolIsProvisionedToOneChildOnly() {
+        IpamPool parent = poolWith("10.0.0.0/8");
+        String scopeId = service.describeIpamPools(REGION, List.of(parent.getIpamPoolId()), List.of())
+                .get(0).getIpamScopeId();
+        IpamPool first = service.createIpamPool(REGION, scopeId, REGION, parent.getIpamPoolId(), "ipv4", "first");
+        IpamPool second = service.createIpamPool(REGION, scopeId, REGION, parent.getIpamPoolId(), "ipv4", "second");
+        service.provisionIpamPoolCidr(REGION, first.getIpamPoolId(), "10.0.0.0/16");
+
+        AwsException sameBlock = assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, second.getIpamPoolId(), "10.0.0.0/16"));
+        AwsException insideIt = assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, second.getIpamPoolId(), "10.0.4.0/24"));
+
+        assertEquals("InvalidParameterValue", sameBlock.getErrorCode());
+        assertEquals("InvalidParameterValue", insideIt.getErrorCode());
+        assertTrue(service.getIpamPoolCidrs(REGION, second.getIpamPoolId()).isEmpty());
+        service.provisionIpamPoolCidr(REGION, second.getIpamPoolId(), "10.1.0.0/16");
+        assertEquals("10.0.0.0/24",
+                service.allocateIpamPoolCidr(REGION, first.getIpamPoolId(), 24, null, null).getCidr());
+        assertEquals("10.1.0.0/24",
+                service.allocateIpamPoolCidr(REGION, second.getIpamPoolId(), 24, null, null).getCidr());
+    }
+
+    @Test
+    void spaceAllocatedFromTheSourcePoolIsNotProvisionedToAChild() {
+        IpamPool parent = poolWith("10.0.0.0/8");
+        String scopeId = service.describeIpamPools(REGION, List.of(parent.getIpamPoolId()), List.of())
+                .get(0).getIpamScopeId();
+        IpamPool child = service.createIpamPool(REGION, scopeId, REGION, parent.getIpamPoolId(), "ipv4", "child");
+        service.allocateIpamPoolCidr(REGION, parent.getIpamPoolId(), null, "10.0.0.0/24", null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), "10.0.0.0/16"));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertTrue(service.getIpamPoolCidrs(REGION, child.getIpamPoolId()).isEmpty());
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
@@ -11,6 +12,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.KeyPair;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
@@ -18,6 +20,8 @@ import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.model.Vpc;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -28,13 +32,16 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.SshPublicKeysTest.withTrailing;
@@ -61,6 +68,109 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class Ec2QueryHandlerTest {
+    @ParameterizedTest
+    @CsvSource(value = {"us-east-1b,us-east-1c,us-east-1b", "NULL,us-east-1c,us-east-1c",
+            "'',us-east-1c,us-east-1c", "'   ',us-east-1c,us-east-1c", "us-east-1b,NULL,us-east-1b",
+            "NULL,NULL,NULL"}, nullValues = "NULL")
+    void runInstancesForwardsRequestZoneBeforeTemplateZone(String requestZone, String templateZone,
+                                                          String expectedZone) {
+        AtomicReference<String> forwarded = new AtomicReference<>("not invoked");
+        Ec2Service service = mock(Ec2Service.class, invocation -> {
+            if (invocation.getMethod().getName().equals("runInstances")) {
+                forwarded.set(invocation.getArgument(15));
+                return new Reservation();
+            }
+            return Answers.RETURNS_DEFAULTS.answer(invocation);
+        });
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("MinCount", "1");
+        params.putSingle("MaxCount", "1");
+        params.putSingle("ImageId", "ami-test");
+        params.putSingle("InstanceType", "t3.micro");
+        if (requestZone != null) {
+            params.putSingle("Placement.AvailabilityZone", requestZone);
+        }
+        if (templateZone != null) {
+            params.putSingle("LaunchTemplate.LaunchTemplateId", "lt-test");
+            LaunchTemplateData data = new LaunchTemplateData();
+            LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+            placement.setAvailabilityZone(templateZone);
+            data.setPlacement(placement);
+            when(service.resolveRunInstancesLaunchTemplateData("us-east-1", "lt-test", null, null, true))
+                    .thenReturn(data);
+        }
+        Response response = handler(service).handle("RunInstances", params, "us-east-1");
+        assertEquals(200, response.getStatus(), response.getEntity().toString());
+        assertEquals(expectedZone, forwarded.get());
+    }
+
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void describeInstanceBlockDeviceOmitsMissingAttachmentTime(boolean timestamp) {
+        Ec2Service service = mock(Ec2Service.class);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-test");
+        instance.setRegion("us-east-1");
+        instance.setLaunchTime(Instant.parse("2026-10-20T00:00:00Z"));
+        Reservation reservation = new Reservation();
+        reservation.getInstances().add(instance);
+        VolumeAttachment attachment = new VolumeAttachment();
+        attachment.setDevice("/dev/xvdf");
+        attachment.setVolumeId("vol-test");
+        attachment.setState("attached");
+        if (timestamp) {
+            attachment.setAttachTime(instance.getLaunchTime());
+        }
+        when(service.describeInstances("us-east-1", List.of(), List.of(), false, null, null))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
+        when(service.instanceVolumeAttachments(List.of(instance))).thenReturn(Map.of("i-test", List.of(attachment)));
+
+        Response response = handler(service).handle("DescribeInstances", new MultivaluedHashMap<>(), "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        String xml = response.getEntity().toString();
+        assertTrue(xml.contains("<volumeId>vol-test</volumeId>"));
+        assertEquals(timestamp, xml.contains("<attachTime>"));
+        if (timestamp) {
+            assertTrue(xml.contains("<attachTime>2026-10-20T00:00:00.000Z</attachTime>"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"LaunchTemplateVersion", "Versions"})
+    void describeLaunchTemplateVersionsReadsIndexedSelectors(String prefix) {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("LaunchTemplateId", "lt-test");
+        params.putSingle(prefix + ".1", "$Default");
+        params.putSingle(prefix + ".2", "1");
+        params.putSingle(prefix + ".3", "$Latest");
+
+        Response response = handler(service).handle("DescribeLaunchTemplateVersions", params, "eu-west-1");
+
+        assertEquals(200, response.getStatus());
+        verify(service).describeLaunchTemplateVersions(
+                "eu-west-1", "lt-test", null, List.of("$Default", "1", "$Latest"), null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "invalid"})
+    void explicitlyInvalidVolumeIopsIsRefusedBeforeServiceMutation(String iops) {
+        Ec2Service service = mock(Ec2Service.class);
+        Volume volume = new Volume();
+        volume.setVolumeId("vol-test");
+        when(service.createVolume(any(), any(), any(), anyInt(), anyBoolean(), anyInt(), any(), any(), anyList()))
+                .thenReturn(volume);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("AvailabilityZone", "us-east-1a");
+        params.putSingle("Size", "10");
+        params.putSingle("VolumeType", "gp3");
+        params.putSingle("Iops", iops);
+        Response response = handler(service).handle("CreateVolume", params, "us-east-1");
+        assertInvalidParameterValue(response, "Iops");
+        verifyNoInteractions(service);
+    }
 
     @Test
     void describeInstanceTypesOmitsUnknownProcessorManufacturer() {
@@ -222,7 +332,7 @@ class Ec2QueryHandlerTest {
         Ec2Service service = mock(Ec2Service.class);
         Subnet subnet = new Subnet();
         subnet.setSubnetId("subnet-test");
-        when(service.createSubnet("us-east-1", "vpc-test", "10.38.1.0/24", null, null, null))
+        when(service.createSubnet("us-east-1", "vpc-test", "10.38.1.0/24", null, null, null, false))
                 .thenReturn(subnet);
         MultivaluedMap<String, String> params = createSubnetParams("10.38.1.0/24");
         params.putSingle(prefix + ".1.ResourceType", "subnet");
@@ -284,7 +394,7 @@ class Ec2QueryHandlerTest {
         Ec2Service service = mock(Ec2Service.class);
         Vpc vpc = new Vpc();
         vpc.setVpcId("vpc-test");
-        when(service.createVpc("us-east-1", "10.38.0.0/16", false, false, null)).thenReturn(vpc);
+        when(service.createVpc("us-east-1", "10.38.0.0/16", false, false, null, false)).thenReturn(vpc);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("CidrBlock", "10.38.0.0/16");
         params.putSingle("TagSpecification.1.ResourceType", "vpc");
@@ -435,7 +545,7 @@ class Ec2QueryHandlerTest {
         Image image = new Image();
         image.setImageId("ami-0123456789abcdef2");
         image.setBlockDeviceMappings(List.of(deviceMapping("/dev/sda1", "snap-0123456789abcdef3")));
-        when(service.copyImage(eq("us-east-1"), eq("us-west-2"), eq("ami-source"), eq("name"), isNull(), eq(false),
+        when(service.copyImage(eq("us-east-1"), eq("us-west-2"), eq("ami-source"), eq("name"), isNull(), eq(false), eq(false),
                 anyList())).thenReturn(image);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("SourceRegion", "us-west-2");
@@ -527,7 +637,7 @@ class Ec2QueryHandlerTest {
         Ec2Service service = mock(Ec2Service.class);
         Subnet subnet = new Subnet();
         subnet.setSubnetId("subnet-test");
-        when(service.createSubnet("us-east-1", "vpc-test", "10.42.1.0/24", null, null, null))
+        when(service.createSubnet("us-east-1", "vpc-test", "10.42.1.0/24", null, null, null, false))
                 .thenReturn(subnet);
         IllegalStateException taggingFailure = new IllegalStateException("tag storage failed");
         doThrow(taggingFailure).when(service).createTags(eq("us-east-1"), eq(List.of("subnet-test")),
@@ -664,11 +774,54 @@ class Ec2QueryHandlerTest {
         verifyNoInteractions(service);
     }
 
-    @Test
-    void aSecurityGroupDryRunWithoutAVpcIdNeedsTheDefaultVpcToExist() {
+    /**
+     * A dry-run describe answers before it calls the service: the service call seeds the account's default
+     * resources (and, for capacity reservations, reconciles state), which a dry run must not do.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeRouteTables", "DescribeNetworkAcls", "DescribeNatGateways",
+            "DescribeNetworkInterfaces", "DescribeCapacityReservations", "DescribeInstanceTypes",
+            "DescribePrefixLists", "DescribeManagedPrefixLists", "DescribeVpcEndpointServices",
+            "DescribeTransitGateways", "DescribeTransitGatewayVpcAttachments", "DescribeTransitGatewayAttachments",
+            "DescribeTransitGatewayConnects", "DescribeTransitGatewayPeeringAttachments",
+            "DescribeTransitGatewayRouteTables"})
+    void aDryRunDescribeAnswersBeforeCallingTheService(String action) {
         Ec2Service service = mock(Ec2Service.class);
-        when(service.requireSecurityGroupVpc("us-east-1", null)).thenThrow(new AwsException(
-                "InvalidVpcID.NotFound", "The vpc ID '" + Ec2Service.defaultVpcId("us-east-1", "000000000000") + "' does not exist", 400));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("DryRun", "true");
+
+        Response response = handler(service).handle(action, params, "us-east-1");
+
+        assertEquals(412, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("<Code>DryRunOperation</Code>"));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void aDryRunDescribeClientVpnEndpointsAnswersBeforeLookingUpTheEndpoint() {
+        Ec2Service service = mock(Ec2Service.class);
+        Ec2ClientVpnService clientVpn = mock(Ec2ClientVpnService.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("DryRun", "true");
+        params.putSingle("ClientVpnEndpointId.1", "cvpn-endpoint-0123456789abcdef0");
+
+        Response response = new Ec2QueryHandler(
+                service, mock(EmulatorConfig.class), mock(FlowLogService.class),
+                mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn,
+                null, null, null)
+                .handle("DescribeClientVpnEndpoints", params, "us-east-1");
+
+        assertEquals(412, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("<Code>DryRunOperation</Code>"));
+        verifyNoInteractions(clientVpn);
+    }
+
+    @Test
+    void aSecurityGroupDryRunDelegatesWithoutSeedingTheDefaultVpc() {
+        Ec2Service service = mock(Ec2Service.class);
+        when(service.createSecurityGroup("us-east-1", "test", "test", null, true)).thenThrow(new AwsException(
+                "DryRunOperation", "Request would have succeeded, but DryRun flag is set", 412));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("GroupName", "test");
         params.putSingle("GroupDescription", "test");
@@ -676,8 +829,8 @@ class Ec2QueryHandlerTest {
 
         Response response = handler(service).handle("CreateSecurityGroup", params, "us-east-1");
 
-        assertEquals(400, response.getStatus());
-        assertTrue(response.getEntity().toString().contains("<Code>InvalidVpcID.NotFound</Code>"));
+        assertEquals(412, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("<Code>DryRunOperation</Code>"));
         verify(service, never()).createSecurityGroup(any(), any(), any(), any());
     }
 
@@ -703,7 +856,8 @@ class Ec2QueryHandlerTest {
         node.getNetworkInterfaces().add(eni);
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
-        when(service.describeInstances(eq("us-east-1"), anyList(), anyList())).thenReturn(List.of(reservation));
+        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean(), isNull(), isNull()))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
 
         String prefixSet = "<ipv4PrefixSet><item><ipv4Prefix>10.60.0.224/28</ipv4Prefix></item>"
                 + "<item><ipv4Prefix>10.60.0.208/28</ipv4Prefix></item></ipv4PrefixSet>";

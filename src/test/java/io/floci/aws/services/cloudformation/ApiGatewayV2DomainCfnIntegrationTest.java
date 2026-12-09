@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
@@ -14,6 +14,9 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -61,7 +64,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
     private static final String CDK_DOMAIN = "cdk." + ZONE;
     private static final String CDK_REST_DOMAIN = "rest.apigwv2-rest-cfn-it.example.com";
     private static final String BACKEND_BODY = "reached the integration";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * The domain, mapping key, mapped stage, certificate name and tag value are parameters, so one
@@ -333,8 +336,13 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         String stack = "apigwv2-domain-retain";
         String domain = "api.retain." + ZONE;
         String renamed = "gateway.retain." + ZONE;
+        // The retained domain still uses the stack's certificate, and ACM refuses to delete a certificate in use
+        // (DeleteCertificate: ResourceInUseException), so on AWS the stack delete would end DELETE_FAILED unless the
+        // certificate is retained too.
         String template = TEMPLATE.replace("\"Type\": \"AWS::ApiGatewayV2::DomainName\",",
-                "\"Type\": \"AWS::ApiGatewayV2::DomainName\", \"UpdateReplacePolicy\": \"Retain\",");
+                "\"Type\": \"AWS::ApiGatewayV2::DomainName\", \"UpdateReplacePolicy\": \"Retain\",")
+            .replace("\"Type\": \"AWS::CertificateManager::Certificate\",",
+                "\"Type\": \"AWS::CertificateManager::Certificate\", \"DeletionPolicy\": \"Retain\",");
         cloudFormation(stack, "CreateStack", template, parameters(domain, "v1", "$default", "first", "created"));
         describeStacks(stack, "CREATE_COMPLETE");
 
@@ -470,8 +478,8 @@ class ApiGatewayV2DomainCfnIntegrationTest {
             ((ObjectNode) template.get("Outputs")).remove("MappingRef");
             ((ObjectNode) template.get("Outputs")).remove("MappingId");
             return template.toString();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

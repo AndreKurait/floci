@@ -1,8 +1,10 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,7 +55,15 @@ public class LambdaExecutionRoleCredentials {
      * the existing container credential fallback rather than becoming an implicit deny-all caller.
      */
     public Optional<SessionCreds> forFunction(LambdaFunction function) {
-        return forRole(function.getRole(), sessionAccountId(function), function.getFunctionName());
+        Optional<SessionCreds> credentials = forRole(
+                function.getRole(), sessionAccountId(function), function.getFunctionName());
+        if (credentials.isPresent()) {
+            LambdaExecutionBinding binding = binding(function);
+            if (binding != null) {
+                iamService.bindLambdaExecution(sessionAccountId(function), credentials.get().accessKeyId(), binding);
+            }
+        }
+        return credentials;
     }
 
     /** A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}. */
@@ -76,7 +86,7 @@ public class LambdaExecutionRoleCredentials {
         String roleName;
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
                 return Optional.empty();
             }
             roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
@@ -93,15 +103,59 @@ public class LambdaExecutionRoleCredentials {
             return Optional.empty();
         }
 
-        SessionCreds credentials = new SessionCreds(
-                "ASIA" + random(UPPER_ALPHANUMERIC, 16),
-                random(SECRET_CHARACTERS, 40),
-                random(SECRET_CHARACTERS, 200));
+        SessionCreds credentials = mint();
         String assumedRoleId = role.get().getRoleId() != null ? role.get().getRoleId() + ":" + functionName : null;
         iamService.registerLambdaExecutionRoleSession(
                 functionAccountId, credentials.accessKeyId(), credentials.secretAccessKey(),
                 credentials.sessionToken(), roleArn, functionName, assumedRoleId, sessionPolicy);
         return Optional.of(credentials);
+    }
+
+    /** Bind before start so init-time AssumeRole can retain provenance; verification still requires running. */
+    public void bindContainer(LambdaFunction function, String accessKey, String containerId) {
+        LambdaExecutionBinding binding = binding(function);
+        if (binding != null) {
+            iamService.bindLambdaExecution(sessionAccountId(function), accessKey, binding.withContainer(containerId));
+        }
+    }
+
+    public void bindStartedContainer(LambdaFunction function, String accessKey, String containerId, String startedAt) {
+        LambdaExecutionBinding binding = binding(function);
+        if (binding != null) {
+            iamService.bindLambdaExecution(sessionAccountId(function), accessKey,
+                    binding.withContainer(containerId).withStartedAt(startedAt));
+        }
+    }
+
+    private static LambdaExecutionBinding binding(LambdaFunction function) {
+        if (function.isHotReload() || function.getFunctionArn() == null || function.getCodeSha256() == null) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(function.getFunctionArn());
+        return new LambdaExecutionBinding(sessionAccountId(function), arn.region(), function.getFunctionName(),
+                function.getFunctionArn(), function.getVersion() == null ? "$LATEST" : function.getVersion(),
+                function.getRole(), function.getCodeSha256(), function.getRevisionId(), null, null);
+    }
+
+    /**
+     * A session of {@code accountId}'s root that assumes no role, as GetSessionToken mints for the root, for a
+     * workload that runs with IAM enforcement off and a role IAM does not hold. It acts as the account's fallback
+     * credentials do, and its own access key tells its calls apart from every other caller of the account.
+     * Revoked with {@link #unregister}, or by the startup sweep when the process stopped before revoking it.
+     */
+    public SessionCreds forAccount(String accountId) {
+        SessionCreds credentials = mint();
+        iamService.registerWorkloadAccountSession(accountId, credentials.accessKeyId(),
+                credentials.secretAccessKey(), credentials.sessionToken());
+        return credentials;
+    }
+
+    private static SessionCreds mint() {
+        return new SessionCreds(
+                "ASIA" + random(UPPER_ALPHANUMERIC, 16),
+                random(SECRET_CHARACTERS, 40),
+                random(SECRET_CHARACTERS, 200));
+
     }
 
     public void unregister(String accountId, String accessKeyId) {

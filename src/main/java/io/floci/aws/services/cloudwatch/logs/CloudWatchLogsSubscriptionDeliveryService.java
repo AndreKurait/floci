@@ -1,35 +1,37 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -57,6 +59,7 @@ public class CloudWatchLogsSubscriptionDeliveryService {
     private final FirehoseService firehoseService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final CloudWatchLogsSubscriptionAdmissionService admission;
 
     @Inject
     public CloudWatchLogsSubscriptionDeliveryService(CloudWatchLogsService logsService,
@@ -64,13 +67,15 @@ public class CloudWatchLogsSubscriptionDeliveryService {
                                                      KinesisService kinesisService,
                                                      FirehoseService firehoseService,
                                                      RegionResolver regionResolver,
-                                                     ObjectMapper objectMapper) {
+                                                     ObjectMapper objectMapper,
+                                                     CloudWatchLogsSubscriptionAdmissionService admission) {
         this.store = logsService.subscriptionFilterStore();
         this.lambdaService = lambdaService;
         this.kinesisService = kinesisService;
         this.firehoseService = firehoseService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.admission = Objects.requireNonNull(admission);
     }
 
     @RegisterForReflection
@@ -127,11 +132,12 @@ public class CloudWatchLogsSubscriptionDeliveryService {
         FilterPattern pattern = FilterPattern.parse(filter.getFilterPattern());
         List<SubscriptionLogEvent> matching = new ArrayList<>();
         for (LogEvent logEvent : event.events()) {
-            if (pattern.match(logEvent.getMessage()).matched()) {
+            String message = logEvent.messageForFilter(Boolean.TRUE.equals(filter.getApplyOnTransformedLogs()));
+            if (message != null && pattern.match(message).matched()) {
                 matching.add(new SubscriptionLogEvent(
                         logEvent.getEventId(),
                         logEvent.getTimestamp(),
-                        logEvent.getMessage()));
+                        message));
             }
         }
         if (matching.isEmpty()) {
@@ -152,6 +158,13 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             return;
         }
 
+        if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(destinationArn)) {
+            deliverChunks(filter, event, account, matching, gzipped -> admission.deliverLogical(destinationArn,
+                    event.logGroupName(), event.region(), account, gzipped,
+                    "Random".equals(filter.getDistribution()) ? UUID.randomUUID().toString() : event.logStreamName()));
+            return;
+        }
+
         // Direct cross-account delivery without a Logs Destination (PutDestination) is unauthorized in AWS
         if (!arn.accountId().isBlank() && !arn.accountId().equals(account)) {
             LOG.warnv("Cross-account subscription delivery is unauthorized without a Logs destination: destinationAccount={0}, groupAccount={1}",
@@ -169,6 +182,7 @@ public class CloudWatchLogsSubscriptionDeliveryService {
                         destinationArn, event.logStreamName(), event.logGroupName());
                 return;
             }
+            admission.validate(destinationArn, event.logGroupName(), event.region(), account);
             deliverChunks(filter, event, account, matching, gzipped -> deliverToLambda(destinationArn, gzipped));
         } else if ("kinesis".equals(service)) {
             deliverChunks(filter, event, account, matching, gzipped ->
@@ -277,7 +291,7 @@ public class CloudWatchLogsSubscriptionDeliveryService {
         deliverSlice(filter, event, account, slice.subList(mid, slice.size()), consumer);
     }
 
-    private void deliverToLambda(String functionArn, byte[] gzippedBytes) throws JsonProcessingException {
+    private void deliverToLambda(String functionArn, byte[] gzippedBytes) {
         if (lambdaService == null) {
             LOG.warnv("Cannot deliver to Lambda; service not available: {0}", functionArn);
             return;
@@ -296,8 +310,8 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             LOG.warnv("Cannot deliver to Kinesis; service not available: {0}", arn);
             return;
         }
-        String streamName = arn.resource().startsWith("stream/")
-                ? arn.resource().substring("stream/".length()) : arn.resource();
+        String streamName = arn.resource().startsWith(KinesisResourceType.STREAM.prefix())
+                ? arn.resource().substring(KinesisResourceType.STREAM.prefix().length()) : arn.resource();
         String partitionKey = "Random".equalsIgnoreCase(filter.getDistribution())
                 ? UUID.randomUUID().toString()
                 : (logStreamName != null ? logStreamName : "");
@@ -311,8 +325,8 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             LOG.warnv("Cannot deliver to Firehose; service not available: {0}", arn);
             return;
         }
-        String streamName = arn.resource().startsWith("deliverystream/")
-                ? arn.resource().substring("deliverystream/".length()) : arn.resource();
+        String streamName = arn.resource().startsWith(FirehoseResourceType.DELIVERY_STREAM.prefix())
+                ? arn.resource().substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length()) : arn.resource();
         Record record = new Record(gzippedBytes);
         firehoseService.putRecord(targetAccount, targetRegion, streamName, record);
         LOG.debugv("Subscription filter delivered to Firehose delivery stream: {0}", streamName);

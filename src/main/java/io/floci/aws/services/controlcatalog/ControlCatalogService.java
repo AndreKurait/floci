@@ -1,10 +1,5 @@
 package io.floci.aws.services.controlcatalog;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Resettable;
@@ -13,6 +8,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.controlcatalog.model.ControlDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 public class ControlCatalogService implements Resettable {
     private static final String GLOBAL_PARTITION = "000000000000";
     private static final Pattern CONTROL_ARN = Pattern.compile(
-            "^arn:(aws(?:[-a-z]*)?):(controlcatalog|controltower):([a-zA-Z0-9-]*)::control/([0-9a-zA-Z_\\-]+)$");
+            "^arn:(aws(?:[-a-z]*)?):(controlcatalog|controltower):([a-zA-Z0-9-]*)::" + ControlCatalogResourceType.CONTROL.prefix() + "([0-9a-zA-Z_\\-]+)$");
     private static final String SCP = "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY";
     private static final String RCP = "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY";
     private static final String CONFIG_RULE = "AWS::Config::ConfigRule";
@@ -64,7 +64,7 @@ public class ControlCatalogService implements Resettable {
         ObjectNode response = objectMapper.createObjectNode();
         String responseArn = definition.globalIdentifier() == null
                 ? controlArn
-                : AwsArnUtils.Arn.global(partition, "controlcatalog", "", "control/" + definition.globalIdentifier())
+                : AwsArnUtils.Arn.global(partition, "controlcatalog", "", ControlCatalogResourceType.CONTROL.prefix() + definition.globalIdentifier())
                         .toString();
         response.put("Arn", responseArn);
         response.set("Aliases", stringArray(definition.aliases()));
@@ -141,7 +141,7 @@ public class ControlCatalogService implements Resettable {
         ArrayNode controls = response.putArray("Controls");
         for (ControlDefinition definition : definitions.subList(offset, end)) {
             ObjectNode item = controls.addObject();
-            item.put("Arn", AwsArnUtils.Arn.global(partition, "controlcatalog", "", "control/" + definition.globalIdentifier()).toString());
+            item.put("Arn", AwsArnUtils.Arn.global(partition, "controlcatalog", "", ControlCatalogResourceType.CONTROL.prefix() + definition.globalIdentifier()).toString());
             item.set("Aliases", stringArray(definition.aliases()));
             item.put("Name", definition.name());
             item.put("Description", definition.description());
@@ -186,10 +186,10 @@ public class ControlCatalogService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isArray() || node.size() != 1 || !node.get(0).isTextual()) {
+        if (!node.isArray() || node.size() != 1 || !node.get(0).isString()) {
             throw validation(field + " must contain exactly one string value.");
         }
-        String value = node.get(0).textValue();
+        String value = node.get(0).stringValue(null);
         if (!pattern.matcher(value).matches()) {
             throw validation(field + " contains an invalid value.");
         }
@@ -228,10 +228,10 @@ public class ControlCatalogService implements Resettable {
 
     private String requireControlArn(JsonNode request) {
         JsonNode value = request == null ? null : request.get("ControlArn");
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw validation("ControlArn is required.");
         }
-        String controlArn = value.textValue();
+        String controlArn = value.stringValue(null);
         if (controlArn.length() < 34 || controlArn.length() > 2048) {
             throw validation("ControlArn must be between 34 and 2048 characters.");
         }

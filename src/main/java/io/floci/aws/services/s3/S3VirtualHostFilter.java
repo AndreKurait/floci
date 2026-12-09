@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -25,7 +26,9 @@ import jakarta.ws.rs.ext.Provider;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -38,6 +41,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     private final String baseHostname;
     private final Instance<S3Service> s3ServiceInstance;
+    private final RequestContext requestState;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -76,13 +80,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     @Inject
     public S3VirtualHostFilter(EmulatorConfig config, ContainerDetector containerDetector,
-                               Instance<S3Service> s3ServiceInstance) {
+                               Instance<S3Service> s3ServiceInstance, RequestContext requestState) {
         this.baseHostname = config.hostname()
                 .orElseGet(() -> containerDetector.isRunningInContainer()
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = requestState;
     }
 
     S3VirtualHostFilter() {
@@ -93,12 +98,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
         this.s3ServiceInstance = null;
+        this.requestState = new RequestContext();
     }
 
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
         this.s3ServiceInstance = s3ServiceInstance;
+        this.requestState = new RequestContext();
     }
 
     /**
@@ -195,6 +202,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 .build();
 
         requestContext.setProperty(ORIGINAL_REQUEST_URI_PROPERTY, uri);
+        requestState.setS3VirtualHostBucket(bucket);
         RequestUriRewrite.apply(requestContext, newUri);
     }
 
@@ -674,6 +682,39 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             return true;
         }
         return false;
+    }
+
+    /** The bucket a virtual-hosted {@code host} names, under Floci's own hosts or an AWS S3 one; null if none. */
+    String bucketOf(String host) {
+        return extractBucket(host, baseHostname, serviceHostSuffixes);
+    }
+
+    /**
+     * The virtual-hosted authorities under Floci's own endpoint hosts that this filter routes to {@code bucket}:
+     * {@code <bucket>.<host>}, {@code <bucket>.s3.<host>} and {@code <bucket>.s3.<region>.<host>} for every endpoint
+     * host, each bare and with every port in {@code ports}. These are the hosts a client configured with Floci's
+     * endpoint signs a presigned request for.
+     */
+    Set<String> flociBucketAuthorities(String bucket, String region, Set<Integer> ports) {
+        Set<String> endpointHosts = new LinkedHashSet<>(serviceHostSuffixes);
+        if (baseHostname != null) {
+            endpointHosts.add(baseHostname.toLowerCase(Locale.ROOT));
+        }
+        List<String> qualifiers = region == null ? List.of("", "s3.") : List.of("", "s3.", "s3." + region + ".");
+        Set<String> authorities = new LinkedHashSet<>();
+        for (String endpointHost : endpointHosts) {
+            for (String qualifier : qualifiers) {
+                String host = bucket + "." + qualifier + endpointHost;
+                if (!bucket.equals(extractBucket(host, baseHostname, serviceHostSuffixes))) {
+                    continue;
+                }
+                authorities.add(host);
+                for (Integer port : ports) {
+                    authorities.add(host + ":" + port);
+                }
+            }
+        }
+        return authorities;
     }
 
     /** Extracts the hostname (without scheme or port) from a URL string. */

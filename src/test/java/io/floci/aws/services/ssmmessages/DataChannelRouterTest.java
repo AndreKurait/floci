@@ -8,6 +8,7 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.UpgradeRejectedException;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.net.InetAddress;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +33,7 @@ class DataChannelRouterTest {
 
     private final Vertx vertx = Vertx.vertx();
     private final HttpClient client = vertx.createHttpClient();
+    private final WebSocketClient webSockets = vertx.createWebSocketClient();
     private int port;
 
     @BeforeEach
@@ -42,7 +45,7 @@ class DataChannelRouterTest {
                 new RejectingHandler("duplicate-session", 401),
                 new RejectingHandler("duplicate-session", 403))).init(router);
         router.route().handler(context -> context.response().setStatusCode(204).end());
-        port = await(vertx.createHttpServer().requestHandler(router).listen(0)).actualPort();
+        port = await(vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())).actualPort();
     }
 
     @AfterEach
@@ -75,7 +78,7 @@ class DataChannelRouterTest {
 
     private int rejectedUpgradeStatus(String sessionId) {
         ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> await(client.webSocket(port, "localhost", path(sessionId))));
+                () -> await(webSockets.connect(port, "localhost", path(sessionId))));
         return assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus();
     }
 

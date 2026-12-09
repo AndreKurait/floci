@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
+import java.util.Objects;
+
 /**
  * Holds per-request derived values, account ID, region and partition, extracted from the
  * incoming AWS credential and Authorization header. Populated by
@@ -14,14 +16,44 @@ public class RequestContext {
     private String region;
     private String partition;
     private String accessKeyId;
+    private String signatureVerifiedAccessKeyId;
     private String sessionToken;
+    /** Set only after the native SigV4 header verifier authenticates this request. */
+    private VerifiedRequestCredential verifiedSession;
+    private String verifiedSecret;
+    private String verifiedToken;
+
     private Boolean iamGovernanceBypass;
+    private String s3VirtualHostBucket;
     /**
      * What this request's MFA members amounted to, or null until something asks. Held here because
      * the enforcement filter and the STS operation both read it and a code is spent when it
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
+    /** Dispatch must keep the service snapshot that passed this request's permission checks. */
+    private AuthorizedRequestSnapshot authorizedSnapshot;
+
+    /** Authentication provenance, distinct from an account-scoped internal request. */
+    public boolean isSignatureVerifiedFor(String accessKey) {
+        return accessKey != null && accessKey.equals(signatureVerifiedAccessKeyId);
+    }
+
+    /** Only the signature filter in this package records a successful verification. */
+    void recordVerifiedSignature(String accessKey) {
+        signatureVerifiedAccessKeyId = accessKey;
+    }
+
+    public VerifiedRequestCredential getVerifiedSession() {
+        return verifiedSession != null && Objects.equals(verifiedSecret, verifiedSession.getSecretAccessKey())
+                && Objects.equals(verifiedToken, verifiedSession.getSessionToken()) ? verifiedSession : null;
+    }
+
+    public void setVerifiedSession(VerifiedRequestCredential session, String secret, String token) {
+        verifiedSession = session;
+        verifiedSecret = secret;
+        verifiedToken = token;
+    }
 
     public String getAccountId() {
         return accountId;
@@ -88,5 +120,26 @@ public class RequestContext {
 
     public void setIamGovernanceBypass(Boolean iamGovernanceBypass) {
         this.iamGovernanceBypass = iamGovernanceBypass;
+    }
+
+    public AuthorizedRequestSnapshot getAuthorizedSnapshot() {
+        return authorizedSnapshot;
+    }
+
+    public void setAuthorizedSnapshot(AuthorizedRequestSnapshot snapshot) {
+        authorizedSnapshot = snapshot;
+    }
+
+    /**
+     * The bucket S3VirtualHostFilter routed this request to, or null for a path-style request.
+     * Held here because the controller derives response URLs from the routing decision, which
+     * can come from an existing-bucket lookup that is not reproducible from the host alone.
+     */
+    public String getS3VirtualHostBucket() {
+        return s3VirtualHostBucket;
+    }
+
+    public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
+        this.s3VirtualHostBucket = s3VirtualHostBucket;
     }
 }

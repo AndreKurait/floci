@@ -1,10 +1,11 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -19,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code PathPatternConfig.RegexValues}: validation and the data plane's full-path match. */
 class ElbV2PathRegexTest {
+
+    static final List<String> READ_REGEXES = List.of(
+            "^(.*/_search.*|.*/_msearch.*|.*/_count.*|.*/_mget.*|.*/_explain.*|.*/_validate.*|.*/_field_caps.*|.*/_terms_enum.*)$",
+            "^(.*/_rank_eval.*|.*/_render.*)$");
 
     @Test
     void alternativesAndMultipleExpressionsMatchTheExpectedPaths() {
@@ -123,7 +128,7 @@ class ElbV2PathRegexTest {
 
     @Test
     void storedConditionsRetainRegexValuesAndAcceptOlderGlobOnlyData() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RuleCondition original = new RuleCondition();
         original.setField("path-pattern");
         original.setPathPatternRegexValues(MATCH_PATTERNS);
@@ -141,4 +146,24 @@ class ElbV2PathRegexTest {
         assertTrue(legacy.getPathPatternRegexValues().isEmpty());
         assertEquals(List.of("/assets/*"), legacy.getPathPatternValues());
     }
+
+    @Test
+    void readRegexesMatchReadPathsOnly() {
+        List<Compiled> patterns = ElbV2DataPlane.compilePathRegexes(READ_REGEXES);
+        for (String read : List.of("/_search", "/idx/_search", "/idx/_search/template", "/a,b/_count",
+                "/_mget", "/idx/_explain/1", "/idx/_validate/query", "/_field_caps", "/idx/_terms_enum",
+                "/idx/_rank_eval", "/_render/template", "/_msearch")) {
+            assertTrue(ElbV2DataPlane.pathRegexMatches(patterns, read), read);
+        }
+        for (String other : List.of("/", "/idx/_doc/1", "/_bulk", "/idx", "/_cluster/health", "_search")) {
+            assertFalse(ElbV2DataPlane.pathRegexMatches(patterns, other), other);
+        }
+    }
+
+
+    @Test
+    void validationAcceptsTheReadRegexes() {
+        assertDoesNotThrow(() -> ElbV2QueryHandler.validatePathPatternRegexValues(READ_REGEXES, false));
+    }
+
 }

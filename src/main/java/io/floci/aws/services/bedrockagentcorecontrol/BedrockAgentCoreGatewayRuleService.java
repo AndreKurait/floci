@@ -1,18 +1,21 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.UuidShapes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Gateway;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -40,7 +43,7 @@ public class BedrockAgentCoreGatewayRuleService {
 
     public ObjectNode create(String gatewayId, ObjectNode request, String region) {
         Gateway gateway = gatewayService.get(gatewayId, region);
-        String clientToken = request.hasNonNull("clientToken") ? request.get("clientToken").asText() : null;
+        String clientToken = request.hasNonNull("clientToken") ? JsonNodes.asText(request.get("clientToken")) : null;
         if (clientToken != null) {
             if (clientToken.length() < 33 || clientToken.length() > 256
                     || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}")) {
@@ -48,7 +51,7 @@ public class BedrockAgentCoreGatewayRuleService {
                         "clientToken does not satisfy length or pattern constraints", 400);
             }
             ObjectNode existing = storage.scan(k -> k.startsWith(prefix(region, gatewayId))).stream()
-                    .filter(rule -> clientToken.equals(rule.path("clientToken").asText(null)))
+                    .filter(rule -> clientToken.equals(JsonNodes.asText(rule.path("clientToken"), null)))
                     .findFirst()
                     .orElse(null);
             if (existing != null) {
@@ -60,10 +63,10 @@ public class BedrockAgentCoreGatewayRuleService {
             throw new AwsException("ValidationException", "actions must contain between 1 and 2 items", 400);
         }
         validateActions(actions);
-        if (!request.hasNonNull("priority") || !request.get("priority").canConvertToInt()) {
+        if (!request.hasNonNull("priority") || !JsonNodes.canConvertToInt(request.get("priority"))) {
             throw new AwsException("ValidationException", "priority is required", 400);
         }
-        int priority = request.get("priority").asInt();
+        int priority = JsonNodes.asInt(request.get("priority"), 0);
         if (priority < 1 || priority > 1_000_000) {
             throw new AwsException("ValidationException", "priority must be between 1 and 1000000", 400);
         }
@@ -103,7 +106,7 @@ public class BedrockAgentCoreGatewayRuleService {
         List<ObjectNode> rules = storage.scan(k -> k.startsWith(prefix(region, gatewayId))).stream()
                 .map(ObjectNode::deepCopy)
                 .toList();
-        return Pagination.paginate(rules, node -> node.path("ruleId").asText(),
+        return Pagination.paginate(rules, node -> JsonNodes.asText(node.path("ruleId")),
                 maxResults, nextToken, 100, 100, "ValidationException");
     }
 
@@ -126,17 +129,17 @@ public class BedrockAgentCoreGatewayRuleService {
             rule.set("conditions", conditions.deepCopy());
         }
         if (request.hasNonNull("description")) {
-            String description = request.get("description").asText();
+            String description = JsonNodes.asText(request.get("description"));
             if (description.length() < 1 || description.length() > 256) {
                 throw new AwsException("ValidationException", "description must be between 1 and 256 characters", 400);
             }
             rule.put("description", description);
         }
         if (request.has("priority")) {
-            if (!request.hasNonNull("priority") || !request.get("priority").canConvertToInt()) {
+            if (!request.hasNonNull("priority") || !JsonNodes.canConvertToInt(request.get("priority"))) {
                 throw new AwsException("ValidationException", "priority must be an integer", 400);
             }
-            int priority = request.get("priority").asInt();
+            int priority = JsonNodes.asInt(request.get("priority"), 0);
             if (priority < 1 || priority > 1_000_000) {
                 throw new AwsException("ValidationException", "priority must be between 1 and 1000000", 400);
             }
@@ -250,7 +253,7 @@ public class BedrockAgentCoreGatewayRuleService {
         }
         String arn = requiredText(reference, "bundleArn", field + ".bundleArn");
         String version = requiredText(reference, "bundleVersion", field + ".bundleVersion");
-        if (!arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:configuration-bundle/[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}")) {
+        if (!arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:" + BedrockAgentCoreResourceType.CONFIGURATION_BUNDLE.prefix() + "[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}")) {
             throw new AwsException("ValidationException", field + ".bundleArn is invalid", 400);
         }
         if (!UuidShapes.matchesLowerCase(version)) {
@@ -269,8 +272,8 @@ public class BedrockAgentCoreGatewayRuleService {
                     throw new AwsException("ValidationException", "matchPaths.anyOf must contain between 1 and 10 items", 400);
                 }
                 for (JsonNode path : anyOf) {
-                    if (!path.isTextual() || path.asText().length() > 512
-                            || !path.asText().matches("/[\\w\\-.]+/\\*")) {
+                    if (!path.isString() || JsonNodes.asText(path).length() > 512
+                            || !JsonNodes.asText(path).matches("/[\\w\\-.]+/\\*")) {
                         throw new AwsException("ValidationException", "matchPaths.anyOf contains an invalid path", 400);
                     }
                 }
@@ -293,11 +296,11 @@ public class BedrockAgentCoreGatewayRuleService {
             }
             JsonNode principal = entry.get("iamPrincipal");
             String arn = requiredText(principal, "arn", "iamPrincipal.arn");
-            if (arn.length() > 2048 || !arn.matches("(arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}|\\*):(user|role)/[\\w+=,.@*?/-]+|arn:" + AwsArnUtils.PARTITION_REGEX + ":sts::(\\d{12}|\\*):assumed-role/[\\w+=,.@*?/-]+)")) {
+            if (arn.length() > 2048 || !arn.matches("(arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}|\\*):(" + IamResourceType.USER.prefix().replace("/", "") + "|" + IamResourceType.ROLE.prefix().replace("/", "") + ")/[\\w+=,.@*?/-]+|arn:" + AwsArnUtils.PARTITION_REGEX + ":sts::(\\d{12}|\\*):" + StsResourceType.ASSUMED_ROLE.prefix() + "[\\w+=,.@*?/-]+)")) {
                 throw new AwsException("ValidationException", "iamPrincipal.arn is invalid", 400);
             }
             if (principal.hasNonNull("operator")) {
-                String operator = principal.get("operator").asText();
+                String operator = JsonNodes.asText(principal.get("operator"));
                 if (!"StringEquals".equals(operator) && !"StringLike".equals(operator)) {
                     throw new AwsException("ValidationException", "iamPrincipal.operator is invalid", 400);
                 }
@@ -307,18 +310,18 @@ public class BedrockAgentCoreGatewayRuleService {
 
     private static String requiredText(JsonNode node, String field, String displayName) {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || !value.isTextual() || value.asText().isEmpty()) {
+        if (value == null || !value.isString() || JsonNodes.asText(value).isEmpty()) {
             throw new AwsException("ValidationException", displayName + " is required", 400);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private static int requiredInt(JsonNode node, String field, String displayName) {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || !value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (value == null || !value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("ValidationException", displayName + " is required", 400);
         }
-        return value.asInt();
+        return JsonNodes.asInt(value, 0);
     }
 
     private static String key(String region, String gatewayId, String ruleId) {

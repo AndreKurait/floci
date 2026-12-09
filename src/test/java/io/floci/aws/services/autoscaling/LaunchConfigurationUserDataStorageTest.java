@@ -1,8 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -70,7 +70,7 @@ class LaunchConfigurationUserDataStorageTest {
             created = service.createLaunchConfiguration(REGION, "config", "i-source", null,
                     null, null, List.of(), null, null, null);
         } else if (origin.equals("legacy")) {
-            created = new ObjectMapper().readValue("""
+            created = JacksonConfig.jsonMapper().readValue("""
                     {"launchConfigurationName":"config","imageId":"ami-original",
                      "instanceType":"t3.micro","region":"us-east-1"}
                     """, LaunchConfiguration.class);
@@ -103,7 +103,7 @@ class LaunchConfigurationUserDataStorageTest {
         result.setInstances(List.of(launched));
         when(ec2.runInstances(eq(REGION), eq("ami-original"), eq("t3.micro"), eq(1), eq(1),
                 isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), isNull(),
-                isNull(), eq(0), eq("us-east-1a"), isNull(), isNull(), eq(encoded),
+                isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), eq(encoded),
                 anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(result);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
         try {
@@ -111,7 +111,7 @@ class LaunchConfigurationUserDataStorageTest {
             assertEquals(List.of("i-created"), group.getInstances().stream().map(i -> i.getInstanceId()).toList());
             verify(ec2).runInstances(eq(REGION), eq("ami-original"), eq("t3.micro"), eq(1), eq(1),
                     isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), isNull(),
-                    isNull(), eq(0), eq("us-east-1a"), isNull(), isNull(), eq(encoded),
+                    isNull(), eq(0), eq(REGION + "a"), isNull(), isNull(), eq(encoded),
                     anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
             assertEquals(origin.equals("legacy") ? null : Boolean.TRUE, restored.getUserDataBase64Encoded());
             assertEquals(origin.equals("legacy") ? input : encoded, restored.getUserData());

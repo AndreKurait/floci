@@ -7,21 +7,33 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 final class Ec2MetadataTestFixture implements AutoCloseable {
@@ -31,15 +43,21 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     static final String CALLER_IP = "127.0.0.1";
 
     private final MutableClock clock = new MutableClock();
-    private final HttpClient client = HttpClient.newHttpClient();
+    // These fixtures exercise IMDS content and authorization, without HTTP/2 upgrade negotiation.
+    private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     private final Instance instance = instance("i-0123456789abcdef0");
     private Vertx vertx;
     private Ec2MetadataServer server;
     private InstanceConnectKeys instanceConnect;
+    private Ec2Service ec2;
     private String endpoint;
 
     void start() throws Exception {
         start(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null, instance, clock);
+    }
+
+    void start(IamService iam) throws Exception {
+        start(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), iam, instance, clock);
     }
 
     void start(IamService iam, EmulatorConfig config, Instance registeredInstance) throws Exception {
@@ -50,12 +68,28 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
         start(config, null, null, Clock.systemUTC());
     }
 
+    void startUnregistered(EmulatorConfig config, InetAddress bindAddress) throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, bindAddress)) {
+            port = socket.getLocalPort();
+        }
+        when(config.services().ec2().imdsPort()).thenReturn(port);
+        vertx = spy(Vertx.vertx());
+        HttpServer http = spy(vertx.createHttpServer());
+        doAnswer(invocation -> http.listen(invocation.getArgument(0, Integer.class), bindAddress.getHostAddress()))
+                .when(http).listen(anyInt());
+        doReturn(http).when(vertx).createHttpServer();
+        server = new Ec2MetadataServer(vertx, config, null, Clock.systemUTC(), instanceConnect);
+        server.start().get(10, TimeUnit.SECONDS);
+        endpoint = "http://" + bindAddress.getHostAddress() + ":" + port;
+    }
+
     private void start(EmulatorConfig config, IamService iam, Instance registeredInstance,
                        Clock serverClock) throws Exception {
         int port = FreePorts.anyInterfacePort();
         when(config.services().ec2().imdsPort()).thenReturn(port);
         vertx = Vertx.vertx();
-        server = new Ec2MetadataServer(vertx, config, iam, serverClock, instanceConnect);
+        server = new Ec2MetadataServer(vertx, config, iam, serverClock, instanceConnect, ec2 == null ? null : () -> ec2);
         server.start().get(10, TimeUnit.SECONDS);
         endpoint = "http://127.0.0.1:" + port;
         if (registeredInstance != null) {
@@ -81,6 +115,11 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     /** Serves EC2 Instance Connect from {@code keys}; call before {@link #start()}. */
     Ec2MetadataTestFixture withInstanceConnect(InstanceConnectKeys keys) {
         this.instanceConnect = keys;
+        return this;
+    }
+
+    Ec2MetadataTestFixture withEc2(Ec2Service service) {
+        this.ec2 = service;
         return this;
     }
 
@@ -145,20 +184,77 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     static <T> HttpResponse<T> sendResponse(HttpClient client, HttpRequest request,
                                            HttpResponse.BodyHandler<T> bodyHandler) throws Exception {
         Duration timeout = request.timeout().orElseThrow();
-        CompletableFuture<HttpResponse<T>> response = client.sendAsync(request, bodyHandler);
+        ResponseProgress<T> progress = new ResponseProgress<>(bodyHandler);
+        CompletableFuture<HttpResponse<T>> response = client.sendAsync(request, progress);
         try {
             return response.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException expired) {
-            HttpTimeoutException failure = new HttpTimeoutException("IMDS response body did not complete within " + timeout);
+            HttpTimeoutException failure = new HttpTimeoutException("IMDS response did not complete within " + timeout
+                    + "; " + progress.describe());
             failure.initCause(expired);
             throw failure;
         } catch (ExecutionException failure) {
             if (failure.getCause() instanceof Exception cause) {
+                if (cause instanceof HttpTimeoutException) {
+                    cause.addSuppressed(new IllegalStateException(progress.describe()));
+                }
                 throw cause;
             }
             throw failure;
         } finally {
             response.cancel(true);
+        }
+    }
+
+    private static final class ResponseProgress<T> implements HttpResponse.BodyHandler<T> {
+        private final HttpResponse.BodyHandler<T> delegate;
+        private final AtomicLong bytesReceived = new AtomicLong();
+        private volatile int statusCode = -1;
+        private volatile boolean bodyCompleted;
+
+        private ResponseProgress(HttpResponse.BodyHandler<T> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public HttpResponse.BodySubscriber<T> apply(HttpResponse.ResponseInfo info) {
+            statusCode = info.statusCode();
+            HttpResponse.BodySubscriber<T> subscriber = delegate.apply(info);
+            return new HttpResponse.BodySubscriber<>() {
+                @Override
+                public CompletionStage<T> getBody() {
+                    return subscriber.getBody();
+                }
+
+                @Override
+                public void onSubscribe(Flow.Subscription subscription) {
+                    subscriber.onSubscribe(subscription);
+                }
+
+                @Override
+                public void onNext(List<ByteBuffer> buffers) {
+                    for (ByteBuffer buffer : buffers) {
+                        bytesReceived.addAndGet(buffer.remaining());
+                    }
+                    subscriber.onNext(buffers);
+                }
+
+                @Override
+                public void onError(Throwable failure) {
+                    subscriber.onError(failure);
+                }
+
+                @Override
+                public void onComplete() {
+                    bodyCompleted = true;
+                    subscriber.onComplete();
+                }
+            };
+        }
+
+        private String describe() {
+            return "IMDS response progress: statusCode=" + statusCode + ", bytesReceived=" + bytesReceived.get()
+                    + ", bodyCompleted=" + bodyCompleted;
         }
     }
 

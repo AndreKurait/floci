@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -38,6 +39,47 @@ class CfnCreateOnlyPropertiesTest {
         assertTrue(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::VectorBucket", "EncryptionConfiguration"));
         assertFalse(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::Index", "Tags"));
         assertFalse(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::VectorBucket", "Tags"));
+    }
+
+    @Test
+    void s3VectorsReplacementTracksNonFilterableKeysWithinMetadataConfiguration() throws IOException {
+        String type = "AWS::S3Vectors::Index";
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode absent = mapper.readTree("{\"IndexName\":\"index\"}");
+        JsonNode empty = mapper.readTree("{\"IndexName\":\"index\",\"MetadataConfiguration\":{}}");
+        JsonNode declared = mapper.readTree("""
+                {"IndexName":"index","MetadataConfiguration":{"NonFilterableMetadataKeys":["private"]}}
+                """);
+        JsonNode changed = mapper.readTree("""
+                {"IndexName":"index","MetadataConfiguration":{"NonFilterableMetadataKeys":["other"]}}
+                """);
+        JsonNode tagged = mapper.readTree("""
+                {"IndexName":"index","MetadataConfiguration":{"NonFilterableMetadataKeys":["private"]},
+                 "Tags":[{"Key":"environment","Value":"test"}]}
+                """);
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(type, absent, empty));
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, declared, changed));
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, declared, absent));
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(type, declared, tagged));
+    }
+
+    @Test
+    void healthCheckEndpointTypeChangesRequireReplacement() throws IOException {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        JsonNode previous = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"first","Port":80}}
+                """);
+        JsonNode endpointChanged = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"second","Port":80}}
+                """);
+        JsonNode portChanged = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"first","Port":443}}
+                """);
+
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(
+                "AWS::Route53::HealthCheck", previous, endpointChanged));
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(
+                "AWS::Route53::HealthCheck", previous, portChanged));
     }
 
     @Test
@@ -133,6 +175,12 @@ class CfnCreateOnlyPropertiesTest {
         assertEquals(Set.of("Name", "ReplicateTo"),
                 CfnCreateOnlyProperties.getCreateOnlyProperties("AWS::AppConfig::DeploymentStrategy"));
         assertFalse(CfnCreateOnlyProperties.isCreateOnly("AWS::AppConfig::DeploymentStrategy", "GrowthFactor"));
+        assertEquals(Set.of("ApplicationId", "ConfigurationProfileId", "Content", "ContentType", "Description",
+                        "LatestVersionNumber", "VersionLabel"),
+                CfnCreateOnlyProperties.getCreateOnlyProperties("AWS::AppConfig::HostedConfigurationVersion"));
+        assertEquals(Set.of("ApplicationId", "ConfigurationProfileId", "ConfigurationVersion", "DeploymentStrategyId",
+                        "Description", "DynamicExtensionParameters", "EnvironmentId", "KmsKeyIdentifier", "Tags"),
+                CfnCreateOnlyProperties.getCreateOnlyProperties("AWS::AppConfig::Deployment"));
     }
 
     @Test
@@ -184,7 +232,7 @@ class CfnCreateOnlyPropertiesTest {
         assertEquals(Set.of("ConfigurationSetName", "EventDestination/Name"),
                 CfnCreateOnlyProperties.replacementPointers(type));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"ConfigurationSetName":"set","EventDestination":{"Name":"old","Enabled":true}}
                 """);
@@ -201,9 +249,36 @@ class CfnCreateOnlyPropertiesTest {
 
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/conditional-create-only-properties.json")) {
-            assertEquals(Map.of(type, Set.of("EventDestination/Name")),
+            assertEquals(Map.of(type, Set.of("EventDestination/Name"),
+                            "AWS::RDS::DBCluster", Set.of("AvailabilityZones")),
                     mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {}));
         }
+    }
+
+    @Test
+    void dbClusterAvailabilityZonesUseConditionalReplacementMetadataInOrder() throws IOException {
+        String type = "AWS::RDS::DBCluster";
+        assertFalse(CfnCreateOnlyProperties.isCreateOnly(type, "AvailabilityZones"));
+        assertTrue(CfnCreateOnlyProperties.replacementPointers(type).contains("AvailabilityZones"));
+        assertFalse(CfnCreateOnlyProperties.replacementPointers(type).contains("MasterUsername"));
+
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        JsonNode previous = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1a","us-east-1b"]}
+                """);
+        JsonNode reordered = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1b","us-east-1a"]}
+                """);
+        JsonNode removed = mapper.readTree("""
+                {"Engine":"aurora-postgresql"}
+                """);
+        JsonNode renamedUser = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1a","us-east-1b"],
+                 "MasterUsername":"other"}
+                """);
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, reordered));
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, removed));
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, renamedUser));
     }
 
     /**
@@ -216,7 +291,7 @@ class CfnCreateOnlyPropertiesTest {
         Map<String, Set<String>> entries;
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/create-only-properties.json")) {
-            entries = new ObjectMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            entries = JacksonConfig.jsonMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         }
         Set<String> missing = new TreeSet<>();
         for (String line : Files.readAllLines(INVENTORY)) {

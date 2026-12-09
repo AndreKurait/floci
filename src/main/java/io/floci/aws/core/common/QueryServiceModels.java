@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The API versions and the operations of every Query service Floci serves, read once from the
@@ -28,14 +29,34 @@ final class QueryServiceModels {
 
     static final String RESOURCE_NAME = "aws/query-services.json";
 
-    /** One service's API versions and the operations its models define. */
-    record ServiceModel(Set<String> apiVersions, Set<String> operations) {
+    /**
+     * One service's API versions, of every version, the operations its models' latest versions define, and the
+     * operations of each version no model of the service has as its latest ({@code olderVersions}), which an SDK built
+     * on it still sends.
+     */
+    record ServiceModel(Set<String> apiVersions, Set<String> operations, Map<String, Set<String>> olderVersions) {
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final Map<String, ServiceModel> SERVICES = VendoredResources.read(RESOURCE_NAME,
             "Query service models", QueryServiceModels::parse);
+
+    private static final Set<String> LEGACY_CLOUDWATCH_UNKNOWN_OPERATIONS = Set.of(
+            "AssociateDatasetKmsKey", "DisassociateDatasetKmsKey", "GetDataset",
+            "CreateResourceMetricsConfiguration", "DeleteResourceMetricsConfiguration",
+            "GetResourceMetricsConfiguration", "UpdateResourceMetricsConfiguration",
+            "DeleteAlarmMuteRule", "GetAlarmMuteRule", "ListAlarmMuteRules", "PutAlarmMuteRule",
+            "DeleteAnomalyDetector", "DescribeAnomalyDetectors", "PutAnomalyDetector",
+            "DeleteMetricStream", "GetMetricStream", "ListMetricStreams", "PutMetricStream",
+            "StartMetricStreams", "StopMetricStreams", "DescribeAlarmContributors",
+            "GetOTelEnrichment", "StartOTelEnrichment", "StopOTelEnrichment", "UpdateOTelEnrichment",
+            "ListManagedInsightRules", "PutManagedInsightRules", "DescribeInsightRules",
+            "ListTagsForResource", "TagResource", "UntagResource", "PutLogAlarm");
+
+    private static final Set<String> LEGACY_CLOUDWATCH_OPERATIONS = of("monitoring").operations().stream()
+            .filter(operation -> !LEGACY_CLOUDWATCH_UNKNOWN_OPERATIONS.contains(operation))
+            .collect(Collectors.toUnmodifiableSet());
 
     private QueryServiceModels() {
     }
@@ -49,6 +70,11 @@ final class QueryServiceModels {
         return model;
     }
 
+    /** Excludes current operations that AWS's 2013 target rejects; input shapes remain protocol-specific. */
+    static Set<String> legacyCloudWatchOperations() {
+        return LEGACY_CLOUDWATCH_OPERATIONS;
+    }
+
     /** The file's services, keyed by the name the credential scope uses. */
     static Map<String, ServiceModel> parse(InputStream in) throws IOException {
         JsonNode services = MAPPER.readTree(in).path("services");
@@ -58,8 +84,31 @@ final class QueryServiceModels {
         Map<String, ServiceModel> models = new LinkedHashMap<>();
         services.properties().forEach(service -> models.put(service.getKey(), new ServiceModel(
                 names(service.getKey(), "apiVersions", service.getValue()),
-                names(service.getKey(), "operations", service.getValue()))));
+                names(service.getKey(), "operations", service.getValue()),
+                olderVersions(service.getKey(), service.getValue()))));
         return Map.copyOf(models);
+    }
+
+    /** The operations of each older API version of a service, which must be among its versions. */
+    private static Map<String, Set<String>> olderVersions(String service, JsonNode model) {
+        JsonNode older = model.path("olderVersions");
+        if (older.isMissingNode()) {
+            return Map.of();
+        }
+        if (!older.isObject() || older.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has invalid olderVersions for " + service);
+        }
+        Set<String> versions = names(service, "apiVersions", model);
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        older.properties().forEach(version -> {
+            Set<String> named = names(service + " " + version.getKey(), version.getKey(), older);
+            if (!versions.contains(version.getKey())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " an older API version "
+                        + version.getKey() + " outside its versions");
+            }
+            found.put(version.getKey(), named);
+        });
+        return Map.copyOf(found);
     }
 
     private static Set<String> names(String service, String field, JsonNode model) {
@@ -68,7 +117,7 @@ final class QueryServiceModels {
             throw new IllegalStateException(RESOURCE_NAME + " has no " + field + " for " + service);
         }
         Set<String> names = new LinkedHashSet<>();
-        array.forEach(name -> names.add(name.asText()));
+        array.forEach(name -> names.add(JsonNodes.asText(name)));
         return Set.copyOf(names);
     }
 }

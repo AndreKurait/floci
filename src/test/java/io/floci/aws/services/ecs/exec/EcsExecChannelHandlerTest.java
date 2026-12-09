@@ -1,12 +1,12 @@
 package io.floci.aws.services.ecs.exec;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ssmmessages.AgentMessage;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -86,9 +87,9 @@ class EcsExecChannelHandlerTest {
         when(lifecycleManager.getStreamingDockerClient()).thenReturn(streamingDocker);
 
         Router router = Router.router(vertx);
-        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx);
+        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, JacksonConfig.jsonMapper(), vertx);
         new DataChannelRouter(List.of(handler)).init(router);
-        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0)
+        HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
         PluginClient client = new PluginClient(vertx, session, URI.create("http://localhost:" + server.actualPort()

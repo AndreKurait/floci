@@ -1,10 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
@@ -13,6 +14,7 @@ import io.floci.aws.services.redshift.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -185,7 +187,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } else if (manageMasterPassword) {
-            String kmsKeyId = props.path("MasterPasswordSecretKmsKeyId").asText(null);
+            String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
                     subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
         } else {
@@ -253,7 +255,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private String namespaceArn(ProvisionContext ctx, String clusterId) {
         UUID ns = UUID.nameUUIDFromBytes(
                 (ctx.accountId() + ":" + clusterId).getBytes(StandardCharsets.UTF_8));
-        return AwsArnUtils.Arn.of("redshift", ctx.region(), ctx.accountId(), "namespace:" + ns).toString();
+        return AwsArnUtils.Arn.of("redshift", ctx.region(), ctx.accountId(), RedshiftResourceType.NAMESPACE.resource(ns.toString())).toString();
     }
 
     private void warnUnsupported(JsonNode props, ProvisionContext ctx, String id) {
@@ -331,11 +333,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
         List<Parameter> parsed = new ArrayList<>();
         for (JsonNode p : params) {
-            String name = p.path("ParameterName").asText(null);
+            String name = JsonNodes.asText(p.path("ParameterName"), null);
             if (name == null || name.isBlank()) {
                 continue;
             }
-            parsed.add(new Parameter(name, p.path("ParameterValue").asText(null)));
+            parsed.add(new Parameter(name, JsonNodes.asText(p.path("ParameterValue"), null)));
         }
         return parsed;
     }

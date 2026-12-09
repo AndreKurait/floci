@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -25,6 +23,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Stubber;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,21 +71,26 @@ class ElbV2CfnProvisionerTest {
             "arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/web/50dc6c495c0c9188/f2f7dc8efc522ab2";
     private static final String RULE_ARN = LISTENER_ARN.replace(":listener/", ":listener-rule/") + "/9683b2d02a6cabee";
 
+    private static final String HEALTH_SNAPSHOT = "__FlociTargetGroupHealthUpdateSnapshot";
+
     private static final List<String> TWO_SUBNETS = List.of("subnet-1", "subnet-2");
     private static final String DECLARED_TARGETS = "__FlociTargetGroupTargets";
     private static final String DECLARED_TARGETS_PRIOR = "__FlociTargetGroupTargetsPrior";
     private static final String TARGETS_SNAPSHOT = CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR;
-    private static final String HEALTH_SNAPSHOT = ElbV2CfnProvisioner.HEALTH_UPDATE_SNAPSHOT_ATTR;
+    
 
     private final ElbV2Service elb = mock(ElbV2Service.class);
     private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The target group the Targets tests provision: on port 80, nothing registered until a test registers targets. */
     private final TargetGroup group = targetGroupOnPort80();
     /** The stack resource the target group tests provision. */
     private final StackResource tgResource = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Tg");
     /** The previous resource the engine restores when a target group update fails. */
     private final StackResource restored = new StackResource();
+
+    private final TargetGroup healthGroup = targetGroup("web-tg");
+    private final StackResource healthResource = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Group");
 
     @BeforeEach
     void defaultListenerLoadBalancer() {
@@ -148,9 +155,10 @@ class ElbV2CfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         // resolveStringList delegates to the real engine method; for the literal arrays these
         // tests use it just walks the array and calls resolve(...) per element, stubbed above.
@@ -274,7 +282,7 @@ class ElbV2CfnProvisionerTest {
         tg.setLoadBalancerArns(List.of(LB_ARN));
         when(elb.createTargetGroup(eq(REGION), eq("web-tg"), eq("HTTP"), eq("HTTP1"), eq(8080), eq("vpc-1"), eq("ip"),
                 eq("HTTP"), eq("traffic-port"), eq(true), eq("/health"), eq(15), eq(5), eq(2), eq(3), eq("200-299"),
-                isNull(), eq(Map.of()))).thenReturn(tg);
+                isNull(), isNull(), eq(Map.of()))).thenReturn(tg);
         ObjectNode props = mapper.createObjectNode().put("Name", "web-tg").put("Protocol", "HTTP")
                 .put("ProtocolVersion", "HTTP1").put("Port", "8080").put("VpcId", "vpc-1").put("TargetType", "ip")
                 .put("HealthCheckProtocol", "HTTP").put("HealthCheckPort", "traffic-port").put("HealthCheckEnabled", "true")
@@ -1192,7 +1200,7 @@ class ElbV2CfnProvisionerTest {
     private void assertCreatedWithEveryOptionalUnset(ObjectNode props) {
         when(elb.createTargetGroup(eq(REGION), eq("fn-tg"), isNull(), isNull(), isNull(), isNull(), eq("lambda"),
                 isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-                eq(Map.of()))).thenReturn(targetGroup("fn-tg"));
+                isNull(), eq(Map.of()))).thenReturn(targetGroup("fn-tg"));
 
         provisioner.provision(tgResource, props, ctx());
 
@@ -1283,7 +1291,7 @@ class ElbV2CfnProvisionerTest {
         keptTargetGroupUpdatedTo(List.of(), changedHealth(), null);
 
         verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "8888", false,
-                "/ready", 15, 4, 4, 5, "200-299");
+                "/ready", 15, 4, 4, 5, "200-299", null);
         assertTrue(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
         provisioner.completeUpdate(tgResource);
         assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
@@ -1297,9 +1305,25 @@ class ElbV2CfnProvisionerTest {
         keptTargetGroupUpdatedTo(List.of(), declaring().put("HealthCheckPath", "/ready"), null);
 
         verify(elb).modifyTargetGroup(REGION, TG_ARN, null, null, null,
-                "/ready", null, null, null, null, null);
+                "/ready", null, null, null, null, null, null);
         assertTrue(provisioner.rollbackUpdate(tgResource));
         verifyHealthRestored(1);
+    }
+
+    @Test
+    void matcherUpdateIncludesTheGrpcCodeAndRestoresItOnRollback() {
+        group.setHealthCheckProtocol("HTTP");
+        group.setMatcher("200");
+        group.setGrpcMatcher("0");
+        ObjectNode props = declaring().put("ProtocolVersion", "GRPC");
+        props.putObject("Matcher").put("GrpcCode", "0-5");
+        keptTargetGroupUpdatedTo(List.of(), props, null);
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, null, null, null,
+                null, null, null, null, null, null, "0-5");
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verify(elb).restoreHealthCheck(eq(REGION), eq(TG_ARN),
+                argThat(saved -> "0".equals(saved.getGrpcMatcher()) && "200".equals(saved.getMatcher())));
     }
 
     @ParameterizedTest
@@ -1315,7 +1339,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(tgResource, changedHealth().put("Name", "web-tg"), ctx());
 
         verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
         assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
     }
 
@@ -1388,7 +1412,7 @@ class ElbV2CfnProvisionerTest {
             group.setHealthCheckPort("8888");
             throw internalFailure();
         }).when(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "8888", false,
-                "/ready", 15, 4, 4, 5, "200-299");
+                "/ready", 15, 4, 4, 5, "200-299", null);
 
         assertThrows(AwsException.class, () -> keptTargetGroupUpdatedTo(List.of(), changedHealth(), null));
 
@@ -1405,7 +1429,7 @@ class ElbV2CfnProvisionerTest {
     /** CreateTargetGroup with any arguments, called on {@code service}: the mock, or a verification of it. */
     private static TargetGroup anyCreateTargetGroup(ElbV2Service service) {
         return service.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     /** Provisions {@link #tgResource} as {@link #group}, which the provision creates, declaring {@code targets}. */
@@ -1723,4 +1747,89 @@ class ElbV2CfnProvisionerTest {
         StackResource r = resource("AWS::ElasticLoadBalancingV2::TrustStore", "Ts");
         assertThrows(IllegalStateException.class, () -> provisioner.provision(r, mapper.createObjectNode(), ctx()));
     }
+
+    private ObjectNode changedHealth() {
+        ObjectNode props = mapper.createObjectNode().put("Name", "web-tg")
+                .put("HealthCheckProtocol", "HTTP").put("HealthCheckPort", "8888")
+                .put("HealthCheckEnabled", false).put("HealthCheckPath", "/ready")
+                .put("HealthCheckIntervalSeconds", 15).put("HealthCheckTimeoutSeconds", 4)
+                .put("HealthyThresholdCount", 4).put("UnhealthyThresholdCount", 5);
+        props.putObject("Matcher").put("HttpCode", "200-299");
+        return props;
+    }
+
+    private void priorHealth(boolean duplicate) {
+        healthGroup.setHealthCheckProtocol("TCP");
+        healthGroup.setHealthCheckPort("traffic-port");
+        healthGroup.setHealthCheckEnabled(true);
+        healthGroup.setHealthCheckPath("/");
+        healthGroup.setHealthCheckIntervalSeconds(30);
+        healthGroup.setHealthCheckTimeoutSeconds(5);
+        healthGroup.setHealthyThresholdCount(5);
+        healthGroup.setUnhealthyThresholdCount(2);
+        healthGroup.setMatcher("200");
+        when(elb.describeTargetGroups(REGION, null, List.of(TG_ARN), null)).thenReturn(List.of(healthGroup));
+        Mockito.doAnswer(call -> {
+            List<TargetDescription> rows = call.getArgument(2);
+            healthGroup.getTargets().addAll(rows);
+            return null;
+        }).when(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
+        if (duplicate) {
+            when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
+            when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg")))
+                    .thenReturn(List.of(healthGroup));
+        } else {
+            when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(healthGroup);
+        }
+    }
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    @Test
+    void failedAttributeUndoStillRestoresHealthAndRetainsAttributeRetry() {
+        priorHealth(true);
+        ObjectNode props = changedHealth();
+        props.putArray("TargetGroupAttributes").addObject().put("Key", "deregistration_delay.timeout_seconds")
+                .put("Value", "10");
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("deregistration_delay.timeout_seconds", "300"));
+        provisioner.provision(healthResource, props, ctx(TG_ARN));
+        doThrow(new AwsException("InternalFailure", "restore failed", 500)).doNothing()
+                .when(elb).restoreTargetGroupAttributes(eq(REGION), eq(TG_ARN), any());
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(healthResource));
+        verifyHealthRestored(1);
+        assertFalse(healthResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        assertTrue(healthResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(healthResource));
+        verifyHealthRestored(1);
+    }
+
+    
+
+
+    
+
+    @Test
+    void updateWithoutHealthFieldsLeavesHealthUnchanged() {
+        priorHealth(true);
+        provisioner.provision(healthResource, mapper.createObjectNode().put("Name", "web-tg"), ctx(TG_ARN));
+        verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any());
+        assertFalse(healthResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+
 }

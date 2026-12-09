@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -22,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -47,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -432,7 +432,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
                 assertNotNull(snapshot);
                 String address = "uncertainReplacement".equals(fault) ? "target" : "prior";
                 assertEquals(uncertain ? "UNKNOWN" : "OWNED",
-                        new ObjectMapper().readTree(snapshot).path(address).path("ownership").asText(), snapshot);
+                        JacksonConfig.jsonMapper().readTree(snapshot).path(address).path("ownership").asString(), snapshot);
             }
             assertNotNull(backingFilter(group, faultName), "the failed write really created a backing filter");
 
@@ -489,7 +489,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-delete-outcome-" + suffix;
         String group = "/cfn/external-delete-outcome/" + suffix;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         given().contentType(LOGS_CONTENT_TYPE).header("Authorization", LOGS_AUTH)
                 .header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
                 .body(Map.of("logGroupName", group)).post("/").then().statusCode(200);
@@ -546,7 +546,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
             if ("forward".equals(phase)) {
                 state = state.path("prior");
             }
-            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asText());
+            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asString());
             if (unknown) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     assertThrows(ExecutionException.class, () -> cloudFormationService
@@ -625,7 +625,8 @@ class CloudFormationLogsMetricFilterIntegrationTest {
                 .body(Map.of("logGroupName", group, "logStreamName", stream,
                         "logEvents", List.of(Map.of("timestamp", timestamp, "message", message))))
                 .post("/").then().statusCode(200);
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> given().contentType("application/x-amz-json-1.0")
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> given().contentType("application/x-amz-json-1.0")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260908/us-east-1/monitoring/aws4_request")
                 .header("X-Amz-Target", "GraniteServiceVersion20100801.GetMetricStatistics")
                 .body(Map.of("Namespace", namespace, "MetricName", "ErrorCount", "Period", 60,
@@ -690,23 +691,14 @@ class CloudFormationLogsMetricFilterIntegrationTest {
     }
 
     private static String describeStacks(String stack, String expectedStatus) {
-        String body = "";
-        for (int i = 0; i < 100; i++) {
-            body = given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
-                    .formParam("Action", "DescribeStacks").formParam("StackName", stack).post("/").asString();
-            if (body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")
-                    && newEvents(stack).stream().anyMatch(e -> stack.equals(e.get("LogicalResourceId"))
-                    && expectedStatus.equals(e.get("ResourceStatus")))) {
-                return body;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
-        }
-        return fail("Expected new " + expectedStatus + " for " + stack + ": " + body + "\n" + describeEvents(stack));
+        return CfnStackWaits.awaitState(Duration.ofSeconds(5),
+                () -> given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+                        .formParam("Action", "DescribeStacks").formParam("StackName", stack).post("/").asString(),
+                body -> body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")
+                        && newEvents(stack).stream().anyMatch(e -> stack.equals(e.get("LogicalResourceId"))
+                        && expectedStatus.equals(e.get("ResourceStatus"))),
+                body -> "Expected new " + expectedStatus + " for " + stack + ": " + body + "\n"
+                        + describeEvents(stack));
     }
 
     private static String describeEvents(String stack) {
@@ -719,19 +711,15 @@ class CloudFormationLogsMetricFilterIntegrationTest {
     }
 
     private static String awaitStackStatus(String stack, String expectedStatus) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            String body = given()
+        CfnStackWaits.awaitState(Duration.ofSeconds(5), () -> given()
                 .contentType("application/x-www-form-urlencoded")
                 .header("Authorization", CFN_AUTH)
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stack)
-            .when().post("/").then().extract().asString();
-            if (body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return describeEvents(stack);
-            }
-            Thread.sleep(50);
-        }
-        return fail("stack " + stack + " did not reach " + expectedStatus + " within the timeout");
+            .when().post("/").then().extract().asString(),
+                body -> body.contains("<StackStatus>" + expectedStatus + "</StackStatus>"),
+                body -> "stack " + stack + " did not reach " + expectedStatus + " within the timeout");
+        return describeEvents(stack);
     }
 
     private static String outputValue(String xml, String key) {

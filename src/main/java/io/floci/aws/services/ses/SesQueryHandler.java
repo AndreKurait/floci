@@ -1,11 +1,9 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryBooleans;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -37,6 +35,9 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,7 +48,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.stream.IntStream;
 
 /**
  * Query-protocol handler for SES actions.
@@ -182,7 +183,8 @@ public class SesQueryHandler {
                 case "ListReceiptFilters" -> handleListReceiptFilters(region);
                 case "DeleteReceiptFilter" -> handleDeleteReceiptFilter(params, region);
                 default -> AwsQueryResponse.error("UnsupportedOperation",
-                        "Operation " + action + " is not supported by SES.", AwsNamespaces.SES, 400);
+                        spellOutControlCharacters("Operation " + action + " is not supported by SES."),
+                        AwsNamespaces.SES, 400);
             };
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), spellOutControlCharacters(e.getMessage()),
@@ -191,23 +193,28 @@ public class SesQueryHandler {
     }
 
     /**
-     * SES writes a control character a message quotes as {@code 0x0009}, which also keeps the
-     * characters XML 1.0 forbids out of the error document.
+     * SES writes a control character a message quotes as {@code 0x0009}. The same form is used for
+     * the other characters XML 1.0 forbids (U+FFFE, U+FFFF, a surrogate without its pair), where
+     * what SES writes is not known, so that the error document always parses.
      */
     static String spellOutControlCharacters(String message) {
-        if (message == null || message.chars().noneMatch(c -> c < ' ')) {
+        if (message == null || IntStream.range(0, message.length()).noneMatch(i -> isSpelledOut(message, i))) {
             return message;
         }
         StringBuilder out = new StringBuilder(message.length() + 8);
         for (int i = 0; i < message.length(); i++) {
             char c = message.charAt(i);
-            if (c < ' ') {
+            if (isSpelledOut(message, i)) {
                 out.append(String.format(Locale.ROOT, "0x%04x", (int) c));
             } else {
                 out.append(c);
             }
         }
         return out.toString();
+    }
+
+    private static boolean isSpelledOut(String message, int index) {
+        return message.charAt(index) < ' ' || XmlBuilder.isForbiddenAt(message, index);
     }
 
     private Response handleVerifyEmailIdentity(MultivaluedMap<String, String> params, String region) {
@@ -1169,57 +1176,28 @@ public class SesQueryHandler {
                 "ReorderReceiptRuleSet", AwsNamespaces.SES)).build();
     }
 
-    // Probed boundary of the RuleNames index grammar: 214748369 is the largest index the parser
-    // accepts (larger is MalformedInput "Index N is illegal"), found by bisection; it is near but
-    // not at Integer.MAX_VALUE / 10, so it is pinned as a literal rather than derived.
-    private static final int MAX_RULE_NAMES_INDEX = 214748369;
-    private static final int MAX_RULE_NAMES_INDEX_SKIP = 10;
-
     /**
-     * Parses the ReorderReceiptRuleSet RuleNames flattened string list with the probed AWS
-     * grammar, which differs from the receipt-action struct list: an index gap is padded with
-     * empty members (up to a skip of {@value MAX_RULE_NAMES_INDEX_SKIP}, counted from the
-     * previous index, or from 1 for a leading gap), which then fail the ruleNames Smithy
-     * constraint downstream; a larger gap, index 0, a leading-zero spelling, a non-numeric
-     * token, and an index beyond {@value MAX_RULE_NAMES_INDEX} are each their own probed
-     * MalformedInput. A repeated index keeps its first value.
+     * The ReorderReceiptRuleSet RuleNames list, with an empty name at each index the request skipped, which then
+     * fails the ruleNames constraint. After the index checks of {@link AwsQueryLists#byPosition}, a key whose index is
+     * no number and then an index spelled with a leading zero are each their own MalformedInput. A repeated index
+     * keeps its first value.
      */
     private List<String> parseReorderRuleNames(MultivaluedMap<String, String> params) {
         String prefix = "RuleNames.member.";
-        Map<Integer, String> byIndex = new TreeMap<>();
-        for (String key : params.keySet()) {
-            if (!key.startsWith(prefix)) {
-                continue;
-            }
-            String token = key.substring(prefix.length());
-            if (token.isEmpty() || !token.chars().allMatch(c -> c >= '0' && c <= '9')) {
-                throw new AwsException("MalformedInput", "Start of list found where not expected", 400);
-            }
-            if ("0".equals(token)) {
-                throw new AwsException("MalformedInput", "0 is not a valid index", 400);
-            }
-            if (token.charAt(0) == '0') {
-                throw new AwsException("MalformedInput", "Value found where not expected", 400);
-            }
-            if (token.length() > 9 || Integer.parseInt(token) > MAX_RULE_NAMES_INDEX) {
-                throw new AwsException("MalformedInput", "Index " + token + " is illegal", 400);
-            }
-            byIndex.putIfAbsent(Integer.parseInt(token), getParam(params, key));
+        List<String> keys = params.keySet().stream().filter(key -> key.startsWith(prefix)).toList();
+        List<AwsQueryLists.IndexedMember> positions =
+                AwsQueryLists.byPosition(AwsQueryLists.members(keys, "RuleNames", null));
+        List<String> indexes = keys.stream().map(key -> key.substring(prefix.length())).toList();
+        if (indexes.stream().anyMatch(index -> index.isEmpty()
+                || !index.chars().allMatch(c -> '0' <= c && c <= '9'))) {
+            throw new AwsException("MalformedInput", "Start of list found where not expected", 400);
+        }
+        if (indexes.stream().anyMatch(index -> index.charAt(0) == '0')) {
+            throw new AwsException("MalformedInput", "Value found where not expected", 400);
         }
         List<String> names = new ArrayList<>();
-        int previous = 0;
-        for (Map.Entry<Integer, String> member : byIndex.entrySet()) {
-            int index = member.getKey();
-            int skip = index - Math.max(previous, 1);
-            if (skip > MAX_RULE_NAMES_INDEX_SKIP) {
-                throw new AwsException("MalformedInput", String.format(Locale.ROOT,
-                        "Excessively sparse input would skip %,d list elements", skip), 400);
-            }
-            while (names.size() < index - 1) {
-                names.add("");
-            }
-            names.add(member.getValue());
-            previous = index;
+        for (AwsQueryLists.IndexedMember member : positions) {
+            names.add(member == null ? "" : getParam(params, member.prefix()));
         }
         return names;
     }
@@ -1577,7 +1555,7 @@ public class SesQueryHandler {
         JsonNode node;
         try {
             node = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidTemplate",
                     "Invalid TemplateData JSON: " + e.getMessage(), 400);
         }
@@ -1596,7 +1574,7 @@ public class SesQueryHandler {
         try {
             JsonNode node = objectMapper.readTree(raw);
             return node.isObject() ? node : null;
-        } catch (JsonProcessingException expected) {
+        } catch (JacksonException expected) {
             // Malformed JSON is the same per-entry failure as a non-object value.
             return null;
         }

@@ -1,8 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -20,17 +18,28 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventSourceResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventSourceResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DescribeSubscriberResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
+import software.amazon.awssdk.services.eventbridgev2.model.EventSourceState;
+import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
+import software.amazon.awssdk.services.eventbridgev2.model.InvalidStateException;
+import software.amazon.awssdk.services.eventbridgev2.model.ResourceInUseException;
+import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.model.RotateWebhookCredentialsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.eventbridgev2.model.WebhookAuthConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.WebhookEventsSourceConfiguration;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -49,13 +58,15 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A POST to the URL of a webhook event source becomes an event on its bus, read here from the queues of subscribers. */
 @QuarkusTest
 class EventBridgeV2WebhookIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/WebhookRole";
     private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     private static final String HMAC_SECRET = "0123456789abcdef-hmac-key";
@@ -89,15 +100,16 @@ class EventBridgeV2WebhookIntegrationTest {
             post(hmac, hmacBody, "X-Sig", "sha256=" + sign(HMAC_SECRET, hmacBody)).then().statusCode(200)
                     .body(equalTo("OK"));
 
-            List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue(), 3);
+            List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue());
             assertEquals(3, withMetadata.size());
             assertEquals("{\"Data\":{\"n\":1,\"f\":100.0},\"Metadata\":{\"x-request-id\":\"r-1\"},"
-                    + system("1"), normalized(withMetadata.get(0)));
-            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("2"), normalized(withMetadata.get(1)));
-            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("3"),
+                    + system("10000000000000003000"), normalized(withMetadata.get(0)));
+            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("10000000000000004000"),
+                    normalized(withMetadata.get(1)));
+            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("10000000000000005000"),
                     normalized(withMetadata.get(2)));
 
-            List<String> raw = rawBodies(sqs, fixture.rawQueue(), 3);
+            List<String> raw = rawBodies(sqs, fixture.rawQueue());
             assertEquals(List.of(tokenBody, basicBody, hmacBody), raw);
 
             fixture.cleanUp(events, sqs, token, basic, hmac);
@@ -142,11 +154,11 @@ class EventBridgeV2WebhookIntegrationTest {
             expect(post(one, atLimit, "X-Token", "one-token"), 200, "OK");
 
             // The queue refuses the 1 MiB message, so only the first request reaches it.
-            assertEquals(1, messages(sqs, fixture.metadataQueue(), 2).size());
+            assertEquals(1, messages(sqs, fixture.metadataQueue()).size());
             events.deleteEventSource(request -> request.eventSourceArn(one.arn()));
             expect(post(one, "{}", "X-Token", "one-token"), 403, "Forbidden");
             expect(post(one, "{bad", "X-Token", "one-token"), 403, "Forbidden");
-            assertEquals(0, messages(sqs, fixture.metadataQueue(), 1).size());
+            assertEquals(0, messages(sqs, fixture.metadataQueue()).size());
 
             fixture.cleanUp(events, sqs, two);
         }
@@ -168,15 +180,16 @@ class EventBridgeV2WebhookIntegrationTest {
             expect(post(endpoint, "{\"dd\":1}", "X-Token", "dedup-token", "X-Meta", "m1"), 200, "OK");
             expect(post(endpoint, "{\"dd\":1}", "X-Token", "dedup-token", "X-Meta", "m1", "X-Other", "o"), 200, "OK");
 
-            List<ObjectNode> delivered = received(sqs, fixture.metadataQueue(), 3);
+            List<ObjectNode> delivered = received(sqs, fixture.metadataQueue());
             assertEquals(3, delivered.size());
             for (ObjectNode event : delivered) {
                 JsonNode system = event.get("SystemMetadata");
-                assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f]{64}"), system.toString());
+                assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f]{64}"), system.toString());
                 assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
             }
-            assertEquals(List.of("1", "2", "3"), delivered.stream()
-                    .map(event -> event.get("SystemMetadata").get("aws:SequenceNumber").asText()).toList());
+            assertEquals(List.of("10000000000000003000", "10000000000000004000", "10000000000000005000"),
+                    delivered.stream()
+                    .map(event -> event.get("SystemMetadata").get("aws:SequenceNumber").asString()).toList());
             fixture.cleanUp(events, sqs, endpoint);
         }
     }
@@ -221,7 +234,7 @@ class EventBridgeV2WebhookIntegrationTest {
                 String answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                 assertTrue(answer.startsWith("HTTP/1.1 200 OK\r\n"), answer);
             }
-            assertEquals(List.of(body), rawBodies(sqs, fixture.rawQueue(), 1));
+            assertEquals(List.of(body), rawBodies(sqs, fixture.rawQueue()));
             fixture.cleanUp(events, sqs, endpoint);
         }
     }
@@ -252,6 +265,157 @@ class EventBridgeV2WebhookIntegrationTest {
                 client.close();
             }
             fixture.cleanUp(events, sqs, endpoint);
+        }
+    }
+
+    @Test
+    void rotatedCredentialsReplaceTheSecretAndTheReplacedOnesStayValidOnlyForTheLastRotation() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SecretsManagerClient secrets = secrets()) {
+            String bus = events.createEventBus(request -> request.name("v2-rot-" + suffix)).eventBusArn();
+            CreateEventSourceResponse created = events.createEventSource(request -> request.name("rot-" + suffix)
+                    .eventBusArn(bus).configuration(EventSourceConfiguration.fromWebhookEventsConfiguration(
+                            configuration -> configuration.roleArn(ROLE)
+                                    .authConfiguration(staticToken("X-Token", "original-token")))));
+            URI url = URI.create(created.eventSourceDetails().webhookDetails().webhookUrl());
+            Endpoint endpoint = new Endpoint(created.eventSourceArn(), url.getAuthority(), url.getPath());
+            String secretArn = created.eventSourceDetails().webhookDetails().secretArn();
+
+            RotateWebhookCredentialsResponse supplied = events.rotateWebhookCredentials(request -> request
+                    .eventSourceArn(endpoint.arn()).clientToken("rotation-" + suffix)
+                    .credential(credential -> credential.staticTokenSecretValue("second-token")));
+
+            assertEquals(secretArn, supplied.secretArn());
+            assertEquals("second-token", secretValue(secrets, secretArn, null));
+            assertEquals("original-token", secretValue(secrets, secretArn, "AWSPREVIOUS"));
+            expect(post(endpoint, "{}", "X-Token", "second-token"), 200, "OK");
+            expect(post(endpoint, "{}", "X-Token", "original-token"), 200, "OK");
+
+            RotateWebhookCredentialsResponse replay = events.rotateWebhookCredentials(request -> request
+                    .eventSourceArn(endpoint.arn()).clientToken("rotation-" + suffix)
+                    .credential(credential -> credential.staticTokenSecretValue("second-token")));
+            assertEquals(secretArn, replay.secretArn());
+            assertEquals("original-token", secretValue(secrets, secretArn, "AWSPREVIOUS"));
+
+            events.rotateWebhookCredentials(request -> request.eventSourceArn(endpoint.arn()));
+            String generated = secretValue(secrets, secretArn, null);
+            assertEquals(44, generated.length());
+            expect(post(endpoint, "{}", "X-Token", generated), 200, "OK");
+            expect(post(endpoint, "{}", "X-Token", "second-token"), 200, "OK");
+            expect(post(endpoint, "{}", "X-Token", "original-token"), 403, "Forbidden");
+
+            InvalidInputException refused = assertThrows(InvalidInputException.class,
+                    () -> events.rotateWebhookCredentials(request -> request.eventSourceArn(endpoint.arn())
+                            .credential(credential -> credential.basicHttpPassword("second-pw"))));
+            assertEquals("Credential must set StaticTokenSecretValue, because the authentication type of this "
+                    + "EventSource is StaticTokenAuthConfiguration", refused.awsErrorDetails().errorMessage());
+
+            events.deleteEventSource(request -> request.eventSourceArn(endpoint.arn()));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aRevokedSourceRefusesItsUrlAndCannotBeUpdatedOrRotatedButCanBeDescribedListedAndDeleted() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            Fixture fixture = fixture(events, sqs, suffix);
+            Endpoint endpoint = source(events, fixture.bus(), "revoked-" + suffix, webhook -> webhook
+                    .authConfiguration(staticToken("X-Token", "s3cret-token")));
+            expect(post(endpoint, "{}", "X-Token", "s3cret-token"), 200, "OK");
+
+            assertEquals(endpoint.arn(), events.revokeResource(request -> request.arn(endpoint.arn())).arn());
+
+            DescribeEventSourceResponse described = events.describeEventSource(request -> request
+                    .eventSourceArn(endpoint.arn()));
+            assertEquals(Boolean.TRUE, described.revoked());
+            assertEquals(EventSourceState.ACTIVE, described.state());
+            assertEquals(Boolean.TRUE, events.listEventSources(request -> request.eventBusArn(fixture.bus()))
+                    .eventSources().getFirst().revoked());
+            expect(post(endpoint, "{}", "X-Token", "s3cret-token"), 403, "Forbidden");
+            expect(post(endpoint, "{}", "X-Token", "wrong"), 403, "Forbidden");
+            expect(request(endpoint.host(), endpoint.path().substring(0, endpoint.path().length() - 1), "{}",
+                    "X-Token", "s3cret-token"), 404, "Not Found");
+            InvalidStateException update = assertThrows(InvalidStateException.class,
+                    () -> events.updateEventSource(request -> request.eventSourceArn(endpoint.arn())
+                            .description("changed")));
+            assertEquals("EventSource is revoked and cannot be updated", update.awsErrorDetails().errorMessage());
+            InvalidStateException rotate = assertThrows(InvalidStateException.class,
+                    () -> events.rotateWebhookCredentials(request -> request.eventSourceArn(endpoint.arn())));
+            assertEquals("EventSource is revoked and its credentials cannot be rotated",
+                    rotate.awsErrorDetails().errorMessage());
+            assertEquals(endpoint.arn(), events.revokeResource(request -> request.arn(endpoint.arn())).arn());
+
+            fixture.cleanUp(events, sqs, endpoint);
+        }
+    }
+
+    @Test
+    void aRevokedSubscriberGetsNoMoreEventsWhileTheOtherSubscriberOfTheBusStillDoes() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            Fixture fixture = fixture(events, sqs, suffix);
+            Endpoint endpoint = source(events, fixture.bus(), "live-" + suffix, webhook -> webhook
+                    .authConfiguration(staticToken("X-Token", "s3cret-token")));
+
+            events.revokeResource(request -> request.arn(fixture.rawSubscriber()));
+            expect(post(endpoint, "{\"n\":1}", "X-Token", "s3cret-token"), 200, "OK");
+
+            DescribeSubscriberResponse described = events.describeSubscriber(request -> request
+                    .subscriberArn(fixture.rawSubscriber()));
+            assertEquals(Boolean.TRUE, described.revoked());
+            assertEquals(Boolean.TRUE, events.listSubscribers(request -> request.eventBusArn(fixture.bus()))
+                    .subscribers().stream().filter(summary -> summary.subscriberArn().equals(fixture.rawSubscriber()))
+                    .findFirst().orElseThrow().revoked());
+            assertEquals(1, received(sqs, fixture.metadataQueue()).size());
+            assertTrue(messages(sqs, fixture.rawQueue()).isEmpty());
+            InvalidStateException update = assertThrows(InvalidStateException.class,
+                    () -> events.updateSubscriber(request -> request.subscriberArn(fixture.rawSubscriber())
+                            .description("changed")));
+            assertEquals("Subscriber is revoked and cannot be updated", update.awsErrorDetails().errorMessage());
+
+            fixture.cleanUp(events, sqs, endpoint);
+        }
+    }
+
+    @Test
+    void aBusWhoseOnlyResourcesAreRevokedIsDeletedAndTheyAreDescribedAfterItWithoutTheirConfiguration() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-orphan-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-orphan-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("orphan").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, queueUrl)).roleArn(ROLE)))
+                    .subscriberArn();
+            Endpoint endpoint = source(events, bus, "orphan-" + suffix, webhook -> webhook
+                    .authConfiguration(staticToken("X-Token", "s3cret-token")));
+            assertThrows(ResourceInUseException.class,
+                    () -> events.deleteEventBus(request -> request.eventBusArn(bus)));
+
+            events.revokeResource(request -> request.arn(subscriber));
+            events.revokeResource(request -> request.arn(endpoint.arn()));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+
+            DescribeEventSourceResponse source = events.describeEventSource(request -> request
+                    .eventSourceArn(endpoint.arn()));
+            assertEquals(Boolean.TRUE, source.revoked());
+            assertNull(source.configuration());
+            DescribeSubscriberResponse described = events.describeSubscriber(request -> request
+                    .subscriberArn(subscriber));
+            assertEquals(Boolean.TRUE, described.revoked());
+            assertNull(described.invokeConfiguration());
+            assertNull(described.retryPolicy());
+            assertNull(described.transformer());
+            assertNull(described.batchConfiguration());
+            assertEquals(queueArn(sqs, queueUrl), events.listSubscribers(request -> { }).subscribers().stream()
+                    .filter(summary -> summary.subscriberArn().equals(subscriber)).findFirst().orElseThrow()
+                    .targetArn());
+            assertThrows(ResourceNotFoundException.class,
+                    () -> events.listEventSources(request -> request.eventBusArn(bus)));
+
+            events.deleteEventSource(request -> request.eventSourceArn(endpoint.arn()));
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
         }
     }
 
@@ -349,18 +513,18 @@ class EventBridgeV2WebhookIntegrationTest {
         assertEquals(status == 400 ? "close" : null, response.header("Connection"));
     }
 
-    private static List<ObjectNode> received(SqsClient sqs, String queueUrl, int expected) throws Exception {
+    private static List<ObjectNode> received(SqsClient sqs, String queueUrl) throws Exception {
         List<ObjectNode> bodies = new ArrayList<>();
-        for (Message message : messages(sqs, queueUrl, expected)) {
+        for (Message message : messages(sqs, queueUrl)) {
             bodies.add((ObjectNode) MAPPER.readTree(message.body()));
         }
         bodies.sort(Comparator.comparingLong(event -> Long.parseLong(
-                event.get("SystemMetadata").get("aws:SequenceNumber").asText())));
+                event.get("SystemMetadata").get("aws:SequenceNumber").asString().substring(1))));
         return bodies;
     }
 
-    private static List<String> rawBodies(SqsClient sqs, String queueUrl, int expected) {
-        return messages(sqs, queueUrl, expected).stream().map(Message::body)
+    private static List<String> rawBodies(SqsClient sqs, String queueUrl) {
+        return messages(sqs, queueUrl).stream().map(Message::body)
                 .sorted(Comparator.comparing(EventBridgeV2WebhookIntegrationTest::dataNumber)).toList();
     }
 
@@ -372,22 +536,18 @@ class EventBridgeV2WebhookIntegrationTest {
         }
     }
 
-    private static List<Message> messages(SqsClient sqs, String queueUrl, int expected) {
-        List<Message> messages = new ArrayList<>();
-        for (int attempt = 0; attempt < 3 && messages.size() < expected; attempt++) {
-            messages.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
-                    .waitTimeSeconds(1)).messages());
-        }
-        return messages;
+    private static List<Message> messages(SqsClient sqs, String queueUrl) {
+        return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
+                .waitTimeSeconds(0)).messages();
     }
 
     /** The event with the random ids and the time replaced, after checking their shape. */
     private static String normalized(ObjectNode event) {
         ObjectNode system = (ObjectNode) event.get("SystemMetadata");
-        assertTrue(system.get("EventGroupId").asText().matches(UUID_PATTERN), system.toString());
+        assertTrue(system.get("EventGroupId").asString().matches(UUID_PATTERN), system.toString());
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
-        assertTrue(system.get("aws:IngestionTime").asText().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"));
-        assertTrue(system.get("aws:EventId").asText().matches(UUID_PATTERN), system.toString());
+        assertTrue(system.get("aws:IngestionTime").asString().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"));
+        assertTrue(system.get("aws:EventId").asString().matches(UUID_PATTERN), system.toString());
         system.put("EventGroupId", "<id>");
         system.put("DeduplicationId", "<id>");
         system.put("aws:IngestionTime", "<time>");
@@ -414,6 +574,14 @@ class EventBridgeV2WebhookIntegrationTest {
 
     private static EventBridgeV2Client events() {
         return AwsTestClients.create(EventBridgeV2Client.builder(), "000000000000", Region.US_EAST_1);
+    }
+
+    private static SecretsManagerClient secrets() {
+        return AwsTestClients.create(SecretsManagerClient.builder(), "000000000000", Region.US_EAST_1);
+    }
+
+    private static String secretValue(SecretsManagerClient secrets, String secretArn, String stage) {
+        return secrets.getSecretValue(request -> request.secretId(secretArn).versionStage(stage)).secretString();
     }
 
     private static SqsClient sqs() {

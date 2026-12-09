@@ -1,16 +1,16 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -201,7 +201,7 @@ public class BedrockAgentCoreMemoryService {
     }
 
     public String arn(Memory memory, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "memory/" + memory.getMemoryId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.MEMORY.prefix() + memory.getMemoryId());
     }
 
     // ── Tagging ──
@@ -225,10 +225,10 @@ public class BedrockAgentCoreMemoryService {
     /** The memory a memory ARN names; ValidationException for any other ARN, ResourceNotFoundException when gone. */
     public Memory getByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("memory/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("memory/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.MEMORY.prefix().length()), region);
     }
 
     private static String sanitize(String name) {

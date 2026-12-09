@@ -21,7 +21,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -147,6 +147,8 @@ class MwaaEnvironmentManagerTest {
         subnet.setVpcId(vpcId);
         subnet.setCidrBlock("172.31.0.0/20");
         when(ec2Service.describeSubnets("us-east-1", List.of(subnetId), Map.of())).thenReturn(List.of(subnet));
+        when(ec2Service.effectiveSubnetCidr(anyString(), eq("us-east-1"), eq(subnetId)))
+                .thenReturn(Optional.of("172.31.0.0/20"));
     }
 
     private void airflowContainerStarts() {
@@ -259,6 +261,36 @@ class MwaaEnvironmentManagerTest {
         verify(ec2Service).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.30");
         verify(ec2Service, never()).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.18.0.5");
         assertTrue(manager.holdsSubnet("000000000000", "us-east-1", "subnet-a"));
+    }
+
+    @Test
+    void aContainerAnOlderFlociNamedReclaimsItsVpcAddressAndADockerThatCannotSayThrows() {
+        subnetInVpc("subnet-a", "vpc-1");
+        Environment environment = environmentInSubnets("subnet-a");
+        environment.setArn("arn:aws:airflow:us-east-1:000000000000:environment/vpc-env");
+        DockerClient dockerClient = Mockito.mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        String current = manager.airflowContainerName(environment);
+        String legacy = ContainerStorageHelper.legacyDockerName(config, current);
+        InspectContainerCmd missing = Mockito.mock(InspectContainerCmd.class);
+        when(missing.exec()).thenThrow(new NotFoundException("No such container: " + current));
+        InspectContainerCmd kept = Mockito.mock(InspectContainerCmd.class);
+        InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+        NetworkSettings settings = Mockito.mock(NetworkSettings.class);
+        when(dockerClient.inspectContainerCmd(current)).thenReturn(missing);
+        when(dockerClient.inspectContainerCmd(legacy)).thenReturn(kept);
+        when(kept.exec()).thenReturn(response);
+        when(response.getId()).thenReturn("legacy-container-id");
+        when(response.getNetworkSettings()).thenReturn(settings);
+        when(settings.getNetworks()).thenReturn(Map.of(
+                "floci-vpc-1", new ContainerNetwork().withIpv4Address("172.31.0.31")));
+        when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.31")).thenReturn(true);
+
+        manager.reclaimVpcAddress(environment);
+
+        verify(ec2Service).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.31");
+        when(dockerClient.inspectContainerCmd(current)).thenThrow(new IllegalStateException("daemon unreachable"));
+        assertThrows(IllegalStateException.class, () -> manager.reclaimVpcAddress(environment));
     }
 
     @Test

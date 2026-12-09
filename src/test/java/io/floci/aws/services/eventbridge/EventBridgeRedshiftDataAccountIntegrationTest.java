@@ -1,7 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
@@ -17,6 +15,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,6 +49,10 @@ class EventBridgeRedshiftDataAccountIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void scheduledSqlUsesRuleAccountWithoutAnHttpRequest(boolean batch) {
+        Vertx vertx = mock(Vertx.class);
+        ArgumentCaptor<Handler<Long>> fire = ArgumentCaptor.captor();
+        when(vertx.setPeriodic(eq(60_000L), fire.capture())).thenReturn(1L);
+        RuleScheduler scheduler = new RuleScheduler(vertx, config, objectMapper, dispatcher);
         String previousAccount = regionResolver.getAccountId();
         AtomicReference<String> executionAccount = new AtomicReference<>();
         if (batch) {
@@ -79,10 +83,6 @@ class EventBridgeRedshiftDataAccountIntegrationTest {
         }
         target.setRedshiftDataParameters(parameters);
 
-        Vertx vertx = mock(Vertx.class);
-        ArgumentCaptor<Handler<Long>> fire = ArgumentCaptor.captor();
-        when(vertx.setPeriodic(eq(60_000L), fire.capture())).thenReturn(1L);
-        RuleScheduler scheduler = new RuleScheduler(vertx, config, objectMapper, dispatcher);
         try {
             scheduler.startScheduler(rule.getArn(), "rate(1 minute)",
                     () -> new RuleScheduler.ScheduleData(rule, List.of(target)));

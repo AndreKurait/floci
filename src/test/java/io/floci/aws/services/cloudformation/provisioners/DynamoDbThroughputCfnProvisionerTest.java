@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -18,6 +17,8 @@ import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -97,11 +98,11 @@ class DynamoDbThroughputCfnProvisionerTest {
 
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final NativeDynamoDbTableService tableService = mock(NativeDynamoDbTableService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")));
+            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend);
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack");
@@ -433,12 +434,25 @@ class DynamoDbThroughputCfnProvisionerTest {
     void updateOfAnOnDemandTableLeavesCapacityAlone() throws Exception {
         existingTable(table(0, 0, true));
 
-        provisioner.provision(existingResource(), props(ON_DEMAND_WARM),
+        provisioner.provision(existingResource(), props("""
+                        {"TableName":"orders","BillingMode":"PAY_PER_REQUEST",
+                         "WarmThroughput":{"ReadUnitsPerSecond":24000,"WriteUnitsPerSecond":8000}}
+                        """),
                 updateCtx("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
 
         ThroughputChange change = updatedThroughput();
         assertNull(change.table().capacity());
-        assertEquals(new WarmUnits(12000L, 4000L), change.table().warm());
+        assertEquals(new WarmUnits(24000L, 8000L), change.table().warm());
+    }
+
+    @Test
+    void updateOfAnOnDemandTableAtItsDefaultWarmThroughputMakesNoCall() throws Exception {
+        existingTable(table(0, 0, true));
+
+        provisioner.provision(existingResource(), props(ON_DEMAND_WARM),
+                updateCtx("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
+
+        verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
     }
 
     @Test

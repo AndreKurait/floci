@@ -1,12 +1,9 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -21,6 +18,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -71,11 +72,7 @@ public class SqsEventSourcePoller implements Resettable {
     private final ConcurrentHashMap<String, PendingBatch> pendingBatches = new ConcurrentHashMap<>();
     // Wall clock for the batching-window deadline; overridable so tests can advance it without sleeping.
     private volatile LongSupplier clockMs = System::currentTimeMillis;
-    private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "esm-poller");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService pollExecutor;
 
     @Inject
     public SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
@@ -84,6 +81,18 @@ public class SqsEventSourcePoller implements Resettable {
                                 EsmStore esmStore, EmulatorConfig config,
                                 ObjectMapper objectMapper,
                                 PipesFilterMatcher filterMatcher) {
+        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
+                filterMatcher, newPollExecutor());
+    }
+
+    /** Test seam: {@code pollExecutor} runs the polls, so a test can run them inline. */
+    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
+                         LambdaExecutorService executorService,
+                         LambdaTargetResolver targetResolver,
+                         EsmStore esmStore, EmulatorConfig config,
+                         ObjectMapper objectMapper,
+                         PipesFilterMatcher filterMatcher,
+                         ExecutorService pollExecutor) {
         this.vertx = vertx;
         this.sqsService = sqsService;
         this.executorService = executorService;
@@ -94,12 +103,21 @@ public class SqsEventSourcePoller implements Resettable {
         this.baseUrl = config.effectiveBaseUrl();
         this.objectMapper = objectMapper;
         this.filterMatcher = filterMatcher;
+        this.pollExecutor = pollExecutor;
+    }
+
+    private static ExecutorService newPollExecutor() {
+        return Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "esm-poller");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":sqs:")) {
+            if (esm.isEnabled() && esm.getEventSourceArn() != null && esm.getEventSourceArn().contains(":sqs:")) {
                 startPolling(esm);
             }
         }
@@ -435,14 +453,14 @@ public class SqsEventSourcePoller implements Resettable {
             Set<String> failedIds = new HashSet<>();
             for (JsonNode item : failures) {
                 JsonNode id = item.get("itemIdentifier");
-                if (id == null || id.isNull() || id.asText().isEmpty()) {
+                if (id == null || id.isNull() || JsonNodes.asText(id).isEmpty()) {
                     return failWholeBatch(esm, receivedIds, "entry has a missing, null or empty itemIdentifier");
                 }
-                if (!receivedIds.contains(id.asText())) {
+                if (!receivedIds.contains(JsonNodes.asText(id))) {
                     return failWholeBatch(esm, receivedIds,
-                            "itemIdentifier " + id.asText() + " is not in the received batch");
+                            "itemIdentifier " + JsonNodes.asText(id) + " is not in the received batch");
                 }
-                failedIds.add(id.asText());
+                failedIds.add(JsonNodes.asText(id));
             }
             return failedIds;
         } catch (Exception e) {

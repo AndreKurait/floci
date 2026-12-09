@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonSetter;
+import io.floci.aws.core.common.AuthorizedRequestSnapshot;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -19,7 +20,7 @@ import java.util.Map;
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class LaunchTemplate {
+public class LaunchTemplate implements AuthorizedRequestSnapshot {
 
     private String launchTemplateId;
     private String launchTemplateName;

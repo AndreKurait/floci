@@ -1,6 +1,5 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -11,13 +10,13 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.DataCatalog;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfigurationUpdates;
+import io.floci.aws.services.athena.model.PreparedStatement;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
@@ -38,15 +37,14 @@ import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import io.smallrye.common.vertx.VertxContext;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,6 +57,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -75,6 +74,7 @@ public class AthenaService {
      */
     private static final Pattern DUCKDB_TIMESTAMP = Pattern.compile(
             "(\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?");
+    private static final String DUCKDB_UTC_OFFSET = "+00";
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
@@ -83,8 +83,8 @@ public class AthenaService {
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
     private static final long MIN_BYTES_SCANNED_CUTOFF_PER_QUERY = 10_000_000L;
-    private static final String WORKGROUP_RESOURCE = "workgroup/";
-    private static final String DATA_CATALOG_RESOURCE = "datacatalog/";
+    private static final String WORKGROUP_RESOURCE = AthenaResourceType.WORKGROUP.prefix();
+    private static final String DATA_CATALOG_RESOURCE = AthenaResourceType.DATA_CATALOG.prefix();
     private static final Set<String> CATALOG_TYPES = Set.of("LAMBDA", "GLUE", "HIVE", "FEDERATED");
     private static final Set<String> CONNECTION_TYPES = Set.of(
             "DYNAMODB", "MYSQL", "POSTGRESQL", "REDSHIFT", "ORACLE", "SYNAPSE", "SQLSERVER", "DB2",
@@ -113,8 +113,7 @@ public class AthenaService {
     private final StorageBackend<String, DataCatalog> dataCatalogStore;
     private final StorageBackend<String, List<String>> resultColumnTypeStore;
     // The Region each query execution was started in, by its id: the execution's own record is the API's shape, which
-    // carries none. Athena answers the execution in that Region alone, and IAM checks a request naming it on its
-    // workgroup there.
+    // carries none, and IAM checks a request naming the execution on its workgroup in that Region alone.
     private final StorageBackend<String, String> queryRegionStore;
     private final FlociDuckClient duckClient;
     private final GlueService glueService;
@@ -177,6 +176,9 @@ public class AthenaService {
                                       QueryExecutionContext context,
                                       ResultConfiguration resultConfiguration,
                                       List<String> executionParameters) {
+        // Athena looks the work group up before it reads the statement: a query with two statements in a work
+        // group that does not exist is refused for the work group.
+        WorkGroup queryWorkGroup = enabledWorkGroup(workGroup);
         // Athena takes one statement per query and rejects any other before an execution exists, with the
         // AthenaErrorCode its InvalidRequestException carries for malformed SQL. The engine would otherwise run
         // every statement of one that returns no rows, so a query that failed could still have written a table.
@@ -217,13 +219,14 @@ public class AthenaService {
         // directory prefix — the same key is written and returned to the client.
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesResultRows(query)
-                ? resolveOutputLocation(resultConfiguration, id)
+                ? resolveOutputLocation(queryWorkGroup, resultConfiguration, id)
                 : null;
         ResultConfiguration resolvedResult = outputLocation != null
                 ? new ResultConfiguration(outputLocation)
                 : null;
 
         QueryExecution execution = new QueryExecution(id, query, workGroup, resolvedResult, resolvedContext);
+        execution.storeRegion(regionResolver.getRegion());
         if (createDatabaseStatement || hiveDdlStatement) {
             execution.setStatementType("DDL");
         }
@@ -374,33 +377,138 @@ public class AthenaService {
 
     /** The stored query execution of the id; empty for one Athena holds none of. */
     public Optional<QueryExecution> findQueryExecution(String id) {
-        return id == null ? Optional.empty() : queryStore.get(id);
+        return id == null ? Optional.empty() : batchScopedRead(queryStore, id, value -> true, false);
     }
 
-    /** The Region the query execution of the id was started in; empty for one whose Region Athena did not record. */
+    /** The recorded execution Region, or the admission Region retained when an unscoped legacy row was adopted. */
     public Optional<String> findQueryExecutionRegion(String id) {
-        return id == null ? Optional.empty() : queryRegionStore.get(id);
+        return id == null ? Optional.empty() : batchScopedRead(queryRegionStore, id, value -> true, false)
+                .or(() -> findQueryExecution(id).map(QueryExecution::storedRegion));
     }
 
-    /**
-     * The query execution of the id, as Athena answers a request sent to the Region: one started there, or one stored
-     * before Athena recorded each execution's Region, which it answers in every Region as it did then. AWS keeps query
-     * executions per account and Region, so one started in another Region is not found.
-     */
+    /** Only an unscoped legacy row may infer its original Region from the configured legacy default. */
+    Optional<String> findLegacyQueryExecutionRegion(String id) {
+        String account = regionResolver.getAccountId();
+        if (id == null || !Objects.equals(account, regionResolver.getDefaultAccountId())
+                || !(queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts)) {
+            return Optional.empty();
+        }
+        return accounts.getLegacyForAccount(account, id)
+                .map(execution -> Objects.requireNonNullElse(execution.storedRegion(),
+                        regionResolver.getDefaultRegion()));
+    }
+
+    public QueryExecution getQueryExecution(String id) {
+        return getQueryExecution(regionResolver.getRegion(), id);
+    }
+
     public QueryExecution getQueryExecution(String region, String id) {
-        return queryStore.get(id)
-                .filter(execution -> answeredIn(id, region))
-                .orElseThrow(() -> new AwsException("InvalidRequestException",
-                        "QueryExecution " + id + " was not found", 400));
+        QueryExecution execution = readScopedQuery(region, id, true)
+                .filter(found -> queryInRegion(found, region, false)).orElse(null);
+        if (execution == null) {
+            throw new AwsException("InvalidRequestException", "QueryExecution " + id + " was not found", 400);
+        }
+        return execution;
     }
 
-    /** Whether Athena answers the query execution of the id in the Region: started there, or in one it did not record. */
-    private boolean answeredIn(String id, String region) {
-        return queryRegionStore.get(id).map(startedIn -> startedIn.equals(region)).orElse(true);
+    /** Unscoped legacy rows belong to the default account; their missing region means the configured default. */
+    QueryExecution findBatchQueryExecution(String region, String id) {
+        return findBatchQueryExecution(region, id, true);
+    }
+
+    /** IAM target discovery cannot write or migrate rows before the permission decision. */
+    QueryExecution findBatchQueryExecutionForAuthorization(String region, String id) {
+        return findBatchQueryExecution(region, id, false);
+    }
+
+    private QueryExecution findBatchQueryExecution(String region, String id, boolean migrateLegacy) {
+        Optional<QueryExecution> execution = readScopedQuery(region, id, migrateLegacy);
+        return execution.filter(found -> queryInRegion(found, region, true)).orElse(null);
+    }
+
+    /** Preserve the established import scope when an authorized request adopts an unscoped legacy execution. */
+    private Optional<QueryExecution> readScopedQuery(String region, String id, boolean migrateLegacy) {
+        Predicate<QueryExecution> legacyInRegion = execution -> queryInRegion(execution, region, true);
+        if (migrateLegacy && queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts
+                && Objects.equals(regionResolver.getAccountId(), regionResolver.getDefaultAccountId())
+                && !AccountAwareStorageBackend.hasAccountPrefix(id)) {
+            synchronized (accounts) {
+                String account = regionResolver.getAccountId();
+                Optional<QueryExecution> scoped = accounts.getForAccount(account, id);
+                if (scoped.isPresent()) {
+                    return scoped;
+                }
+                Optional<QueryExecution> legacy = accounts.getLegacyForAccount(account, id).filter(legacyInRegion);
+                if (legacy.isEmpty()) {
+                    return Optional.empty();
+                }
+                if (findQueryExecutionRegion(id).isEmpty()) {
+                    // This is the legacy row's established admission scope, not a recovered execution start region.
+                    // Persist it before migration: a failed provenance write must leave the raw legacy row in place.
+                    queryRegionStore.put(id, regionResolver.getDefaultRegion());
+                }
+                return accounts.getForAccountMigratingLegacy(account, id, legacyInRegion);
+            }
+        }
+        return batchScopedRead(queryStore, id, legacyInRegion, migrateLegacy);
+    }
+
+    synchronized List<WorkGroupTag> batchWorkGroupTags(String region, String name) {
+        return batchScopedRead(workGroupStore, workGroupKey(region, name), group -> true, false)
+                .map(group -> group.getTags() == null ? List.<WorkGroupTag>of() : List.copyOf(group.getTags()))
+                .orElse(List.of());
+    }
+
+    private <T> Optional<T> batchScopedRead(StorageBackend<String, T> backend, String key,
+                                             Predicate<T> legacyScope, boolean migrateLegacy) {
+        if (backend instanceof AccountAwareStorageBackend<T> accounts) {
+            String account = regionResolver.getAccountId();
+            if (!account.equals(regionResolver.getDefaultAccountId()) || AccountAwareStorageBackend.hasAccountPrefix(key)) {
+                return accounts.getForAccount(account, key);
+            }
+            if (migrateLegacy) {
+                return accounts.getForAccountMigratingLegacy(account, key, legacyScope);
+            }
+            return accounts.getForAccount(account, key)
+                    .or(() -> accounts.getLegacyForAccount(account, key).filter(legacyScope));
+        }
+        return backend.get(key);
     }
 
     public List<QueryExecution> listQueryExecutions() {
         return queryStore.scan(k -> true);
+    }
+
+    private boolean queryInRegion(QueryExecution execution, String region, boolean unscopedLegacy) {
+        String startedIn = findQueryExecutionRegion(execution.getQueryExecutionId()).orElse(execution.storedRegion());
+        if (startedIn != null) {
+            return startedIn.equals(region);
+        }
+        return !unscopedLegacy || Objects.equals(region, regionResolver.getDefaultRegion());
+    }
+
+    /** Listing reads eligible legacy rows in place, with explicitly scoped records taking precedence. */
+    private List<QueryExecution> queryHistory(String region) {
+        if (queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts) {
+            String account = regionResolver.getAccountId();
+            Map<String, QueryExecution> records = new LinkedHashMap<>();
+            for (QueryExecution execution : accounts.scanForAccount(account, key -> true)) {
+                records.put(execution.getQueryExecutionId(), execution);
+            }
+            Set<String> scopedIds = Set.copyOf(records.keySet());
+            if (account.equals(regionResolver.getDefaultAccountId())) {
+                for (QueryExecution execution : accounts.scanUnscopedLegacy(value -> true)) {
+                    if (queryInRegion(execution, region, true)) {
+                        records.putIfAbsent(execution.getQueryExecutionId(), execution);
+                    }
+                }
+            }
+            return records.values().stream()
+                    .filter(execution -> queryInRegion(execution, region,
+                            !scopedIds.contains(execution.getQueryExecutionId())))
+                    .toList();
+        }
+        return listQueryExecutions().stream().filter(execution -> queryInRegion(execution, region, false)).toList();
     }
 
     public PaginatedResult<QueryExecution> listQueryExecutionsPage(String region, String workGroup,
@@ -413,15 +521,21 @@ public class AthenaService {
         }
         String group = workGroup == null ? DEFAULT_WORKGROUP : workGroup;
         validateWorkGroupName(group);
-        getWorkGroup(group, region);
-        List<QueryExecution> executions = listQueryExecutions().stream()
+        if (!DEFAULT_WORKGROUP.equals(group)
+                && batchScopedRead(workGroupStore, workGroupKey(region, group), value -> true, false).isEmpty()) {
+            throw new AwsException("InvalidRequestException", "WorkGroup " + group + " is not found.", 400);
+        }
+        List<QueryExecution> executions = queryHistory(region).stream()
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
-                .filter(execution -> answeredIn(execution.getQueryExecutionId(), region))
                 .toList();
         int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
                 token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+    }
+
+    public void stopQueryExecution(String id) {
+        stopQueryExecution(regionResolver.getRegion(), id);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -443,7 +557,7 @@ public class AthenaService {
                 || state == QueryExecutionState.CANCELLED;
     }
 
-    public WorkGroup createWorkGroup(CreateWorkGroupRequest request, String region) {
+    public synchronized WorkGroup createWorkGroup(CreateWorkGroupRequest request, String region) {
         validateWorkGroupName(request.getName());
         if (DEFAULT_WORKGROUP.equals(request.getName())) {
             throw new AwsException("InvalidRequestException",
@@ -500,6 +614,39 @@ public class AthenaService {
     void removeWorkGroup(String name, String region) {
         workGroupStore.delete(workGroupKey(region, name));
     }
+
+    public void deleteWorkGroup(String name, String region) {
+        deleteWorkGroup(name, region, false);
+    }
+
+    public synchronized void deleteWorkGroup(String name, String region, boolean recursive) {
+        validatePreparedStatementDeletion(name, region, recursive);
+        workGroupStore.deleteAllAtomically(Set.of(workGroupKey(region, name)));
+    }
+
+    // Return the target monitor even when this service is accessed through a CDI client proxy.
+    Object workGroupLock() {
+        return this;
+    }
+
+    synchronized WorkGroup preparedStatementWorkGroup(String region, String name) {
+        return DEFAULT_WORKGROUP.equals(name) ? primaryWorkGroup(region) : requireWorkGroup(region, name);
+    }
+
+    synchronized void savePreparedStatements(String region, WorkGroup current,
+                                              Map<String, PreparedStatement> statements) {
+        workGroupStore.putAllAtomically(Map.of(workGroupKey(region, current.getName()),
+                current.withPreparedStatements(statements)));
+    }
+
+    synchronized void validatePreparedStatementDeletion(String name, String region, boolean recursive) {
+        if (!recursive && workGroupStore.get(workGroupKey(region, name))
+                .map(group -> !group.getPreparedStatements().isEmpty()).orElse(false)) {
+            throw new AwsException("InvalidRequestException",
+                    "WorkGroup contains prepared statements. Set RecursiveDeleteOption to true to delete it.", 400);
+        }
+    }
+
 
     /**
      * github.com/floci-io/floci/issues/2791: terraform-provider-aws calls this on every
@@ -600,7 +747,7 @@ public class AthenaService {
 
     public List<Map<String, Object>> listWorkGroups(String region) {
         List<Map<String, Object>> workGroups = new ArrayList<>();
-        workGroups.add(toWorkGroupDetail(primaryWorkGroup(region)));
+        workGroups.add(toWorkGroupSummary(primaryWorkGroup(region)));
         workGroups.addAll(workGroupStore.scan(k -> k.startsWith(region + ":")).stream()
                 .filter(workGroup -> !DEFAULT_WORKGROUP.equals(workGroup.getName()))
                 .sorted(Comparator.comparing(WorkGroup::getName))
@@ -743,6 +890,10 @@ public class AthenaService {
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
         return tableMetadata(catalog, database, glueService.getTable(database, tableName));
+    }
+
+    public ResultSet getQueryResults(String id) {
+        return getQueryResults(regionResolver.getRegion(), id);
     }
 
     public ResultSet getQueryResults(String region, String id) {
@@ -951,11 +1102,50 @@ public class AthenaService {
                                      String location, Map<String, String> properties) {
     }
 
-    private String resolveOutputLocation(ResultConfiguration rc, String queryId) {
-        String base = (rc != null && rc.getOutputLocation() != null && !rc.getOutputLocation().isBlank())
-                ? rc.getOutputLocation()
+    /**
+     * The work group a query runs in, {@code primary} when the request names none. Athena refuses a query in a
+     * work group that does not exist or is disabled, and does not name the one it could not find.
+     */
+    private WorkGroup enabledWorkGroup(String name) {
+        String region = regionResolver.getRegion();
+        WorkGroup workGroup = name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
+                ? primaryWorkGroup(region)
+                : workGroupStore.get(workGroupKey(region, name))
+                        .orElseThrow(() -> new AwsException("InvalidRequestException", "WorkGroup is not found.",
+                                400, Map.of("AthenaErrorCode", "INVALID_INPUT")));
+        if ("DISABLED".equals(workGroup.getState())) {
+            throw new AwsException("InvalidRequestException", "WorkGroup " + workGroup.getName() + " is disabled.",
+                    400, Map.of("AthenaErrorCode", "INVALID_INPUT"));
+        }
+        return workGroup;
+    }
+
+    /**
+     * Where a query's result is written: the query's own location, else its work group's, and the work group's
+     * first when it enforces its configuration.
+     *
+     * <p>Athena refuses a query that has a location in neither; Floci writes it to a bucket of its own, so a
+     * query needs no setup.
+     *
+     * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
+     * a read between the two would pair one configuration's location with the other's flag.
+     */
+    private synchronized String resolveOutputLocation(WorkGroup workGroup, ResultConfiguration rc, String queryId) {
+        String queryLocation = outputLocation(rc);
+        WorkGroupConfiguration configuration = workGroup.getConfiguration();
+        String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
+        boolean enforced = configuration != null
+                && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
+        String base = enforced && workGroupLocation != null ? workGroupLocation
+                : queryLocation != null ? queryLocation
+                : workGroupLocation != null ? workGroupLocation
                 : "s3://" + DEFAULT_OUTPUT_BUCKET + "/results/";
         return base.endsWith("/") ? base + queryId + ".csv" : base + "/" + queryId + ".csv";
+    }
+
+    private static String outputLocation(ResultConfiguration rc) {
+        return rc == null || rc.getOutputLocation() == null || rc.getOutputLocation().isBlank()
+                ? null : rc.getOutputLocation();
     }
 
     private WorkGroupConfiguration normalizeWorkGroupConfiguration(CreateWorkGroupConfigurationRequest configuration) {
@@ -1138,6 +1328,15 @@ public class AthenaService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("Name", workGroup.getName());
         result.put("State", workGroup.getState());
+        // AWS lists a work group that has no description with an empty one.
+        result.put("Description", workGroup.getDescription() == null ? "" : workGroup.getDescription());
+        if (workGroup.getCreationTime() != null) {
+            result.put("CreationTime", workGroup.getCreationTime().getEpochSecond());
+        }
+        WorkGroupConfiguration configuration = workGroup.getConfiguration();
+        result.put("EngineVersion", configuration == null || configuration.getEngineVersion() == null
+                ? defaultEngineVersion()
+                : configuration.getEngineVersion());
         return result;
     }
 
@@ -1343,7 +1542,7 @@ public class AthenaService {
         return region + ":" + name;
     }
 
-    private void validateWorkGroupName(String name) {
+    static void validateWorkGroupName(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidRequestException", "WorkGroup name is required", 400);
         }
@@ -1489,37 +1688,28 @@ public class AthenaService {
     }
 
     private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
-        List<ResultSet.Row> rows = new ArrayList<>();
-        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
-
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
-
-            String headerLine = reader.readLine();
-            if (headerLine == null) {
-                return emptyResultSet();
-            }
-
-            String[] headers = CsvParser.parseLine(headerLine).toArray(String[]::new);
-            List<String> athenaTypes = new ArrayList<>();
-            for (int i = 0; i < headers.length; i++) {
-                ResultSet.ColumnInfo column = columnInfo(headers[i],
-                        i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
-                columns.add(column);
-                athenaTypes.add(column.getType());
-            }
-
-            // Header row is included in GetQueryResults per AWS spec
-            rows.add(toRow(headers, List.of()));
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                rows.add(toRow(CsvParser.parseLine(line).toArray(String[]::new), athenaTypes));
-            }
-        } catch (Exception e) {
-            LOG.debugv("CSV parse error: {0}", e.getMessage());
+        List<List<String>> records = CsvParser.parseRecordsWithNulls(new String(data, StandardCharsets.UTF_8));
+        if (records.isEmpty()) {
+            return emptyResultSet();
         }
 
+        List<ResultSet.Row> rows = new ArrayList<>();
+        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
+        String[] headers = records.getFirst().toArray(String[]::new);
+        List<String> athenaTypes = new ArrayList<>();
+        for (int i = 0; i < headers.length; i++) {
+            ResultSet.ColumnInfo column = columnInfo(headers[i],
+                    i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
+            columns.add(column);
+            athenaTypes.add(column.getType());
+        }
+
+        // Header row is included in GetQueryResults per AWS spec
+        rows.add(toRow(headers, List.of()));
+
+        for (List<String> values : records.subList(1, records.size())) {
+            rows.add(toRow(values.toArray(String[]::new), athenaTypes));
+        }
         return new ResultSet(rows, new ResultSet.ResultSetMetadata(columns));
     }
 
@@ -1568,7 +1758,11 @@ public class AthenaService {
         List<ResultSet.Datum> data = new ArrayList<>();
         for (int i = 0; i < values.length; i++) {
             String type = i < athenaTypes.size() ? athenaTypes.get(i) : "varchar";
-            data.add(new ResultSet.Datum("timestamp".equals(type) ? athenaTimestamp(values[i]) : values[i]));
+            data.add(new ResultSet.Datum(switch (type) {
+                case "timestamp" -> athenaTimestamp(values[i]);
+                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i]);
+                default -> values[i];
+            }));
         }
         return new ResultSet.Row(data);
     }
@@ -1601,6 +1795,24 @@ public class AthenaService {
         return fraction.length() >= 3
                 ? value
                 : timestamp.group(1) + "." + fraction + "000".substring(fraction.length());
+    }
+
+    /**
+     * A {@code timestamp with time zone} value as Athena renders it: the time as {@link #athenaTimestamp}
+     * pads it, then the zone, {@code 2026-03-14 09:30:00.000 UTC}.
+     *
+     * <p>DuckDB writes the session's offset, {@code 2026-03-14 09:30:00+00}. A query's session is pinned to
+     * UTC, Athena's own zone ({@link TrinoSqlCompatibility#FUNCTION_MACROS}), so that is the only offset
+     * rendered; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written with, which
+     * DuckDB's type does not keep, so a value Athena shows as {@code 17:22:50.000 +09:00} is shown here
+     * as the same instant in UTC.
+     */
+    static String athenaTimestampWithTimeZone(String value) {
+        if (value == null || !value.endsWith(DUCKDB_UTC_OFFSET)) {
+            return value;
+        }
+        String time = value.substring(0, value.length() - DUCKDB_UTC_OFFSET.length());
+        return DUCKDB_TIMESTAMP.matcher(time).matches() ? athenaTimestamp(time) + " UTC" : value;
     }
 
     private String extractBucket(String s3Path) {

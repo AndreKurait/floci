@@ -1,13 +1,12 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -16,12 +15,16 @@ import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.aws.testing.ManualClock;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -36,12 +39,14 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +61,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -86,6 +92,56 @@ class AcmServiceTest {
         ca = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("tls"));
         generator = new CertificateGenerator();
         service = newService(0);
+    }
+
+    @Test
+    void aCloudFrontManagedCertificateIsValidatedOverHttpAndManagedByCloudFront() {
+        Certificate issued = service.requestCloudFrontManagedCertificate("shop.example.com",
+                List.of("www.shop.example.com"), "DISABLED", REGION);
+        Certificate pending = newService(3600).requestCloudFrontManagedCertificate("shop.example.com", List.of(),
+                "ENABLED", REGION);
+
+        assertEquals("CLOUDFRONT", issued.getManagedBy());
+        assertEquals(ValidationMethod.HTTP, issued.getValidationMethod());
+        assertEquals(CertificateType.AMAZON_ISSUED, issued.getType());
+        assertEquals(CertificateStatus.ISSUED, issued.getStatus());
+        assertEquals(new CertificateOptions("DISABLED", "DISABLED"), issued.getCertOptions());
+        assertEquals(List.of("shop.example.com", "www.shop.example.com"), issued.getSubjectAlternativeNames());
+        DomainValidation www = issued.getDomainValidationOptions().get(1);
+        assertEquals("www.shop.example.com", www.domainName());
+        assertEquals("HTTP", www.validationMethod());
+        assertEquals("SUCCESS", www.validationStatus());
+        assertNull(www.resourceRecord());
+        String from = www.httpRedirect().redirectFrom();
+        assertTrue(from.matches("http://www\\.shop\\.example\\.com/\\.well-known/pki-validation/[0-9a-f]{32}\\.txt"),
+                from);
+        String to = www.httpRedirect().redirectTo();
+        assertTrue(to.matches("https://validation\\.us-east-1\\.acm-validations\\.aws/[0-9a-f]{12}/.+"), to);
+        assertTrue(to.endsWith(from.substring(from.indexOf("/.well-known/"))), to);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, pending.getStatus());
+        assertEquals("PENDING_VALIDATION", pending.getDomainValidationOptions().getFirst().validationStatus());
+        assertEquals("CLOUDFRONT", pending.getManagedBy());
+    }
+
+    @Test
+    void theExportOptionCannotBeChangedSoACloudFrontManagedKeyStaysUnexportable() {
+        Certificate managed = service.requestCloudFrontManagedCertificate("shop.example.com", List.of(), "ENABLED",
+                REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.updateCertificateOptions(
+                managed.getArn(), new CertificateOptions(null, "ENABLED"), REGION));
+        service.updateCertificateOptions(managed.getArn(), new CertificateOptions("DISABLED", "DISABLED"), REGION);
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Export option for certificates cannot be updated", refused.getMessage());
+        assertEquals(new CertificateOptions("DISABLED", "DISABLED"),
+                service.describeCertificate(managed.getArn(), REGION).getCertOptions());
+    }
+
+    @Test
+    void httpValidationIsNotRequestableThroughAcm() {
+        assertThrows(IllegalArgumentException.class, () -> ValidationMethod.requestable("HTTP"));
+        assertEquals(ValidationMethod.EMAIL, ValidationMethod.requestable("EMAIL"));
     }
 
     @ParameterizedTest
@@ -186,11 +242,11 @@ class AcmServiceTest {
         Instance<AcmCertificateReferenceProvider> providers = mock();
         when(providers.iterator()).thenAnswer(call -> List.of(provider).iterator());
         service.referenceProviders = providers;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AcmJsonHandler handler = new AcmJsonHandler(service, mapper);
         JsonNode response = (JsonNode) handler.handle("ListCertificates", mapper.createObjectNode(), REGION).getEntity();
         Map<String, Boolean> uses = new HashMap<>();
-        response.path("CertificateSummaryList").forEach(row -> uses.put(row.path("CertificateArn").asText(),
+        response.path("CertificateSummaryList").forEach(row -> uses.put(row.path("CertificateArn").asString(),
                 row.path("InUse").asBoolean()));
         assertAll(
                 () -> assertEquals(1, scans.get()),
@@ -221,13 +277,13 @@ class AcmServiceTest {
     @Test
     void anOlderImportNotificationReadsTheNewestCommittedMaterial() throws Exception {
         CertificateGenerator.GeneratedCertificate original = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         Certificate certificate = service.importCertificate(original.certificatePem(), original.privateKeyPem(),
                 ca.caPem(), null, Map.of(), REGION);
         CertificateGenerator.GeneratedCertificate first = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CertificateGenerator.GeneratedCertificate second = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean pause = new AtomicBoolean(true);
@@ -301,7 +357,7 @@ class AcmServiceTest {
                 return assertThrows(AwsException.class, () -> service.deleteCertificate(certificate.getArn(), REGION));
             });
             assertTrue(deleting.await(5, TimeUnit.SECONDS));
-            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
                 ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiter.get());
                 assertEquals(Thread.State.BLOCKED, info.getThreadState());
                 assertEquals(holder.get(), info.getLockOwnerId());
@@ -461,7 +517,7 @@ class AcmServiceTest {
     void anImportKeepsTheUploadedChainAndAnImportWithoutOneHasNone() {
         FlociCertificateAuthority otherCa = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("other-ca"));
         CertificateGenerator.GeneratedCertificate leaf = otherCa.issueServerCertificate(
-                "imported.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "imported.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
 
         Certificate withChain = service.importCertificate(leaf.certificatePem(), leaf.privateKeyPem(),
                 otherCa.caPem(), null, null, REGION);
@@ -529,6 +585,78 @@ class AcmServiceTest {
         Certificate exported = service.exportCertificate(arn, passphrase, REGION);
         assertEquals(stored.getCertificateBody(), exported.getCertificateBody());
         assertEquals(ca.caPem(), exported.getCertificateChain());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = KeyAlgorithm.class, names = {"RSA_2048", "EC_prime256v1"})
+    void renewPreservesManagedMaterialWhenItsIssuerDisappears(KeyAlgorithm algorithm) throws Exception {
+        FlociCertificateAuthority managed = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("managed"));
+        AcmPrivateCertificateAuthorities authorities = mock();
+        Instance<AcmPrivateCertificateAuthorities> providers = mock();
+        when(providers.isResolvable()).thenReturn(true);
+        when(providers.get()).thenReturn(authorities);
+        when(authorities.find(PCA_ARN, REGION)).thenReturn(Optional.of(
+                new AcmPrivateCertificateAuthorities.PrivateCertificateAuthority(
+                        true, managed.issuer(), managed.caPem())));
+        service.privateAuthorities = providers;
+        Certificate requested = service.requestCertificate("managed.example.test", List.of(), ValidationMethod.DNS,
+                null, algorithm, PCA_ARN, null, Map.of("team", "managed"), REGION);
+        Certificate issued = service.renewCertificate(requested.getArn(), REGION);
+        assertEquals("SUCCESS", issued.getRenewalStatus());
+        Pem.parseCertificate(issued.getCertificateBody()).verify(managed.certificate().getPublicKey());
+        issued.setManagedPrivateAuthority(false); // Older stored certificates have no origin flag.
+        String body = issued.getCertificateBody();
+        String key = issued.getPrivateKey();
+        String chain = issued.getCertificateChain();
+        when(authorities.find(PCA_ARN, REGION)).thenReturn(Optional.empty());
+
+        Certificate unchanged = service.renewCertificate(issued.getArn(), REGION);
+
+        assertEquals(body, unchanged.getCertificateBody());
+        assertEquals(key, unchanged.getPrivateKey());
+        assertEquals(chain, unchanged.getCertificateChain());
+        assertEquals(issued.getSerial(), unchanged.getSerial());
+        assertEquals(issued.getNotAfter(), unchanged.getNotAfter());
+        assertEquals(PCA_ARN, unchanged.getCertAuthorityArn());
+        assertEquals(Map.of("team", "managed"), unchanged.getTags());
+        assertEquals("FAILED", service.describeCertificate(issued.getArn(), REGION).getRenewalStatus());
+        assertEquals(CertificateStatus.ISSUED, unchanged.getStatus());
+        assertTrue(unchanged.getRenewalUpdatedAt() != null);
+        assertEquals(body, service.getCertificate(issued.getArn(), REGION).getCertificateBody());
+        assertEquals(managed.certificate().getSubjectX500Principal(), ca.certificate().getSubjectX500Principal(),
+                "matching issuer names must not authorize fallback to a different key");
+        Pem.parseCertificate(unchanged.getCertificateBody()).verify(managed.certificate().getPublicKey());
+    }
+
+    @Test
+    void managedOriginSurvivesStoredRenewalEvenWhenItsKeyMatchesTheLocalCa() throws Exception {
+        AcmPrivateCertificateAuthorities authorities = mock();
+        Instance<AcmPrivateCertificateAuthorities> providers = mock();
+        when(providers.isResolvable()).thenReturn(true);
+        when(providers.get()).thenReturn(authorities);
+        when(authorities.find(PCA_ARN, REGION)).thenReturn(Optional.of(
+                new AcmPrivateCertificateAuthorities.PrivateCertificateAuthority(true, ca.issuer(), ca.caPem())));
+        service.privateAuthorities = providers;
+        Certificate requested = service.requestCertificate("shared-key.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.EC_prime256v1, PCA_ARN, null, Map.of(), REGION);
+        Certificate issued = service.renewCertificate(requested.getArn(), REGION);
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        Certificate restored = mapper.readValue(mapper.writeValueAsBytes(issued), Certificate.class);
+        InMemoryStorage<String, Certificate> store = new InMemoryStorage<>();
+        store.put(REGION + "::" + restored.extractCertificateId(), restored);
+        RegionResolver resolver = mock();
+        when(resolver.getAccountId()).thenReturn("000000000000");
+        AcmService reloaded = new AcmService(store, generator, ca, resolver, 0);
+        String body = restored.getCertificateBody();
+        String key = restored.getPrivateKey();
+
+        Certificate unchanged = reloaded.renewCertificate(restored.getArn(), REGION);
+
+        assertEquals(body, unchanged.getCertificateBody());
+        assertEquals(key, unchanged.getPrivateKey());
+        assertEquals("FAILED", unchanged.getRenewalStatus());
+        assertTrue(unchanged.isManagedPrivateAuthority());
+        assertEquals(PCA_ARN, unchanged.getCertAuthorityArn());
     }
 
     @Test
@@ -672,5 +800,66 @@ class AcmServiceTest {
                 null, existing.getArn(), null, REGION);
 
         assertEquals(Map.of("team", "payments"), service.getCertificate(existing.getArn(), REGION).getTags());
+    }
+
+    @Test
+    void aPendingCertificateIsIssuedExactlyWhenTheValidationWaitEnds() {
+        Instant start = Instant.parse("2031-05-06T07:08:09Z");
+        ManualClock clock = new ManualClock(start);
+        AcmService waiting = newService(30, clock);
+        Certificate requested = waiting.requestCertificate("wait.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, null, Map.of(), REGION);
+        assertEquals(start, requested.getCreatedAt());
+
+        clock.advance(Duration.ofSeconds(30).minusNanos(1));
+        Certificate before = waiting.getCertificate(requested.getArn(), REGION);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, before.getStatus());
+        assertNull(before.getIssuedAt());
+
+        clock.advance(Duration.ofNanos(1));
+        Certificate after = waiting.getCertificate(requested.getArn(), REGION);
+        assertEquals(CertificateStatus.ISSUED, after.getStatus());
+        assertEquals(start.plusSeconds(30), after.getIssuedAt());
+    }
+
+    @Test
+    void anIdempotencyTokenIsHonouredUpToOneHourAndNotAfter() {
+        Instant start = Instant.parse("2031-05-06T07:08:09Z");
+        ManualClock clock = new ManualClock(start);
+        AcmService tokens = newService(0, clock);
+        Certificate first = tokens.requestCertificate("token.example.test", List.of(), ValidationMethod.DNS,
+                "token-1", KeyAlgorithm.RSA_2048, null, null, Map.of(), REGION);
+
+        clock.advance(Duration.ofHours(1));
+        Certificate atTheHour = tokens.requestCertificate("token.example.test", List.of(), ValidationMethod.DNS,
+                "token-1", KeyAlgorithm.RSA_2048, null, null, Map.of(), REGION);
+        assertEquals(first.getArn(), atTheHour.getArn());
+
+        clock.advance(Duration.ofNanos(1));
+        Certificate pastTheHour = tokens.requestCertificate("token.example.test", List.of(), ValidationMethod.DNS,
+                "token-1", KeyAlgorithm.RSA_2048, null, null, Map.of(), REGION);
+        assertNotEquals(first.getArn(), pastTheHour.getArn());
+    }
+
+    @Test
+    void aCertificateIsReportedExpiredOnlyAfterItsNotAfterInstant() {
+        // The leaf's validity is stamped by the certificate generator, so start before it ends.
+        ManualClock clock = new ManualClock(Instant.parse("2020-01-01T00:00:00Z"));
+        AcmService expiring = newService(0, clock);
+        Certificate requested = expiring.requestCertificate("expiry.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, null, Map.of(), REGION);
+        Instant notAfter = requested.getNotAfter();
+
+        clock.advance(Duration.between(clock.instant(), notAfter));
+        assertEquals(CertificateStatus.ISSUED, expiring.describeCertificate(requested.getArn(), REGION).getStatus());
+
+        clock.advance(Duration.ofNanos(1));
+        assertEquals(CertificateStatus.EXPIRED, expiring.describeCertificate(requested.getArn(), REGION).getStatus());
+    }
+
+    private AcmService newService(int validationWaitSeconds, ManualClock clock) {
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.getAccountId()).thenReturn("000000000000");
+        return new AcmService(new InMemoryStorage<>(), generator, ca, regionResolver, validationWaitSeconds, clock);
     }
 }

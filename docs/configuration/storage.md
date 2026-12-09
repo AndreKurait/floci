@@ -41,9 +41,6 @@ This is a batch/replay guarantee, not a claim of hardware power-loss durability.
 | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Base directory for all persistent data |
 | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval (milliseconds) |
 
-!!! note "Code default vs shipped default"
-    The Java `@WithDefault` for `storage.mode` is `hybrid`, but the published Docker image ships with `memory` set in `application.yml`. Running the stock image gives you `memory` unless you set `FLOCI_STORAGE_MODE`.
-
 ### Journaled stores under `persistent` mode
 
 Most stores under `persistent` mode are rewritten in full on every change, which keeps the file
@@ -268,6 +265,20 @@ FLOCI_STORAGE_HOST_PERSISTENT_PATH=/absolute/host/path/data
     `FLOCI_STORAGE_HOST_PERSISTENT_PATH` must be an absolute path (starting with `/`). Volume
     names and relative paths are not supported and will be silently ignored, falling back to
     named-volume mode.
+
+### SQS writes during emulator reset
+
+Emulator reset stops admission of new SQS mutations and wakes long polls before clearing
+storage. It drains complete admitted operations, including queue metadata, message and
+FIFO deduplication writes. New mutations receive `ServiceUnavailable` (HTTP 503) while
+reset is in progress. If an operation cannot drain within five seconds, reset fails before
+its storage wipe and admission resumes. This is local emulator lifecycle behavior, not an
+AWS SQS API operation.
+
+If reset recovery cannot read the remaining persistent SQS stores, admission resumes but
+an admitted operation must retry the complete message and FIFO state reload before it
+can mutate state. A failed retry propagates its storage error without running that
+operation; recovery succeeds automatically once those stores can be read again.
 
 ### WAL write failures
 

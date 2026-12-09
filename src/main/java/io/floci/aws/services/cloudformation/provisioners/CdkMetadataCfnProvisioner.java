@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
 import java.util.UUID;
@@ -22,6 +22,7 @@ public class CdkMetadataCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.setPhysicalId("cdk-metadata-" + UUID.randomUUID().toString().substring(0, 8));
+        r.setPhysicalId(ctx.isUpdate() ? ctx.priorPhysicalId()
+                : "cdk-metadata-" + UUID.randomUUID().toString().substring(0, 8));
     }
 }

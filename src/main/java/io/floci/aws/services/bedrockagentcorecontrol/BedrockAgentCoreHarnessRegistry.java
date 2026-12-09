@@ -1,20 +1,22 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Harness;
 import io.floci.aws.services.bedrockagentcorecontrol.model.HarnessVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -47,7 +49,8 @@ public class BedrockAgentCoreHarnessRegistry {
 
     private static final Pattern HARNESS_NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,39}");
     private static final Pattern ROLE_ARN =
-            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+");
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
+                    + IamResourceType.ROLE.prefix() + ".+");
 
     private static final String RUNTIME_ENVIRONMENT = "agentCoreRuntimeEnvironment";
     private static final int DEFAULT_IDLE_SESSION_TIMEOUT = 900;
@@ -197,8 +200,8 @@ public class BedrockAgentCoreHarnessRegistry {
     public synchronized boolean runtimeArnExists(String region, String arn) {
         return storage.scan(key -> key.startsWith(keyPrefix(region))).stream()
                 .flatMap(harness -> harness.getVersions().stream())
-                .anyMatch(version -> arn.equals(version.getConfiguration().path("environment")
-                        .path(RUNTIME_ENVIRONMENT).path("agentRuntimeArn").asText(null)));
+                .anyMatch(version -> arn.equals(JsonNodes.asText(version.getConfiguration().path("environment")
+                        .path(RUNTIME_ENVIRONMENT).path("agentRuntimeArn"), null)));
     }
 
     public PaginatedResult<Harness> list(Integer maxResults, String nextToken, String region) {
@@ -216,7 +219,7 @@ public class BedrockAgentCoreHarnessRegistry {
     }
 
     public String arn(Harness harness, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "harness/" + harness.getHarnessId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.HARNESS.prefix() + harness.getHarnessId());
     }
 
     /** Every configuration member, in the order {@code GetHarness} returns them. */
@@ -250,10 +253,10 @@ public class BedrockAgentCoreHarnessRegistry {
     /** The harness a harness ARN names; ValidationException for any other ARN, ResourceNotFoundException when gone. */
     public Harness getByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("harness/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
             throw validation("Unsupported resource ARN: " + arn);
         }
-        return find(resource.substring("harness/".length()), region);
+        return find(resource.substring(BedrockAgentCoreResourceType.HARNESS.prefix().length()), region);
     }
 
     private Harness find(String id, String region) {
@@ -271,17 +274,16 @@ public class BedrockAgentCoreHarnessRegistry {
         ObjectNode runtime = objectMapper.createObjectNode();
         String runtimeName = "harness_" + harnessName;
         String runtimeId = existing != null && existing.hasNonNull("agentRuntimeId")
-                ? existing.get("agentRuntimeId").asText()
+                ? JsonNodes.asText(existing.get("agentRuntimeId"))
                 : runtimeName + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
-        runtime.put("agentRuntimeArn", regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtimeId));
+        runtime.put("agentRuntimeArn", regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId));
         runtime.put("agentRuntimeName", runtimeName);
         runtime.put("agentRuntimeId", runtimeId);
 
         ObjectNode lifecycle = objectMapper.createObjectNode();
         JsonNode requestedLifecycle = requested.path("lifecycleConfiguration");
-        lifecycle.put("idleRuntimeSessionTimeout", requestedLifecycle.path("idleRuntimeSessionTimeout")
-                .asInt(DEFAULT_IDLE_SESSION_TIMEOUT));
-        lifecycle.put("maxLifetime", requestedLifecycle.path("maxLifetime").asInt(DEFAULT_MAX_LIFETIME));
+        lifecycle.put("idleRuntimeSessionTimeout", JsonNodes.asInt(requestedLifecycle.path("idleRuntimeSessionTimeout"), DEFAULT_IDLE_SESSION_TIMEOUT));
+        lifecycle.put("maxLifetime", JsonNodes.asInt(requestedLifecycle.path("maxLifetime"), DEFAULT_MAX_LIFETIME));
         runtime.set("lifecycleConfiguration", lifecycle);
 
         JsonNode network = requested.get("networkConfiguration");

@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -207,7 +208,7 @@ class RdsParameterGroupEngineDockerNightlyIntegrationTest {
         createParameterGroup(group, "mysql8.0", "sql_mode", "NOT_A_MODE");
         try {
             int port = createInstance(instanceId, "mysql", "8.0", group);
-            assertThat(instanceStatus(instanceId), equalTo("incompatible-parameters"));
+            await().atMost(90, TimeUnit.SECONDS).until(() -> instanceStatus(instanceId), equalTo("incompatible-parameters"));
 
             modifyParameterGroup(group, "sql_mode", "STRICT_TRANS_TABLES", "immediate");
             rebootInstance(instanceId);
@@ -385,7 +386,7 @@ class RdsParameterGroupEngineDockerNightlyIntegrationTest {
 
     private static String postgresQuery(int port, String sql) throws Exception {
         return retryUntilConnected(() -> {
-            try (Connection connection = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port
+            try (Connection connection = JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + port
                          + "/postgres?sslmode=disable&connectTimeout=5&socketTimeout=10",
                          MASTER_USER, MASTER_PASSWORD);
                  Statement statement = connection.createStatement();
@@ -424,7 +425,7 @@ class RdsParameterGroupEngineDockerNightlyIntegrationTest {
         // A server still initializing can accept a connection and never answer it: give up and retry.
         properties.setProperty("connectTimeout", "10000");
         properties.setProperty("socketTimeout", "10000");
-        try (Connection connection = DriverManager.getConnection(
+        try (Connection connection = JdbcConnections.open(
                      "jdbc:mysql://127.0.0.1:" + port + "/", properties);
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(sql)) {

@@ -1,15 +1,16 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.SAMLProvider;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.w3c.dom.Document;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -23,7 +24,8 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class SAMLProviderService {
     private static final Pattern ARN = Pattern.compile(
-            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):saml-provider/[A-Za-z0-9+=,.@_-]{1,128}$");
+            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):"
+                    + IamResourceType.SAML_PROVIDER.prefix() + "[A-Za-z0-9+=,.@_-]{1,128}$");
     /** {@code tagListType} / {@code tagKeyListType} are both {@code max: 50}, as elsewhere in IAM. */
     static final int MAX_TAGS_PER_SAML_PROVIDER = 50;
     private final StorageBackend<String, SAMLProvider> providers;
@@ -40,7 +42,7 @@ public class SAMLProviderService {
 
     public SAMLProvider create(String partition, String accountId, String name, String metadata,
                                Map<String, String> tags) {
-        String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, "saml-provider/" + name).toString();
+        String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.SAML_PROVIDER.prefix() + name).toString();
         if (!ARN.matcher(arn).matches()) {
             throw new AwsException("InvalidInput", "Invalid SAML provider name.", 400);
         }
@@ -84,6 +86,19 @@ public class SAMLProviderService {
             return findForAccount(matcher.group(1), arn);
         }
         return providers.get(arn);
+    }
+
+    /**
+     * The tags of the SAML provider the ARN names, read in place in the ARN's account, a pre-multi-account entry of the
+     * default account included, so reading them leaves the store as it is; empty when there is none.
+     */
+    public Map<String, String> heldTags(String arn) {
+        Matcher matcher = ARN.matcher(arn == null ? "" : arn);
+        if (!matcher.matches()) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(providers, matcher.group(1), arn)
+                .map(SAMLProvider::getTags).map(Map::copyOf).orElse(Map.of());
     }
 
     public Optional<SAMLProvider> findForAccount(String accountId, String arn) {

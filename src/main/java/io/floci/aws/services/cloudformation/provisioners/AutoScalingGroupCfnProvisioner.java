@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -16,14 +15,19 @@ import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -47,9 +51,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final String GROUP = "AWS::AutoScaling::AutoScalingGroup";
 
     private static final String LAUNCH_CONFIGURATION = "AWS::AutoScaling::LaunchConfiguration";
+    private static final String LC_PROPERTIES = CfnRollback.USES_ATTR_PREFIX + "LaunchConfigurationProperties";
 
     private static final Logger LOG = Logger.getLogger(AutoScalingGroupCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The shape AWS::AutoScaling::LaunchConfiguration's resource schema declares for MetadataOptions. */
     private static final String METADATA_OPTIONS =
             CfnPropertyTypes.propertyShape(LAUNCH_CONFIGURATION, "MetadataOptions");
@@ -168,6 +173,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @RegisterForReflection
     public record AsgSnapshot(
             String region,
             String name,
@@ -205,14 +211,25 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         String explicitName = ctx.resolveOptional(props, "LaunchConfigurationName");
         String name = ctx.stablePhysicalName(explicitName, r.getLogicalId(), 255, false);
+        JsonNode resolved = ctx.engine().resolveNode(props);
         List<LaunchConfigurationBlockDeviceMapping> mappings = blockDeviceMappings(props, ctx);
         LaunchTemplateData.MetadataOptions metadata = metadataOptions(props, ctx);
         LaunchConfiguration prior = existingEntity(ctx, ctx.priorPhysicalId(),
                 n -> requireLaunchConfiguration(region, n));
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
-            if (!ctx.changes(LAUNCH_CONFIGURATION, props).requiresReplacement()
-                    && ctx.reusesPriorEntity(name) && prior != null) {
+            String stored = r.getAttributes().get(LC_PROPERTIES);
+            JsonNode previous = stored == null ? null : readLaunchConfigurationProperties(stored);
+            boolean unchanged = ctx.changes() != null ? !ctx.changes().requiresReplacement()
+                    : previous == null ? legacyLaunchConfigurationMatches(prior, props, ctx, mappings, metadata)
+                    : resolved.equals(previous);
+            boolean explicitNameRemoved = (explicitName == null || explicitName.isBlank())
+                    && (previous == null
+                            ? !ctx.isGeneratedPhysicalName(ctx.priorPhysicalId(), r.getLogicalId(), 255, false)
+                            : previous.hasNonNull("LaunchConfigurationName"));
+            if (unchanged && !ctx.changes(LAUNCH_CONFIGURATION, props).requiresReplacement()
+                    && ctx.reusesPriorEntity(name) && !explicitNameRemoved && prior != null) {
+                r.getAttributes().put(LC_PROPERTIES, resolved.toString());
                 return;
             }
             if (explicitName != null && !explicitName.isBlank() && ctx.reusesPriorEntity(name)) {
@@ -233,7 +250,41 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         : Boolean.parseBoolean(associatePublicIp), null, mappings, metadata);
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", lc.getLaunchConfigurationArn());
+        r.getAttributes().put(LC_PROPERTIES, resolved.toString());
         ReplacementCleanup.record(r, ctx, before);
+    }
+
+    private JsonNode readLaunchConfigurationProperties(String stored) {
+        try {
+            return MAPPER.readTree(stored);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Invalid persisted launch configuration properties", e);
+        }
+    }
+
+    private boolean legacyLaunchConfigurationMatches(LaunchConfiguration prior, JsonNode props,
+            ProvisionContext ctx, List<LaunchConfigurationBlockDeviceMapping> mappings,
+            LaunchTemplateData.MetadataOptions metadata) {
+        if (prior == null) {
+            return false;
+        }
+        if (ctx.resolveOptional(props, "InstanceId") != null) {
+            JsonNode previous = ctx.priorProperties();
+            // A prior literal template proves the source without resolving old references using new parameters.
+            return previous != null && previous.path("InstanceId").isTextual()
+                    && previous.equals(ctx.engine().resolveNode(props));
+        }
+        String publicIp = ctx.resolveOptional(props, "AssociatePublicIpAddress");
+        Boolean associatePublicIp = publicIp == null || publicIp.isBlank() ? null : Boolean.parseBoolean(publicIp);
+        return Objects.equals(prior.getImageId(), ctx.resolveOptional(props, "ImageId"))
+                && Objects.equals(prior.getInstanceType(), ctx.resolveOptional(props, "InstanceType"))
+                && Objects.equals(prior.getKeyName(), ctx.resolveOptional(props, "KeyName"))
+                && Objects.equals(prior.getSecurityGroups(), ctx.resolveStringList(props, "SecurityGroups"))
+                && Objects.equals(prior.getUserData(), ctx.resolveOptional(props, "UserData"))
+                && Objects.equals(prior.getIamInstanceProfile(), ctx.resolveOptional(props, "IamInstanceProfile"))
+                && Objects.equals(prior.getAssociatePublicIpAddress(), associatePublicIp)
+                && MAPPER.valueToTree(prior.getBlockDeviceMappings()).equals(MAPPER.valueToTree(mappings))
+                && MAPPER.valueToTree(prior.getMetadataOptions()).equals(MAPPER.valueToTree(metadata));
     }
 
     @Override
@@ -270,11 +321,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
-        options.setHttpTokens(blankToNull(node.path("HttpTokens").asText(null)));
-        options.setHttpEndpoint(blankToNull(node.path("HttpEndpoint").asText(null)));
+        options.setHttpTokens(blankToNull(JsonNodes.asText(node.path("HttpTokens"), null)));
+        options.setHttpEndpoint(blankToNull(JsonNodes.asText(node.path("HttpEndpoint"), null)));
         JsonNode hopLimit = node.path("HttpPutResponseHopLimit");
         if (hopLimit.isInt()) {
-            options.setHttpPutResponseHopLimit(hopLimit.intValue());
+            options.setHttpPutResponseHopLimit(JsonNodes.intValue(hopLimit));
         }
         return options;
     }
@@ -290,30 +341,30 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode mapping : mappings) {
             LaunchConfigurationBlockDeviceMapping value = new LaunchConfigurationBlockDeviceMapping();
-            value.setDeviceName(mapping.path("DeviceName").asText(null));
-            value.setVirtualName(mapping.path("VirtualName").asText(null));
+            value.setDeviceName(JsonNodes.asText(mapping.path("DeviceName"), null));
+            value.setVirtualName(JsonNodes.asText(mapping.path("VirtualName"), null));
             if (mapping.hasNonNull("NoDevice")) {
-                value.setNoDevice(mapping.get("NoDevice").booleanValue());
+                value.setNoDevice(mapping.get("NoDevice").booleanValue(false));
             }
             JsonNode ebs = mapping.get("Ebs");
             if (ebs != null && !ebs.isNull()) {
                 LaunchConfigurationBlockDeviceMapping.Ebs disk = new LaunchConfigurationBlockDeviceMapping.Ebs();
-                disk.setSnapshotId(ebs.path("SnapshotId").asText(null));
-                disk.setVolumeType(ebs.path("VolumeType").asText(null));
+                disk.setSnapshotId(JsonNodes.asText(ebs.path("SnapshotId"), null));
+                disk.setVolumeType(JsonNodes.asText(ebs.path("VolumeType"), null));
                 if (ebs.hasNonNull("VolumeSize")) {
-                    disk.setVolumeSize(ebs.get("VolumeSize").intValue());
+                    disk.setVolumeSize(JsonNodes.intValue(ebs.get("VolumeSize")));
                 }
                 if (ebs.hasNonNull("Iops")) {
-                    disk.setIops(ebs.get("Iops").intValue());
+                    disk.setIops(JsonNodes.intValue(ebs.get("Iops")));
                 }
                 if (ebs.hasNonNull("Throughput")) {
-                    disk.setThroughput(ebs.get("Throughput").intValue());
+                    disk.setThroughput(JsonNodes.intValue(ebs.get("Throughput")));
                 }
                 if (ebs.hasNonNull("Encrypted")) {
-                    disk.setEncrypted(ebs.get("Encrypted").booleanValue());
+                    disk.setEncrypted(ebs.get("Encrypted").booleanValue(false));
                 }
                 if (ebs.hasNonNull("DeleteOnTermination")) {
-                    disk.setDeleteOnTermination(ebs.get("DeleteOnTermination").booleanValue());
+                    disk.setDeleteOnTermination(ebs.get("DeleteOnTermination").booleanValue(false));
                 }
                 value.setEbs(disk);
             }
@@ -350,7 +401,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         MixedInstancesPolicy mixedInstancesPolicy = resolveMixedInstancesPolicy(props, engine);
         int minSize = parseIntProp(props, "MinSize", ctx, 0);
         int maxSize = parseIntProp(props, "MaxSize", ctx, 0);
-        int desiredCapacity = parseIntProp(props, "DesiredCapacity", ctx, 0);
+        Integer desiredCapacity = props != null && props.has("DesiredCapacity")
+                ? parseIntProp(props, "DesiredCapacity", ctx, 0) : null;
         int cooldown = parseIntProp(props, "Cooldown", ctx, 0);
         List<String> availabilityZones = ctx.resolveStringList(props, "AvailabilityZones");
         List<String> subnetIds = ctx.resolveStringList(props, "VPCZoneIdentifier");
@@ -396,7 +448,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Could not serialize Auto Scaling group update snapshot for {0}: {1}",
                         r.getLogicalId(), e.getMessage());
             }
@@ -415,7 +467,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             asg = autoScalingService.createAutoScalingGroup(region, name,
                     blankToNull(launchConfigName),
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
-                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
+                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity != null ? desiredCapacity : minSize, cooldown,
                     availabilityZones, subnetIds,
                     ctx.resolveStringList(props, "TargetGroupARNs"),
                     ctx.resolveStringList(props, "LoadBalancerNames"),

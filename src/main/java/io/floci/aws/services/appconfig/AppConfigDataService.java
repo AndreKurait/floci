@@ -1,29 +1,32 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Application;
+import io.floci.aws.services.appconfig.model.ConfigurationContent;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class AppConfigDataService {
@@ -32,6 +35,7 @@ public class AppConfigDataService {
     private final StorageBackend<String, ConfigurationSession> sessionStore;
     private final AppConfigService appConfigService;
     private final ObjectMapper objectMapper;
+    private final RegionResolver regions;
 
     @Inject
     public AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
@@ -40,6 +44,17 @@ public class AppConfigDataService {
                 "appconfigdata", "appconfigdata-sessions.json", new TypeReference<>() {});
         this.appConfigService = appConfigService;
         this.objectMapper = objectMapper;
+        this.regions = regions;
+    }
+
+    /**
+     * The ARN of the configuration the caller's session of that token is on, in the Region, which IAM checks the
+     * session's {@code GetLatestConfiguration} on; empty for a token that names no session.
+     */
+    public Optional<String> configurationArn(String token, String region) {
+        return token == null ? Optional.empty() : sessionStore.get(token).map(session -> regions.buildArn("appconfig",
+                region, AppConfigResourceType.CONFIGURATION.resource(session.getApplicationId(),
+                        session.getEnvironmentId(), session.getConfigurationProfileId())));
     }
 
     public String startConfigurationSession(Map<String, Object> request) {
@@ -52,9 +67,12 @@ public class AppConfigDataService {
         requireIdentifier(profileId, "ConfigurationProfileIdentifier");
 
         // Like AWS, each identifier is either the resource's ID or its name.
-        Application application = appConfigService.resolveApplication(appId);
-        Environment environment = appConfigService.resolveEnvironment(application.getId(), envId);
-        ConfigurationProfile profile = appConfigService.resolveConfigurationProfile(application.getId(), profileId);
+        Application application = resource("Application", "ApplicationIdentifier", appId,
+                appConfigService::resolveApplication);
+        Environment environment = resource("Environment", "EnvironmentIdentifier", envId,
+                identifier -> appConfigService.resolveEnvironment(application.getId(), identifier));
+        ConfigurationProfile profile = resource("ConfigurationProfile", "ConfigurationProfileIdentifier", profileId,
+                identifier -> appConfigService.resolveConfigurationProfile(application.getId(), identifier));
         appId = application.getId();
         envId = environment.getId();
         profileId = profile.getId();
@@ -99,8 +117,33 @@ public class AppConfigDataService {
                 "RequiredMinimumPollIntervalInSeconds must be an integer between 15 and 86400", 400);
     }
 
+    private static <T> T resource(String type, String parameter, String identifier, Function<String, T> lookup) {
+        try {
+            return lookup.apply(identifier);
+        } catch (AwsException error) {
+            if ("ResourceNotFoundException".equals(error.getErrorCode())) {
+                throw new AwsException(error.getErrorCode(), error.getMessage(), error.getHttpStatus(),
+                        Map.of("ResourceType", type, "ReferencedBy", Map.of(parameter, identifier)));
+            }
+            throw error;
+        }
+    }
+
     public ConfigurationData getLatestConfiguration(String token) {
         return getLatestConfiguration(token, null);
+    }
+
+    /** The resource a valid token names, without consuming the token or changing its session. */
+    Map<String, String> configurationForToken(String token) {
+        ConfigurationSession session = sessionStore.get(token)
+                .orElseThrow(() -> new AwsException("BadRequestException", "Invalid configuration token", 400));
+        synchronized (session) {
+            if (!token.equals(session.getCurrentToken())) {
+                throw new AwsException("BadRequestException", "Invalid configuration token", 400);
+            }
+            return Map.of("ApplicationId", session.getApplicationId(), "EnvironmentId", session.getEnvironmentId(),
+                    "ConfigurationProfileId", session.getConfigurationProfileId());
+        }
     }
 
     /** {@code accept} is the caller's Accept header: the AppConfig Agent asks for Ion to evaluate variant flags itself. */
@@ -116,19 +159,36 @@ public class AppConfigDataService {
     }
 
     private ConfigurationData pollConfiguration(ConfigurationSession session, String token, String accept) {
-        appConfigService.getEnvironment(session.getApplicationId(), session.getEnvironmentId());
+        resource("Configuration", "ConfigurationToken", token, ignored -> {
+            appConfigService.getApplication(session.getApplicationId());
+            appConfigService.requireEnvironment(session.getApplicationId(), session.getEnvironmentId());
+            return null;
+        });
 
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
 
         String activeVersion = appConfigService.getActiveVersion(session.getEnvironmentId(), session.getConfigurationProfileId());
-        
-        HostedConfigurationVersion version = null;
-        if (activeVersion != null && !activeVersion.equals(session.getLastConfigurationVersion())) {
+        boolean changed = activeVersion != null && !activeVersion.equals(session.getLastConfigurationVersion());
+
+        ConfigurationContent version = null;
+        HostedConfigurationVersion hosted = null;
+        ConfigurationProfile profile = null;
+        if (activeVersion != null) {
             try {
-                version = appConfigService.getHostedConfigurationVersion(session.getApplicationId(), session.getConfigurationProfileId(), Integer.parseInt(activeVersion));
-                session.setLastConfigurationVersion(activeVersion);
-            } catch (Exception e) {
+                profile = appConfigService.getConfigurationProfile(
+                        session.getApplicationId(), session.getConfigurationProfileId());
+                if (AppConfigS3Source.matches(profile)) {
+                    version = configurationContent(profile, activeVersion);
+                } else {
+                    hosted = appConfigService.getHostedConfigurationVersion(
+                            profile.getApplicationId(), profile.getId(), hostedVersionNumber(activeVersion));
+                    version = new ConfigurationContent(hosted.getContent(), hosted.getContentType());
+                }
+                if (version != null && changed) {
+                    session.setLastConfigurationVersion(activeVersion);
+                }
+            } catch (AwsException e) {
                 LOG.warnv("Active version {0} not found for session {1}", activeVersion, session.getId());
             }
         }
@@ -142,15 +202,23 @@ public class AppConfigDataService {
         byte[] content = new byte[0];
         String contentType = "application/octet-stream";
         if (version != null) {
-            ConfigurationProfile profile = appConfigService.getConfigurationProfile(
-                    session.getApplicationId(), session.getConfigurationProfileId());
             ResolvedContent resolved = resolveContent(profile, version, accept);
-            content = resolved.bytes();
+            if (changed) {
+                content = resolved.bytes();
+            }
             contentType = resolved.contentType();
         }
-        String versionLabel = (version != null) ? String.valueOf(version.getVersionNumber()) : "";
+        String configurationVersion = version != null && changed ? activeVersion : "";
+        if (hosted != null && changed) {
+            configurationVersion = Integer.toString(hosted.getVersionNumber());
+        }
+        String versionLabel = profile != null && AppConfigS3Source.matches(profile)
+                ? null : configurationVersion;
+        if (hosted != null) {
+            versionLabel = changed ? hosted.getVersionLabel() : null;
+        }
 
-        return new ConfigurationData(content, contentType, versionLabel, nextToken,
+        return new ConfigurationData(content, contentType, configurationVersion, versionLabel, nextToken,
                 pollInterval);
     }
 
@@ -182,13 +250,12 @@ public class AppConfigDataService {
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
-        HostedConfigurationVersion version = appConfigService.getHostedConfigurationVersion(
-                app.getId(), profile.getId(), hostedVersionNumber(active));
+        ConfigurationContent version = configurationContent(profile, active);
         if (active.equals(clientVersion)) {
-            return new LegacyConfiguration(new byte[0], version.getContentType(), active);
+            return new LegacyConfiguration(new byte[0], version.contentType(), active, AppConfigS3Source.matches(profile));
         }
         ResolvedContent content = resolveContent(profile, version, accept);
-        return new LegacyConfiguration(content.bytes(), content.contentType(), active);
+        return new LegacyConfiguration(content.bytes(), content.contentType(), active, AppConfigS3Source.matches(profile));
     }
 
     /** A deployed version that is not a version number names no hosted configuration version. */
@@ -200,22 +267,31 @@ public class AppConfigDataService {
         }
     }
 
-    private ResolvedContent resolveContent(ConfigurationProfile profile, HostedConfigurationVersion version,
+    private ConfigurationContent configurationContent(ConfigurationProfile profile, String version) {
+        if (AppConfigS3Source.matches(profile)) {
+            return appConfigService.getS3ConfigurationContent(profile.getApplicationId(), profile.getId(), version);
+        }
+        HostedConfigurationVersion hosted = appConfigService.getHostedConfigurationVersion(
+                profile.getApplicationId(), profile.getId(), hostedVersionNumber(version));
+        return new ConfigurationContent(hosted.getContent(), hosted.getContentType());
+    }
+
+    private ResolvedContent resolveContent(ConfigurationProfile profile, ConfigurationContent version,
                                            String accept) {
         if (!"AWS.AppConfig.FeatureFlags".equals(profile.getType())) {
-            return new ResolvedContent(version.getContent(), version.getContentType());
+            return new ResolvedContent(version.content(), version.contentType());
         }
         // As AWS does: a caller that accepts Ion gets variant flags whole, to evaluate against its own context.
-        if (acceptsFeatureFlagIon(accept) && FeatureFlagIonEncoder.hasVariants(version.getContent(), objectMapper)) {
-            byte[] ion = FeatureFlagIonEncoder.encode(version.getContent(), objectMapper);
+        if (acceptsFeatureFlagIon(accept) && FeatureFlagIonEncoder.hasVariants(version.content(), objectMapper)) {
+            byte[] ion = FeatureFlagIonEncoder.encode(version.content(), objectMapper);
             if (ion != null) {
                 return new ResolvedContent(ion, FeatureFlagIonEncoder.CONTENT_TYPE);
             }
             LOG.warnv("Feature flag profile {0} has variants Floci cannot encode as Ion; returning the stored JSON",
                     profile.getId());
         }
-        return new ResolvedContent(transformFeatureFlags(version.getContent(), objectMapper),
-                version.getContentType());
+        return new ResolvedContent(transformFeatureFlags(version.content(), objectMapper),
+                version.contentType());
     }
 
     static boolean acceptsFeatureFlagIon(String accept) {
@@ -291,7 +367,7 @@ public class AppConfigDataService {
             }
 
             ObjectNode retrieval = objectMapper.createObjectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = values.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = values.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 // Multi-variant feature flags require context evaluation and Amazon Ion output, which only a
@@ -303,7 +379,7 @@ public class AppConfigDataService {
                 retrieval.set(entry.getKey(), flag);
             }
             return objectMapper.writeValueAsBytes(retrieval);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Could not convert AppConfig feature flags to retrieval format");
             return content;
         }
@@ -321,10 +397,10 @@ public class AppConfigDataService {
         if (enabled == null || !enabled.isBoolean()) {
             return null;
         }
-        if (!enabled.booleanValue()) {
+        if (!enabled.booleanValue(false)) {
             return JsonNodeFactory.instance.objectNode().put("enabled", false);
         }
-        ObjectNode flag = definition.deepCopy();
+        ObjectNode flag = (ObjectNode) definition.deepCopy();
         flag.remove("_createdAt");
         flag.remove("_updatedAt");
         return flag;
@@ -336,8 +412,13 @@ public class AppConfigDataService {
 
     private record ResolvedContent(byte[] bytes, String contentType) {}
 
-    public record LegacyConfiguration(byte[] content, String contentType, String configurationVersion) {}
+    public record LegacyConfiguration(byte[] content, String contentType, String configurationVersion,
+                                      boolean s3Source) {
+        public LegacyConfiguration(byte[] content, String contentType, String configurationVersion) {
+            this(content, contentType, configurationVersion, false);
+        }
+    }
 
-    public record ConfigurationData(byte[] content, String contentType, String configurationVersion,
+    public record ConfigurationData(byte[] content, String contentType, String configurationVersion, String versionLabel,
                                     String nextPollConfigurationToken, int nextPollIntervalInSeconds) {}
 }

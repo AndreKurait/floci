@@ -19,13 +19,14 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,6 +67,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     private static final String SUBNET = Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000");
     private static final String NETWORK = "floci-ecs-sg-task-role-it";
     private static final int CREDENTIALS_PORT = freePort();
+    private static final String API_PORT = System.getProperty("floci.port", String.valueOf(freePort()));
 
     /** STS GetCallerIdentity signed with the vended credentials, using only the Python standard library. */
     private static final String TASK_SCRIPT = """
@@ -73,7 +75,8 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             uri = os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
             creds = json.loads(urllib.request.urlopen("http://169.254.170.2" + uri, timeout=10).read())
             print("CREDENTIALS " + creds["AccessKeyId"], flush=True)
-            endpoint = urllib.parse.urlparse(os.environ["FLOCI_URL"])
+            advertised = urllib.parse.urlparse(os.environ["AWS_ENDPOINT_URL"])
+            endpoint = urllib.parse.urlparse("http://" + advertised.hostname + ":" + os.environ["FLOCI_TEST_PORT"])
             body = "Action=GetCallerIdentity&Version=2011-06-15"
             now = datetime.datetime.now(datetime.timezone.utc)
             amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
@@ -116,6 +119,11 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
                     "floci.services.ecs.docker-network", NETWORK,
                     "floci.services.ecs.task-role-credentials.enabled", "true",
                     "floci.services.ecs.task-role-credentials.port", String.valueOf(CREDENTIALS_PORT),
+                    "floci.port", API_PORT,
+                    "quarkus.http.port", API_PORT,
+                    "quarkus.http.test-port", API_PORT,
+                    "quarkus.http.host", "127.0.0.1",
+                    "quarkus.http.test-host", "localhost",
                     "floci.docker.resource-namespace", "ecs-sg-task-role-it");
         }
     }
@@ -135,14 +143,13 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     @Inject
     DockerClient dockerClient;
 
+    @ConfigProperty(name = "floci.port")
+    int apiPort;
+
     @BeforeEach
     void requireLinuxDockerWithEnforcement() {
         Assumptions.assumeTrue(firewallManager.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(dockerClient.infoCmd().exec().getOsType()));
-        } catch (RuntimeException e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(dockerClient);
     }
 
     @Test
@@ -166,7 +173,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
                     "egress to the Floci API only", vpcId);
             ec2Service.revokeSecurityGroupEgress(REGION, group.getGroupId(), List.of(permission("-1", null)));
             ec2Service.authorizeSecurityGroupEgress(REGION, group.getGroupId(),
-                    List.of(permission("tcp", RestAssured.port)));
+                    List.of(permission("tcp", apiPort)));
 
             ecsService.createCluster(cluster, REGION);
             ContainerDefinition app = new ContainerDefinition();
@@ -174,9 +181,9 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             app.setImage(TestImages.PYTHON_ALPINE);
             app.setEntryPoint(List.of("python3", "-u", "-c"));
             app.setCommand(List.of(TASK_SCRIPT));
-            // The test listener is on a random port, unlike the base URL AWS_ENDPOINT_URL is built from.
+            // Guests call the managed API proxy; the Quarkus test listener is loopback-only.
             app.setEnvironment(List.of(
-                    new KeyValuePair("FLOCI_URL", "http://host.docker.internal:" + RestAssured.port),
+                    new KeyValuePair("FLOCI_TEST_PORT", String.valueOf(apiPort)),
                     new KeyValuePair("DENIED_PORT", String.valueOf(CREDENTIALS_PORT))));
             TaskDefinition taskDef = ecsService.registerTaskDefinition("ecs-protected-" + suffix, List.of(app),
                     NetworkMode.awsvpc, null, null, "arn:aws:iam::000000000000:role/" + roleName, null, null,
@@ -201,12 +208,14 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             assertTrue(logs.contains("DENIED_PORT blocked"), logs);
 
             ecsService.stopTask(cluster, taskArn, "protected task role test", REGION);
+            awaitStopped(cluster, taskArn);
             taskArn = null;
             assertThrows(NotFoundException.class, () -> dockerClient.inspectContainerCmd(helper).exec(),
                     "a stopped task's protected helper, which held its link-local address, must be removed");
         } finally {
             if (taskArn != null) {
                 ecsService.stopTask(cluster, taskArn, "test teardown", REGION);
+                awaitStopped(cluster, taskArn);
             }
             credentialsProxy.stopManagedContainers();
             try {
@@ -215,6 +224,15 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
                 LOG.warnv("Could not remove test network {0}: {1}", NETWORK, e.getMessage());
             }
         }
+    }
+
+    private void awaitStopped(String cluster, String taskArn) {
+        awaitLastStatus(() -> ecsService.describeTasks(cluster, List.of(taskArn), REGION).getFirst(),
+                task -> {
+                    synchronized (task) {
+                        return task.getLastStatus();
+                    }
+                }, Duration.ofMinutes(2), "STOPPED");
     }
 
     private String ensureNetwork() {

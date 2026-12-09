@@ -1,10 +1,7 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
@@ -25,15 +22,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -455,7 +452,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
     }
 
     @Test
-    void rollbackWaitsUntilRunningTasksFromTheFailedRevisionAreDrained() {
+    void rollbackWaitsUntilRunningTasksFromTheFailedRevisionAreDrained() throws Exception {
         CloudWatchMetricsService metricsService = mock(CloudWatchMetricsService.class);
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName("rollback-drain-alarm");
@@ -488,8 +485,8 @@ class EcsServiceDeploymentCircuitBreakerTest {
         assertEquals(2, runningTasks(service).size());
 
         // The drained task's Docker stop runs off the reconciler thread; the rollback ends once it lands.
-        await().atMost(Duration.ofSeconds(5)).until(() -> stoppedTasks(service).stream()
-                .noneMatch(task -> "STOPPING".equals(task.getLastStatus())));
+        service.awaitPendingStops();
+        assertTrue(stoppedTasks(service).stream().noneMatch(task -> "STOPPING".equals(task.getLastStatus())));
         service.reconcile();
         service.reconcileServices();
         assertEquals("ROLLBACK_SUCCESSFUL", deploymentOf(service, "cb-drain", failedId).getStatus());
@@ -738,7 +735,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
     @ParameterizedTest
     @CsvSource({"LATEST,false,LATEST", "1.3.0,false,1.3.0", "LATEST,true,1.4.0", "1.3.0,true,1.3.0"})
     void aRollbackAfterRestartUsesThePersistedSuccessfulRevision(String requestedVersion, boolean legacy,
-                                                                String expectedVersion) throws JsonProcessingException {
+                                                                String expectedVersion) {
         InMemoryStorageFactory storage = new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT);
         CloudWatchMetricsService metricsService = mock(CloudWatchMetricsService.class);
         MetricAlarm alarm = new MetricAlarm();
@@ -753,7 +750,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
                         "alarmNames", List.of("restart-rollback-alarm"))), requestedVersion);
         before.reconcileServices();
         String successfulTaskDefinition = model.getTaskDefinition();
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode snapshot = mapper.valueToTree(model.getLastSuccessfulServiceRevision());
         if (legacy) {
             snapshot.remove("requestedPlatformVersion");

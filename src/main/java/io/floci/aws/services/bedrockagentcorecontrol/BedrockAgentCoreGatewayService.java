@@ -1,18 +1,18 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Gateway;
 import io.floci.aws.services.bedrockagentcorecontrol.model.GatewayTarget;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -67,7 +67,7 @@ public class BedrockAgentCoreGatewayService {
         gateway.setDescription(description);
         gateway.setGatewayUrl("https://" + id + ".gateway." + AwsEndpoints.host("bedrock-agentcore", region));
         gateway.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                "workload-identity-directory/default/workload-identity/" + id));
+                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(id)));
         gateway.setCreatedAt(now);
         gateway.setUpdatedAt(now);
         gateway.setAccountId(regionResolver.getAccountId());
@@ -98,10 +98,10 @@ public class BedrockAgentCoreGatewayService {
 
     private Gateway findByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("gateway/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("gateway/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.GATEWAY.prefix().length()), region);
     }
 
     public Gateway get(String id, String region) {
@@ -151,7 +151,7 @@ public class BedrockAgentCoreGatewayService {
     }
 
     public String gatewayArn(Gateway gateway, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "gateway/" + gateway.getGatewayId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.GATEWAY.prefix() + gateway.getGatewayId());
     }
 
     // ── Targets ──

@@ -1,16 +1,17 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +33,7 @@ import java.util.Optional;
 public class RoleTrustPolicyProvider implements ResourcePolicyProvider {
 
     private static final Logger LOG = Logger.getLogger(RoleTrustPolicyProvider.class);
-    private static final String ROLE_PREFIX = "role/";
+    private static final String ROLE_PREFIX = IamResourceType.ROLE.prefix();
     private static final String STS_ACTION_PREFIX = "sts:";
 
     private final IamService iamService;
@@ -106,7 +107,7 @@ public class RoleTrustPolicyProvider implements ResourcePolicyProvider {
         result.set("Statement", attached);
         try {
             return Optional.of(objectMapper.writeValueAsString(result));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Unwritable trust policy on {0}: {1}", roleArn, e.getMessage());
             return Optional.empty();
         }

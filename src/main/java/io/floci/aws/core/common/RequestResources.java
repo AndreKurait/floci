@@ -1,12 +1,12 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -48,6 +48,12 @@ import java.util.regex.Pattern;
  */
 public final class RequestResources {
 
+    /**
+     * The namespaces whose Query handler reads every list it serves through {@link AwsQueryLists}, past a gap, where
+     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's.
+     */
+    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:");
+
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
@@ -55,6 +61,8 @@ public final class RequestResources {
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
     /** A variable whose value the format holds URL-encoded: API Gateway's {@code /tags/${UrlEncodedResourceARN}}. */
     private static final String URL_ENCODED = "UrlEncoded";
+    /** The prefix of a variable whose value its service writes into its ARNs encoded ({@link StoredResourceArns#encoded}). */
+    private static final String ENCODED = "Encoded";
 
     /** Values for a type's variables, and the ARN whose account and Region the resource they name is in, if any. */
     private record Filling(Map<String, String> variables, AwsArnUtils.Arn from) {
@@ -85,6 +93,31 @@ public final class RequestResources {
     public static boolean checkedByParts(String operation) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         return readable(table, operation) && table.checkedAs().containsKey(operation);
+    }
+
+    /**
+     * The actions an operation checked by parts is checked as on the same resources as {@code action}, the one it is
+     * checked as otherwise, that one first: what a request naming none of what any of its actions is checked on is
+     * checked as on {@code *}, as an operation checked as its own action alone is. Secrets Manager's
+     * ValidateResourcePolicy needs secretsmanager:PutResourcePolicy where it needs its own action, as its required
+     * permissions say, so on {@code *} too where it names no secret. {@code action} alone for an operation the table
+     * does not check by parts, or does not check as {@code action} on anything.
+     */
+    public static List<String> checkedWith(String operation, String action) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, List<RequestResourceMembers.Resource>> actions = !readable(table, operation) ? null
+                : table.checkedAs().get(operation);
+        List<RequestResourceMembers.Resource> own = actions == null ? null : actions.get(action);
+        if (own == null || own.isEmpty()) {
+            return List.of(action);
+        }
+        List<String> found = new ArrayList<>(List.of(action));
+        actions.forEach((other, resources) -> {
+            if (!other.equals(action) && resources.equals(own)) {
+                found.add(other);
+            }
+        });
+        return List.copyOf(found);
     }
 
     /** Whether {@code table} reads the operation's requests: it has an entry for it, and not an unread one. */
@@ -183,23 +216,27 @@ public final class RequestResources {
                                   String accountId, StoredResourceArns stored, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
+        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
             Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
             return targetArns(targets, formats(table, operation), form,
                     form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId);
         }
         // An operation the table does not read, an unread one among them, names nothing from it.
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
-                : served(table.operations().get(operation), ctx);
+                : served(operation, table.operations().get(operation), ctx);
         if (resources == null) {
             return List.of();
         }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
-        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
-        return resources.isEmpty() ? List.of()
+        Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
+        List<String> arns = new ArrayList<>(resources.isEmpty() ? List.of()
                 : named(operation, resources, formats(table, operation), form, body, partition, region, accountId,
-                        stored, signer(resources, ctx, stored));
+                        stored, signer(resources, ctx, stored)));
+        if (targets != null) {
+            arns.addAll(targetArns(targets, formats(table, operation), sent, body, partition, region, accountId));
+        }
+        return List.copyOf(arns);
     }
 
     /**
@@ -249,9 +286,9 @@ public final class RequestResources {
         }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
-        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
         Map<String, List<RequestResourceMembers.Resource>> served = new LinkedHashMap<>();
-        actions.forEach((action, resources) -> served.put(action, served(resources, ctx)));
+        actions.forEach((action, resources) -> served.put(action, served(operation, resources, ctx)));
         return targets(operation, served, formats(table, operation), form, body, partition, region, accountId, stored);
     }
 
@@ -334,7 +371,7 @@ public final class RequestResources {
                                       String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
-        if (targets != null) {
+        if (targets != null && table.operations().getOrDefault(operation, List.of()).isEmpty()) {
             return targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId);
         }
         List<RequestResourceMembers.Resource> resources = !readable(table, operation) ? null
@@ -342,7 +379,12 @@ public final class RequestResources {
         if (resources == null || resources.isEmpty()) {
             return List.of();
         }
-        return named(operation, resources, formats(table, operation), Map.of(), body, partition, region, accountId, stored);
+        List<String> arns = new ArrayList<>(named(operation, resources, formats(table, operation), Map.of(), body,
+                partition, region, accountId, stored));
+        if (targets != null) {
+            arns.addAll(targetArns(targets, formats(table, operation), Map.of(), body, partition, region, accountId));
+        }
+        return List.copyOf(arns);
     }
 
     /**
@@ -462,7 +504,7 @@ public final class RequestResources {
                 ids.add(form.get(targets.query() + "." + i));
             }
         } else if (body != null && body.path(targets.member().name()).isArray()) {
-            body.path(targets.member().name()).forEach(id -> ids.add(id.asText()));
+            body.path(targets.member().name()).forEach(id -> ids.add(JsonNodes.asText(id)));
         }
         List<String> arns = new ArrayList<>();
         for (String id : ids) {
@@ -501,8 +543,9 @@ public final class RequestResources {
                 continue;
             }
             if (resource.arn() != null) {
-                for (String named : values(form, body, resource.arn())) {
-                    if (longerFormat(named, resource.types(), formats)) {
+                for (String value : values(form, body, resource.arn())) {
+                    String named = resourceSelector(operation, resource.arn(), value);
+                    if (narrowerFormat(named, resource.types(), formats)) {
                         continue;
                     }
                     // An ARN fitting a customer's format and one AWS owns is AWS's: the account `aws` tells them apart.
@@ -530,7 +573,7 @@ public final class RequestResources {
                     stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
                 }
             } else {
-                fill(arns, resource, formats, form, body, partition, region, accountId, stored);
+                fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
             }
         }
         return List.copyOf(arns);
@@ -562,17 +605,16 @@ public final class RequestResources {
      * As {@link #created(String, ContainerRequestContext, String, String, String, Map)}, for a request whose tags need
      * the {@code tagging} action: a create whose action acts on no resource type, or on other types alone (Glue's
      * {@code CreateConnection}), tags the resource it makes ({@code makes}) where that action acts on the resource's
-     * type, as AWS checks a tagging action on the resource
-     * being tagged, and its tags go where the operation is checked otherwise (a Cloud Map namespace, whose
-     * {@code TagResource} acts on no type, on {@code *}); a null {@code tagging}, or one the table does not hold, acts
-     * on it.
+     * type, as AWS checks a tagging action on the resource being tagged; a resource it makes of a type the action does
+     * not take is tagged as the narrower type of it the action takes ({@link #taggedAs}), and its tags go where the
+     * operation is checked otherwise (a Cloud Map namespace, whose {@code TagResource} acts on no type, on {@code *});
+     * a null {@code tagging}, or one the table does not hold, acts on it.
      */
     public static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
                                        String region, String accountId, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
-        return created(table, operation, tagging, resources -> served(resources, ctx),
-                () -> ec2Query(table, operation,
-                        located(table, operation, IamConditionContextResolver.formParameters(ctx), ctx, labels)),
+        return created(table, operation, tagging, resources -> served(operation, resources, ctx),
+                () -> queryForm(table, operation, IamConditionContextResolver.formParameters(ctx), ctx, labels),
                 () -> IamConditionContextResolver.formParameters(ctx).isEmpty()
                         ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null,
                 partition, region, accountId);
@@ -596,7 +638,8 @@ public final class RequestResources {
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()
-                        .filter(RequestResourceMembers.Resource::made).toList();
+                        .filter(RequestResourceMembers.Resource::made)
+                        .map(resource -> taggedAs(table, operation, tagging, resource)).toList();
         if (creates == null && made.isEmpty() && operation != null) {
             made = table.makes().getOrDefault(operation, List.of()).stream()
                     .filter(resource -> tagging == null || table.types().getOrDefault(tagging, resource.types())
@@ -615,7 +658,8 @@ public final class RequestResources {
         Set<String> arns = new LinkedHashSet<>();
         for (RequestResourceMembers.Created created : creates) {
             RequestResourceMembers.ArnFormat parentFormat = formats.get(created.parent());
-            for (String named : values(form, body, created.arn())) {
+            for (String value : values(form, body, created.arn())) {
+                String named = resourceSelector(operation, created.arn(), value);
                 if (!parentFormat.pattern().matcher(named).matches()) {
                     continue;
                 }
@@ -627,6 +671,39 @@ public final class RequestResources {
             }
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * Execution starts accept Step Functions Local's test-case suffix. The handler runs the state machine before
+     * that suffix, so authorization and the execution ARN use that same identity. Other operations retain it.
+     */
+    private static String resourceSelector(String operation, RequestResourceMembers.Member member, String value) {
+        if (("states:StartExecution".equals(operation) || "states:StartSyncExecution".equals(operation))
+                && "stateMachineArn".equals(member.name())) {
+            int separator = value.indexOf('#');
+            return separator < 0 ? value : value.substring(0, separator);
+        }
+        return value;
+    }
+
+    /**
+     * The resource a create makes as {@code tagging} takes it: itself where the action takes its type, or where no
+     * tagging action is asked about; otherwise as the one type the action takes whose format lies within its own
+     * ({@code narrowerFormats}), each variable that type adds left open. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, while {@code batch:TagResource} takes the {@code job-definition-revision} it registers,
+     * {@code job-definition/<name>:*}.
+     */
+    private static RequestResourceMembers.Resource taggedAs(RequestResourceMembers.Table table, String operation,
+                                                            String tagging, RequestResourceMembers.Resource resource) {
+        List<String> taken = tagging == null ? null : table.types().get(tagging);
+        String type = resource.types().getFirst();
+        if (taken == null || taken.contains(type)) {
+            return resource;
+        }
+        RequestResourceMembers.ArnFormat format = formats(table, operation).get(type);
+        List<String> narrower = format == null ? List.of()
+                : format.narrower().stream().filter(taken::contains).sorted().toList();
+        return narrower.size() == 1 ? resource.withTypes(narrower) : resource;
     }
 
     /**
@@ -667,14 +744,24 @@ public final class RequestResources {
         return overlaid;
     }
 
+    /**
+     * The members the table locates for the request, none for one a protocol other than REST carries, whose body or
+     * form holds every member under its name (an Athena request sent as JSON 1.1 names its {@code WorkGroup} in the
+     * body, where the REST-JSON model its SDKs use since botocore 1.44.17 puts it in the path).
+     */
     private static Map<String, String> locatedMembers(RequestResourceMembers.Table table, String operation,
                                                        ContainerRequestContext ctx) {
+        if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.protocol() != null && claim.protocol() != WireProtocol.REST) {
+            return Map.of();
+        }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
-        return locatedMembers(table, operation, route.model(), route.located());
+        return locatedMembers(table, operation, route.modelKey(), route.located());
     }
 
     /**
-     * The members the table locates for a request of the operation whose route is the {@code model}'s: those every
+     * The members the table locates for a request of the operation whose route is the {@code model}'s, the key the
+     * table gives the API version of the route under ({@code <model>@<apiVersion>} for an older one): those every
      * client locates alike, those it locates apart for that model ({@code locatedApart}: S3 Control's CreateBucket
      * carries its {@code Bucket} as {@code {name}}, S3's as {@code {Bucket}}), and those a generated alternative route
      * locates ({@code alternatives}), {@code body} for one its body carries there.
@@ -723,6 +810,72 @@ public final class RequestResources {
      * and never from the request's members, which a caller could add to a request of the other API. A request no
      * service is known to serve keeps them all, which can only check it on more.
      */
+    /**
+     * The resources that apply to a request of the operation: those of the service serving it
+     * ({@link #served(List, ContainerRequestContext)}), and of them, where the request's API is known and some resource
+     * names it, those read for it ({@code apis}), so a request of one API is never read for a member only another
+     * API's request has (SES v1's {@code SourceArn} in an SES v2 request). The API is the one the request reached the
+     * service by, never a member a caller could add: the {@code Version} a Query request's handler dispatches it by,
+     * its form's on a POST, or the version of the vendored model whose route a REST request matched. A request whose API neither gives,
+     * or one no resource names, keeps them all.
+     */
+    private static List<RequestResourceMembers.Resource> served(String operation,
+                                                                List<RequestResourceMembers.Resource> resources,
+                                                                ContainerRequestContext ctx) {
+        List<RequestResourceMembers.Resource> served = served(resources, ctx);
+        Api api = served == null ? null : requestApi(operation, ctx);
+        if (api == null || served.stream().noneMatch(resource -> resource.apis().stream().anyMatch(api::reads))) {
+            return served;
+        }
+        return served.stream().filter(resource -> resource.apis().isEmpty()
+                || resource.apis().stream().anyMatch(api::reads)).toList();
+    }
+
+    /** A request's API: its protocol's family and the API version it names. */
+    private record Api(String family, String version) {
+
+        /** Whether a resource read for {@code api}, a protocol and its API version, is read for this one. */
+        boolean reads(String api) {
+            int slash = api.indexOf('/');
+            return slash > 0 && family(api.substring(0, slash)).equals(family)
+                    && api.substring(slash + 1).equals(version);
+        }
+
+        /** A protocol botocore gives a model, as the family a request's wire protocol is one of. */
+        static String family(String protocol) {
+            return switch (protocol) {
+                case "query", "ec2" -> "query";
+                case "rest-json", "rest-xml" -> "rest";
+                default -> protocol;
+            };
+        }
+    }
+
+    /** The API a request of the operation reached its service by, null where its wire protocol does not give one. */
+    private static Api requestApi(String operation, ContainerRequestContext ctx) {
+        if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
+                || claim.protocol() == null) {
+            return null;
+        }
+        String version = switch (claim.protocol()) {
+            case AWS_QUERY -> queryVersion(ctx);
+            case REST -> IamActionRegistry.routeMembers(operation, ctx).apiVersion();
+            default -> null;
+        };
+        if (version == null) {
+            return null;
+        }
+        return new Api(claim.protocol() == WireProtocol.AWS_QUERY ? "query" : "rest", version);
+    }
+
+    /**
+     * The {@code Version} a Query request's handler dispatches it by, read as {@link AwsQueryController} reads it: a
+     * POST's from its form alone, never its URL, and a GET's from its query string, each its first value.
+     */
+    private static String queryVersion(ContainerRequestContext ctx) {
+        return IamConditionContextResolver.formParameters(ctx).get("Version");
+    }
+
     private static List<RequestResourceMembers.Resource> served(List<RequestResourceMembers.Resource> resources,
                                                                 ContainerRequestContext ctx) {
         String endpoint = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
@@ -735,21 +888,21 @@ public final class RequestResources {
     }
 
     /**
-     * Whether an ARN fits the format of a type of the namespace the resource does not read, longer than every one of
-     * its own that it fits: an endpoint group's ARN under its accelerator's, {@code accelerator/<id>/listener/...},
-     * is the endpoint group's, not the accelerator's.
+     * Whether an ARN fits the format of a type of the namespace the resource does not read, which the table gives as
+     * lying within every one of its own that it fits ({@code narrowerFormats}): an endpoint group's ARN under its
+     * accelerator's, {@code accelerator/<id>/listener/...}, is the endpoint group's, not the accelerator's.
      */
-    private static boolean longerFormat(String arn, List<String> types,
-                                        Map<String, RequestResourceMembers.ArnFormat> formats) {
+    private static boolean narrowerFormat(String arn, List<String> types,
+                                          Map<String, RequestResourceMembers.ArnFormat> formats) {
         List<RequestResourceMembers.ArnFormat> fits = types.stream().map(formats::get)
                 .filter(format -> format != null && format.pattern().matcher(arn).matches()).toList();
         // A type checked without its qualifier takes the longer ARNs of its versions and aliases on purpose.
-        if (fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
+        if (fits.isEmpty() || fits.stream().anyMatch(RequestResourceMembers.ArnFormat::unqualified)) {
             return false;
         }
-        int own = fits.stream().mapToInt(format -> format.format().length()).max().orElse(Integer.MAX_VALUE);
         return formats.entrySet().stream().anyMatch(other -> !types.contains(other.getKey())
-                && other.getValue().format().length() > own && other.getValue().pattern().matcher(arn).matches());
+                && fits.stream().allMatch(own -> own.narrower().contains(other.getKey()))
+                && other.getValue().pattern().matcher(arn).matches());
     }
 
     /**
@@ -873,16 +1026,20 @@ public final class RequestResources {
      * in the same list their own, as a handler taking a name or an ARN for each reads them (CodeBuild's
      * {@code BatchGetProjects}); for a type of several variables it also gives the variable it fills its own value
      * there, beside what the request's other members fill, as a handler may read the one or the other (an ECS
-     * service ARN of another cluster than the request's names that service and the one of its name in that cluster). They are in the account the resource's account member gives, which its handler
-     * acts in, and none when that member holds no account id; in the request's without one, or with a JSON null for
-     * it. An ARN given for a name puts the
+     * service ARN of another cluster than the request's names that service and the one of its name in that cluster). They are in the account the resource's account member gives, and none when that
+     * member holds no account id; in the request's without one, or with a JSON null for it. A resource that member
+     * puts in another account than the caller's is named as an ARN the request gives is ({@link #addNamed}): as the
+     * caller's resource of that name too, whichever its handler acts on, unless {@code stored} says its service acts
+     * on it in that account. An ARN given for a name puts the
      * resource in that ARN's account and Region, the caller's and the request's where it leaves them empty, as its
      * handler then acts on the caller's resource of that name, and it is named as an ARN the request gives is; for
      * a member naming one resource for each of a list's structures, each in the account and Region of the ARN its
      * structure gives, the request's for a name (a {@code PutEvents} entry, on the bus it names). Each value is read
      * without the type's own path when it begins with one, as Route 53 returns its ids ({@code /hostedzone/Z1} names
      * hosted zone {@code Z1}). A value filling a {@code ...WithoutLeadingSlash} variable is a Parameter Store name
-     * instead, read as {@link #asVariable} reads it. A value rendered past a type's format, when its service checks
+     * instead, read as {@link #asVariable} reads it, and one filling a variable its format takes without one leading
+     * {@code /} ({@code withoutLeadingSlash}) is read without it, as an SSM service setting's {@code /ssm/x} is
+     * {@code servicesetting/ssm/x}. A value rendered past a type's format, when its service checks
      * the type without a qualifier, is cut where the format ends, as an ARN given is. A variable no member fills
      * takes the value the resource gives it {@code fixed}. A type
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
@@ -890,7 +1047,7 @@ public final class RequestResources {
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
      * account: an ECS service a request names with no cluster is on the default cluster.
      */
-    private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
+    private static void fill(String operation, Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
@@ -909,7 +1066,13 @@ public final class RequestResources {
             List<String> values = namingNoneWhenNull(form, body, variable.getValue()).stream()
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
+                            : format != null && format.withoutLeadingSlash().contains(variable.getKey())
+                            ? withoutLeadingSlash(value)
                             : withoutTypePath(value, resource.types().getFirst()))
+                    // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
+                    .map(value -> !variable.getKey().startsWith(ENCODED) ? value
+                            : stored != null ? stored.encoded(variable.getKey(), value)
+                            : StoredResourceArns.percentEncoded(value, false))
                     .map(value -> resource.partialArn() ? completed(value, variable.getValue(), resource, formats,
                             format, partition, region, accountId) : value)
                     .toList();
@@ -966,19 +1129,24 @@ public final class RequestResources {
             // elements each name their own (above), so a list of none names nothing (a PutEvents of no entries).
             boolean perElement = resource.fill().values().stream().anyMatch(RequestResourceMembers.Member::eachElement);
             if (stored != null && account.equals(accountId) && !perElement) {
-                stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
+                stored.findImplicitDefault(resource.types().getFirst(), region).ifPresent(arns::add);
             }
             return;
         }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
-            if (from == null) {
-                arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
-                        account)), format,
-                        resource.types().getFirst(), filling.variables(), account.equals(accountId) ? stored : null,
-                        region));
+            if (from == null && (account.equals(accountId) || resource.accountOnly())) {
+                arns.add(withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
+                        account)), format, resource.types().getFirst(), filling.variables(),
+                        account.equals(accountId) ? stored : null, region));
+            } else if (from == null) {
+                // Another account's resource the account member names is named as an ARN the request gives is: in
+                // that account and as the caller's of that name, whichever its handler acts on.
+                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), partition, region,
+                        account)), format, resource.types().getFirst(), filling.variables(), null, region),
+                        format.awsOwned(), partition, region, accountId, stored);
             } else {
-                addNamed(arns, withId(format.checked(render(format.format(), filling.variables(), from.partition(),
+                addNamed(arns, withId(operation, format.named(render(format.format(), filling.variables(), from.partition(),
                         from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId())), format,
                         resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(), partition,
@@ -1088,8 +1256,12 @@ public final class RequestResources {
         if (!variable.endsWith(WITHOUT_LEADING_SLASH)) {
             return value;
         }
-        String name = value.strip();
-        return name.startsWith("/") ? name.substring(1) : name;
+        return withoutLeadingSlash(value.strip());
+    }
+
+    /** The value without one leading {@code /}. */
+    static String withoutLeadingSlash(String value) {
+        return value.startsWith("/") ? value.substring(1) : value;
     }
 
     /** The value without a leading {@code /<type>/}, the path a service may return an id of that type under. */
@@ -1237,16 +1409,33 @@ public final class RequestResources {
      *
      * <p>The service is asked for every type of the namespace, not only for the ones whose ARN carries an id it
      * mints, so a service may answer for a type whose ARN it does not mint: a key an alias names is the key the
-     * alias points at. A type whose service follows its name with an id it mints has that id open when the service
-     * stores none, one whose service follows it with characters it mints those characters open (a secret's
-     * {@code -??????}, as a create names the secret it makes), and any other type's is as rendered.
+     * alias points at. Any type's ARN, of one variable or several, is the one the service reads it as when it
+     * resolves it to a resource it stores under another spelling ({@link StoredResourceArns#resolveStoredArn}): an
+     * AppConfig environment a name names is that environment's id, a CodeArtifact PyPI package a name names is its
+     * normalized name, as AWS writes it in the ARN. A type whose service follows its name with an id it mints has
+     * that id open when the service stores none, one whose service follows it with characters it mints those
+     * characters open (a secret's {@code -??????}, as a create names the secret it makes), and any other type's is
+     * as rendered.
      */
-    private static String withId(String arn, RequestResourceMembers.ArnFormat format, String type,
+    private static String withId(String operation, String arn, RequestResourceMembers.ArnFormat format, String type,
                                  Map<String, String> filling, StoredResourceArns stored, String region) {
-        if (stored != null && filling.size() == 1) {
-            Optional<String> found = stored.find(type, List.of(filling.values().iterator().next()), region);
+        if (stored != null) {
+            if (filling.size() == 1) {
+                String name = filling.values().iterator().next();
+                Optional<String> resolved = stored.resolveNamedForOperation(operation, type, name, region);
+                if (resolved.isPresent()) {
+                    return resolved.get();
+                }
+            }
+            Optional<String> found = stored.findByVariables(type, filling, region);
             if (found.isPresent()) {
                 return found.get();
+            }
+        }
+        if (stored != null) {
+            Optional<String> resolved = stored.resolveStoredArn(arn);
+            if (resolved.isPresent()) {
+                return resolved.get();
             }
         }
         if (format.minted()) {
@@ -1263,7 +1452,6 @@ public final class RequestResources {
         return body != null && body.isObject() && body.path(member.name()).isNull();
     }
 
-    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     /**
      * The ARN of the namespace's resource of {@code type} named by {@code id}, the one variable of its format past
      * partition, Region and account, as a request naming the resource by its id gives it.
@@ -1280,6 +1468,50 @@ public final class RequestResources {
         return render(format, filling, partition, region, accountId);
     }
 
+    /**
+     * The ARN of the namespace's resource of {@code type} in {@code region} and {@code accountId}, each other variable
+     * of its format past the partition taking its value in {@code filling}, or else {@code *}.
+     */
+    public static String filledArn(String namespace, String type, Map<String, String> filling, String partition,
+                                   String region, String accountId) {
+        return render(RequestResourceMembers.table().formats().get(namespace).get(type).format(), filling, partition,
+                region, accountId);
+    }
+
+    /**
+     * Whether {@code arn} is the ARN a request of the operation names by giving {@code id} in its top-level
+     * {@code member}, which the table reads as the one variable of a resource it fills: an SSM
+     * {@code UpdateServiceSetting} giving {@code SettingId} as {@code /ssm/x} names
+     * {@code arn:aws:ssm:<region>:<account>:servicesetting/ssm/x}, in the ARN's own partition, Region and account.
+     */
+    static boolean namesFilled(String operation, String member, String id, String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        AwsArnUtils.Arn given = AwsArnUtils.parse(arn);
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats()
+                .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
+        for (RequestResourceMembers.Resource resource : table.operations().getOrDefault(operation, List.of())) {
+            if (resource.types().size() != 1 || resource.fill().size() != 1) {
+                continue;
+            }
+            Map.Entry<String, RequestResourceMembers.Member> variable = resource.fill().entrySet().iterator().next();
+            RequestResourceMembers.Member read = variable.getValue();
+            RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
+            if (format == null || !read.name().equals(member) || read.list() || read.field() != null || read.map()) {
+                continue;
+            }
+            String filled = format.withoutLeadingSlash().contains(variable.getKey()) ? withoutLeadingSlash(id) : id;
+            if (render(format.format(), Map.of(variable.getKey(), filled), given.partition(), given.region(),
+                    given.accountId()).equalsIgnoreCase(arn)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     private static String render(String format, Map<String, String> filling, String partition, String region,
                                  String accountId) {
         Matcher variable = VARIABLE.matcher(format);
@@ -1355,6 +1587,31 @@ public final class RequestResources {
         }
     }
 
+    /**
+     * A request's form as the table reads it: its located members overlaid, EC2's wire members normalized, and, for
+     * an operation whose handler reads its lists through {@link AwsQueryLists}, marked so they are read as it does.
+     */
+    private static Map<String, String> queryForm(RequestResourceMembers.Table table, String operation,
+                                                 Map<String, String> sent, ContainerRequestContext ctx,
+                                                 Map<String, String> labels) {
+        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        boolean pastAGap = operation != null
+                && READ_PAST_A_GAP.contains(operation.substring(0, operation.indexOf(':') + 1));
+        return form.isEmpty() || !pastAGap ? form : new ReadPastAGap(form);
+    }
+
+    /**
+     * A Query form whose handler reads each list through {@link AwsQueryLists}: every member the request numbers, in
+     * the order the indexes read, past a gap and in either spelling, {@code List.member.N} or {@code List.N}. Its
+     * lists of names are read so; none of its namespaces' tables reads a field of each of a list's structures.
+     */
+    private static final class ReadPastAGap extends HashMap<String, String> {
+
+        ReadPastAGap(Map<String, String> form) {
+            super(form);
+        }
+    }
+
     /** Normalize only generated EC2 wire members; JSON task inputs keep their SDK names. */
     private static Map<String, String> ec2Query(RequestResourceMembers.Table table, String operation,
                                                Map<String, String> sent) {
@@ -1379,9 +1636,10 @@ public final class RequestResources {
 
     /**
      * The non-empty strings a request gives a member, read as its handler reads them: a form's parameter, or its
-     * list numbered under {@code member} from 1 to the first missing, or a body's value, as text whether a string,
-     * a number, a boolean or a null, and a list member's only from a list, a single value giving none. A member
-     * with a field gives that field of its structure, or of each of its list's structures.
+     * list numbered under {@code member} from 1 to the first missing (each member, for a {@link ReadPastAGap}), or a
+     * body's value, as text whether a string, a number, a boolean or a null, and a list member's only from a list, a
+     * single value giving none. A member with a field gives that field of its structure, or of each of its list's
+     * structures.
      */
     private static List<String> values(Map<String, String> form, JsonNode body, RequestResourceMembers.Member member) {
         List<String> values = new ArrayList<>();
@@ -1428,7 +1686,8 @@ public final class RequestResources {
 
     /**
      * A form's values of a member under {@code prefix}: each element of a list from 1 to the first that does not
-     * give the member, or its field, as a handler loops over them.
+     * give the member, or its field, as a handler loops over them; for a {@link ReadPastAGap}, each element it
+     * numbers, one that does not give the field giving nothing.
      */
     private static void addFormValues(List<String> values, Map<String, String> form, String prefix,
                                       RequestResourceMembers.Member member) {
@@ -1441,6 +1700,16 @@ public final class RequestResources {
                 add(values, form.get(key));
             } else {
                 addFormValues(values, form, key + ".", member.field());
+            }
+            return;
+        }
+        if (form instanceof ReadPastAGap) {
+            for (AwsQueryLists.IndexedMember element : AwsQueryLists.members(form.keySet(), key, null)) {
+                if (member.field() == null) {
+                    add(values, form.get(element.prefix()));
+                } else {
+                    addFormValues(values, form, element.prefix() + ".", member.field());
+                }
             }
             return;
         }
@@ -1471,7 +1740,7 @@ public final class RequestResources {
             // A map's keys name what its values describe (DynamoDB's RequestItems, keyed by table); a field of its
             // values, what each names.
             if (value.isObject() && member.field() == null) {
-                value.fieldNames().forEachRemaining(key -> add(values, key));
+                value.propertyNames().iterator().forEachRemaining(key -> add(values, key));
             } else if (value.isObject()) {
                 for (JsonNode element : value) {
                     addElement(values, element, member.field());
@@ -1500,7 +1769,7 @@ public final class RequestResources {
      */
     private static void addValue(List<String> values, JsonNode value) {
         if (value.isValueNode()) {
-            add(values, value.asText());
+            add(values, JsonNodes.asText(value));
         }
     }
 

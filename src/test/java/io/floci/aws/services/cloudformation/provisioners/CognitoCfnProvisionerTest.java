@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
@@ -11,16 +10,21 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,7 +74,7 @@ class CognitoCfnProvisionerTest {
 
     private final CognitoService cognito = mock(CognitoService.class);
     private final CognitoCfnProvisioner provisioner = new CognitoCfnProvisioner(cognito);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -80,7 +84,7 @@ class CognitoCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         // resolveStringList delegates to the real engine method; for the literal arrays these
@@ -700,7 +704,11 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void concurrentCreatesOfTheSameDerivedIdLetExactlyOneThrough() throws Exception {
-        when(cognito.deterministicClientIdFor(POOL_ID, "web")).thenReturn("web");
+        CountDownLatch resolved = new CountDownLatch(2);
+        when(cognito.deterministicClientIdFor(POOL_ID, "web")).thenAnswer(inv -> {
+            resolved.countDown();
+            return "web";
+        });
         AtomicBoolean created = new AtomicBoolean();
         when(cognito.describeUserPoolClient("web")).thenAnswer(inv -> {
             if (created.get()) {
@@ -709,11 +717,20 @@ class CognitoCfnProvisionerTest {
             throw new AwsException("ResourceNotFoundException", "User pool client not found", 400);
         });
         AtomicInteger creates = new AtomicInteger();
+        List<Thread> workers = new CopyOnWriteArrayList<>();
         when(cognito.createUserPoolClient(any(), any(), anyBoolean(), anyBoolean(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
-                    creates.incrementAndGet();
-                    Thread.sleep(50);
+                    if (creates.incrementAndGet() == 1) {
+                        // Keep the first create open until the other provision has resolved the same id
+                        // and is parked behind the lock; unguarded, it runs its own create to the end.
+                        assertTrue(resolved.await(5, TimeUnit.SECONDS), "both provisions resolve the id");
+                        for (Thread worker : workers) {
+                            if (worker != Thread.currentThread()) {
+                                ThreadStates.awaitBlockedOrDone(worker);
+                            }
+                        }
+                    }
                     created.set(true);
                     return client("web", POOL_ID, "web", null);
                 });
@@ -723,6 +740,7 @@ class CognitoCfnProvisionerTest {
             List<Future<Throwable>> outcomes = new ArrayList<>();
             for (int i = 0; i < 2; i++) {
                 outcomes.add(pool.submit(() -> {
+                    workers.add(Thread.currentThread());
                     ready.countDown();
                     ready.await(5, TimeUnit.SECONDS);
                     try {

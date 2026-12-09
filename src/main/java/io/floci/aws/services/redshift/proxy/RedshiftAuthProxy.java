@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * TCP auth proxy for a single Redshift cluster's backing PostgreSQL container.
@@ -38,6 +39,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class RedshiftAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(RedshiftAuthProxy.class);
+
+    /** How many times {@link #start} tries to bind the listener before it gives up. */
+    static final int BIND_ATTEMPTS = 40;
+    /** The pause after a bind attempt that found the port still in use. */
+    static final long BIND_RETRY_PAUSE_MILLIS = 25;
 
     private final String clusterKey;
     private final String backendHost;
@@ -187,14 +193,14 @@ public class RedshiftAuthProxy {
      */
     private ServerSocket bindListener(int proxyPort) throws IOException {
         BindException lastFailure = null;
-        for (int attempt = 0; attempt < 40; attempt++) {
+        for (int attempt = 0; attempt < BIND_ATTEMPTS; attempt++) {
             try {
                 return listenSocket(proxyPort, ListenBacklog.ACCEPT);
             } catch (BindException e) {
                 lastFailure = e;
             }
             try {
-                Thread.sleep(25);
+                pauseBeforeBindRetry(BIND_RETRY_PAUSE_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while binding Redshift proxy port " + proxyPort, e);
@@ -209,6 +215,14 @@ public class RedshiftAuthProxy {
      */
     ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
         return ListenBacklog.acceptSocket(proxyPort, backlog);
+    }
+
+    /**
+     * Waits between two bind attempts. A seam so a test can hold the retry window on a
+     * controlled timeline instead of sitting it out.
+     */
+    void pauseBeforeBindRetry(long millis) throws InterruptedException {
+        Thread.sleep(millis);
     }
 
     private static void closeQuietly(ServerSocket s) {
@@ -299,7 +313,8 @@ public class RedshiftAuthProxy {
             // token binding is needed.
             session = PostgresProtocolHandler.authenticate(
                             client, connector, masterUsername, masterPassword, dbName,
-                            false, sigV4, null, tlsCertificates, passwordValidator,
+                            false, sigV4, null, tlsCertificates,
+                            forLogin(passwordValidator, masterUsername, () -> login.dataApi),
                             handshakeTimeoutMillis, false, true, (user, database, params) -> {
                                 login.username = user;
                                 login.database = database;
@@ -385,6 +400,23 @@ public class RedshiftAuthProxy {
         source.setSocketTimeout(10);
         source.setSslMode("disable");
         return source.getConnection();
+    }
+
+    /**
+     * The password check of one login. A Data API session logs in as its database role with the temporary
+     * password Floci set on the role, which the backend checks, so a broker credential live under the same name,
+     * which knows only its own password, does not refuse it. Only a login carrying the Data API's single-use
+     * token counts as one, and the master keeps its own check.
+     */
+    static PasswordValidator forLogin(PasswordValidator validator, String masterUsername, BooleanSupplier dataApi) {
+        return (user, password) -> {
+            PasswordValidator.AuthResult result = validator.validate(user, password);
+            if (result == PasswordValidator.AuthResult.REJECT && dataApi.getAsBoolean()
+                    && !user.equals(masterUsername)) {
+                return PasswordValidator.AuthResult.PASSTHROUGH;
+            }
+            return result;
+        };
     }
 
     private static final class LoginAttempt {

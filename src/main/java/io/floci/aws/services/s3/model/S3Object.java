@@ -2,6 +2,7 @@ package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -16,6 +17,9 @@ import java.util.Map;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class S3Object {
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private S3KmsEnvelope kmsEnvelope;
 
     private String bucketName;
     private String key;
@@ -106,6 +110,7 @@ public class S3Object {
         this.cacheControl = source.cacheControl;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.kmsEnvelope = source.kmsEnvelope;
         this.sseCustomerAlgorithm = source.sseCustomerAlgorithm;
         this.sseCustomerKeyMd5 = source.sseCustomerKeyMd5;
         this.size = source.size;
@@ -225,4 +230,7 @@ public class S3Object {
     public static String computeETag(byte[] data) {
         return "\"" + Digests.md5Hex(data) + "\"";
     }
+    public S3KmsEnvelope getKmsEnvelope() { return kmsEnvelope; }
+    public void setKmsEnvelope(S3KmsEnvelope envelope) { this.kmsEnvelope = envelope; }
+
 }

@@ -1,15 +1,20 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StsResourceType;
+import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -36,24 +41,18 @@ import java.util.regex.Pattern;
  * for every IAM user, and an {@code sts:AssumeRole} request is no exception, so a trust policy
  * condition reads the same principal as an identity or resource policy would.
  *
- * <p>Only AWS principals are modeled (account-root, bare account id, exact principal ARN, and
- * {@code "*"}); {@code Service} and {@code Federated} principals never match a SigV4 caller and are
- * ignored. A caller using assumed-role temporary credentials matches a trust policy that names its
- * session ARN or its role: IAM stores a {@code Principal} naming a role as the role's unique ID, so
- * the session matches through the role's own ARN, path included, which the caller passes in.
+ * <p>AWS principals are modeled (account-root, bare account id, immutable role/user ID, principal ARN, and
+ * {@code "*"}). A {@code Service} principal can also name a SigV4 caller's account through the
+ * optional local service-principal memberships; {@code Federated} entries do not match.
+ * A caller using assumed-role temporary credentials matches a trust policy that names its
+ * session ARN or its role: new role/user principals are stored as immutable IDs and match the
+ * caller's identity. Historical ARN entries retain ARN matching, including the role's path.
  */
 @ApplicationScoped
 public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
     private static final String ASSUME_ROLE_ACTION = "sts:AssumeRole";
-    /**
-     * What a trust policy has to allow beside the assume for the request's session tags to be
-     * taken: "when using session tags, trust policies for all roles connected to the identity
-     * provider passing tags must have the sts:TagSession permission. For roles without this
-     * permission in the trust policy, the AssumeRole operation fails."
-     */
-    public static final String TAG_SESSION_ACTION = "sts:TagSession";
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root$");
 
@@ -103,14 +102,14 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
-     * Whether the trust policy lets this caller tag the session it is assuming, which is the
-     * {@link #TAG_SESSION_ACTION} permission read on the same document, with the same principals
-     * and the same conditions as the assume itself.
+     * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action a
+     * generated table gives the assume for a value it sets, {@code sts:SetSourceIdentity} from
+     * {@code iam-authorized-actions.json} or {@code sts:TagSession} from {@code iam-tag-on-create.json}, read on the
+     * same document, with the same principals and the same conditions as the assume itself.
      */
-    public boolean allowsTagging(String trustPolicyDocument, IamService.CallerArns caller,
-                                 String callerAccount, Map<String, List<String>> requestContext) {
-        TrustDecision decision = decide(TAG_SESSION_ACTION, trustPolicyDocument, caller, callerAccount,
-                requestContext);
+    public boolean allowsCompanion(String action, String trustPolicyDocument, IamService.CallerArns caller,
+                                   String callerAccount, Map<String, List<String>> requestContext) {
+        TrustDecision decision = decide(action, trustPolicyDocument, caller, callerAccount, requestContext);
         return decision == TrustDecision.ALLOW || decision == TrustDecision.ALLOW_ACCOUNT;
     }
 
@@ -175,8 +174,8 @@ public class AssumeRolePolicyEvaluator {
             JsonNode aws = stmt.path("Principal").path("AWS");
             Iterable<JsonNode> awsList = aws.isArray() ? aws : List.of(aws);
             for (JsonNode entry : awsList) {
-                if (entry.isTextual()) {
-                    principals.add(entry.asText());
+                if (entry.isString()) {
+                    principals.add(JsonNodes.asText(entry));
                 }
             }
         }
@@ -186,11 +185,11 @@ public class AssumeRolePolicyEvaluator {
     /** The principal {@code principalArn} names, as it calls: a role through a session of it. */
     private static IamService.CallerArns callerNamed(String principalArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(principalArn);
-        if (!arn.resource().startsWith("role/")) {
+        if (!arn.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return new IamService.CallerArns(principalArn, principalArn);
         }
         String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
-        String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), "assumed-role/" + roleName)
+        String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), StsResourceType.ASSUMED_ROLE.prefix() + roleName)
                 .toString();
         return new IamService.CallerArns(session, principalArn, IamService.CallerArns.TYPE_ASSUMED_ROLE, null, null);
     }
@@ -201,8 +200,9 @@ public class AssumeRolePolicyEvaluator {
      *
      * <p>{@code caller} carries both ARNs: the identity it acts as, which for a role session is
      * its {@code assumed-role} session ARN, and its principal ARN, which for that session is the
-     * role's own ARN, path included. A {@code Principal} naming a role is matched against the
-     * second. It also carries the keys that say who is calling, which it writes onto the context
+     * role's own ARN, path included. Historical ARN principals match those ARNs; bound role/user
+     * principals match the immutable identity carried by the typed caller. It also carries the
+     * keys that say who is calling, which it writes onto the context
      * through {@link IamService.CallerArns#putPrincipalKeys}, the same writer every other context
      * a request is evaluated against uses: a trust policy sees the caller it would see anywhere
      * else. {@code requestContext} holds the keys the request itself carries, such as
@@ -217,9 +217,31 @@ public class AssumeRolePolicyEvaluator {
         return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, caller, callerAccount, requestContext);
     }
 
-    /** The same, for one of the two actions a trust policy is read for. */
+    /** Evaluates supplementary session actions with the same principal and condition rules. */
+    public TrustDecision decide(String trustPolicyDocument, IamService.CallerArns caller,
+                                String callerAccount, Map<String, List<String>> requestContext,
+                                String action) {
+        return decide(action, trustPolicyDocument, caller, callerAccount, requestContext);
+    }
+
+    /** The same principal and condition evaluation for the requested session trust action. */
     private TrustDecision decide(String action, String trustPolicyDocument, IamService.CallerArns caller,
                                  String callerAccount, Map<String, List<String>> requestContext) {
+        return decide(action, trustPolicyDocument, caller, callerAccount, requestContext, principalId(caller));
+    }
+
+    /**
+     * Matches an explicitly known immutable identity without inventing session condition keys.
+     * A service execution path can know its role ID without having an assumed-role session name.
+     */
+    public TrustDecision decideWithPrincipalId(String trustPolicyDocument, IamService.CallerArns caller,
+                                               String callerAccount, Map<String, List<String>> requestContext,
+                                               String principalId) {
+        return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, caller, callerAccount, requestContext, principalId);
+    }
+
+    private TrustDecision decide(String action, String trustPolicyDocument, IamService.CallerArns caller,
+                                 String callerAccount, Map<String, List<String>> requestContext, String principalId) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return TrustDecision.NEUTRAL;
         }
@@ -234,7 +256,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return TrustDecision.NEUTRAL;
         }
-        String version = root.path("Version").asText(null);
+        String version = JsonNodes.asText(root.path("Version"), null);
         String callerArn = caller == null ? null : caller.callerArn();
         String principalArn = caller == null ? null : caller.principalArn();
         Map<String, List<String>> context = new HashMap<>(requestContext);
@@ -245,7 +267,7 @@ public class AssumeRolePolicyEvaluator {
         TrustDecision decision = TrustDecision.NEUTRAL;
         for (JsonNode stmt : statementList) {
             TrustDecision match = evaluateStatement(action, stmt, callerArn, principalArn, callerAccount,
-                    context, version);
+                    context, version, principalId);
             if (match == TrustDecision.EXPLICIT_DENY) {
                 return TrustDecision.EXPLICIT_DENY;
             }
@@ -254,6 +276,20 @@ public class AssumeRolePolicyEvaluator {
             }
         }
         return decision;
+    }
+
+    private static String principalId(IamService.CallerArns caller) {
+        if (caller == null || caller.userId() == null) {
+            return null;
+        }
+        String id = caller.userId();
+        if (IamService.CallerArns.TYPE_ASSUMED_ROLE.equals(caller.principalType())) {
+            int separator = id.indexOf(':');
+            id = separator < 0 ? id : id.substring(0, separator);
+            return id.startsWith("AROA") && TrustPolicyPrincipalIds.isIdentityId(id) ? id : null;
+        }
+        return IamService.CallerArns.TYPE_USER.equals(caller.principalType())
+                && id.startsWith("AIDA") && TrustPolicyPrincipalIds.isIdentityId(id) ? id : null;
     }
 
     /**
@@ -296,6 +332,28 @@ public class AssumeRolePolicyEvaluator {
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
                                  String sourceArn, String sourceAccount) {
+        return allowsService(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, null);
+    }
+
+    /** Evaluates service-role trust at the same server time as the target call. */
+    public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
+                                 String sourceArn, String sourceAccount, Instant requestTime) {
+        return allowsService(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, Map.of(), requestTime);
+    }
+
+    /** Evaluates service-role trust with the role's resource tags. */
+    public boolean allowsService(IamRole role, String servicePrincipal, String sourceArn, String sourceAccount) {
+        return allowsService(role, servicePrincipal, sourceArn, sourceAccount, null);
+    }
+
+    public boolean allowsService(IamRole role, String servicePrincipal, String sourceArn, String sourceAccount,
+                                 Instant requestTime) {
+        return allowsService(role.getAssumeRolePolicyDocument(), servicePrincipal, sourceArn, sourceAccount,
+                IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags()), requestTime);
+    }
+
+    private boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,
+                                  String sourceAccount, Map<String, List<String>> roleTags, Instant requestTime) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
@@ -310,9 +368,14 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
-        String version = root.path("Version").asText(null);
-        Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
-                servicePrincipal, null, null, sourceArn, sourceAccount);
+        String version = JsonNodes.asText(root.path("Version"), null);
+        Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
+                IamConditionContextResolver.serviceCallContext(servicePrincipal, null, null, sourceArn, sourceAccount),
+                roleTags);
+        if (requestTime != null) {
+            context.put("aws:CurrentTime", List.of(requestTime.toString()));
+            context.put("aws:EpochTime", List.of(Long.toString(requestTime.getEpochSecond())));
+        }
         boolean allow = false;
         if (statements.isArray()) {
             for (JsonNode statement : statements) {
@@ -332,11 +395,13 @@ public class AssumeRolePolicyEvaluator {
 
     private TrustDecision evaluateStatement(String action, JsonNode stmt, String callerArn,
                                             String principalArn, String callerAccount,
-                                            Map<String, List<String>> context, String policyVersion) {
+                                            Map<String, List<String>> context, String policyVersion,
+                                            String principalId) {
         if (!actionApplies(stmt, action)) {
             return TrustDecision.NEUTRAL;
         }
-        PrincipalMatch principal = matchPrincipal(stmt.get("Principal"), callerArn, principalArn, callerAccount);
+        PrincipalMatch principal = matchPrincipal(stmt.get("Principal"), callerArn, principalArn,
+                principalId, callerAccount);
         if (principal == PrincipalMatch.NONE) {
             return TrustDecision.NEUTRAL;
         }
@@ -371,7 +436,7 @@ public class AssumeRolePolicyEvaluator {
     }
 
     private Match effectOf(JsonNode stmt) {
-        return switch (stmt.path("Effect").asText("")) {
+        return switch (JsonNodes.asText(stmt.path("Effect"), "")) {
             case "Allow" -> Match.ALLOW;
             case "Deny" -> Match.DENY;
             default -> Match.NO_MATCH;
@@ -383,8 +448,8 @@ public class AssumeRolePolicyEvaluator {
             return false;
         }
         // "*" and {"AWS": "*"} name every principal, a service among them.
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText());
+        if (principalNode.isString()) {
+            return "*".equals(JsonNodes.asText(principalNode));
         }
         if (!principalNode.isObject()) {
             return false;
@@ -402,12 +467,12 @@ public class AssumeRolePolicyEvaluator {
         if (node == null) {
             return false;
         }
-        if (node.isTextual()) {
-            return matches.test(node.asText());
+        if (node.isString()) {
+            return matches.test(JsonNodes.asText(node));
         }
         if (node.isArray()) {
             for (JsonNode entry : node) {
-                if (entry.isTextual() && matches.test(entry.asText())) {
+                if (entry.isString() && matches.test(JsonNodes.asText(entry))) {
                     return true;
                 }
             }
@@ -417,7 +482,8 @@ public class AssumeRolePolicyEvaluator {
 
     /**
      * True if the statement's action element applies to {@code action}, which is the assume itself
-     * or the {@link #TAG_SESSION_ACTION} a tagged assume also needs. An {@code Action} element
+     * or an action a generated table gives the assume beside it ({@code sts:TagSession},
+     * {@code sts:SetSourceIdentity}). An {@code Action} element
      * applies when any of its patterns match; a {@code NotAction} element applies when none
      * of its patterns match (AWS semantics, mirroring {@link IamPolicyEvaluator}'s action handling).
      * A statement with neither key expresses no action constraint and does not apply.
@@ -438,12 +504,12 @@ public class AssumeRolePolicyEvaluator {
         if (actionNode == null) {
             return false;
         }
-        if (actionNode.isTextual()) {
-            return IamPolicyEvaluator.globMatches(actionNode.asText(), action);
+        if (actionNode.isString()) {
+            return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }
         if (actionNode.isArray()) {
             for (JsonNode a : actionNode) {
-                if (a.isTextual() && IamPolicyEvaluator.globMatches(a.asText(), action)) {
+                if (a.isString() && IamPolicyEvaluator.globMatches(JsonNodes.asText(a), action)) {
                     return true;
                 }
             }
@@ -453,30 +519,33 @@ public class AssumeRolePolicyEvaluator {
 
     /** The narrowest of the statement's principals that matches the caller wins: the caller over its account. */
     private PrincipalMatch matchPrincipal(JsonNode principalNode, String callerArn, String principalArn,
+                                          String principalId,
                                           String callerAccount) {
         if (principalNode == null) {
             return PrincipalMatch.NONE;
         }
         // Principal: "*"
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText()) ? PrincipalMatch.CALLER : PrincipalMatch.NONE;
+        if (principalNode.isString()) {
+            return "*".equals(JsonNodes.asText(principalNode)) ? PrincipalMatch.CALLER : PrincipalMatch.NONE;
         }
         if (!principalNode.isObject()) {
             return PrincipalMatch.NONE;
         }
-        // Only the AWS principal type can match a SigV4 caller.
+        PrincipalMatch match = anyEntry(principalNode.get("Service"),
+                name -> policyEvaluator.matchesServicePrincipalMembership(callerArn, name))
+                ? PrincipalMatch.ACCOUNT : PrincipalMatch.NONE;
         JsonNode aws = principalNode.get("AWS");
         if (aws == null) {
-            return PrincipalMatch.NONE;
+            return match;
         }
-        if (aws.isTextual()) {
-            return matchAwsPrincipal(aws.asText(), callerArn, principalArn, callerAccount);
+        if (aws.isString()) {
+            PrincipalMatch awsMatch = matchAwsPrincipal(JsonNodes.asText(aws), callerArn, principalArn, principalId, callerAccount);
+            return awsMatch == PrincipalMatch.NONE ? match : awsMatch;
         }
-        PrincipalMatch match = PrincipalMatch.NONE;
         if (aws.isArray()) {
             for (JsonNode entry : aws) {
-                PrincipalMatch entryMatch = entry.isTextual()
-                        ? matchAwsPrincipal(entry.asText(), callerArn, principalArn, callerAccount)
+                PrincipalMatch entryMatch = entry.isString()
+                        ? matchAwsPrincipal(JsonNodes.asText(entry), callerArn, principalArn, principalId, callerAccount)
                         : PrincipalMatch.NONE;
                 if (entryMatch == PrincipalMatch.CALLER) {
                     return PrincipalMatch.CALLER;
@@ -489,13 +558,16 @@ public class AssumeRolePolicyEvaluator {
         return match;
     }
 
-    private PrincipalMatch matchAwsPrincipal(String principal, String callerArn, String principalArn,
+    private PrincipalMatch matchAwsPrincipal(String principal, String callerArn, String principalArn, String principalId,
                                              String callerAccount) {
         if (principal == null) {
             return PrincipalMatch.NONE;
         }
         if ("*".equals(principal)) {
             return PrincipalMatch.CALLER;
+        }
+        if (TrustPolicyPrincipalIds.isIdentityId(principal)) {
+            return principal.equals(principalId) ? PrincipalMatch.CALLER : PrincipalMatch.NONE;
         }
         // Bare 12-digit account id, or an account-root ARN → matches any principal in that account.
         if (principal.matches("\\d{12}")) {

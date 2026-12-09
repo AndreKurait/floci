@@ -1,8 +1,6 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,7 +9,10 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -251,6 +252,20 @@ class VerifiedPermissionsIntegrationTest {
     }
 
     @Test
+    void batchIsAuthorized_rejectsMoreRequestsThanTheDefaultLimitOf30() {
+        String store = createStore("OFF", "DISABLED");
+        Map<String,Object> item = Map.of(
+                "principal", Map.of("entityType", "Demo::User", "entityId", "alice"),
+                "action", Map.of("actionType", "Demo::Action", "actionId", "read"),
+                "resource", Map.of("entityType", "Demo::Document", "entityId", "doc1"));
+        givenAws("BatchIsAuthorized", objectJson(Map.of("policyStoreId", store,
+                        "requests", Collections.nCopies(31, item))))
+                .then().statusCode(400)
+                .body("__type", containsString("ValidationException"))
+                .body("message", equalTo("requests must contain between 1 and 30 items."));
+    }
+
+    @Test
     void isAuthorized_resolvesActionGroupsFromTheSchema() {
         String store = createStore("OFF", "DISABLED");
         String schema = "{\"Demo\":{\"entityTypes\":{\"User\":{},\"Document\":{}},\"actions\":{"
@@ -356,12 +371,12 @@ class VerifiedPermissionsIntegrationTest {
     @Test
     void isAuthorizedWithToken_acceptsAccessTokensFromFlocisOwnCognitoPool() throws Exception {
         JsonNode pool = cognito("CreateUserPool", "{\"PoolName\":\"avp-token-pool\"}");
-        String poolId = pool.path("UserPool").path("Id").asText();
-        String poolArn = pool.path("UserPool").path("Arn").asText();
+        String poolId = pool.path("UserPool").path("Id").asString();
+        String poolArn = pool.path("UserPool").path("Arn").asString();
         String clientId = cognito("CreateUserPoolClient", objectJson(Map.of(
                 "UserPoolId", poolId, "ClientName", "app",
                 "ExplicitAuthFlows", List.of("ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"))))
-                .path("UserPoolClient").path("ClientId").asText();
+                .path("UserPoolClient").path("ClientId").asString();
         cognito("AdminCreateUser", objectJson(Map.of(
                 "UserPoolId", poolId, "Username", "alice", "MessageAction", "SUPPRESS")));
         cognito("AdminSetUserPassword", objectJson(Map.of(
@@ -369,7 +384,7 @@ class VerifiedPermissionsIntegrationTest {
         String accessToken = cognito("AdminInitiateAuth", objectJson(Map.of(
                 "UserPoolId", poolId, "ClientId", clientId, "AuthFlow", "ADMIN_USER_PASSWORD_AUTH",
                 "AuthParameters", Map.of("USERNAME", "alice", "PASSWORD", "Avp-Token-1!"))))
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
 
         String store = createStore("OFF", "DISABLED");
         givenAws("CreateIdentitySource", objectJson(Map.of(
@@ -426,11 +441,11 @@ class VerifiedPermissionsIntegrationTest {
     @Test
     void isAuthorizedWithToken_identifierOnlyActionEntityKeepsTheSchemaGroups() throws Exception {
         JsonNode pool = cognito("CreateUserPool", "{\"PoolName\":\"avp-action-group-pool\"}");
-        String poolId = pool.path("UserPool").path("Id").asText();
+        String poolId = pool.path("UserPool").path("Id").asString();
         String clientId = cognito("CreateUserPoolClient", objectJson(Map.of(
                 "UserPoolId", poolId, "ClientName", "app",
                 "ExplicitAuthFlows", List.of("ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"))))
-                .path("UserPoolClient").path("ClientId").asText();
+                .path("UserPoolClient").path("ClientId").asString();
         cognito("AdminCreateUser", objectJson(Map.of(
                 "UserPoolId", poolId, "Username", "bob", "MessageAction", "SUPPRESS")));
         cognito("AdminSetUserPassword", objectJson(Map.of(
@@ -438,7 +453,7 @@ class VerifiedPermissionsIntegrationTest {
         String accessToken = cognito("AdminInitiateAuth", objectJson(Map.of(
                 "UserPoolId", poolId, "ClientId", clientId, "AuthFlow", "ADMIN_USER_PASSWORD_AUTH",
                 "AuthParameters", Map.of("USERNAME", "bob", "PASSWORD", "Avp-Group-1!"))))
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
 
         String store = createStore("OFF", "DISABLED");
         String schema = "{\"\":{\"entityTypes\":{\"User\":{},\"Photo\":{}},\"actions\":{"
@@ -449,7 +464,7 @@ class VerifiedPermissionsIntegrationTest {
         givenAws("CreateIdentitySource", objectJson(Map.of(
                         "policyStoreId", store, "principalEntityType", "User",
                         "configuration", Map.of("cognitoUserPoolConfiguration", Map.of(
-                                "userPoolArn", pool.path("UserPool").path("Arn").asText(),
+                                "userPoolArn", pool.path("UserPool").path("Arn").asString(),
                                 "clientIds", List.of(clientId))))))
                 .then().statusCode(200);
         givenAws("CreatePolicy", objectJson(Map.of("policyStoreId", store, "definition", Map.of(
@@ -526,18 +541,18 @@ class VerifiedPermissionsIntegrationTest {
     }
 
     /** A Cognito call signed for the same account as the policy store, as one real deployment makes them. */
-    private static JsonNode cognito(String action, String body) throws JsonProcessingException {
+    private static JsonNode cognito(String action, String body) {
         String response = given().contentType("application/x-amz-json-1.1")
                 .header("Authorization", AUTH.replace("/verifiedpermissions/", "/cognito-idp/"))
                 .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action).body(body)
                 .when().post("/").then().statusCode(200).extract().asString();
-        return new ObjectMapper().readTree(response);
+        return JacksonConfig.jsonMapper().readTree(response);
     }
 
     private static String objectJson(Object value) {
         try {
-            return new ObjectMapper().writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+            return JacksonConfig.jsonMapper().writeValueAsString(value);
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

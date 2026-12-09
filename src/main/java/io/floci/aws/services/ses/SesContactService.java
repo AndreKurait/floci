@@ -1,10 +1,9 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
@@ -12,9 +11,11 @@ import io.floci.aws.services.ses.model.ListManagementOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -89,7 +90,7 @@ public class SesContactService implements SesTaggable {
         list.setDescription(description);
         list.setTopics(topics);
         list.setTags(tags);
-        Instant now = Instant.now();
+        Instant now = Instant.now(clock);
         list.setCreatedTimestamp(now);
         list.setLastUpdatedTimestamp(now);
         // AWS allows at most one contact list per account per region (verified against real AWS).
@@ -110,6 +111,14 @@ public class SesContactService implements SesTaggable {
     public ContactList getContactList(String name, String region) {
         return contactListStore.get(contactListKey(region, name))
                 .orElseThrow(() -> contactListNotFound(name));
+    }
+
+    @Override
+    public List<Tag> storedTags(String name, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(contactListStore, accountId, contactListKey(region, name))
+                .map(ContactList::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     @Override
@@ -174,15 +183,20 @@ public class SesContactService implements SesTaggable {
                                          List<Topic> topics, String region) {
         validateContactListInput(name, description, topics);
         String key = contactListKey(region, name);
-        ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
-        if (topics != null) {
-            existing.setTopics(topics);
+        ContactList existing;
+        // Read and write under the lock deletion takes, so an update cannot put back a list a
+        // concurrent delete has just removed.
+        synchronized (contactMutationLock) {
+            existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
+            if (topics != null) {
+                existing.setTopics(topics);
+            }
+            if (descriptionPresent) {
+                existing.setDescription(description);
+            }
+            existing.setLastUpdatedTimestamp(Instant.now(clock));
+            contactListStore.put(key, existing);
         }
-        if (descriptionPresent) {
-            existing.setDescription(description);
-        }
-        existing.setLastUpdatedTimestamp(Instant.now());
-        contactListStore.put(key, existing);
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
         return existing;
     }

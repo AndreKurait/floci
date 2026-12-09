@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -8,14 +7,16 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.lambda.LambdaResourceType;
+import io.floci.core.storage.StorageBackedMap;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -60,8 +61,8 @@ public class LambdaMicrovmsService implements ResourceProvider {
     private static final Pattern CONNECTOR_VERSION = Pattern.compile("[1-9][0-9]{0,17}");
     /** The one AWS-managed base image the catalog serves. */
     private static final String MANAGED_IMAGE = "al2023-1";
-    private static final String IMAGE_RESOURCE = "microvm-image:";
-    private static final String CONNECTOR_RESOURCE = "network-connector:";
+    private static final String IMAGE_RESOURCE = LambdaResourceType.MICROVM_IMAGE.prefix();
+    private static final String CONNECTOR_RESOURCE = LambdaResourceType.NETWORK_CONNECTOR.prefix();
     /** The name or id a tag target's image or connector resource carries: no version qualifier. */
     private static final Pattern TAGGED_NAME = Pattern.compile("[a-zA-Z0-9-_]+");
 
@@ -217,7 +218,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
         }
         MicrovmImage image = new MicrovmImage();
         image.name = name;
-        image.imageArn = AwsArnUtils.Arn.of("lambda", region, accountId, "microvm-image:" + name).toString();
+        image.imageArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.MICROVM_IMAGE.prefix() + name).toString();
         image.state = "CREATING";
         image.description = description;
         image.baseImageArn = baseImageArn;
@@ -239,10 +240,21 @@ public class LambdaMicrovmsService implements ResourceProvider {
     /** The Graviton generations every version is built for, newest first. */
     private static final List<String> CHIPSET_GENERATIONS = List.of("4", "3");
 
+    /** The number of the newest version an image still has; a deleted version leaves the count behind it. */
+    private static int highestVersionNumber(MicrovmImage image) {
+        int highest = 0;
+        for (MicrovmImageVersion existing : image.versions) {
+            int dot = existing.imageVersion.indexOf('.');
+            String number = dot < 0 ? existing.imageVersion : existing.imageVersion.substring(0, dot);
+            highest = Math.max(highest, Integer.parseInt(number));
+        }
+        return highest;
+    }
+
     /** Adds a converged version+builds and settles the image to CREATED. */
     private MicrovmImage addVersion(MicrovmImage image) {
         MicrovmImageVersion version = new MicrovmImageVersion();
-        version.imageVersion = (image.versions.size() + 1) + ".0";
+        version.imageVersion = (highestVersionNumber(image) + 1) + ".0";
         version.state = "SUCCESSFUL";
         version.status = "ACTIVE";
         version.createdAt = Instant.now();
@@ -406,7 +418,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
 
     /** The managed image's ARN in {@code region}, owned by {@code aws} rather than the caller's account. */
     public static String managedImageArn(String region) {
-        return AwsArnUtils.Arn.of("lambda", region, "aws", "microvm-image:" + MANAGED_IMAGE).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "aws", LambdaResourceType.MICROVM_IMAGE.prefix() + MANAGED_IMAGE).toString();
     }
 
     private Map<String, Object> managedImage(String region) {
@@ -598,7 +610,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
         NetworkConnector connector = new NetworkConnector();
         connector.id = "nc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
         connector.name = name;
-        connector.arn = AwsArnUtils.Arn.of("lambda", region, accountId, "network-connector:" + connector.id).toString();
+        connector.arn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.NETWORK_CONNECTOR.prefix() + connector.id).toString();
         connector.state = "PENDING";
         connector.operatorRole = operatorRole;
         connector.subnetIds = List.copyOf(subnetIds);
@@ -725,7 +737,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
                     .orElseThrow(() -> {
                         String arn = ref.arn() ? ref.unqualified()
                                 : AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(),
-                                "network-connector:" + ref.idOrName()).toString();
+                                LambdaResourceType.NETWORK_CONNECTOR.prefix() + ref.idOrName()).toString();
                         return connectorNotFound(ref.version() == null ? arn
                                 : LambdaArnUtils.networkConnectorVersionArn(arn, ref.version()));
                     });
@@ -865,7 +877,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
     /** True when the ARN names a MicroVM-family resource this service owns. */
     public static boolean ownsArn(String arn) {
         String resource = AwsArnUtils.resourceIfArnFor(arn, "lambda").orElse("");
-        return resource.startsWith(IMAGE_RESOURCE) || resource.startsWith("microvm:")
+        return resource.startsWith(IMAGE_RESOURCE) || resource.startsWith(LambdaResourceType.LEGACY_MICROVM.prefix())
                 || resource.startsWith(CONNECTOR_RESOURCE);
     }
 

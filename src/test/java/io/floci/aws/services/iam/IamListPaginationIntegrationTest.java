@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.common.XmlParser;
@@ -15,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Every IAM operation that pages goes through {@code MaxItems} and {@code Marker} as the vendored
+ * Every implemented IAM operation that pages goes through {@code MaxItems} and {@code Marker} as the vendored
  * {@code aws/iam-paginators.json} describes it, which {@link #everyPaginatedOperationHonoursMaxItemsAndMarker}
  * checks operation by operation. The rest pin what that one path does on the lists where it is
  * easiest to see: name order, a marker anchored to an item rather than a position, the default page
@@ -770,6 +770,22 @@ class IamListPaginationIntegrationTest {
     /** Operations that cannot list two items: an account holds at most one alias. */
     private static final Set<String> AT_MOST_ONE_ITEM = Set.of("ListAccountAliases");
 
+    /**
+     * These operations first appear in the newer SDK model; Floci has no Workload Identity provider or template
+     * service yet. Keep their model metadata, and require an explicit unsupported response until real pagination
+     * fixtures can replace these negative cases.
+     */
+    private static final String WORKLOAD_PROVIDER =
+            "arn:aws:iam::000000000000:workload-identity-provider/pagination";
+    private static final String WORKLOAD_TEMPLATE =
+            "arn:aws:iam::000000000000:workload-identity-template/pagination";
+    private static final Map<String, List<String>> UNSUPPORTED_LISTINGS = Map.of(
+            "ListWorkloadIdentityProviderOutboundSigners", List.of("WorkloadIdentityProviderArn", WORKLOAD_PROVIDER),
+            "ListWorkloadIdentityProviderTags", List.of("WorkloadIdentityProviderArn", WORKLOAD_PROVIDER),
+            "ListWorkloadIdentityProviders", List.of(),
+            "ListWorkloadIdentityTemplateTags", List.of("WorkloadIdentityTemplateArn", WORKLOAD_TEMPLATE),
+            "ListWorkloadIdentityTemplates", List.of("WorkloadIdentityProviderArn", WORKLOAD_PROVIDER));
+
     private static final CertificateGenerator CERTIFICATES = new CertificateGenerator();
     private static final String THUMBPRINT = "9e99a48a9960b14926bb7f3b02e22da2b0ab7280";
 
@@ -787,7 +803,7 @@ class IamListPaginationIntegrationTest {
         try (InputStream in = Thread.currentThread().getContextClassLoader()
                 .getResourceAsStream("aws/iam-paginators.json")) {
             Map<String, JsonNode> found = new TreeMap<>();
-            new ObjectMapper().readTree(in).path("operations").properties().forEach(entry -> {
+            JacksonConfig.jsonMapper().readTree(in).path("operations").properties().forEach(entry -> {
                 if (entry.getValue().path("paginator").asBoolean()) {
                     found.put(entry.getKey(), entry.getValue());
                 }
@@ -820,15 +836,15 @@ class IamListPaginationIntegrationTest {
         }
         List<String> items = new ArrayList<>();
         for (JsonNode resultKey : paginator.path("resultKeys")) {
-            Element list = child(result, resultKey.asText());
+            Element list = child(result, resultKey.asString());
             for (Node item = list == null ? null : list.getFirstChild(); item != null; item = item.getNextSibling()) {
                 if (item instanceof Element member) {
-                    items.add(resultKey.asText() + ":" + member.getTextContent());
+                    items.add(resultKey.asString() + ":" + member.getTextContent());
                 }
             }
         }
-        Element next = child(result, paginator.path("outputToken").asText());
-        Element truncated = child(result, paginator.path("moreResults").asText());
+        Element next = child(result, paginator.path("outputToken").asString());
+        Element truncated = child(result, paginator.path("moreResults").asString());
         return new Listing(items, truncated != null && Boolean.parseBoolean(truncated.getTextContent()),
                 next == null || next.getTextContent().isEmpty() ? null : next.getTextContent());
     }
@@ -865,23 +881,42 @@ class IamListPaginationIntegrationTest {
      * table carries each one. Each must hold {@code MaxItems} to the model's range, cut a page at
      * it, resume from the {@code Marker} it issued without losing or repeating an item, default to
      * the documented page size, and refuse a marker it did not issue. The fixture map has to name
-     * exactly the table's operations, so one AWS starts paging later fails here until it has one.
+     * exactly the table's operations together with the explicitly unsupported operations tested separately, so a new
+     * modeled operation must receive either a real pagination fixture or a checked unsupported response.
      */
     /** {@code maxItemsType}'s range, which {@link IamRequestShapes} holds every paged request to. */
     private static final int MAX_ITEMS_MIN = 1;
     private static final int MAX_ITEMS_MAX = 1000;
 
     @Test
+    void newlyModeledWorkloadIdentityListingsRemainExplicitlyUnsupported() throws IOException {
+        assertTrue(paginators().keySet().containsAll(UNSUPPORTED_LISTINGS.keySet()));
+        for (Map.Entry<String, List<String>> entry : UNSUPPORTED_LISTINGS.entrySet()) {
+            String action = entry.getKey();
+            Fixture fixture = Fixture.of(() -> {}, entry.getValue().toArray(String[]::new));
+            refused(listRequest(action, fixture, "1", null), "UnsupportedOperation");
+            refused(listRequest(action, fixture, "1", "not-a-marker"), "UnsupportedOperation");
+            refused(listRequest(action, fixture, Integer.toString(MAX_ITEMS_MIN - 1), null), "ValidationError");
+            refused(listRequest(action, fixture, Integer.toString(MAX_ITEMS_MAX + 1), null), "ValidationError");
+        }
+    }
+
+    @Test
     void everyPaginatedOperationHonoursMaxItemsAndMarker() throws IOException {
         Map<String, JsonNode> paginators = paginators();
+        // Compare the complete model inventory with both kinds of fixtures. Unsupported operations are
+        // checked separately above and must stay in this comparison alongside implemented pagination.
         Map<String, Supplier<Fixture>> fixtures = fixtures();
-        assertEquals(paginators.keySet(), new TreeSet<>(fixtures.keySet()),
-                "every operation the table pages has a fixture, and nothing else does");
+        assertTrue(UNSUPPORTED_LISTINGS.keySet().stream().noneMatch(fixtures::containsKey),
+                "an implemented operation must replace its unsupported fixture");
+        Set<String> covered = new TreeSet<>(fixtures.keySet());
+        covered.addAll(UNSUPPORTED_LISTINGS.keySet());
+        assertEquals(paginators.keySet(), covered,
+                "every modeled operation has a pagination or explicit unsupported fixture, and nothing else does");
 
         String foreignMarker = null;
-        for (Map.Entry<String, JsonNode> entry : paginators.entrySet()) {
-            String action = entry.getKey();
-            JsonNode paginator = entry.getValue();
+        for (String action : new TreeSet<>(fixtures.keySet())) {
+            JsonNode paginator = paginators.get(action);
             int min = MAX_ITEMS_MIN;
             int max = MAX_ITEMS_MAX;
             Fixture fixture = fixtures.get(action).get();

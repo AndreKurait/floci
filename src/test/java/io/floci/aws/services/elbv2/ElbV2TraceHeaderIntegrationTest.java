@@ -8,6 +8,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -70,9 +71,11 @@ class ElbV2TraceHeaderIntegrationTest {
         targetGroupArn = createTargetGroup("trace-header-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArn = createListener(loadBalancerArn, targetGroupArn, listenerPort);
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
-                .baseUri("http://127.0.0.1").port(listenerPort)
-                .get("/").then().statusCode(200));
+        await().atMost(Duration.ofSeconds(3))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .untilAsserted(() -> given()
+                        .baseUri("http://127.0.0.1").port(listenerPort)
+                        .get("/").then().statusCode(200));
     }
 
     @AfterEach
@@ -101,9 +104,9 @@ class ElbV2TraceHeaderIntegrationTest {
 
     @Test
     void webSocketHandshakeCarriesTheHeader() throws Exception {
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions()
+            WebSocket socket = client.connect(new WebSocketConnectOptions()
                             .setHost("127.0.0.1")
                             .setPort(listenerPort)
                             .setURI("/socket"))

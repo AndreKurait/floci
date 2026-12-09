@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -11,6 +10,7 @@ import io.floci.aws.services.redshiftserverless.model.EndpointAccess;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -73,7 +73,7 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
         EndpointAccess endpoint = new EndpointAccess();
         endpoint.setEndpointName(endpointName);
         endpoint.setEndpointArn(regionResolver.buildArn("redshift-serverless", region,
-                "managedvpcendpoint/" + UUID.randomUUID()));
+                RedshiftServerlessResourceType.MANAGED_VPC_ENDPOINT.prefix() + UUID.randomUUID()));
         endpoint.setWorkgroupName(workgroupName);
         endpoint.setOwnerId(workgroup.getWorkgroupId());
         endpoint.setStatus("ACTIVE");

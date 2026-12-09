@@ -11,6 +11,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -41,7 +43,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private static final Logger LOG = Logger.getLogger(EcsCredentialsProxy.class);
     private static final String CREDENTIALS_ADDRESS = "169.254.170.2";
     private static final String OWNS_NETWORK_LABEL = ContainerStorageHelper.ECS_CREDENTIALS_PROXY_LABEL;
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
     private static final int VERIFY_ATTEMPTS = 30;
     private static final long VERIFY_INTERVAL_MILLIS = 200;
     private static final int EXEC_TIMEOUT_SECONDS = 10;
@@ -143,10 +145,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
         // by hand. removeStaleContainerNamed is a no-op when nothing by that name exists, and does
         // not touch a same-named container another Floci instance owns.
         removeStaleContainerNamed(name);
-        // Floci itself may be containerized, in which case host.docker.internal names the Docker
-        // host, not Floci's own container: resolve() returns Floci's actual reachable address
-        // either way, the same helper EC2's own IMDS proxy uses for this.
-        String flociHost = dockerHostResolver.resolve();
+        // A containerized Floci must be reached through its address on the workload network.
+        String flociHost = dockerHostResolver.resolveOn(network);
         int port = config.services().ecs().taskRoleCredentials().port();
         ContainerSpec spec = containerBuilder.newContainer(config.services().ecs().taskRoleCredentials().proxyImage())
                 .withName(name)
@@ -154,9 +154,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 .withLinkLocalIp(CREDENTIALS_ADDRESS)
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("socat"))
-                .withCmd(List.of(
-                        "TCP-LISTEN:80,bind=" + CREDENTIALS_ADDRESS + ",fork,reuseaddr",
-                        "TCP:" + flociHost + ":" + port))
+                .withCmd(List.of(SocatTcpRelay.listen(80, CREDENTIALS_ADDRESS), SocatTcpRelay.connect(flociHost, port)))
                 .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()))
                 .build();
 

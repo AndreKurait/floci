@@ -1,7 +1,5 @@
 package io.floci.aws.services.accessanalyzer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -14,6 +12,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.accessanalyzer.model.Analyzer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -65,7 +65,7 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
         analyzer.setType(type);
         analyzer.setStatus("ACTIVE");
         analyzer.setCreatedAt(Instant.now().toString());
-        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, "analyzer/" + name));
+        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, AccessAnalyzerResourceType.ANALYZER.prefix() + name));
         analyzer.setTags(readTags(request.get("tags")));
         if (request.hasNonNull("configuration")) {
             if (!request.get("configuration").isObject()) {
@@ -114,11 +114,11 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("analyzer/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(AccessAnalyzerResourceType.ANALYZER.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(analyzers, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("analyzer/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(AccessAnalyzerResourceType.ANALYZER.prefix().length())))
                 .filter(analyzer -> arn.equals(analyzer.getArn()))
                 .map(Analyzer::getTags)
                 .orElse(Map.of());
@@ -166,21 +166,21 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
         if (!node.isObject()) {
             throw validation("tags must be an object.");
         }
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
-            if (key.length() < 1 || key.length() > 128 || key.startsWith("aws:") || !value.isTextual()
-                    || value.textValue().length() > 256) {
+            if (key.length() < 1 || key.length() > 128 || key.startsWith("aws:") || !value.isString()
+                    || value.stringValue(null).length() > 256) {
                 throw validation("tags contain an invalid key or value.");
             }
-            tags.put(key, value.textValue());
+            tags.put(key, value.stringValue(null));
         });
         return tags;
     }
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request == null ? null : request.get(field);
-        return node != null && node.isTextual() ? node.textValue() : null;
+        return node != null && node.isString() ? node.stringValue(null) : null;
     }
 
     private static String storageKey(String region, String analyzerName) {

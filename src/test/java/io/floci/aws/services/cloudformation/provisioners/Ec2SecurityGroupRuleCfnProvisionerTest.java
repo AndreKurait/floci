@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -14,6 +13,9 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -36,7 +38,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * The standalone security-group rule provisioner in isolation: property mapping, the
- * revoke-before-authorize that keeps UpdateStack from duplicating rules, and the delete that keeps a
+ * authorize-before-revoke replacement, and the delete that keeps a
  * rule from outliving its stack on a group that survives it (issue #1992).
  */
 class Ec2SecurityGroupRuleCfnProvisionerTest {
@@ -46,15 +48,19 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2SecurityGroupRuleCfnProvisioner provisioner = new Ec2SecurityGroupRuleCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
+        return ctx(null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }
 
     private StackResource resource(String type, String logicalId) {
@@ -237,7 +243,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 .put("ToPort", 443)
                 .put("CidrIp", "10.0.0.0/16");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, ctx("sgr-old"));
 
         InOrder order = inOrder(ec2);
         order.verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList());
@@ -255,7 +261,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         r.setPhysicalId("sgr-old");
         ObjectNode props = mapper.createObjectNode().put("GroupId", "sg-123").put("CidrIp", "10.0.0.0/16");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("sgr-old")));
 
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
         assertEquals("sgr-old", r.getPhysicalId());

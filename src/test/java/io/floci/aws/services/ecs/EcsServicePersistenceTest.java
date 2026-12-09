@@ -1,11 +1,8 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
@@ -19,9 +16,12 @@ import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.List;
@@ -60,7 +60,7 @@ class EcsServicePersistenceTest {
                 .getContainerInstanceArn();
         first.putAttributes("app-cluster",
                 List.of(new Attribute("stack", "prod", "container-instance", instanceArn)), REGION);
-        first.putAccountSetting("containerInsights", "enabled", null);
+        first.putAccountSetting("containerInsights", "enabled", null, REGION);
 
         // Simulate restart: a fresh instance reloading from the same shared store.
         EcsService reloaded = serviceWithStorage(storage);
@@ -80,7 +80,7 @@ class EcsServicePersistenceTest {
         assertEquals("prod", reloaded.listAttributes("app-cluster", "container-instance", "stack",
                 null, null, null, REGION).attributes().getFirst().value());
         assertEquals("enabled", reloaded.listAccountSettings("containerInsights", null, null,
-                false, null, null).settings().getFirst().value());
+                false, null, null, REGION).settings().getFirst().value());
 
         // latestRevisions persisted: registering the same family again yields the next revision.
         assertEquals(2, reloaded.registerTaskDefinition("web", List.of(container("app", "nginx:latest")),

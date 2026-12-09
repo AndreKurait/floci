@@ -1,0 +1,199 @@
+package io.floci.aws.services.ec2.net;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.InternetGateway;
+import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
+
+/** Selects a native subnet route before any local packet path is admitted. */
+public final class VpcRouteSelection {
+    /** The routed destination of Interface endpoints with private DNS, which serve every subnet of their VPC. */
+    static final String INTERFACE_ENDPOINTS = "interface";
+    /** The services AWS offers as Gateway endpoints, then {@link #INTERFACE_ENDPOINTS}, in a fixed order. */
+    static final List<String> GATEWAY_SERVICES = List.of("s3", "dynamodb", INTERFACE_ENDPOINTS);
+
+    private VpcRouteSelection() {}
+
+    public record Entry(Cidr4 destination, Route route) {}
+
+    public static List<Entry> entries(String vpc, String subnet, List<RouteTable> tables,
+                                     Function<String, List<String>> prefixLists) {
+        List<Entry> result = new ArrayList<>();
+        for (Route route : subnetRoutes(vpc, subnet, tables)) {
+            if (route.getDestinationCidrBlock() != null) {
+                result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
+            } else if (route.getDestinationPrefixListId() != null) {
+                prefixLists.apply(route.getDestinationPrefixListId()).stream()
+                        .filter(value -> !value.contains(":"))
+                        .forEach(value -> result.add(new Entry(cidr(value), route)));
+            }
+        }
+        result.sort(Comparator.comparingInt((Entry entry) -> entry.destination().prefix()).reversed());
+        return List.copyOf(result);
+    }
+
+    static List<Route> subnetRoutes(String vpc, String subnet, List<RouteTable> tables) {
+        return effectiveTables(vpc, subnet, tables).stream().flatMap(table -> table.getRoutes().stream()).toList();
+    }
+
+    private static List<RouteTable> effectiveTables(String vpc, String subnet, List<RouteTable> tables) {
+        List<RouteTable> owned = tables.stream().filter(table -> vpc.equals(table.getVpcId())).toList();
+        List<RouteTable> explicit = owned.stream().filter(table -> table.getAssociations().stream()
+                .anyMatch(association -> !association.isMain() && subnet.equals(association.getSubnetId())
+                        && "associated".equals(association.getAssociationState()))).toList();
+        List<RouteTable> selected = explicit.isEmpty()
+                ? owned.stream().filter(table -> table.getAssociations().stream()
+                        .anyMatch(association -> association.isMain()
+                                && "associated".equals(association.getAssociationState()))).toList()
+                : explicit;
+        if (selected.size() > 1) {
+            throw new IllegalStateException("Subnet has ambiguous native route-table associations: " + subnet);
+        }
+        return selected;
+    }
+
+    /**
+     * The Gateway endpoint services (s3, dynamodb) this subnet reaches: an available Gateway endpoint in its
+     * VPC for {@code com.amazonaws.<region>.<service>} lists the subnet's effective route table, the explicit
+     * association or else the VPC's main table. The caller supplies only one account's endpoints.
+     */
+    public static Set<String> gatewayServices(String region, String vpc, String subnet, List<RouteTable> tables,
+                                              List<VpcEndpoint> endpoints) {
+        List<RouteTable> selected = effectiveTables(vpc, subnet, tables);
+        String table = selected.isEmpty() ? null : selected.getFirst().getRouteTableId();
+        Set<String> services = new TreeSet<>();
+        for (VpcEndpoint endpoint : table == null ? List.<VpcEndpoint>of() : endpoints) {
+            if ("Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) && "available".equals(endpoint.getState())
+                    && vpc.equals(endpoint.getVpcId()) && endpoint.getRouteTableIds() != null
+                    && endpoint.getRouteTableIds().contains(table)) {
+                GATEWAY_SERVICES.stream().filter(service -> !INTERFACE_ENDPOINTS.equals(service)
+                        && ("com.amazonaws." + region + "." + service).equals(endpoint.getServiceName()))
+                        .forEach(services::add);
+            }
+        }
+        if (!interfaceEndpointNames(region, vpc, endpoints).isEmpty()) {
+            services.add(INTERFACE_ENDPOINTS);
+        }
+        return Set.copyOf(services);
+    }
+
+    /**
+     * The private DNS names (lower case, possibly {@code *.}-prefixed) of the Interface endpoints in this VPC that
+     * are {@code available}, have private DNS enabled and connect to an AWS service in {@code region}: the names
+     * their DnsEntries list with the private hosted zone. Endpoint services ({@code vpce-svc-*}) have none.
+     */
+    public static Set<String> interfaceEndpointNames(String region, String vpc, List<VpcEndpoint> endpoints) {
+        Set<String> names = new TreeSet<>();
+        for (VpcEndpoint endpoint : endpoints) {
+            String name = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                    && "available".equals(endpoint.getState()) && endpoint.isPrivateDnsEnabled()
+                    && vpc.equals(endpoint.getVpcId()) && region.equals(endpoint.getRegion())
+                    && endpoint.getServiceName() != null && endpoint.getServiceName().contains("." + region + ".")
+                    ? Ec2Service.endpointPrivateDnsName(endpoint) : null;
+            if (name != null) {
+                names.add(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        return Set.copyOf(names);
+    }
+
+    /** The routed destination a VPC client's DNS answers for a Gateway endpoint service's names. */
+    static String gatewayAddress(String service) {
+        return switch (service) {
+            case "s3" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS;
+            case "dynamodb" -> EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
+            case INTERFACE_ENDPOINTS -> EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS;
+            default -> throw new IllegalArgumentException("Not a Gateway endpoint service: " + service);
+        };
+    }
+
+    public static Optional<Route> to(String address, List<Entry> entries) {
+        long destination = cidr(ipv4(address) + "/32").network();
+        List<Entry> matches = entries.stream().filter(entry -> entry.destination().containsAddress(destination))
+                .toList();
+        if (matches.isEmpty()) {
+            return Optional.empty();
+        }
+        Entry selected = matches.getFirst();
+        if (matches.stream().skip(1).anyMatch(entry -> entry.destination().prefix() == selected.destination().prefix()
+                && !sameTarget(entry.route(), selected.route()))) {
+            throw new IllegalStateException("Conflicting native routes for " + address);
+        }
+        return Optional.of(selected.route());
+    }
+
+    public static boolean local(Route route) {
+        return usable(route) && "local".equals(route.getGatewayId());
+    }
+
+    public static boolean internet(Route route, String vpc, List<InternetGateway> gateways) {
+        return usable(route) && route.getGatewayId() != null
+                && gateways.stream().anyMatch(gateway -> route.getGatewayId().equals(gateway.getInternetGatewayId())
+                        && gateway.getAttachments().stream().anyMatch(attachment -> vpc.equals(attachment.getVpcId())
+                                && "available".equals(attachment.getState())));
+    }
+
+    public static Optional<NatGateway> nat(Route route, String vpc, List<NatGateway> gateways) {
+        if (!usable(route) || route.getNatGatewayId() == null) {
+            return Optional.empty();
+        }
+        return gateways.stream().filter(gateway -> route.getNatGatewayId().equals(gateway.getNatGatewayId())
+                && vpc.equals(gateway.getVpcId()) && "available".equals(gateway.getState())
+                && "public".equals(gateway.getConnectivityType())
+                && gateway.getNatGatewayAddresses().size() == 1
+                && gateway.getNatGatewayAddresses().getFirst().getPublicIp() != null).findFirst();
+    }
+
+    private static boolean usable(Route route) {
+        if (route == null || !"active".equals(route.getState())) {
+            return false;
+        }
+        int targets = 0;
+        for (String target : new String[]{route.getGatewayId(), route.getNatGatewayId(), route.getInstanceId(),
+                route.getNetworkInterfaceId(), route.getVpcPeeringConnectionId(),
+                route.getEgressOnlyInternetGatewayId()}) {
+            if (target != null && !target.isBlank()) {
+                targets++;
+            }
+        }
+        return targets == 1;
+    }
+
+    static boolean sameTarget(Route first, Route second) {
+        return target(first).equals(target(second));
+    }
+
+    private static List<String> target(Route route) {
+        return List.of(String.valueOf(route.getState()), String.valueOf(route.getGatewayId()),
+                String.valueOf(route.getNatGatewayId()), String.valueOf(route.getInstanceId()),
+                String.valueOf(route.getNetworkInterfaceId()), String.valueOf(route.getVpcPeeringConnectionId()),
+                String.valueOf(route.getEgressOnlyInternetGatewayId()));
+    }
+
+    public static Cidr4 cidr(String value) {
+        return Cidr4.parse(value).orElseThrow(() -> new IllegalArgumentException("Expected IPv4 CIDR: " + value));
+    }
+
+    public static String ipv4(String value) {
+        if (value == null || !value.matches("[0-9]+(?:\\.[0-9]+){3}")) {
+            throw new IllegalArgumentException("Expected literal IPv4 address");
+        }
+        Cidr4 parsed = cidr(value + "/32");
+        if (!parsed.addressAt(0).orElseThrow().equals(value)) {
+            throw new IllegalArgumentException("Expected canonical IPv4 address");
+        }
+        return value;
+    }
+}

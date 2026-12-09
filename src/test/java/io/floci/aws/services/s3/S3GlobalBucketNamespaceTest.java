@@ -5,13 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -91,6 +93,34 @@ class S3GlobalBucketNamespaceTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void aBucketsAccessLogIsItsOwnersWhenAnotherAccountReachesIt() {
+        Instance<RequestContext> context = mutableContext();
+        AccountAwareStorageBackend<Bucket> buckets =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        AccountAwareStorageBackend<S3Object> objects =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        S3Service service = new S3Service(buckets, objects, Path.of("s3-gns-access-log-test"), true, true);
+        caller.set(ACCOUNT_A);
+        service.createBucket("logged-source", "eu-west-1");
+        service.createBucket("logged-target", "eu-west-1");
+        service.putBucketLogging("logged-source", "<BucketLoggingStatus><LoggingEnabled>"
+                + "<TargetBucket>logged-target</TargetBucket><TargetPrefix>p/</TargetPrefix>"
+                + "</LoggingEnabled></BucketLoggingStatus>");
+
+        caller.set(ACCOUNT_B);
+        S3AccessLogs.Log log = service.accessLog("logged-source").orElseThrow();
+
+        assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
+                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)),
+                new S3AccessLogs.Log(log.accountId(), log.region(), log.sourceBucket(), log.target()));
+        assertNotNull(log.capturedTarget());
+        assertEquals(ACCOUNT_A, log.capturedTarget().account());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-source").orElseThrow(), log.capturedTarget().source());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-target").orElseThrow(), log.capturedTarget().destination());
+        assertFalse(service.ownsBucket("logged-target"));
+    }
+
     private Instance<RequestContext> mutableContext() {
         RequestContext rc = mock(RequestContext.class);
         when(rc.getAccountId()).thenAnswer(inv -> caller.get());
@@ -117,7 +147,7 @@ class S3GlobalBucketNamespaceTest {
         service.putObjectRetention("legacy-retention-bucket", "object.txt", version,
                 "GOVERNANCE", Instant.parse("2035-01-01T00:00:00Z"), true);
         String currentKey = "legacy-retention-bucket/object.txt";
-        String versionKey = currentKey + "#v#" + version;
+        String versionKey = S3Service.versionedKey("legacy-retention-bucket", "object.txt", version);
         for (String key : List.of(currentKey, versionKey)) {
             rawObjects.put(key, objects.getForAccount(DEFAULT_ACCT, key).orElseThrow());
             rawObjects.delete(DEFAULT_ACCT + "/" + key);
@@ -529,7 +559,7 @@ class S3GlobalBucketNamespaceTest {
         assertTrue(globalNs.getObjectTagging("shared-metadata-bucket", "object.txt").isEmpty());
 
         String currentKey = "shared-metadata-bucket/object.txt";
-        String versionKey = currentKey + "#v#" + versionId;
+        String versionKey = S3Service.versionedKey("shared-metadata-bucket", "object.txt", versionId);
         S3Object ownerVersion = objects.getForAccount(ACCOUNT_A, versionKey)
                 .orElseThrow(() -> new AssertionError("version vanished from owner partition"));
         assertEquals(retainUntil, ownerVersion.getRetainUntilDate());
@@ -564,7 +594,7 @@ class S3GlobalBucketNamespaceTest {
                 upload.getUploadId(), List.of(1), null, null).getVersionId();
 
         String currentKey = "shared-multipart-bucket/object.bin";
-        String versionKey = currentKey + "#v#" + versionId;
+        String versionKey = S3Service.versionedKey("shared-multipart-bucket", "object.bin", versionId);
         assertTrue(objects.getForAccount(ACCOUNT_A, currentKey).isPresent());
         assertTrue(objects.getForAccount(ACCOUNT_A, versionKey).isPresent());
         assertTrue(objects.getForAccount(ACCOUNT_B, currentKey).isEmpty(),

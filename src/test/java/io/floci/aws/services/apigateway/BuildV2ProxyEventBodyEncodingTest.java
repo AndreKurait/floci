@@ -1,8 +1,11 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -14,6 +17,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -51,12 +56,12 @@ class BuildV2ProxyEventBodyEncodingTest {
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/test/echo"));
 
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
                 regionResolver, objectMapper, null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null
-        , null, null, null, new HttpProxyInvoker());
+        , null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -77,9 +82,9 @@ class BuildV2ProxyEventBodyEncodingTest {
         if (expectedBody == null) {
             assertTrue(event.path("body").isNull());
         } else {
-            assertEquals(expectedBody, event.path("body").asText());
+            assertEquals(expectedBody, event.path("body").asString());
         }
-        assertEquals(expectedBase64Encoded, event.path("isBase64Encoded").asBoolean());
+        assertEquals(expectedBase64Encoded, JsonNodes.asBoolean(event.path("isBase64Encoded"), false));
     }
 
     private static Stream<Arguments> bodyEncodingCases() {

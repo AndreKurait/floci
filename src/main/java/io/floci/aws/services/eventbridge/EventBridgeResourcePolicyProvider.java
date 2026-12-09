@@ -16,7 +16,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class EventBridgeResourcePolicyProvider implements ResourcePolicyProvider {
 
-    private static final String BUS_PREFIX = "event-bus/";
+    private static final String BUS_PREFIX = EventBridgeResourceType.EVENT_BUS.prefix();
 
     private final EventBridgeService eventBridgeService;
 

@@ -27,6 +27,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -38,16 +39,7 @@ public class LambdaLayerService {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerService.class);
 
-    /**
-     * Arn constraint GetLayerVersionByArn enforces. Taken from the live service's own
-     * ValidationException rather than the API reference, which publishes a laxer pattern and
-     * omits the AWS-managed {@code awslayer} form entirely.
-     */
-    private static final String LAYER_VERSION_ARN_PATTERN =
-            "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))";
-    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LAYER_VERSION_ARN_PATTERN);
+    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
     private static final int MAX_LAYER_VERSION_ARN_LENGTH = 140;
     private static final int MAX_ITEMS_LIMIT = 50;
 
@@ -82,6 +74,8 @@ public class LambdaLayerService {
             "arn:aws-us-gov:greengrass:::runtime/function/executable"); // partition-literal: the Runtime enum lists these three ids verbatim
 
     private final LambdaLayerStore layerStore;
+    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}). */
+    private final Map<String, Object> versionLocks = new ConcurrentHashMap<>();
     private final ZipExtractor zipExtractor;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
@@ -162,7 +156,7 @@ public class LambdaLayerService {
             String codeSha256 = zip.sha256();
 
             // Build the layer version
-            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, "layer:" + layerName).toString();
+            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
             String layerVersionArn = layerArn + ":" + nextVersion;
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();
@@ -325,7 +319,16 @@ public class LambdaLayerService {
     }
 
     /**
-     * Deletes a specific layer version.
+     * The lock a layer version's deletion and the changes and reads of its resource-based policy
+     * ({@link LambdaLayerPolicyService}) share: a permission added while the version is deleted cannot save it back,
+     * and a policy is read with the revision it was written with.
+     */
+    public Object versionLock(String layerVersionArn) {
+        return versionLocks.computeIfAbsent(layerVersionArn, key -> new Object());
+    }
+
+    /**
+     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes.
      */
     public void deleteLayerVersion(String region, String layerName, long versionNumber) {
         LambdaLayerVersion lv = AwsArnUtils.looksLikeArn(layerName)
@@ -336,15 +339,16 @@ public class LambdaLayerService {
             return;
         }
         String layerRegion = AwsArnUtils.parse(lv.getLayerVersionArn()).region();
+        synchronized (versionLock(lv.getLayerVersionArn())) {
+            // Delete the extracted code from disk
+            if (lv.getCodeLocalPath() != null) {
+                Path codePath = Path.of(lv.getCodeLocalPath());
+                deleteDirectory(codePath);
+            }
 
-        // Delete the extracted code from disk
-        if (lv.getCodeLocalPath() != null) {
-            Path codePath = Path.of(lv.getCodeLocalPath());
-            deleteDirectory(codePath);
+            layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
+            deleteLayerArchive(layerRegion, lv);
         }
-
-        layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
-        deleteLayerArchive(layerRegion, lv);
         LOG.infov("Deleted layer version: {0} v{1} in region {2}", lv.getLayerName(), versionNumber, layerRegion);
     }
 
@@ -386,7 +390,7 @@ public class LambdaLayerService {
             throw SmithyValidationErrors.validationException(
                     "Value '" + layerVersionArn + "' at 'arn' failed to satisfy"
                             + " constraint: Member must satisfy regular expression pattern: "
-                            + LAYER_VERSION_ARN_PATTERN);
+                            + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
         }
         // The live service rejects a layer from another partition outright, and with a different
         // error than an unresolvable ARN, so this precedes the lookup.
@@ -413,7 +417,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         if (isForeignLayerArn(arn)) {
@@ -465,9 +469,9 @@ public class LambdaLayerService {
      * than the caller's, so Floci cannot decide whether it exists. On the live service such a
      * layer resolves through its resource policy, measured against ap-southeast-1: an ARN in
      * another account whose name and version match a layer of the caller's own is
-     * {@code AccessDeniedException}, never a substitution. Floci has no layer permission model
-     * (see the Not Implemented list), so it treats every foreign ARN as unknowable rather than
-     * resolving it inside the caller's own partition.
+     * {@code AccessDeniedException}, never a substitution. Floci does not yet resolve another
+     * account's layer its owner granted with AddLayerVersionPermission, so it treats every foreign
+     * ARN as unknowable rather than resolving it inside the caller's own partition.
      */
     public boolean isForeignLayerArn(String layerVersionArn) {
         AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
@@ -487,6 +491,20 @@ public class LambdaLayerService {
         return AwsArnUtils.isForeignPartition(parseLayerVersionArn(layerVersionArn), regionResolver.getPartition());
     }
 
+    /**
+     * Whether a layer version ARN names a layer of another account than {@code accountId}, which Lambda reads in that
+     * account alone, through its owner's resource-based policy, and never as the caller's layer of that name ("an ARN
+     * in another account whose name and version match a layer of the caller's own is AccessDeniedException, never a
+     * substitution"), so IAM checks it on that ARN alone.
+     */
+    public boolean actsInItsAccount(String layerVersionArn, String accountId) {
+        if (layerVersionArn == null || !LAYER_VERSION_ARN.matcher(layerVersionArn).matches()) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(layerVersionArn);
+        return !arn.accountId().isEmpty() && !arn.accountId().equals(accountId);
+    }
+
     private AwsArnUtils.Arn parseLayerVersionArn(String layerVersionArn) {
         AwsArnUtils.Arn arn;
         try {
@@ -495,7 +513,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         return arn;

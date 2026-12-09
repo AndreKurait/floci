@@ -1,9 +1,9 @@
 package io.floci.aws.services.stepfunctions.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.EpochSeconds;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -14,6 +14,7 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class StateMachine {
     private String stateMachineArn;
+    private String incarnationId;
     private String name;
     private String definition;
     private String roleArn;
@@ -38,6 +39,9 @@ public class StateMachine {
 
     public String getStateMachineArn() { return stateMachineArn; }
     public void setStateMachineArn(String stateMachineArn) { this.stateMachineArn = stateMachineArn; }
+
+    public String getIncarnationId() { return incarnationId; }
+    public void setIncarnationId(String incarnationId) { this.incarnationId = incarnationId; }
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }

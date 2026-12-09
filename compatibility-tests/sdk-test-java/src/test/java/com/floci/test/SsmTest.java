@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
 import software.amazon.awssdk.services.ssm.model.GetParametersRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersResponse;
+import software.amazon.awssdk.services.ssm.model.GetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.LabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsResponse;
@@ -33,12 +34,15 @@ import software.amazon.awssdk.services.ssm.model.ParameterType;
 import software.amazon.awssdk.services.ssm.model.PutParameterRequest;
 import software.amazon.awssdk.services.ssm.model.PutParameterResponse;
 import software.amazon.awssdk.services.ssm.model.RemoveTagsFromResourceRequest;
+import software.amazon.awssdk.services.ssm.model.ResetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 import software.amazon.awssdk.services.ssm.model.SendCommandRequest;
 import software.amazon.awssdk.services.ssm.model.SendCommandResponse;
+import software.amazon.awssdk.services.ssm.model.ServiceSetting;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionResponse;
+import software.amazon.awssdk.services.ssm.model.UpdateServiceSettingRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -53,12 +57,15 @@ class SsmTest {
     private static SsmClient ssm;
     private static final String PARAM_NAME = "/sdk-test/param";
     private static final String PARAM_VALUE = "param-value-123";
-    private static final String COMMAND_INSTANCE_ID = "i-sdk-ssm-1";
+    private static final String COMMAND_INSTANCE_ID = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
     private static String commandId;
 
     @BeforeAll
-    static void setup() {
+    static void setup() throws Exception {
         ssm = TestFixtures.ssmClient();
+        if (!TestFixtures.isRealAws()) {
+            SsmManagedNodeFixture.register(COMMAND_INSTANCE_ID);
+        }
     }
 
     @AfterAll
@@ -282,6 +289,7 @@ class SsmTest {
     @Test
     @Order(13)
     void sendCommandRejectsTimeoutBelowAwsMinimum() {
+        Assumptions.assumeFalse(TestFixtures.isRealAws(), "Uses an emulator-only managed-node fixture");
         assertThatThrownBy(() -> ssm.sendCommand(SendCommandRequest.builder()
                 .documentName("AWS-RunShellScript")
                 .instanceIds(COMMAND_INSTANCE_ID)
@@ -301,6 +309,7 @@ class SsmTest {
     @Test
     @Order(14)
     void sendCommandCreatesPendingInvocation() {
+        Assumptions.assumeFalse(TestFixtures.isRealAws(), "Uses an emulator-only managed-node fixture");
         SendCommandResponse response = ssm.sendCommand(SendCommandRequest.builder()
                 .documentName("AWS-RunShellScript")
                 .instanceIds(COMMAND_INSTANCE_ID)
@@ -327,6 +336,7 @@ class SsmTest {
     @Test
     @Order(15)
     void listRunCommandsAndInvocations() {
+        Assumptions.assumeFalse(TestFixtures.isRealAws(), "Uses an emulator-only managed-node fixture");
         ListCommandsResponse commands = ssm.listCommands(
                 ListCommandsRequest.builder().commandId(commandId).build());
         assertThat(commands.commands())
@@ -354,6 +364,7 @@ class SsmTest {
     @Test
     @Order(16)
     void cancelCommandUpdatesInvocationStatus() {
+        Assumptions.assumeFalse(TestFixtures.isRealAws(), "Uses an emulator-only managed-node fixture");
         ssm.cancelCommand(CancelCommandRequest.builder()
                 .commandId(commandId)
                 .instanceIds(COMMAND_INSTANCE_ID)
@@ -425,6 +436,33 @@ class SsmTest {
                     .toList()).containsExactly(1L, 2L, 3L);
         } finally {
             ssm.deleteParameters(DeleteParametersRequest.builder().names(names).build());
+        }
+    }
+
+    @Test
+    void serviceSettingIsAddressableByItsArn() {
+        String settingId = "/ssm/parameter-store/high-throughput-enabled";
+        ServiceSetting original = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(settingId).build())
+                .serviceSetting();
+        String arn = original.arn();
+        assertThat(arn).endsWith(":servicesetting" + settingId);
+        try {
+            ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                    .settingId(arn).settingValue("true").build());
+
+            ServiceSetting setting = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(arn).build())
+                    .serviceSetting();
+            assertThat(setting.settingId()).isEqualTo(settingId);
+            assertThat(setting.arn()).isEqualTo(arn);
+            assertThat(setting.settingValue()).isEqualTo("true");
+            assertThat(setting.status()).isEqualTo("Customized");
+        } finally {
+            if ("Customized".equals(original.status())) {
+                ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                        .settingId(settingId).settingValue(original.settingValue()).build());
+            } else {
+                ssm.resetServiceSetting(ResetServiceSettingRequest.builder().settingId(arn).build());
+            }
         }
     }
 }

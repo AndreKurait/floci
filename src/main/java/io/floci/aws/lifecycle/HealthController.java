@@ -1,6 +1,7 @@
 package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.ServiceRegistry;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -13,7 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Path("/health")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class HealthController {
 
     /** The {@code cloud} this emulator names itself with in its health and info bodies. */
@@ -47,6 +48,7 @@ public class HealthController {
         body.put("services", services);
         body.put("edition", "community");
         body.put("original_edition", "floci-always-free");
+        body.put("features", Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1));
         body.put("version", version);
         return body;
     }

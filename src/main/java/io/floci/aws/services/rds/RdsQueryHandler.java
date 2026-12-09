@@ -406,14 +406,15 @@ public class RdsQueryHandler {
             RdsService.validatePromotionTier(promotionTier);
             List<String> vpcSecurityGroupIds = vpcSecurityGroupIds(params);
             Integer requestedPort = parseIntegerParam(params, "Port");
-            DbInstance instance = service.createDbInstance(id, engine, engineVersion, masterUsername,
+            DbInstance instance = service.beginCreateDbInstance(id, engine, engineVersion, masterUsername,
                     masterPassword, dbName, dbInstanceClass, allocatedStorage, iamEnabled,
                     paramGroupName, dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                     optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
                     requestedPort, deletionProtection);
             if (promotionTier != null) {
-                instance = service.setInstancePromotionTier(region, id, promotionTier);
+                service.setInstancePromotionTier(region, id, promotionTier);
+                instance.setPromotionTier(promotionTier);
             }
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("CreateDBInstance", AwsNamespaces.RDS, result)).build();
@@ -1481,6 +1482,9 @@ public class RdsQueryHandler {
                     ? vpcSecurityGroupIds(params) : null;
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             monitoring.validate();
+            List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
+                    availabilityZone, clusterAvailabilityZones(params));
+            availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
             DbCluster cluster;
             if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
@@ -1511,6 +1515,7 @@ public class RdsQueryHandler {
             try {
                 // the groups are checked against the VPC the new cluster was placed in
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
+                service.setClusterAvailabilityZones(region, id, availabilityZones);
                 service.setClusterMonitoringSettings(region, id, monitoring, true);
                 if (!associatedRoles.isEmpty()) {
                     cluster = service.addRolesToNewDbCluster(region, id, associatedRoles);
@@ -1537,6 +1542,10 @@ public class RdsQueryHandler {
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    private static List<String> clusterAvailabilityZones(MultivaluedMap<String, String> params) {
+        return AwsQueryLists.values(params, "AvailabilityZones", "AvailabilityZone");
     }
 
     /** The Enhanced Monitoring, Performance Insights and Database Insights members of a Create/ModifyDBCluster. */
@@ -2165,20 +2174,18 @@ public class RdsQueryHandler {
     }
 
     /**
-     * Parses {@code OptionsToInclude.OptionConfiguration.N.*} (and the legacy
-     * {@code OptionsToInclude.member.N.*} encoding older SDKs emit).
+     * Parses {@code OptionsToInclude.OptionConfiguration.N.*}, and the generic {@code OptionsToInclude.member.N.*} and
+     * bare encodings, as every Query list is read ({@link AwsQueryLists}): every N, in order, past a gap too, as IAM
+     * reads the roles the option settings pass. An option naming no {@code OptionName} is left out.
      */
     private static List<OptionGroupOption> parseOptionConfigurations(
             MultivaluedMap<String, String> params) {
         List<OptionGroupOption> options = new ArrayList<>();
-        for (String prefix : List.of("OptionsToInclude.OptionConfiguration",
-                "OptionsToInclude.member")) {
-            for (int n = 1; ; n++) {
-                String base = prefix + "." + n + ".";
-                String optionName = params.getFirst(base + "OptionName");
-                if (optionName == null) {
-                    break;
-                }
+        for (AwsQueryLists.IndexedMember member
+                : AwsQueryLists.members(params, "OptionsToInclude", "OptionConfiguration")) {
+            String base = member.prefix() + ".";
+            String optionName = params.getFirst(base + "OptionName");
+            if (optionName != null) {
                 OptionGroupOption option = new OptionGroupOption(optionName);
                 option.setOptionVersion(params.getFirst(base + "OptionVersion"));
                 String port = params.getFirst(base + "Port");
@@ -2201,17 +2208,18 @@ public class RdsQueryHandler {
         return options;
     }
 
+    /**
+     * An option's {@code OptionSettings}, read as {@link #parseOptionConfigurations} reads the options: every setting,
+     * past a gap too, the last of a name winning; a setting naming no {@code Name} is left out.
+     */
     private static Map<String, String> parseOptionSettings(
             MultivaluedMap<String, String> params, String optionPrefix) {
         Map<String, String> settings = new LinkedHashMap<>();
-        for (String prefix : List.of("OptionSettings.OptionSetting", "OptionSettings.member")) {
-            for (int n = 1; ; n++) {
-                String settingName = params.getFirst(optionPrefix + prefix + "." + n + ".Name");
-                if (settingName == null) {
-                    break;
-                }
-                settings.put(settingName,
-                        params.getFirst(optionPrefix + prefix + "." + n + ".Value"));
+        for (AwsQueryLists.IndexedMember setting
+                : AwsQueryLists.members(params, optionPrefix + "OptionSettings", "OptionSetting")) {
+            String settingName = params.getFirst(setting.prefix() + ".Name");
+            if (settingName != null) {
+                settings.put(settingName, params.getFirst(setting.prefix() + ".Value"));
             }
         }
         return settings;
@@ -3145,6 +3153,9 @@ public class RdsQueryHandler {
             for (String row : docDbQueryHandler.clusterSnapshotRowsXml(clusterId, params.getFirst("SnapshotType"))) {
                 xml.start("DBClusterSnapshot").raw(row).end("DBClusterSnapshot");
             }
+            for (String row : neptuneQueryHandler.clusterSnapshotRowsXml(clusterId, params.getFirst("SnapshotType"))) {
+                xml.raw(row);
+            }
         }
         xml.end("DBClusterSnapshots");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBClusterSnapshots", AwsNamespaces.RDS, xml.build())).build();
@@ -3268,7 +3279,7 @@ public class RdsQueryHandler {
                     params.getFirst("EngineVersion"), optionalInt(params.getFirst("Port")),
                     params.getFirst("DatabaseName"), params.getFirst("DBSubnetGroupName"),
                     params.getFirst("DBClusterParameterGroupName"),
-                    params.getFirst("AvailabilityZones.member.1"),
+                    clusterAvailabilityZones(params),
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
@@ -3901,8 +3912,12 @@ public class RdsQueryHandler {
            .elem("BackupRetentionPeriod", c.getBackupRetentionPeriod())
            .elem("DeletionProtection", c.isDeletionProtection())
            .elem("CopyTagsToSnapshot", c.isCopyTagsToSnapshot())
-           .elem("KmsKeyId", c.getKmsKeyId())
-           .elem("AvailabilityZone", c.getAvailabilityZone() != null ? c.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("KmsKeyId", c.getKmsKeyId());
+        xml.start("AvailabilityZones");
+        for (String zone : service.clusterAvailabilityZones(c)) {
+            xml.elem("AvailabilityZone", zone);
+        }
+        xml.end("AvailabilityZones")
            .elem("PreferredMaintenanceWindow", c.getPreferredMaintenanceWindow() != null
                    ? c.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", c.getPreferredBackupWindow() != null
@@ -4050,7 +4065,7 @@ public class RdsQueryHandler {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(), parsed.accountId(),
-                "subgrp:" + name).toString();
+                RdsResourceType.DB_SUBNET_GROUP.prefix() + name).toString();
     }
 
     private String paramGroupInnerXml(DbParameterGroup g) {

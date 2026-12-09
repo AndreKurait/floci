@@ -1,15 +1,15 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.WorkloadIdentity;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.List;
@@ -54,7 +54,7 @@ public class BedrockAgentCoreIdentityService {
         WorkloadIdentity identity = new WorkloadIdentity();
         identity.setName(name);
         identity.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                "workload-identity-directory/default/workload-identity/" + name));
+                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(name)));
         if (allowedUrls != null) {
             identity.setAllowedResourceOauth2ReturnUrls(allowedUrls);
         }

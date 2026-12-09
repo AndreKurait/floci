@@ -1,9 +1,10 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,9 +20,9 @@ public final class StepFunctionsExecutions {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final Duration TERMINAL_STATE_TIMEOUT = Duration.ofSeconds(10);
-    private static final Duration POLL_INTERVAL = Duration.ofMillis(100);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(10);
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private StepFunctionsExecutions() {}
 
@@ -46,12 +47,21 @@ public final class StepFunctionsExecutions {
      * the terminal status: asserting which one is the caller's business.
      */
     public static Response waitForTerminalState(String executionArn) {
-        return waitForTerminalState(executionArn, () -> describeExecution(executionArn));
+        return waitForTerminalState(executionArn, TERMINAL_STATE_TIMEOUT);
     }
 
-    private static Response waitForTerminalState(String executionArn, Supplier<Response> describe) {
+    /**
+     * {@link #waitForTerminalState(String)} with the caller's own limit on how long the execution
+     * may stay RUNNING. The first look is immediate: an execution that already ended costs no wait.
+     */
+    public static Response waitForTerminalState(String executionArn, Duration atMost) {
+        return waitForTerminalState(executionArn, atMost, () -> describeExecution(executionArn));
+    }
+
+    private static Response waitForTerminalState(String executionArn, Duration atMost, Supplier<Response> describe) {
         return await("execution " + executionArn + " to leave RUNNING")
-                .atMost(TERMINAL_STATE_TIMEOUT)
+                .atMost(atMost)
+                .pollDelay(Duration.ZERO)
                 .pollInterval(POLL_INTERVAL)
                 .until(describe::get,
                         response -> !"RUNNING".equals(response.jsonPath().getString("status")));
@@ -70,7 +80,7 @@ public final class StepFunctionsExecutions {
         String executionArn = callInRegion(region, "StartExecution", MAPPER.createObjectNode()
                 .put("stateMachineArn", stateMachineArn).put("input", "{}").toString())
                 .then().statusCode(200).extract().path("executionArn");
-        return waitForTerminalState(executionArn,
+        return waitForTerminalState(executionArn, TERMINAL_STATE_TIMEOUT,
                 () -> describeExecution(executionArn, requestInRegion(region)));
     }
 

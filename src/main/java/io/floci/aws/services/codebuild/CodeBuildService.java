@@ -1,15 +1,11 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
@@ -19,9 +15,14 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
+import io.floci.core.storage.StorageBackedMap;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -126,13 +127,13 @@ public class CodeBuildService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         List<Map<String, String>> tags = null;
-        if (resource.startsWith("project/")) {
+        if (resource.startsWith(CodeBuildResourceType.PROJECT.prefix())) {
             tags = inRegion(projectStorage, projects, parsed.accountId(), parsed.region())
-                    .map(byName -> byName.get(resource.substring("project/".length())))
+                    .map(byName -> byName.get(resource.substring(CodeBuildResourceType.PROJECT.prefix().length())))
                     .filter(project -> arn.equals(project.getArn()))
                     .map(Project::getTags)
                     .orElse(null);
-        } else if (resource.startsWith("report-group/")) {
+        } else if (resource.startsWith(CodeBuildResourceType.REPORT_GROUP.prefix())) {
             tags = inRegion(reportGroupStorage, reportGroups, parsed.accountId(), parsed.region())
                     .map(byArn -> byArn.get(arn))
                     .map(ReportGroup::getTags)
@@ -214,7 +215,7 @@ public class CodeBuildService {
         double now = EpochSeconds.fromInstant(Instant.now());
         Project project = new Project();
         project.setName(name);
-        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, "project/" + name).toString());
+        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.PROJECT.prefix() + name).toString());
         project.setDescription(description);
         project.setSource(source);
         project.setSecondarySources(secondarySources);
@@ -348,7 +349,7 @@ public class CodeBuildService {
                                          Map<String, Object> exportConfig,
                                          List<Map<String, String>> tags) {
         Map<String, ReportGroup> store = reportGroupsFor(region);
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "report-group/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.REPORT_GROUP.prefix() + name).toString();
         if (store.containsKey(arn)) {
             throw new AwsException("ResourceAlreadyExistsException",
                     "Report group already exists: " + name, 400);
@@ -458,22 +459,22 @@ public class CodeBuildService {
         JsonNode lastName = cursor == null ? null : cursor.path("lastName");
         JsonNode sortValue = cursor == null ? null : cursor.path("sortValue");
         JsonNode lastId = cursor == null || idField == null ? null : cursor.path(idField);
-        if (cursor == null || !action.equals(cursor.path("action").asText(null))
-                || !region.equals(cursor.path("region").asText(null))
-                || !cursor.has("sortBy") || !Objects.equals(sortBy, cursor.path("sortBy").asText(null))
-                || !cursor.has("sortOrder") || !Objects.equals(sortOrder, cursor.path("sortOrder").asText(null))
-                || !lastName.isTextual() || lastName.asText().isEmpty()
-                || idField != null && (!lastId.isTextual() || lastId.asText().isEmpty())
+        if (cursor == null || !action.equals(JsonNodes.asText(cursor.path("action"), null))
+                || !region.equals(JsonNodes.asText(cursor.path("region"), null))
+                || !cursor.has("sortBy") || !Objects.equals(sortBy, JsonNodes.asText(cursor.path("sortBy"), null))
+                || !cursor.has("sortOrder") || !Objects.equals(sortOrder, JsonNodes.asText(cursor.path("sortOrder"), null))
+                || !lastName.isString() || JsonNodes.asText(lastName).isEmpty()
+                || idField != null && (!lastId.isString() || JsonNodes.asText(lastId).isEmpty())
                 || (sortBy == null || "NAME".equals(sortBy)) && !sortValue.isNull()
                 || !sortValue.isNull() && !sortValue.isNumber()) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        Double value = sortValue.isNull() ? null : sortValue.asDouble();
+        Double value = sortValue.isNull() ? null : JsonNodes.asDouble(sortValue, 0.0);
         if (value != null && !Double.isFinite(value)) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        String name = lastName.asText();
-        return new ListSortKey(value, value, name, idField == null ? name : lastId.asText());
+        String name = JsonNodes.asText(lastName);
+        return new ListSortKey(value, value, name, idField == null ? name : JsonNodes.asText(lastId));
     }
 
     private String encodeListToken(ListSortKey last, String region, String sortBy,
@@ -518,7 +519,7 @@ public class CodeBuildService {
                     "Source credentials already exist for " + serverType + "/" + authType, 400);
         }
 
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "token/" + serverType.toLowerCase() + "-" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.TOKEN.resource(serverType.toLowerCase() + "-" + UUID.randomUUID())).toString();
         if (existing != null) {
             arn = existing.getArn();
             store.remove(existing.getArn());
@@ -620,7 +621,7 @@ public class CodeBuildService {
         }
 
         String buildId = projectName + ":" + buildNumber;
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "build/" + buildId).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.BUILD.resource(buildId)).toString();
 
         Build build = new Build();
         build.setId(buildId);
@@ -746,22 +747,22 @@ public class CodeBuildService {
                                    String projectName, String sortOrder, boolean forProject) {
         JsonNode cursor = CodeBuildPagination.readToken(token);
         if (cursor == null || !cursor.isObject()
-                || !action.equals(cursor.path("action").asText(null))
-                || !region.equals(cursor.path("region").asText(null))
-                || !account.equals(cursor.path("account").asText(null))
+                || !action.equals(JsonNodes.asText(cursor.path("action"), null))
+                || !region.equals(JsonNodes.asText(cursor.path("region"), null))
+                || !account.equals(JsonNodes.asText(cursor.path("account"), null))
                 || !cursor.has("projectName")
-                || !Objects.equals(projectName, cursor.path("projectName").asText(null))
+                || !Objects.equals(projectName, JsonNodes.asText(cursor.path("projectName"), null))
                 || !cursor.has("sortOrder")
-                || !Objects.equals(sortOrder, cursor.path("sortOrder").asText(null))
-                || !cursor.path("lastId").isTextual() || cursor.path("lastId").asText().isEmpty()
+                || !Objects.equals(sortOrder, JsonNodes.asText(cursor.path("sortOrder"), null))
+                || !cursor.path("lastId").isString() || JsonNodes.asText(cursor.path("lastId")).isEmpty()
                 || forProject && (!cursor.path("buildNumber").isIntegralNumber()
-                        || !cursor.path("buildNumber").canConvertToLong())) {
+                        || !JsonNodes.canConvertToLong(cursor.path("buildNumber")))) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
         Build anchor = new Build();
-        anchor.setId(cursor.path("lastId").asText());
+        anchor.setId(JsonNodes.asText(cursor.path("lastId")));
         if (forProject) {
-            anchor.setBuildNumber(cursor.path("buildNumber").longValue());
+            anchor.setBuildNumber(JsonNodes.longValue(cursor.path("buildNumber")));
         }
         return anchor;
     }

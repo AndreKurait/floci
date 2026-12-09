@@ -1,9 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
@@ -19,12 +18,15 @@ import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.msk.MskResourceType;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -77,7 +79,7 @@ public class MskStreamingViews {
     private static final String EARLIEST = "earliest";
     private static final String TIMESTAMP_CREATE_TIME = "C";
     private static final String TIMESTAMP_UNKNOWN = "U";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS");
 
     private final MskViewRegistry registry;
@@ -125,6 +127,23 @@ public class MskStreamingViews {
 
     public void forgetCluster(String accountId, String clusterKey) {
         registry.removeCluster(accountId, clusterKey);
+    }
+
+    public boolean hasViewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return support.hasViewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    public List<MskViewBinding> viewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return support.viewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    public void renameDatabase(String accountId, String clusterKey, String from, String to) {
+        support.renameDatabase(accountId, clusterKey, from, to);
+    }
+
+    public void renameDatabase(String accountId, String clusterKey, String from, String to,
+                               List<MskViewBinding> staleAtTarget) {
+        support.renameDatabase(accountId, clusterKey, from, to, staleAtTarget);
     }
 
     public void unbind(MskViewBinding view) {
@@ -215,6 +234,9 @@ public class MskStreamingViews {
 
     /** The consumer group a view reads through: its own, and never one of Pipes or Lambda. */
     static String groupOf(MskViewBinding view) {
+        if (view.groupName() != null) {
+            return view.groupName();
+        }
         return GROUP_PREFIX + Digests.sha256Hex(String.join("\u001f", view.accountId(), view.clusterKey(),
                 view.databaseName(), view.viewSchema(), view.viewName())).substring(0, 16);
     }
@@ -384,9 +406,9 @@ public class MskStreamingViews {
             // cluster/<name>/<uuid>, whose topics and groups are topic/<name>/<uuid>/<topic> and group/...
             String clusterPath = cluster.resource().substring(cluster.resource().indexOf('/') + 1);
             String topicArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "topic/" + clusterPath + "/" + view.topicName()).toString();
+                    MskResourceType.TOPIC.prefix() + clusterPath + "/" + view.topicName()).toString();
             String groupArn = AwsArnUtils.Arn.of("kafka", cluster.region(), cluster.accountId(),
-                    "group/" + clusterPath + "/" + group).toString();
+                    MskResourceType.GROUP.prefix() + clusterPath + "/" + group).toString();
             permissions.add(new Permission("kafka-cluster:Connect", schema.clusterArn()));
             permissions.add(new Permission("kafka-cluster:DescribeTopic", topicArn));
             permissions.add(new Permission("kafka-cluster:ReadData", topicArn));
@@ -412,7 +434,7 @@ public class MskStreamingViews {
             throw clusterNotFound(schema, e);
         }
         String resource = arn.resource();
-        boolean namedCluster = resource.startsWith("cluster/") && resource.indexOf('/') != resource.lastIndexOf('/');
+        boolean namedCluster = resource.startsWith(MskResourceType.CLUSTER.prefix()) && resource.indexOf('/') != resource.lastIndexOf('/');
         if (!"kafka".equals(arn.service()) || arn.region().isBlank() || !namedCluster) {
             throw clusterNotFound(schema, null);
         }

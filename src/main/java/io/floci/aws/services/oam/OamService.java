@@ -1,20 +1,21 @@
 package io.floci.aws.services.oam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -70,7 +71,7 @@ public class OamService implements StoredResourceArns {
         sink.setName(name);
         sink.setRegion(region);
         sink.setOwnerAccountId(regionResolver.getAccountId());
-        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), "sink/" + id).toString());
+        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), OamResourceType.SINK.resource(id)).toString());
         sink.setTags(tags);
         sinks.put(sink.getArn(), sink);
         return sink;
@@ -121,7 +122,7 @@ public class OamService implements StoredResourceArns {
         String id = UUID.randomUUID().toString();
         OamLink link = new OamLink();
         link.setId(id);
-        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), "link/" + id).toString());
+        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), OamResourceType.LINK.resource(id)).toString());
         link.setSourceAccountId(regionResolver.getAccountId());
         link.setRegion(region);
         link.setSinkArn(sink.getArn());
@@ -214,6 +215,14 @@ public class OamService implements StoredResourceArns {
         return sinkAcrossAccounts(arn).orElseThrow(() -> notFound("Sink", arn));
     }
 
+    /**
+     * The policy of the sink stored under {@code arn} in the account it names, whichever account asks; empty for
+     * another ARN, a sink OAM does not hold, or one with no policy.
+     */
+    public Optional<String> storedSinkPolicy(String arn) {
+        return arnAccount(arn) == null ? Optional.empty() : sinkAcrossAccounts(arn).map(OamSink::getPolicy);
+    }
+
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
     private Optional<OamSink> sinkAcrossAccounts(String arn) {
         String owner = arnAccount(arn);
@@ -246,9 +255,9 @@ public class OamService implements StoredResourceArns {
             return Map.of();
         }
         Optional<Map<String, String>> tags = Optional.empty();
-        if (arn.contains(":sink/")) {
+        if (arn.contains(":" + OamResourceType.SINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(sinks, account, arn).map(OamSink::getTags);
-        } else if (arn.contains(":link/")) {
+        } else if (arn.contains(":" + OamResourceType.LINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(links, account, arn).map(OamLink::getTags);
         }
         Map<String, String> held = new LinkedHashMap<>();
@@ -264,21 +273,21 @@ public class OamService implements StoredResourceArns {
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
         String owner = arnAccount(arn);
-        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":sink/")
+        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":" + OamResourceType.SINK.prefix())
                 && sinkAcrossAccounts(arn).isPresent();
     }
 
     private Map<String, String> resourceTags(String arn) {
-        if (arn != null && arn.contains(":sink/")) return getOwnedSink(arn).getTags();
-        if (arn != null && arn.contains(":link/")) return getLink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) return getOwnedSink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) return getLink(arn).getTags();
         throw notFound("Resource", arn);
     }
 
     private void saveTags(String arn, Map<String, String> tags) {
-        if (arn != null && arn.contains(":sink/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) {
             OamSink sink = getOwnedSink(arn); sink.setTags(tags); sinks.put(arn, sink); return;
         }
-        if (arn != null && arn.contains(":link/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) {
             OamLink link = getLink(arn); link.setTags(tags); links.put(arn, link); return;
         }
         throw notFound("Resource", arn);
@@ -299,7 +308,7 @@ public class OamService implements StoredResourceArns {
                 if (!resourceMatches(statement.get("Resource"), sink.getArn())) continue;
                 if (!resourceTypeConditionMatches(statement.get("Condition"), resourceTypes)) continue;
 
-                String effect = statement.path("Effect").asText();
+                String effect = JsonNodes.asText(statement.path("Effect"));
                 if ("Deny".equalsIgnoreCase(effect)) {
                     throw invalid("The sink policy explicitly denies this source account from performing " + action + ".");
                 }
@@ -317,17 +326,17 @@ public class OamService implements StoredResourceArns {
 
     private static boolean actionMatches(JsonNode node, String action) {
         if (node == null) return false;
-        if (node.isTextual()) return "*".equals(node.asText()) || action.equalsIgnoreCase(node.asText());
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || action.equalsIgnoreCase(JsonNodes.asText(node));
         if (node.isArray()) for (JsonNode n : node) if (actionMatches(n, action)) return true;
         return false;
     }
 
     private static boolean principalMatches(JsonNode node, String account) {
         if (node == null) return false;
-        if (node.isTextual()) return "*".equals(node.asText()) || principalValueMatches(node.asText(), account);
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || principalValueMatches(JsonNodes.asText(node), account);
         JsonNode aws = node.path("AWS");
-        if (aws.isTextual()) return principalValueMatches(aws.asText(), account);
-        if (aws.isArray()) for (JsonNode n : aws) if (principalValueMatches(n.asText(), account)) return true;
+        if (aws.isString()) return principalValueMatches(JsonNodes.asText(aws), account);
+        if (aws.isArray()) for (JsonNode n : aws) if (principalValueMatches(JsonNodes.asText(n), account)) return true;
         return false;
     }
 
@@ -344,7 +353,7 @@ public class OamService implements StoredResourceArns {
 
     private static boolean resourceMatches(JsonNode node, String arn) {
         if (node == null) return true;
-        if (node.isTextual()) return "*".equals(node.asText()) || arn.equals(node.asText());
+        if (node.isString()) return "*".equals(JsonNodes.asText(node)) || arn.equals(JsonNodes.asText(node));
         if (node.isArray()) for (JsonNode n : node) if (resourceMatches(n, arn)) return true;
         return false;
     }
@@ -354,14 +363,14 @@ public class OamService implements StoredResourceArns {
             return true;
         }
         List<String> allowed = new ArrayList<>();
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> operators = condition.properties().iterator();
         while (operators.hasNext()) {
             Map.Entry<String, JsonNode> operator = operators.next();
             JsonNode entries = operator.getValue();
             if (!entries.isObject()) {
                 return false;
             }
-            Iterator<Map.Entry<String, JsonNode>> conditions = entries.fields();
+            Iterator<Map.Entry<String, JsonNode>> conditions = entries.properties().iterator();
             while (conditions.hasNext()) {
                 Map.Entry<String, JsonNode> entry = conditions.next();
                 if (!"oam:ResourceTypes".equalsIgnoreCase(entry.getKey())) {
@@ -371,9 +380,9 @@ public class OamService implements StoredResourceArns {
                 }
                 JsonNode values = entry.getValue();
                 if (values.isArray()) {
-                    values.forEach(v -> allowed.add(v.asText()));
+                    values.forEach(v -> allowed.add(JsonNodes.asText(v)));
                 } else {
-                    allowed.add(values.asText());
+                    allowed.add(JsonNodes.asText(values));
                 }
             }
         }

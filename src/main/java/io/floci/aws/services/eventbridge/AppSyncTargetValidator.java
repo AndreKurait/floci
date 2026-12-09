@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -26,7 +27,7 @@ public class AppSyncTargetValidator {
 
     public void validate(Target target) {
         if (!AwsArnUtils.isArnFor(target.getArn(), "appsync")
-                || !AwsArnUtils.parse(target.getArn()).resource().startsWith("endpoints/graphql-api/")) {
+                || !AwsArnUtils.parse(target.getArn()).resource().startsWith(AppSyncResourceType.GRAPHQL_ENDPOINT.segment())) {
             return;
         }
         String operation = target.getAppSyncParameters() == null

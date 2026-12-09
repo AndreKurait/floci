@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,11 +9,13 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * End-to-end Retry policy tests through the JSON 1.0 wire protocol.
@@ -34,7 +35,7 @@ class StepFunctionsRetryIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String RETRY_TABLE = "sfn-retry-1";
     private static final String MISSING_TABLE = "sfn-retry-none";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -98,7 +99,7 @@ class StepFunctionsRetryIntegrationTest {
                 .when().post("/");
         getItem.then().statusCode(200);
         assertEquals("attempt-win",
-                mapper.readTree(getItem.body().asString()).path("Item").path("pk").path("S").asText());
+                mapper.readTree(getItem.body().asString()).path("Item").path("pk").path("S").asString());
     }
 
     @Test
@@ -137,7 +138,7 @@ class StepFunctionsRetryIntegrationTest {
         Response describe = waitForTerminalState(execArn);
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"));
         JsonNode output = mapper.readTree(describe.jsonPath().getString("output"));
-        assertEquals("DynamoDB.ResourceNotFoundException", output.path("err").path("Error").asText());
+        assertEquals("DynamoDB.ResourceNotFoundException", output.path("err").path("Error").asString());
     }
 
     @Test
@@ -197,30 +198,6 @@ class StepFunctionsRetryIntegrationTest {
                 .when().post("/");
         resp.then().statusCode(200);
         return resp.jsonPath().getString("executionArn");
-    }
-
-    private static Response waitForTerminalState(String execArn) {
-        for (int i = 0; i < 100; i++) {
-            Response resp = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("""
-                            {"executionArn": "%s"}
-                            """.formatted(execArn))
-                    .when().post("/");
-            String status = resp.jsonPath().getString("status");
-            if (!"RUNNING".equals(status)) {
-                return resp;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for execution " + execArn);
-            }
-        }
-        fail("Execution did not complete within timeout: " + execArn);
-        return null;
     }
 
     private static String quote(String raw) {

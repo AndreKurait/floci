@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
@@ -348,7 +349,7 @@ class AutoScalingPlacementTest {
             });
             when(ec2.getInstance(eq(REGION), anyString()))
                     .thenAnswer(call -> Optional.ofNullable(instances.get(call.<String>getArgument(1))));
-            when(ec2.isInstanceContainerRunning(anyString())).thenReturn(true);
+            when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
             when(ec2.describeInstances(eq(REGION), anyList(), any())).thenAnswer(call -> {
                 List<String> ids = call.getArgument(1);
                 Reservation reservation = new Reservation();
@@ -365,7 +366,7 @@ class AutoScalingPlacementTest {
                             throw launchFailure;
                         }
                         String subnet = call.getArgument(7);
-                        String zone = null;
+                        String zone = call.getArgument(15);
                         if (subnet != null) {
                             if (!ipv6Only.contains(subnet) && availableIps.getOrDefault(subnet, 251) == 0) {
                                 throw new AwsException("InsufficientFreeAddressesInSubnet",

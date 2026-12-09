@@ -1,13 +1,18 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.*;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
+
+import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -23,7 +28,7 @@ class StepFunctionsDynamoDbIntegrationTest {
     private static final String DDB_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String TABLE_NAME = "sfn-ddb-integration-test";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -93,9 +98,9 @@ class StepFunctionsDynamoDbIntegrationTest {
         JsonNode result = mapper.readTree(output);
         assertTrue(result.has("Item"), "Response must have Item field");
         JsonNode item = result.get("Item");
-        assertEquals("Alice", item.path("name").path("S").asText());
-        assertEquals("30", item.path("age").path("N").asText());
-        assertEquals("user-1", item.path("pk").path("S").asText());
+        assertEquals("Alice", item.path("name").path("S").asString());
+        assertEquals("30", item.path("age").path("N").asString());
+        assertEquals("user-1", item.path("pk").path("S").asString());
     }
 
     @Test
@@ -118,8 +123,8 @@ class StepFunctionsDynamoDbIntegrationTest {
 
         JsonNode result = mapper.readTree(output);
         assertTrue(result.has("Attributes"), "UpdateItem with ALL_NEW must return Attributes");
-        assertEquals("31", result.path("Attributes").path("age").path("N").asText());
-        assertEquals("Alice", result.path("Attributes").path("name").path("S").asText());
+        assertEquals("31", result.path("Attributes").path("age").path("N").asString());
+        assertEquals("Alice", result.path("Attributes").path("name").path("S").asString());
     }
 
     @Test
@@ -310,7 +315,7 @@ class StepFunctionsDynamoDbIntegrationTest {
         assertTrue(result.has("Responses"), "TransactGetItems must return Responses");
         assertEquals(1, result.get("Responses").size());
         assertEquals("created", result.path("Responses").path(0).path("Item")
-                .path("status").path("S").asText());
+                .path("status").path("S").asString());
     }
 
     // ──────────────── AWS SDK Integration: Table Management ────────────────
@@ -335,7 +340,7 @@ class StepFunctionsDynamoDbIntegrationTest {
 
         JsonNode createResult = mapper.readTree(createOutput);
         assertTrue(createResult.has("TableDescription"), "CreateTable must return TableDescription");
-        assertEquals(tempTable, createResult.path("TableDescription").path("TableName").asText());
+        assertEquals(tempTable, createResult.path("TableDescription").path("TableName").asString());
 
         // DescribeTable
         String descOutput = executeSfn("aws-sdk-desc-tbl", "aws-sdk:dynamodb:describeTable", """
@@ -343,7 +348,7 @@ class StepFunctionsDynamoDbIntegrationTest {
                 """.formatted(tempTable));
         JsonNode descResult = mapper.readTree(descOutput);
         assertTrue(descResult.has("Table"), "DescribeTable must return Table");
-        assertEquals(tempTable, descResult.path("Table").path("TableName").asText());
+        assertEquals(tempTable, descResult.path("Table").path("TableName").asString());
 
         // ListTables
         String listOutput = executeSfn("aws-sdk-list-tbl", "aws-sdk:dynamodb:listTables", "{}");
@@ -351,7 +356,7 @@ class StepFunctionsDynamoDbIntegrationTest {
         assertTrue(listResult.has("TableNames"), "ListTables must return TableNames");
         boolean found = false;
         for (JsonNode name : listResult.get("TableNames")) {
-            if (tempTable.equals(name.asText())) {
+            if (tempTable.equals(name.asString())) {
                 found = true;
                 break;
             }
@@ -419,7 +424,7 @@ class StepFunctionsDynamoDbIntegrationTest {
                 {"TableName": "%s"}
                 """.formatted(TABLE_NAME));
         JsonNode descResult = mapper.readTree(descOutput);
-        String tableArn = descResult.path("Table").path("TableArn").asText();
+        String tableArn = descResult.path("Table").path("TableArn").asString();
 
         // TagResource
         String tagOutput = executeSfn("aws-sdk-tag", "aws-sdk:dynamodb:tagResource", """
@@ -485,7 +490,7 @@ class StepFunctionsDynamoDbIntegrationTest {
 
         JsonNode result = mapper.readTree(output);
         assertTrue(result.has("Attributes"), "Optimized updateItem with ALL_NEW must return Attributes");
-        assertEquals("200", result.path("Attributes").path("score").path("N").asText());
+        assertEquals("200", result.path("Attributes").path("score").path("N").asString());
     }
 
     // ──────────────── Optimized Integration: putItem + getItem ────────────────
@@ -518,7 +523,52 @@ class StepFunctionsDynamoDbIntegrationTest {
 
         JsonNode result = mapper.readTree(output);
         assertTrue(result.has("Item"), "Optimized getItem must return Item field");
-        assertEquals("hello", result.path("Item").path("value").path("S").asText());
+        assertEquals("hello", result.path("Item").path("value").path("S").asString());
+    }
+
+    /**
+     * The optimized getItem takes the GetItem request, so its ProjectionExpression decides which attributes come
+     * back: a policy on dynamodb:Attributes is only as narrow as the item the task returns.
+     */
+    @Test
+    @Order(73)
+    void optimizedGetItemReturnsOnlyTheProjectedAttributes() throws Exception {
+        String output = executeSfnOptimized("opt-get-projected", "dynamodb:getItem", """
+                {
+                    "TableName": "%s",
+                    "Key": {
+                        "pk": {"S": "opt-get-test"},
+                        "sk": {"S": "row"}
+                    },
+                    "ProjectionExpression": "pk, sk"
+                }
+                """.formatted(TABLE_NAME));
+
+        JsonNode item = mapper.readTree(output).path("Item");
+        assertEquals("opt-get-test", item.path("pk").path("S").asString());
+        assertFalse(item.has("value"), output);
+    }
+
+    /**
+     * The optimized scan takes the Scan request too, so its ProjectionExpression decides which attributes each item
+     * returns.
+     */
+    @Test
+    @Order(74)
+    void optimizedScanReturnsOnlyTheProjectedAttributes() throws Exception {
+        String output = executeSfnOptimized("opt-scan-projected", "dynamodb:scan", """
+                {
+                    "TableName": "%s",
+                    "FilterExpression": "pk = :pk",
+                    "ExpressionAttributeValues": {":pk": {"S": "opt-get-test"}},
+                    "ProjectionExpression": "pk, sk"
+                }
+                """.formatted(TABLE_NAME));
+
+        JsonNode items = mapper.readTree(output).path("Items");
+        assertEquals(1, items.size(), output);
+        assertEquals("opt-get-test", items.get(0).path("pk").path("S").asString());
+        assertFalse(items.get(0).has("value"), output);
     }
 
     @Test
@@ -633,52 +683,34 @@ class StepFunctionsDynamoDbIntegrationTest {
         return resp.jsonPath().getString("executionArn");
     }
 
-    private String waitForExecution(String execArn) throws InterruptedException {
-        for (int i = 0; i < 50; i++) {
-            Response resp = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("""
-                            {"executionArn": "%s"}
-                            """.formatted(execArn))
-                    .when()
-                    .post("/");
-            String status = resp.jsonPath().getString("status");
-            if ("SUCCEEDED".equals(status)) {
-                String output = resp.jsonPath().getString("output");
-                if (output != null) {
-                    return output;
-                }
-            }
-            if ("FAILED".equals(status) || "ABORTED".equals(status)) {
-                fail("Execution " + status + ": " + resp.body().asString());
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete within timeout");
-        return null;
+    private String waitForExecution(String execArn) {
+        Response resp = await("execution " + execArn + " to succeed with an output, or to fail")
+                .atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
+                .until(() -> given()
+                                .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
+                                .contentType(SFN_CONTENT_TYPE)
+                                .body("""
+                                        {"executionArn": "%s"}
+                                        """.formatted(execArn))
+                                .when()
+                                .post("/"),
+                        response -> {
+                            String polled = response.jsonPath().getString("status");
+                            return "FAILED".equals(polled) || "ABORTED".equals(polled)
+                                    || ("SUCCEEDED".equals(polled)
+                                    && response.jsonPath().getString("output") != null);
+                        });
+        String status = resp.jsonPath().getString("status");
+        assertEquals("SUCCEEDED", status, "Execution " + status + ": " + resp.body().asString());
+        return resp.jsonPath().getString("output");
     }
 
-    private void assertExecutionFailed(String execArn) throws InterruptedException {
-        for (int i = 0; i < 50; i++) {
-            Response resp = given()
-                    .header("X-Amz-Target", "AWSStepFunctions.DescribeExecution")
-                    .contentType(SFN_CONTENT_TYPE)
-                    .body("""
-                            {"executionArn": "%s"}
-                            """.formatted(execArn))
-                    .when()
-                    .post("/");
-            String status = resp.jsonPath().getString("status");
-            if ("FAILED".equals(status)) {
-                return; // Expected
-            }
-            if ("SUCCEEDED".equals(status)) {
-                fail("Execution should have failed but succeeded: " + resp.body().asString());
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution did not complete within timeout");
+    private void assertExecutionFailed(String execArn) {
+        Response resp = waitForTerminalState(execArn, Duration.ofSeconds(5));
+        assertEquals("FAILED", resp.jsonPath().getString("status"),
+                "Execution should have failed but succeeded: " + resp.body().asString());
     }
 
     private static String quote(String raw) {
