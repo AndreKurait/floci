@@ -38,6 +38,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
             "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
     private static final String AL2023_ARM64_ARN =
             "arn:aws:ssm:us-east-1::parameter" + AL2023_ARM64;
+    private static final String AL2023_ARM64_IMAGE = "ami-0abcdef1234567894";
 
     @Inject
     StorageFactory storageFactory;
@@ -52,7 +53,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                 Region.US_EAST_1)) {
             Parameter byName = user.getParameter(request -> request.name(AL2023_ARM64)).parameter();
-            assertEquals("ami-amazonlinux2023-arm64", byName.value());
+            assertEquals(AL2023_ARM64_IMAGE, byName.value());
             assertEquals(AL2023_ARM64_ARN, byName.arn());
 
             Parameter byArn = user.getParameter(request -> request.name(AL2023_ARM64_ARN)).parameter();
@@ -209,7 +210,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                 Region.US_GOV_WEST_1)) {
             Parameter byName = user.getParameter(request -> request.name(AL2023_ARM64)).parameter();
             assertEquals(govArn, byName.arn());
-            assertEquals("ami-amazonlinux2023-arm64", byName.value());
+            assertEquals(AL2023_ARM64_IMAGE, byName.value());
             assertEquals(byName, user.getParameter(request -> request.name(govArn)).parameter());
         }
     }
@@ -254,7 +255,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
 
                 assertFalse(user.getParametersByPath(request -> request
                         .path("/aws/service/ami-amazon-linux-latest")).parameters().isEmpty());
-                assertEquals("ami-amazonlinux2023-arm64", user.getParameter(request -> request
+                assertEquals(AL2023_ARM64_IMAGE, user.getParameter(request -> request
                         .name(AL2023_ARM64)).parameter().value());
             }
 

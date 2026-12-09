@@ -113,12 +113,16 @@ final class EcrImagePaginationFixture implements AutoCloseable {
     }
 
     void seed(int count, String sharedDigest) {
+        images.put(sharedDigest, sharedDigest);
         IntStream.range(0, count).forEach(index -> images.put("tag-%03d".formatted(index), sharedDigest));
     }
 
     void seedDistinct(int count) {
-        IntStream.range(0, count).forEach(index -> images.put("tag-%03d".formatted(index),
-                "sha256:%064x".formatted(index + 1)));
+        IntStream.range(0, count).forEach(index -> {
+            String digest = "sha256:%064x".formatted(index + 1);
+            images.put(digest, digest);
+            images.put("tag-%03d".formatted(index), digest);
+        });
     }
 
     @Override

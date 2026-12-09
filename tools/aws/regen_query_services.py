@@ -92,11 +92,21 @@ def versioned_models(data: Path, model: str) -> dict[str, dict]:
             **{f"{model}{VERSION_MARK}{path.name}": _version_model(path) for path in older}}
 
 
-@functools.lru_cache(maxsize=32)
 def _version_model(directory: Path) -> dict:
+    source = directory / "service-2.json"
+    if not source.exists():
+        source = source.with_name(source.name + ".gz")
+    if not source.exists():
+        return load_model(directory)
+    stat = source.stat()
+    return _cached_version_model(directory, (source.name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_version_model(directory: Path, source_stamp: tuple[str, int, int, int]) -> dict:
     """An API version's model, kept while a generator reads one namespace's operations in turn: the request resources
     read every model of a namespace's clients for each operation, EC2's eight API versions among them. Its callers
-    only read it."""
+    only read it. A changed source file is parsed again even in the same generator process."""
     return load_model(directory)
 
 

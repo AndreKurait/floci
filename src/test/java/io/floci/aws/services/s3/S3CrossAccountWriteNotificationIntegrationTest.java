@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.PartitionCleanup;
@@ -12,8 +13,12 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -66,7 +71,7 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         String topicQueueUrl = createQueue(cleanup, port, sqs, topicQueueName);
         String topicArn = EnforcementFixtures.createTopic(cleanup, port, auth(OWNER_ACCOUNT, "sns"),
                 "xacct-notify-" + suffix);
-        subscribe(topicArn, queueArn(topicQueueName));
+        subscribe(topicArn, queueArn(topicQueueName), topicQueueUrl);
         String ruleName = "xacct-notify-" + suffix;
         routeS3EventsTo(ruleName, queueArn(busQueueName));
 
@@ -120,7 +125,14 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         return S3RequestSigner.signedAs(credentials.accessKeyId(), credentials.secretAccessKey());
     }
 
-    private static void subscribe(String topicArn, String queueArn) {
+    private static void subscribe(String topicArn, String queueArn, String queueUrl) {
+        try (SqsClient queue = AwsTestClients.create(SqsClient.builder(), OWNER_ACCOUNT, Region.US_EAST_1)) {
+            queue.setQueueAttributes(request -> request.queueUrl(queueUrl).attributes(Map.of(QueueAttributeName.POLICY, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},
+                    "Action":"sqs:SendMessage","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"%s"},
+                    "StringEquals":{"aws:SourceAccount":"%s"}}}]}
+                    """.formatted(queueArn, topicArn, OWNER_ACCOUNT))));
+        }
         given().header("Authorization", auth(OWNER_ACCOUNT, "sns"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "Subscribe").formParam("TopicArn", topicArn)
