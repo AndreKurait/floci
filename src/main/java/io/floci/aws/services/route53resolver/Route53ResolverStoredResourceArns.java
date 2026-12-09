@@ -38,7 +38,7 @@ public class Route53ResolverStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (!"firewall-domain-list".equals(type) || names.size() != 1 || names.getFirst() == null) {
+        if (!Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.stem().equals(type) || names.size() != 1 || names.getFirst() == null) {
             return Optional.empty();
         }
         try {

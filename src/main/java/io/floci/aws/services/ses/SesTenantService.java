@@ -255,7 +255,7 @@ public class SesTenantService implements SesTaggable {
     public Optional<Tenant> findByArn(String tenantArn, String region) {
         String resource = AwsArnUtils.resourceIfArnFor(tenantArn, "ses").orElse("");
         String[] segments = resource.split("/", -1);
-        if (segments.length != 3 || !"tenant".equals(segments[0])) {
+        if (segments.length != 3 || !SesResourceType.TENANT.stem().equals(segments[0])) {
             return Optional.empty();
         }
         return tenantStore.get(tenantKey(region, segments[1]))

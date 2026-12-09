@@ -801,7 +801,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     Optional<EventSourceV2> lookup(String eventSourceArn, String region, String accountId) {
         String[] resource = AwsArnUtils.parse(eventSourceArn).resource().split("/");
-        return resource.length == 4 && "event-sourcev2".equals(resource[0])
+        return resource.length == 4 && EventBridgeV2ResourceType.EVENT_SOURCE.stem().equals(resource[0])
                 ? sources.getForAccount(accountId, EventBridgeV2Service.storageKey(region, resource[2]))
                         .filter(source -> eventSourceArn.equals(source.getArn()))
                 : Optional.empty();

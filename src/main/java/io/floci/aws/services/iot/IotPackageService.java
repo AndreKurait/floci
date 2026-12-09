@@ -307,14 +307,14 @@ public class IotPackageService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] segments = parsed.resource().split("/");
-        if (segments.length == 2 && "package".equals(segments[0])) {
+        if (segments.length == 2 && IotResourceType.PACKAGE.stem().equals(segments[0])) {
             return AccountAwareStorageBackend.readInAccount(packageStore, parsed.accountId(),
                             packageKey(parsed.region(), segments[1]))
                     .filter(stored -> arn.equals(stored.packageArn()))
                     .<Map<String, String>>map(stored -> new LinkedHashMap<>(stored.tags()))
                     .orElse(Map.of());
         }
-        if (segments.length == 4 && "package".equals(segments[0]) && "version".equals(segments[2])) {
+        if (segments.length == 4 && IotResourceType.PACKAGE.stem().equals(segments[0]) && "version".equals(segments[2])) {
             return AccountAwareStorageBackend.readInAccount(versionStore, parsed.accountId(),
                             versionKey(parsed.region(), segments[1], segments[3]))
                     .filter(stored -> arn.equals(stored.packageVersionArn()))

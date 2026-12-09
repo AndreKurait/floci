@@ -541,7 +541,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
      */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        if (!"view".equals(type)) {
+        if (!ResourceExplorer2ResourceType.VIEW.stem().equals(type)) {
             return Optional.empty();
         }
         Optional<String> stored = defaultViewStore.get(region);

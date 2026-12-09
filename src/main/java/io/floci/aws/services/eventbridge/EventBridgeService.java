@@ -2266,7 +2266,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /** The Region's default event bus, which a request naming no bus acts on. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "event-bus".equals(type) ? Optional.of(regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.resource("default")))
+        return EventBridgeResourceType.EVENT_BUS.stem().equals(type) ? Optional.of(regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.resource("default")))
                 : Optional.empty();
     }
 

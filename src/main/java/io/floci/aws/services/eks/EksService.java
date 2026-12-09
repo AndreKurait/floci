@@ -2809,7 +2809,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private Map<String, String> retagHoldingLock(String resourceArn, UnaryOperator<Map<String, String>> edit) {
         String resource = AwsArnUtils.isArnFor(resourceArn, "eks") ? AwsArnUtils.parse(resourceArn).resource() : "";
         String[] parts = resource.split("/", -1);
-        boolean child = !"cluster".equals(parts[0]);
+        boolean child = !EksResourceType.CLUSTER.stem().equals(parts[0]);
         if (parts.length < (child ? 3 : 2) || parts[1].isEmpty() || (child && parts[2].isEmpty())) {
             throw new AwsException("BadRequestException", "Invalid resource ARN: " + resourceArn, 400);
         }

@@ -151,7 +151,7 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
     /** The ARN a store named by the request is stored under, which ends in the id CloudFront minted for it. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (!"key-value-store".equals(type) || names.size() != 1) {
+        if (!CloudFrontResourceType.KEY_VALUE_STORE.stem().equals(type) || names.size() != 1) {
             return Optional.empty();
         }
         return store.get(names.getFirst()).map(KeyValueStore::getArn);

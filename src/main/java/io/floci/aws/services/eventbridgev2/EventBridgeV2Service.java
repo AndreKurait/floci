@@ -1525,7 +1525,7 @@ public class EventBridgeV2Service implements Resettable {
             return null;
         }
         String[] resource = AwsArnUtils.parse(eventBusArn).resource().split("/");
-        return resource.length == 3 && "event-busv2".equals(resource[0]) ? resource[1] : null;
+        return resource.length == 3 && EventBridgeV2ResourceType.EVENT_BUS.stem().equals(resource[0]) ? resource[1] : null;
     }
 
     private String newId() {

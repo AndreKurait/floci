@@ -4720,7 +4720,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     .orElse(Map.of());
         }
         String[] function = parsed.resource().split(":", -1);
-        if (function.length < 2 || function.length > 3 || !"function".equals(function[0])
+        if (function.length < 2 || function.length > 3 || !LambdaResourceType.FUNCTION.stem().equals(function[0])
                 || parsed.resource().contains("/")) {
             return Map.of();
         }

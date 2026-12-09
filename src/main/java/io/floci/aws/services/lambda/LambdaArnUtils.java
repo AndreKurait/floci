@@ -269,7 +269,7 @@ public final class LambdaArnUtils {
         if (resParts.length < 2 || resParts.length > 3) {
             throw invalid("Invalid ARN: " + input);
         }
-        if (!"function".equals(resParts[0])) {
+        if (!LambdaResourceType.FUNCTION.stem().equals(resParts[0])) {
             throw invalid("ARN resource type must be 'function': " + input);
         }
         String name = resParts[1];
@@ -287,7 +287,7 @@ public final class LambdaArnUtils {
         if (parts.length < 3 || parts.length > 4) {
             throw invalid("Invalid partial ARN: " + input);
         }
-        if (!"function".equals(parts[1])) {
+        if (!LambdaResourceType.FUNCTION.stem().equals(parts[1])) {
             throw invalid("Partial ARN resource type must be 'function': " + input);
         }
         String account = parts[0];

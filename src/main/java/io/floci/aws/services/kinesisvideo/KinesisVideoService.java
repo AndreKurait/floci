@@ -178,7 +178,7 @@ public class KinesisVideoService implements Resettable {
             return Optional.empty();
         }
         String[] resource = arn.resource().split("/", -1);
-        if (!"kinesisvideo".equals(arn.service()) || resource.length != 3 || !"stream".equals(resource[0])
+        if (!"kinesisvideo".equals(arn.service()) || resource.length != 3 || !KinesisVideoResourceType.STREAM.stem().equals(resource[0])
                 || !NAME_PATTERN.matcher(resource[1]).matches() || !resource[2].matches("[0-9]+")) {
             return Optional.empty();
         }

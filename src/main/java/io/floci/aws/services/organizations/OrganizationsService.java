@@ -1322,7 +1322,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     public boolean handshakeSentTo(String arn, String accountId) {
         String[] path = AwsArnUtils.resourceIfArnFor(arn, "organizations")
                 .map(resource -> resource.split("/", -1)).orElse(new String[0]);
-        if (path.length != 4 || !"handshake".equals(path[0])) {
+        if (path.length != 4 || !OrganizationsResourceType.HANDSHAKE.stem().equals(path[0])) {
             return false;
         }
         return AccountAwareStorageBackend.readInAccount(handshakes, AwsArnUtils.parse(arn).accountId(), path[3])
