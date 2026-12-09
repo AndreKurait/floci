@@ -1,18 +1,15 @@
 package io.floci.aws.services.stepfunctions;
 
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.inject.Instance;
@@ -68,7 +65,7 @@ class LambdaTaskAuthorizerTest {
               "Principal":{"Service":"states.amazonaws.com"}}]}""";
 
     private IamService iamService;
-    private LambdaResourcePolicyProvider functionPolicies;
+    private ResourcePolicyProvider functionPolicies;
     private ResourcePolicyProvider bucketPolicies;
     private Instance<ScpProvider> scpProvider;
     private LambdaTaskAuthorizer authorizer;
@@ -77,8 +74,10 @@ class LambdaTaskAuthorizerTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         iamService = mock(IamService.class);
-        functionPolicies = mock(LambdaResourcePolicyProvider.class);
+        functionPolicies = mock(ResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call -> scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(call.getArgument(0)) : null);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))
                 .thenReturn(List.of(new ResourcePolicy(null, FUNCTION_ACCOUNT)));
         when(functionPolicies.getResourcePolicies("lambda", OWN_FUNCTION))
@@ -93,8 +92,7 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider, new ResourceArnBuilder(),
-                mock(IamConditionContextResolver.class));
+                iamService, evaluator, providers);
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }
@@ -624,6 +622,23 @@ class LambdaTaskAuthorizerTest {
                 () -> authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of()));
 
         assertEquals("States.Permissions", refused.error);
+    }
+
+    @Test
+    void taskRoleTrustUsesTheExecutionRoleIdWithoutInventingAUserid() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        IamRole execution = new IamRole("AROAEXECUTION", "sfn-exec", "/service-role/", ROLE, STATES_TRUST);
+        when(iamService.findRole(SFN_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(execution));
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                 "Principal":{"AWS":"AROAEXECUTION"},"Condition":{"StringLike":{"aws:userid":"*"}}}]}
+                """);
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        execution.setRoleId("AROAREPLACEMENT");
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
     }
 
     private static StateMachine machine() {

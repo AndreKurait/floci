@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
@@ -66,7 +67,7 @@ public class EksController {
      * ARN after {@code access-policies} makes a DELETE a disassociate, so an entry whose IAM path holds an
      * {@code access-policies} segment can still be deleted.
      */
-    private static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
+    public static final String ACCESS_POLICY_ARN = "arn(?::|%3[aA])[a-z-]+(?::|%3[aA])eks(?::|%3[aA])(?::|%3[aA])"
             + "aws(?::|%3[aA])cluster-access-policy(?:/|%2[fF])[^/]+";
 
 
@@ -318,9 +319,9 @@ public class EksController {
     @POST
     @Path("/clusters/{name}/access-entries/{principalArn: .+}")
     public Response updateAccessEntry(@PathParam("name") String name, @PathParam("principalArn") String principalArn,
-                                      UpdateAccessEntryRequest request) {
-        return Response.ok(Map.of("accessEntry",
-                accessEntries.update(eksService.requireClusterInRequestRegion(name), principalArn, request))).build();
+                                      JsonNode request) {
+        return Response.ok(Map.of("accessEntry", eksService.updateAccessEntryInRequestRegion(
+                name, principalArn, UpdateAccessEntryRequest.fromJson(request)))).build();
     }
 
     @DELETE
