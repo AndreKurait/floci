@@ -51,17 +51,26 @@ class ScheduleDispatcherTest {
         sqsService = mock(SqsService.class);
 
         schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
+        config = config(schedulerCfg);
+        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config,
+                new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
+    }
+
+    private static EmulatorConfig config() {
+        EmulatorConfig.SchedulerServiceConfig schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
+        return config(schedulerCfg);
+    }
+
+    private static EmulatorConfig config(EmulatorConfig.SchedulerServiceConfig schedulerCfg) {
         when(schedulerCfg.enabled()).thenReturn(true);
         when(schedulerCfg.invocationEnabled()).thenReturn(true);
         when(schedulerCfg.tickIntervalSeconds()).thenReturn(10L);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.scheduler()).thenReturn(schedulerCfg);
-        config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.services()).thenReturn(servicesCfg);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
-
-        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config,
-                new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
+        return config;
     }
 
     private Schedule newSchedule(String name, String expression, String state) {
@@ -217,13 +226,18 @@ class ScheduleDispatcherTest {
     }
 
     @Test
-    void firesAtScheduleWhenDue() {
-        Schedule s = newSchedule("at1", "at(2026-04-21T09:17:54)", "ENABLED");
-        when(schedulerService.listAllSchedules()).thenReturn(List.of(s));
+    void productionConstructorDispatchesADueScheduleOnTick() {
+        Schedule schedule = newSchedule("at1", "at(2026-04-21T09:17:54)", "ENABLED");
+        when(schedulerService.listAllSchedules()).thenReturn(List.of(schedule));
+        ScheduleDispatcher productionDispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService,
+                config(), new RegionResolver("us-east-1", "000000000000"));
 
-        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
-
-        verify(invoker, times(1)).invoke(eq(s), eq(Instant.parse("2026-04-21T09:17:54Z")), any(), anyInt());
+        try {
+            productionDispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+            verify(invoker).invoke(eq(schedule), eq(Instant.parse("2026-04-21T09:17:54Z")), anyString(), eq(1));
+        } finally {
+            productionDispatcher.onStop(null);
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import software.amazon.awssdk.services.appconfig.model.AppConfigException;
@@ -63,6 +64,42 @@ class AppConfigNativeUpdateSdkIntegrationTest {
             assertEquals(zero, strategy(client.getDeploymentStrategy(r -> r.deploymentStrategyId(strategy))));
             assertEquals(0, client.listDeploymentStrategies(r -> {}).items().stream().filter(row -> row.id().equals(strategy))
                     .findFirst().orElseThrow().finalBakeTimeInMinutes());
+        }
+    }
+
+    @Test
+    void environmentResponsesKeepDeploymentStateAfterTheMonitorIsDeleted() {
+        try (AppConfigNativeUpdateFixture fixture = new AppConfigNativeUpdateFixture(endpoint, Region.US_EAST_1)) {
+            AppConfigClient client = fixture.admin;
+            String app = fixture.application;
+            String env = fixture.environments.getFirst();
+            String profile = client.createConfigurationProfile(r -> r.applicationId(app)
+                    .name(fixture.prefix + "-profile").locationUri("hosted")).id();
+            try {
+                int version = client.createHostedConfigurationVersion(r -> r.applicationId(app)
+                        .configurationProfileId(profile).contentType("text/plain")
+                        .content(SdkBytes.fromUtf8String("configuration"))).versionNumber();
+                client.startDeployment(r -> r.applicationId(app).environmentId(env).configurationProfileId(profile)
+                        .configurationVersion(Integer.toString(version)).deploymentStrategyId(fixture.strategies.getFirst()));
+                assertEquals("Deploying", client.updateEnvironment(r -> r.applicationId(app).environmentId(env)
+                        .description("deploying")).stateAsString());
+                fixture.cloudwatch.deleteAlarms(r -> r.alarmNames(fixture.alarm));
+                GetEnvironmentResponse before = client.getEnvironment(r -> r.applicationId(app).environmentId(env));
+                assertEquals("Deploying", before.stateAsString());
+                assertEquals("Deploying", client.listEnvironments(r -> r.applicationId(app)).items().stream()
+                        .filter(value -> env.equals(value.id())).findFirst().orElseThrow().stateAsString());
+                UpdateEnvironmentResponse updated = client.updateEnvironment(r -> r.applicationId(app)
+                        .environmentId(env).name("renamed"));
+                assertEquals("Deploying", updated.stateAsString());
+                assertEquals("deploying", updated.description());
+                assertEquals(before.monitors(), updated.monitors());
+                assertEquals(environment(updated), environment(client.getEnvironment(r -> r.applicationId(app).environmentId(env))));
+                assertEquals("ReadyForDeployment", client.getEnvironment(r -> r.applicationId(app)
+                        .environmentId(fixture.environments.get(1))).stateAsString());
+            } finally {
+                client.deleteConfigurationProfile(r -> r.applicationId(app).configurationProfileId(profile));
+                missing(() -> client.getConfigurationProfile(r -> r.applicationId(app).configurationProfileId(profile)));
+            }
         }
     }
 

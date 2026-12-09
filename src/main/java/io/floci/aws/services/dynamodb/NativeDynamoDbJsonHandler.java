@@ -1006,6 +1006,7 @@ public class NativeDynamoDbJsonHandler {
 
         // Validate ProjectionExpression syntax and reserved words before item lookup
         if (projectionExpression != null) {
+            requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
             DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
             ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         }
@@ -1490,6 +1491,7 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "Invalid KeyConditionExpression: The expression can not be empty;", 400);
         }
+        requireNonEmptyExpression(filterExpr, "FilterExpression");
 
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
@@ -1505,6 +1507,7 @@ public class NativeDynamoDbJsonHandler {
         // through to "Query condition missed key schema element" instead of the real cause.
         ExpressionEvaluator.validateSemantics(keyConditionExpr, "KeyConditionExpression", exprAttrNames, exprAttrValues);
         DynamoDbAccessPathValidator.validateKeyConditionAttributes(keyConditionExpr, exprAttrNames);
+        requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
 
         if (select != null && !VALID_SELECT.contains(select)) {
@@ -1654,6 +1657,7 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(exclusiveStartKey, "");
         requireReadableFilterValues(scanFilter);
 
+        requireNonEmptyExpression(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
         DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
@@ -1661,6 +1665,7 @@ public class NativeDynamoDbJsonHandler {
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors before projection errors.
         ExpressionEvaluator.validateSemantics(filterExpr, "FilterExpression", exprAttrNames, exprAttrValues);
+        requireNonEmptyExpression(projectionExpressionScan, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpressionScan, exprAttrNames);
 
         // Reject ExpressionAttributeNames/Values entries not referenced by any expression (AWS parity, #2893)
@@ -1969,6 +1974,7 @@ public class NativeDynamoDbJsonHandler {
         for (Map.Entry<String, JsonNode> entry : items.entrySet()) {
             JsonNode projection = entry.getValue().path("ProjectionExpression");
             if (projection.isString()) {
+                requireNonEmptyExpression(JsonNodes.asText(projection), "ProjectionExpression");
                 DynamoDbExpressionSize.checkRead(JsonNodes.asText(projection), "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(JsonNodes.asText(projection),
                         entry.getValue().get("ExpressionAttributeNames"));
@@ -3090,12 +3096,13 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(request.get("ClientRequestToken"))
                 : null;
 
+        Map<String, String> tableArns = tableArnsByName(checked.actions());
         try {
             DynamoDbService.TransactWriteResult result =
                     dynamoDbService.transactWriteItems(withSortedMaps(transactItems), region,
                             clientRequestToken, request);
             ObjectNode response = objectMapper.createObjectNode();
-            addTransactWriteConsumedCapacity(response, request, result);
+            addTransactWriteConsumedCapacity(response, request, result, tableArns);
             return Response.ok(response).build();
         } catch (TransactionCanceledException e) {
             return transactWriteCanceled(e);
@@ -3453,7 +3460,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleTransactGetItems(JsonNode request, String region) {
-        JsonNode transactItemsNode = requireValidTransactRequest(request, false).items();
+        TransactRequest checked = requireValidTransactRequest(request, false);
+        JsonNode transactItemsNode = checked.items();
         transactItemsNode.forEach(txItem -> requireReadableValues(txItem.path("Get").path("Key"), ""));
 
         for (JsonNode txItem : transactItemsNode) {
@@ -3499,6 +3507,7 @@ public class NativeDynamoDbJsonHandler {
 
         List<JsonNode> transactItems = new ArrayList<>();
         transactItemsNode.forEach(transactItems::add);
+        Map<String, String> tableArns = tableArnsByName(checked.actions());
 
         DynamoDbService.TransactGetResult result;
         try {
@@ -3532,7 +3541,7 @@ public class NativeDynamoDbJsonHandler {
             responsesArray.add(entry);
         }
         response.set("Responses", responsesArray);
-        addPerTableConsumedCapacity(response, request, result.capacity(), "ReadCapacityUnits");
+        addPerTableConsumedCapacity(response, request, result.capacity(), "ReadCapacityUnits", tableArns);
         return Response.ok(response).build();
     }
 
@@ -4030,22 +4039,34 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private void addTransactWriteConsumedCapacity(ObjectNode response, JsonNode request,
-                                                  DynamoDbService.TransactWriteResult result) {
+                                                  DynamoDbService.TransactWriteResult result,
+                                                  Map<String, String> tableArns) {
         addPerTableConsumedCapacity(response, request, result.capacity(),
-                result.replayed() ? "ReadCapacityUnits" : "WriteCapacityUnits");
+                result.replayed() ? "ReadCapacityUnits" : "WriteCapacityUnits", tableArns);
     }
 
     private void addPerTableConsumedCapacity(ObjectNode response, JsonNode request,
                                              Map<String, DynamoDbWriteCapacity.Cost> capacityByTable,
-                                             String unitsField) {
+                                             String unitsField, Map<String, String> tableArns) {
         String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
         if ("NONE".equals(returnCC) || capacityByTable.isEmpty()) {
             return;
         }
         ArrayNode entries = objectMapper.createArrayNode();
-        capacityByTable.forEach((tableName, cost) ->
-                entries.add(writeCapacityNode(tableName, cost, "INDEXES".equals(returnCC), unitsField)));
+        capacityByTable.forEach((tableName, cost) -> entries.add(writeCapacityNode(
+                tableArns.getOrDefault(tableName, tableName), cost, "INDEXES".equals(returnCC), unitsField)));
         response.set("ConsumedCapacity", entries);
+    }
+
+    private static Map<String, String> tableArnsByName(List<TransactAction> actions) {
+        Map<String, String> tableArns = new HashMap<>();
+        for (TransactAction action : actions) {
+            String tableName = JsonNodes.asText(action.op().path("TableName"), null);
+            if (tableName != null && AwsArnUtils.looksLikeArn(tableName)) {
+                tableArns.putIfAbsent(DynamoDbTableNames.resolve(tableName), tableName);
+            }
+        }
+        return tableArns;
     }
 
     private ObjectNode writeCapacityNode(String tableName, DynamoDbWriteCapacity.Cost cost,
@@ -4056,7 +4077,7 @@ public class NativeDynamoDbJsonHandler {
     private ObjectNode writeCapacityNode(String tableName, DynamoDbWriteCapacity.Cost cost,
                                           boolean withBreakdown, String unitsField) {
         ObjectNode cc = objectMapper.createObjectNode();
-        cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+        cc.put("TableName", tableName);
         cc.setAll(capacityUnitsNode(cost.total(), unitsField));
         if (withBreakdown) {
             cc.set("Table", capacityUnitsNode(cost.table(), unitsField));
@@ -4110,7 +4131,7 @@ public class NativeDynamoDbJsonHandler {
         if ("NONE".equals(returnCC)) return;
 
         ObjectNode cc = objectMapper.createObjectNode();
-        cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+        cc.put("TableName", tableName);
         cc.put("CapacityUnits", cu + tableUnits);
 
         if ("INDEXES".equals(returnCC)) {
@@ -4144,7 +4165,7 @@ public class NativeDynamoDbJsonHandler {
         ArrayNode ccArray = objectMapper.createArrayNode();
         unitsByTable.forEach((tableName, units) -> {
             ObjectNode cc = objectMapper.createObjectNode();
-            cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+            cc.put("TableName", tableName);
             cc.put("CapacityUnits", units);
             if ("INDEXES".equals(returnCC)) {
                 cc.set("Table", capacityUnitsNode(units, null));
@@ -4774,7 +4795,7 @@ public class NativeDynamoDbJsonHandler {
             }
             ObjectNode resp = objectMapper.createObjectNode();
             resp.set("Responses", objectMapper.createArrayNode());
-            addTransactWriteConsumedCapacity(resp, request, result);
+            addTransactWriteConsumedCapacity(resp, request, result, Map.of());
             return Response.ok(resp).build();
         } catch (TransactionCanceledException e) {
             ObjectNode body = objectMapper.createObjectNode();
@@ -4836,7 +4857,7 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("Responses", responses);
-        addPerTableConsumedCapacity(resp, request, result.capacity(), "ReadCapacityUnits");
+        addPerTableConsumedCapacity(resp, request, result.capacity(), "ReadCapacityUnits", Map.of());
         return Response.ok(resp).build();
     }
 
@@ -4895,7 +4916,7 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("Responses", responses);
-        addPerTableConsumedCapacity(resp, request, capacity, null);
+        addPerTableConsumedCapacity(resp, request, capacity, null, Map.of());
         return Response.ok(resp).build();
     }
 

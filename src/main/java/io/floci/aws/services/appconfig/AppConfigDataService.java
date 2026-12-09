@@ -161,7 +161,8 @@ public class AppConfigDataService {
     private ConfigurationData pollConfiguration(ConfigurationSession session, String token, String accept) {
         resource("Configuration", "ConfigurationToken", token, ignored -> {
             appConfigService.getApplication(session.getApplicationId());
-            return appConfigService.getEnvironment(session.getApplicationId(), session.getEnvironmentId());
+            appConfigService.requireEnvironment(session.getApplicationId(), session.getEnvironmentId());
+            return null;
         });
 
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
+import io.floci.aws.services.appconfig.model.Environment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -26,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -321,6 +324,78 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("ROLLED_BACK", service.getDeployment(scope.app(), scope.env(), baking.getDeploymentNumber()).getState());
         assertEquals("1", service.getActiveVersion(scope.env(), scope.profile()));
         close(third);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"get", "list", "patch", "cloudformation"})
+    void environmentResponsesSurviveUnreadableMonitorsWithoutCompletingTheDeployment(String operation) {
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(START);
+        AppConfigAlarmMonitor alarms = mock(AppConfigAlarmMonitor.class);
+        AppConfigService service = new AppConfigService(factory(),
+                new RegionResolver("us-east-1", "000000000000"), clock, alarms,
+                mock(AppConfigS3Source.class));
+        Scope scope = scope(service);
+        Deployment deployment = deploy(service, scope, "1", scope.bake());
+        when(alarms.rollbackCause(null)).thenThrow(new AwsException("BadRequestException", "monitor unavailable", 400));
+        when(clock.instant()).thenReturn(START.plusSeconds(120));
+
+        String state = switch (operation) {
+            case "get" -> environmentState(service, scope);
+            case "list" -> listedStates(service, scope).get(scope.env());
+            case "patch" -> service.updateEnvironment(scope.app(), scope.env(), Map.of("Name", "renamed")).getState();
+            case "cloudformation" -> service.updateEnvironment(scope.app(), scope.env(), "renamed", null, null).getState();
+            default -> throw new AssertionError(operation);
+        };
+        assertEquals("Deploying", state);
+        if (operation.equals("patch") || operation.equals("cloudformation")) {
+            assertEquals("renamed", service.getEnvironment(scope.app(), scope.env()).getName());
+        }
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> service.getDeployment(scope.app(), scope.env(), deployment.getDeploymentNumber())).getErrorCode(),
+                "an environment read must not complete a deployment whose monitor is unavailable");
+        service.advanceDeployments();
+        doReturn("monitor is ALARM").when(alarms).rollbackCause(null);
+        service.advanceDeployments();
+        assertEquals("RolledBack", environmentState(service, scope));
+        assertEquals("ROLLED_BACK", service.getDeployment(scope.app(), scope.env(), deployment.getDeploymentNumber()).getState());
+    }
+
+    @Test
+    void environmentStateFollowsItsLatestDeployment() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        String other = service.createEnvironment(scope.app(), Map.of("Name", "other")).getId();
+        assertEquals("ReadyForDeployment", environmentState(service, scope));
+
+        Deployment baking = deploy(service, scope, "1", scope.bake());
+        assertEquals("Deploying", environmentState(service, scope));
+        assertEquals(Map.of(scope.env(), "Deploying", other, "ReadyForDeployment"), listedStates(service, scope),
+                "each listed environment follows its own deployments");
+        assertEquals("Deploying", service.updateEnvironment(scope.app(), scope.env(), "renamed", null, null).getState(),
+                "an update answers the environment as GetEnvironment does");
+        assertEquals("Deploying", environmentState(service, scope));
+        assertEquals("Deploying", service.updateEnvironment(scope.app(), scope.env(), Map.of("Description", "patched")).getState());
+        service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+        assertEquals("RolledBack", environmentState(service, scope));
+
+        Deployment completed = deploy(service, scope, "2", scope.fast());
+        assertEquals("ReadyForDeployment", environmentState(service, scope));
+        assertEquals(Map.of(scope.env(), "ReadyForDeployment", other, "ReadyForDeployment"), listedStates(service, scope));
+        service.stopDeployment(scope.app(), scope.env(), completed.getDeploymentNumber(), true);
+        assertEquals("Reverted", environmentState(service, scope));
+
+        deploy(service, scope, "1", scope.bake());
+        assertEquals("Deploying", environmentState(service, scope));
+        deploy(service, scope, "2", scope.fast());
+        assertEquals("Deploying", environmentState(service, scope), "the earlier deployment is still baking");
+        close(first);
+
+        StorageFactory second = factory();
+        service = service(second, START.plusSeconds(120));
+        assertEquals("ReadyForDeployment", environmentState(service, scope), "the bake time has passed");
+        close(second);
     }
 
     @Test
@@ -611,6 +686,15 @@ class AppConfigDeploymentLifecycleTest {
         String fast = service.createDeploymentStrategy(Map.of("Name", "fast", "FinalBakeTimeInMinutes", 0)).getId();
         String bake = service.createDeploymentStrategy(Map.of("Name", "bake", "FinalBakeTimeInMinutes", 1)).getId();
         return new Scope(app, env, profile, fast, bake);
+    }
+
+    private static String environmentState(AppConfigService service, Scope scope) {
+        return service.getEnvironment(scope.app(), scope.env()).getState();
+    }
+
+    private static Map<String, String> listedStates(AppConfigService service, Scope scope) {
+        return service.listEnvironmentsPage(scope.app(), null, null).items().stream()
+                .collect(Collectors.toMap(Environment::getId, Environment::getState));
     }
 
     private Deployment deploy(AppConfigService service, Scope scope, String version, String strategy) {

@@ -14,9 +14,10 @@ import java.util.Set;
 @ApplicationScoped
 public class AppConfigTagHandler implements TagHandler {
     private static final Set<String> STORED_TYPES = Set.of(
-            "application", "environment", "configurationprofile", "deploymentstrategy");
+            AppConfigResourceType.APPLICATION.kind(), AppConfigResourceType.ENVIRONMENT.kind(),
+            AppConfigResourceType.CONFIGURATION_PROFILE.kind(), AppConfigResourceType.DEPLOYMENT_STRATEGY.kind());
     private static final Set<String> TOP_LEVEL_TYPES = Set.of(
-            "deploymentstrategy", "extension", "extensionassociation");
+            AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), "extension", "extensionassociation");
     private final AppConfigService service;
 
     @Inject
@@ -85,22 +86,24 @@ public class AppConfigTagHandler implements TagHandler {
         ResourceRef ref;
         if (parts.length == 2 && TOP_LEVEL_TYPES.contains(parts[0]) && !parts[1].isEmpty()) {
             ref = new ResourceRef(parts[0], null, parts[1]);
-        } else if (parts.length >= 2 && "application".equals(parts[0]) && !parts[1].isEmpty()) {
+        } else if (parts.length >= 2 && AppConfigResourceType.APPLICATION.kind().equals(parts[0]) && !parts[1].isEmpty()) {
             ref = switch (parts.length) {
-                case 2 -> new ResourceRef("application", null, parts[1]);
+                case 2 -> new ResourceRef(AppConfigResourceType.APPLICATION.kind(), null, parts[1]);
                 case 4 -> {
-                    if ((!"environment".equals(parts[2]) && !"configurationprofile".equals(parts[2]))
+                    if ((!AppConfigResourceType.ENVIRONMENT.kind().equals(parts[2])
+                            && !AppConfigResourceType.CONFIGURATION_PROFILE.kind().equals(parts[2]))
                             || parts[3].isEmpty()) {
                         throw new AwsException("BadRequestException", "Invalid resource ARN: " + arn, 400);
                     }
                     yield new ResourceRef(parts[2], parts[1], parts[3]);
                 }
                 case 6 -> {
-                    if (!"environment".equals(parts[2]) || !"deployment".equals(parts[4])
+                    if (!AppConfigResourceType.ENVIRONMENT.kind().equals(parts[2])
+                            || !AppConfigResourceType.DEPLOYMENT.kind().equals(parts[4])
                             || parts[3].isEmpty() || parts[5].isEmpty()) {
                         throw new AwsException("BadRequestException", "Invalid resource ARN: " + arn, 400);
                     }
-                    yield new ResourceRef("deployment", parts[1], parts[5]);
+                    yield new ResourceRef(AppConfigResourceType.DEPLOYMENT.kind(), parts[1], parts[5]);
                 }
                 default -> throw new AwsException("BadRequestException", "Invalid resource ARN: " + arn, 400);
             };

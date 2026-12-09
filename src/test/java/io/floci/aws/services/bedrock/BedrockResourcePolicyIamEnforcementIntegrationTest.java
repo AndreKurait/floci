@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,6 +38,32 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Test
+    void aBroadInferenceGrantCannotInvokeAnotherAccountsProfile() {
+        String userName = "bedrock-inference-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
+                cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "inference",
+                "{\"Version\":\"2012-10-17\",\"Statement\":["
+                        + "{\"Effect\":\"Allow\",\"Action\":\"bedrock:*\",\"Resource\":\"*\"}]}");
+        String authorization = auth(credentials.accessKeyId(), "bedrock");
+        String request = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}]}";
+        for (String model : List.of("amazon.nova-micro-v1:0", "example.unlisted-v1:0",
+                "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0")) {
+            given().contentType("application/json").header("Authorization", authorization).body(request)
+                    .when().post("/model/" + model + "/converse").then().statusCode(200)
+                    .body("output.message.role", equalTo("assistant"));
+        }
+        for (String kind : List.of("inference-profile", "application-inference-profile")) {
+            String foreign = "arn:aws:bedrock:us-east-1:111122223333:" + kind + "/us.amazon.nova-micro-v1:0";
+            for (String operation : List.of("converse", "invoke")) {
+                given().contentType("application/json").header("Authorization", authorization).body(request)
+                        .when().post("/model/" + foreign + "/" + operation).then().statusCode(403)
+                        .body("__type", equalTo("AccessDeniedException"));
+            }
+        }
+    }
 
     @Test
     void aDenyOnOneGuardrailRefusesThePolicyActionsOnItAndNotOnAnother() {
