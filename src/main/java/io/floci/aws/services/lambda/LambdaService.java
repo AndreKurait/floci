@@ -4442,7 +4442,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         if (ACCOUNT_ID_PATTERN.matcher(principal).matches()) {
             String partition = regionResolver.partitionForRegion(region);
-            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString());
+            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, IamResourceType.ROOT.prefix()).toString());
         }
         if (principal.contains(".")) {
             return Map.of("Service", principal);

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -42,7 +43,7 @@ public class CloudWatchLogsDestinationAccess {
         }
         String document = destination.getAccessPolicy();
         requireAccountPolicy(document);
-        String principal = new AwsArnUtils.Arn(logical.partition(), "iam", "", sourceAccount, "root").toString();
+        String principal = new AwsArnUtils.Arn(logical.partition(), "iam", "", sourceAccount, IamResourceType.ROOT.prefix()).toString();
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 Map.of(), logical.toString(), sourceRegion, sourceAccount, logical.accountId(),
                 "logs:PutSubscriptionFilter");

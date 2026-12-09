@@ -3,6 +3,7 @@ package io.floci.aws.services.dsql.dataplane;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -351,7 +352,7 @@ public class DsqlEndpoint {
             Admission refused = enforcement ? refusedByIam(accessKeyId, "dsql:" + needed, route, sourceIp) : null;
             return refused != null ? refused : new Admission(true, null, null, route,
                     iamService.resolvePrincipalArn(accessKeyId).orElseGet(() -> AwsArnUtils.Arn.global(
-                            AwsRegions.partitionFor(route.region()), "iam", route.accountId(), "root").toString()));
+                            AwsRegions.partitionFor(route.region()), "iam", route.accountId(), IamResourceType.ROOT.prefix()).toString()));
         });
         if (!identified.allowed()) {
             return identified;

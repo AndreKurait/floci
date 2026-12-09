@@ -75,7 +75,7 @@ public class VpcEndpointServicePermissionsDeserializer extends ValueDeserializer
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(principal);
         if ("iam".equals(arn.service())) {
-            if ("root".equals(arn.resource())) {
+            if (IamResourceType.ROOT.prefix().equals(arn.resource())) {
                 return "Account";
             }
             if (arn.resource().startsWith(IamResourceType.ROLE.prefix())) {

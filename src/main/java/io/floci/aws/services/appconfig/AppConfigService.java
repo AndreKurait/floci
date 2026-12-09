@@ -1511,21 +1511,21 @@ public class AppConfigService implements Resettable {
         if (applicationId != null) {
             requireApplicationById(applicationId);
         }
-        return switch (type) {
-            case "application" -> tagTarget(requireApplicationById(id), Application::getTags,
+        return switch (AppConfigResourceType.forKind(type)) {
+            case APPLICATION -> tagTarget(requireApplicationById(id), Application::getTags,
                     Application::setTags, applicationStore, id);
-            case "environment" -> tagTarget(environmentStore.get(id)
+            case ENVIRONMENT -> tagTarget(environmentStore.get(id)
                             .filter(value -> value.getApplicationId().equals(applicationId))
                             .orElseThrow(AppConfigService::missingTagResource),
                     Environment::getTags, Environment::setTags, environmentStore, id);
-            case "configurationprofile" -> tagTarget(profileStore.get(id)
+            case CONFIGURATION_PROFILE -> tagTarget(profileStore.get(id)
                             .filter(value -> value.getApplicationId().equals(applicationId))
                             .orElseThrow(AppConfigService::missingTagResource),
                     ConfigurationProfile::getTags, ConfigurationProfile::setTags, profileStore, id);
-            case "deploymentstrategy" -> tagTarget(strategyStore.get(id)
+            case DEPLOYMENT_STRATEGY -> tagTarget(strategyStore.get(id)
                             .orElseThrow(AppConfigService::missingTagResource),
                     DeploymentStrategy::getTags, DeploymentStrategy::setTags, strategyStore, id);
-            default -> throw missingTagResource();
+            case null, default -> throw missingTagResource();
         };
     }
 

@@ -2950,7 +2950,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
             setting.setConfiguration(DEFAULT_BLOCK_PUBLIC_ACCESS);
             setting.setCreationDateTime(now());
-            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
             blockPublicAccessStore.put(region, setting);
             return setting;
         });
@@ -2961,7 +2961,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
         setting.setConfiguration(configuration.toString());
         setting.setCreationDateTime(now());
-        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         blockPublicAccessStore.put(region, setting);
     }
 

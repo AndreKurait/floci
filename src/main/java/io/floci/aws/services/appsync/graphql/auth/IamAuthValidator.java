@@ -3,6 +3,7 @@ package io.floci.aws.services.appsync.graphql.auth;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.auth.SessionTokenCheck;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -96,7 +97,7 @@ public class IamAuthValidator {
         }
         String userArn = iamService.resolveCallerArn(accessKeyId).orElseGet(
                 () -> isEmulatorAllow(accessKeyId)
-                        ? AwsArnUtils.Arn.global(AwsRegions.partitionFor(info.region()), "iam", nullToEmpty(info.accountId()), "root").toString()
+                        ? AwsArnUtils.Arn.global(AwsRegions.partitionFor(info.region()), "iam", nullToEmpty(info.accountId()), IamResourceType.ROOT.prefix()).toString()
                         : null);
         if (userArn == null) {
             // resolveSecretKey already proved the key is registered, so this is unreachable for any

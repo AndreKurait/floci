@@ -3431,7 +3431,7 @@ public class IamQueryHandler {
         return Optional.ofNullable(accessKeyId)
                 .flatMap(iamService::resolveCallerArns)
                 .map(IamService.CallerArns::callerArn)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
     }
 
     /** An integer member on a delegation operation, refused with the code those operations model. */

@@ -92,7 +92,7 @@ public class CallerCallAuthorizer {
         AwsArnUtils.Arn principal = AwsArnUtils.parse(callerArn);
         AwsArnUtils.Arn resource = AwsArnUtils.parse(resourceArn);
         boolean localRoot = "test".equals(accessKey) && "iam".equals(principal.service())
-                && principal.region().isEmpty() && "root".equals(principal.resource());
+                && principal.region().isEmpty() && IamResourceType.ROOT.prefix().equals(principal.resource());
         if (!principal.partition().equals(partition) || !resource.partition().equals(partition)
                 || !principal.accountId().equals(account)
                 || (!localRoot && !iam.resolveAccountId(accessKey).filter(account::equals).isPresent())) {
@@ -113,7 +113,7 @@ public class CallerCallAuthorizer {
         }
         AwsArnUtils.Arn principal = AwsArnUtils.parse(callerArn);
         boolean localRoot = "test".equals(accessKey) && "iam".equals(principal.service())
-                && principal.region().isEmpty() && "root".equals(principal.resource());
+                && principal.region().isEmpty() && IamResourceType.ROOT.prefix().equals(principal.resource());
         if (!principal.partition().equals(AwsRegions.partitionFor(region))
                 || !principal.accountId().equals(account)
                 || (!localRoot && !iam.resolveAccountId(accessKey).filter(account::equals).isPresent())) {

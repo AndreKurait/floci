@@ -1066,7 +1066,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * beside it carry theirs from the lookup that resolved them.
      */
     private CallerArns accountRootArns(String accountId) {
-        String rootArn = AwsArnUtils.Arn.global(requestPartition(), "iam", accountId, "root").toString();
+        String rootArn = AwsArnUtils.Arn.global(requestPartition(), "iam", accountId, IamResourceType.ROOT.prefix()).toString();
         return CallerArns.accountRoot(rootArn, accountId)
                 .withOrganization(iamService.organizationContextOf(accountId).orElse(null));
     }

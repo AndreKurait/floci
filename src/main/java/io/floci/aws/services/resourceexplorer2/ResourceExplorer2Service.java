@@ -2,6 +2,7 @@ package io.floci.aws.services.resourceexplorer2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -201,7 +202,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
                 ResourceExplorer2ResourceType.VIEW.prefix() + DEFAULT_VIEW_NAME + "/" + viewId);
         View view = new View(viewArn, DEFAULT_VIEW_NAME, accountId,
-                regionResolver.buildGlobalArn("iam", accountId, "root"),
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 null,
                 List.of(new IncludedProperty("tags")),
                 new HashMap<>(), Instant.now());
@@ -355,7 +356,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         String accountId = regionResolver.getAccountId();
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
                 ResourceExplorer2ResourceType.VIEW.prefix() + viewName + "/" + UUID.randomUUID());
-        String effectiveScope = (scope != null) ? scope : regionResolver.buildGlobalArn("iam", accountId, "root");
+        String effectiveScope = (scope != null) ? scope : regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix());
         View view = new View(viewArn, viewName, accountId,
                 effectiveScope,
                 filters, includedProperties,
@@ -773,7 +774,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         String arn = regionResolver.buildArn("resource-explorer-2", region,
                 ResourceExplorer2ResourceType.MANAGED_VIEW.resource(name) + "/" + UUID.randomUUID());
         ManagedView view = new ManagedView(arn, name, trustedService, accountId,
-                regionResolver.buildGlobalArn("iam", accountId, "root"),
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 List.of(new IncludedProperty("tags")), Instant.now());
         managedViewStore.put(arn, view);
         return view;

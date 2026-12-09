@@ -3,6 +3,7 @@ package io.floci.aws.services.oam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -348,7 +349,7 @@ public class OamService implements StoredResourceArns {
             return false;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(value);
-        return account.equals(parsed.accountId()) && "root".equals(parsed.resource());
+        return account.equals(parsed.accountId()) && IamResourceType.ROOT.prefix().equals(parsed.resource());
     }
 
     private static boolean resourceMatches(JsonNode node, String arn) {

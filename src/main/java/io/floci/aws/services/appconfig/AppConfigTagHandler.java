@@ -17,7 +17,8 @@ public class AppConfigTagHandler implements TagHandler {
             AppConfigResourceType.APPLICATION.kind(), AppConfigResourceType.ENVIRONMENT.kind(),
             AppConfigResourceType.CONFIGURATION_PROFILE.kind(), AppConfigResourceType.DEPLOYMENT_STRATEGY.kind());
     private static final Set<String> TOP_LEVEL_TYPES = Set.of(
-            AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), "extension", "extensionassociation");
+            AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), AppConfigResourceType.EXTENSION.kind(),
+            AppConfigResourceType.EXTENSION_ASSOCIATION.kind());
     private final AppConfigService service;
 
     @Inject

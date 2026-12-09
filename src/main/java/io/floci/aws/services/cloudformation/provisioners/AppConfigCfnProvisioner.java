@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.appconfig.AppConfigResourceType;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -156,7 +157,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             snapshotBeforeUpdate(r, current);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
                 service.updateEnvironment(current.getApplicationId(), current.getId(), name, description, monitors);
-                service.setResourceTags("environment", current.getApplicationId(), current.getId(), tags);
+                service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(), current.getApplicationId(), current.getId(), tags);
             });
             return;
         }
@@ -201,7 +202,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 update.put("RetrievalRoleArn", retrievalRoleArn);
                 update.put("Validators", validators);
                 service.updateConfigurationProfile(current.getApplicationId(), current.getId(), update);
-                service.setResourceTags("configurationprofile", current.getApplicationId(), current.getId(), tags);
+                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), current.getApplicationId(), current.getId(), tags);
             });
             return;
         }
@@ -220,7 +221,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             snapshotBeforeUpdate(r, current);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
                 service.updateConfigurationProfile(current.getApplicationId(), current.getId(), request);
-                service.setResourceTags("configurationprofile", current.getApplicationId(), current.getId(), tags);
+                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), current.getApplicationId(), current.getId(), tags);
             });
             return;
         }
@@ -256,7 +257,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
                 service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes, growthFactor,
                         effectiveGrowthType);
-                service.setResourceTags("deploymentstrategy", null, id, tags);
+                service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, id, tags);
             });
             return;
         }
@@ -538,20 +539,20 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 Environment prior = MAPPER.treeToValue(snapshot, Environment.class);
                 service.updateEnvironment(prior.getApplicationId(), prior.getId(), prior.getName(),
                         prior.getDescription(), jsonValue(snapshot.get("Monitors")));
-                service.setResourceTags("environment", prior.getApplicationId(), prior.getId(), prior.getTags());
+                service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(), prior.getApplicationId(), prior.getId(), prior.getTags());
             }
             case PROFILE -> {
                 ConfigurationProfile prior = MAPPER.treeToValue(snapshot, ConfigurationProfile.class);
                 service.updateConfigurationProfile(prior.getApplicationId(), prior.getId(),
                         MAPPER.convertValue(snapshot, new TypeReference<>() {}));
-                service.setResourceTags("configurationprofile", prior.getApplicationId(), prior.getId(), prior.getTags());
+                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), prior.getApplicationId(), prior.getId(), prior.getTags());
             }
             case STRATEGY -> {
                 DeploymentStrategy prior = MAPPER.treeToValue(snapshot, DeploymentStrategy.class);
                 service.updateDeploymentStrategy(prior.getId(), prior.getDescription(),
                         prior.getDeploymentDurationInMinutes(), prior.getFinalBakeTimeInMinutes(),
                         prior.getGrowthFactor(), prior.getGrowthType());
-                service.setResourceTags("deploymentstrategy", null, prior.getId(), prior.getTags());
+                service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, prior.getId(), prior.getTags());
             }
             default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + resourceType);
         }

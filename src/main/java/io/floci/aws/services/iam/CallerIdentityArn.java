@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 
 /** The ARN a request's credentials act as, the one {@code GetCallerIdentity} reports for them. */
@@ -16,6 +17,6 @@ public final class CallerIdentityArn {
     public static String of(IamService iamService, RegionResolver regionResolver, String accessKeyId,
                             String accountId) {
         return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
     }
 }

@@ -191,7 +191,7 @@ final class DsqlClusterPolicies {
                     List<String> arns = new ArrayList<>();
                     for (String value : texts(type.getValue())) {
                         String arn = ACCOUNT_ID.matcher(value).matches()
-                                ? AwsArnUtils.Arn.global(partition, "iam", value, "root").toString() : value;
+                                ? AwsArnUtils.Arn.global(partition, "iam", value, IamResourceType.ROOT.prefix()).toString() : value;
                         boolean known = "*".equals(arn) || SESSION_ARN.matcher(arn).matches()
                                 || IAM_ARN.matcher(arn).matches() && principalExists.test(arn);
                         if (!known) {

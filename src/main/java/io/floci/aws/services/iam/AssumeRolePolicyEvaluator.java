@@ -121,7 +121,7 @@ public class AssumeRolePolicyEvaluator {
      * for {@code Fn::GetStackOutput}: Floci keeps no execution role or caller for a stack operation.
      */
     public boolean allowsAnyPrincipalOf(String trustPolicyDocument, String account, String partition) {
-        String root = AwsArnUtils.Arn.global(partition, "iam", account, "root").toString();
+        String root = AwsArnUtils.Arn.global(partition, "iam", account, IamResourceType.ROOT.prefix()).toString();
         if (allows(trustPolicyDocument, inOrganizationOf(IamService.CallerArns.accountRoot(root, account), account),
                 account, Map.of())) {
             return true;

@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -36,7 +37,7 @@ public class RequestCallerResolver {
     public CallerArns callerOf(String accessKeyId) {
         String accountId = regionResolver.getAccountId();
         return iamService.resolveCallerArns(accessKeyId)
-                .orElseGet(() -> CallerArns.accountRoot(regionResolver.buildGlobalArn("iam", accountId, "root"),
+                .orElseGet(() -> CallerArns.accountRoot(regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                                 accountId)
                         .withOrganization(iamService.organizationContextOf(accountId).orElse(null)));
     }

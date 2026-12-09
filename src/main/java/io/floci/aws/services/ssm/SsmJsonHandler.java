@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -296,7 +297,7 @@ public class SsmJsonHandler {
         String accountId = regionResolver == null ? ssmService.accountId() : regionResolver.getAccountId();
         RegionResolver callerRegions = regionResolver == null ? new RegionResolver(region, accountId) : regionResolver;
         String lastModifiedUser = iamService == null || requestContext == null
-                ? callerRegions.buildGlobalArn("iam", accountId, "root")
+                ? callerRegions.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix())
                 : CallerIdentityArn.of(iamService, callerRegions, requestContext.getAccessKeyId(), accountId);
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),

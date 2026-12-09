@@ -625,7 +625,7 @@ public class StsQueryHandler {
         String callerAccount = regionResolver.getAccountId();
         IamService.CallerArns caller = iamService.resolveCallerArns(callerAccessKeyId())
                 .orElseGet(() -> IamService.CallerArns.accountRoot(
-                                regionResolver.buildGlobalArn("iam", callerAccount, "root"), callerAccount)
+                                regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.ROOT.prefix()), callerAccount)
                         .withOrganization(iamService.organizationContextOf(callerAccount).orElse(null)));
         if (mfa.authenticatedAt() != null) {
             // A device this call presented is this request's own authentication, which is how a
@@ -1595,7 +1595,7 @@ public class StsQueryHandler {
         // The session is the member account's root user, bounded by the task policy. The origin is
         // the member account too: the privileged task is performed there, not where it was asked for.
         iamService.registerSession(accessKeyId, secretKey, sessionToken,
-                regionResolver.buildGlobalArn("iam", targetAccountId, "root"), expiration,
+                regionResolver.buildGlobalArn("iam", targetAccountId, IamResourceType.ROOT.prefix()), expiration,
                 taskPolicy.getVersions().get(taskPolicy.getDefaultVersionId()).getDocument(),
                 targetAccountId);
         LOG.debugv("Privileged session for {0} opened by {1} under {2}", targetAccountId, callerAccountId,
@@ -1840,7 +1840,7 @@ public class StsQueryHandler {
         // "For a role session, this is the ARN of the role": the principal's ARN, path included,
         // rather than the assumed-role session ARN
         String subject = iamService.resolvePrincipalArn(accessKeyId).orElseGet(() ->
-                regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), "root"));
+                regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), IamResourceType.ROOT.prefix()));
         String token = tokenIssuer.mint(
                 WebIdentityTokenIssuer.Algorithm.valueOf(params.getFirst("SigningAlgorithm")),
                 federation.get().getIssuerIdentifier(), subject, audiences(params),
