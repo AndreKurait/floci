@@ -59,7 +59,7 @@ final class DsqlClusterPolicies {
     /** Measured: a document without a Version is kept as the older one. */
     private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
-    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|"
+    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(" + IamResourceType.ROOT.prefix() + "|"
                     + IamResourceType.ROLE.prefix() + ".+|"
                     + IamResourceType.USER.prefix() + ".+)");
     /** A role session, which has no record to look up. */
