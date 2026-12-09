@@ -42,7 +42,7 @@ public class IotStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "domainconfiguration".equals(type) && names.size() == 1
+        return IotResourceType.DOMAIN_CONFIGURATION.stem().equals(type) && names.size() == 1
                 ? domainConfigurations.findArn(names.getFirst(), region) : Optional.empty();
     }
 

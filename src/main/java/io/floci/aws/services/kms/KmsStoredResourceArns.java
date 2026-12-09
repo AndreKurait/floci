@@ -41,7 +41,7 @@ public class KmsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
-        return "key".equals(type) && names.size() == 1
+        return KmsResourceType.KEY.stem().equals(type) && names.size() == 1
                 ? kms.findKeyArnOfAccount(names.getFirst(), account, region)
                 : Optional.empty();
     }

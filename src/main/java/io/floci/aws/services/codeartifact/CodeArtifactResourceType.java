@@ -6,7 +6,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum CodeArtifactResourceType implements ArnResourcePrefix {
     PACKAGE_GROUP("package-group/"),
     DOMAIN("domain/"),
-    REPOSITORY("repository/");
+    REPOSITORY("repository/"),
+    PACKAGE("package/");
 
     private final String prefix;
 

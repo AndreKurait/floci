@@ -31,7 +31,7 @@ public class BackupStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "framework".equals(type) && names.size() == 1
+        return BackupResourceType.FRAMEWORK.stem().equals(type) && names.size() == 1
                 ? frameworks.findFrameworkArn(names.getFirst(), region) : Optional.empty();
     }
 

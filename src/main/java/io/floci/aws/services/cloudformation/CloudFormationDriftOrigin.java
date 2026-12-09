@@ -59,7 +59,7 @@ record CloudFormationDriftOrigin(String parentId, String failure) {
                         || !current.getStackName().equals(change.getStackName())
                         || !entry.getKey().equals(change.getChangeSetName())
                         || !scoped(arn, account, region) || identity.length != 3
-                        || !"changeSet".equals(identity[0]) || !entry.getKey().equals(identity[1])
+                || !CloudFormationResourceType.CHANGE_SET.stem().equals(identity[0]) || !entry.getKey().equals(identity[1])
                         || identity[2].isEmpty() || change.getCreationTime() == null) {
                     return refused("Stored CREATE provenance does not match the stack lifetime");
                 }
@@ -105,7 +105,7 @@ record CloudFormationDriftOrigin(String parentId, String failure) {
         return scoped(arn, account, region) && account.equals(stack.getAccountId())
                 && region.equals(stack.getRegion()) && stack.getStackName() != null
                 && key.equals(account + ":" + region + ":" + stack.getStackName())
-                && identity.length == 3 && "stack".equals(identity[0])
+                && identity.length == 3 && CloudFormationResourceType.STACK.stem().equals(identity[0])
                 && stack.getStackName().equals(identity[1]) && !identity[2].isEmpty()
                 && stack.getCreationTime() != null;
     }

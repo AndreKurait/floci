@@ -5948,7 +5948,7 @@ public class CodeArtifactService implements Resettable {
 
     public synchronized void tagResource(String resourceArn, Map<String, String> newTags) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             String key = packageGroupKey(ref.region(), ref.domain(), ref.packageGroupPattern());
             PackageGroup g = requirePackageGroup(ref.owner(), key, ref.packageGroupPattern());
             g.setTags(validateTags(newTags, g.getTags(), ref.packageGroupPattern(), "package-group"));
@@ -5968,7 +5968,7 @@ public class CodeArtifactService implements Resettable {
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             String key = packageGroupKey(ref.region(), ref.domain(), ref.packageGroupPattern());
             PackageGroup g = requirePackageGroup(ref.owner(), key, ref.packageGroupPattern());
             Map<String, String> tags = new LinkedHashMap<>(g.getTags());
@@ -5994,7 +5994,7 @@ public class CodeArtifactService implements Resettable {
 
     public Map<String, String> listTagsForResource(String resourceArn) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             return requirePackageGroup(ref.owner(), packageGroupKey(ref.region(), ref.domain(),
                     ref.packageGroupPattern()), ref.packageGroupPattern()).getTags();
         }
@@ -6050,17 +6050,20 @@ public class CodeArtifactService implements Resettable {
         // end in a '/' component (a namespace-less format's pattern, e.g. "/python//requests$"),
         // which the default split() would otherwise silently drop.
         String[] parts = arn.resource().split("/", -1);
-        if (parts.length == 2 && "domain".equals(parts[0])) {
-            return new ResourceRef("domain", arn.region(), arn.accountId(), parts[1], null, null);
+        if (parts.length == 2 && CodeArtifactResourceType.DOMAIN.stem().equals(parts[0])) {
+            return new ResourceRef(CodeArtifactResourceType.DOMAIN.stem(), arn.region(), arn.accountId(),
+                    parts[1], null, null);
         }
-        if (parts.length == 3 && "repository".equals(parts[0])) {
-            return new ResourceRef("repository", arn.region(), arn.accountId(), parts[1], parts[2], null);
+        if (parts.length == 3 && CodeArtifactResourceType.REPOSITORY.stem().equals(parts[0])) {
+            return new ResourceRef(CodeArtifactResourceType.REPOSITORY.stem(), arn.region(), arn.accountId(),
+                    parts[1], parts[2], null);
         }
-        if (parts.length >= 3 && "package-group".equals(parts[0])) {
+        if (parts.length >= 3 && CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(parts[0])) {
             // The pattern's own literal '/' separators were split apart along with the ARN's;
             // rejoin everything after the domain and restore the pattern's leading '/'.
             String pattern = decodedPattern("/" + String.join("/", Arrays.asList(parts).subList(2, parts.length)));
-            return new ResourceRef("package-group", arn.region(), arn.accountId(), parts[1], null, pattern);
+            return new ResourceRef(CodeArtifactResourceType.PACKAGE_GROUP.stem(), arn.region(), arn.accountId(),
+                    parts[1], null, pattern);
         }
         throw validation("resourceArn must reference a domain, a repository, or a package group.");
     }
@@ -6081,7 +6084,7 @@ public class CodeArtifactService implements Resettable {
     public Optional<String> storedPackageGroupArn(String arn) {
         try {
             ResourceRef ref = parseResourceArn(arn);
-            if (!"package-group".equals(ref.type())) {
+        if (!CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
                 return Optional.empty();
             }
             return Optional.of(requirePackageGroup(ref.owner(), packageGroupKey(ref.region(), ref.domain(),
@@ -6103,7 +6106,8 @@ public class CodeArtifactService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        if (parts.length != 6 || !"package".equals(parts[0]) || parts[5].isEmpty() || parts[5].contains("*")) {
+        if (parts.length != 6 || !CodeArtifactResourceType.PACKAGE.stem().equals(parts[0])
+                || parts[5].isEmpty() || parts[5].contains("*")) {
             return Optional.empty();
         }
         String normalized = accountingPackageName(parts[3], parts[5]);
