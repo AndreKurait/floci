@@ -362,7 +362,7 @@ class AppConfigDeploymentLifecycleTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true,120", "false,60"})
+    @CsvSource({"true,60", "true,120", "false,60", "false,120"})
     void environmentSnapshotsRetainRestoredConfigurationInEitherDeploymentOrder(boolean newestFirst, long seconds) {
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenReturn(START);
