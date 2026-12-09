@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
@@ -11,6 +9,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.PublicApiProxySources;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -32,12 +31,19 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -66,6 +72,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final ContainerLifecycleManager lifecycle;
     private final ObjectMapper mapper;
     private final VpcAwsApiBridge awsApi;
+    private final ContainerReachableEndpoint reachable;
     private final Map<String, Endpoint> endpoints = new LinkedHashMap<>();
     private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, NatRuntime> nats = new LinkedHashMap<>();
@@ -88,6 +95,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         this.lifecycle = lifecycle;
         this.mapper = mapper;
         this.awsApi = new VpcAwsApiBridge(config, docker, containers, lifecycle, mapper, endpoint, publicSources);
+        this.reachable = endpoint;
     }
 
     VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
@@ -161,6 +169,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
                 }
                 endpoint.publicAddress = previous.publicAddress;
+                endpoint.gatewayDevice = previous.gatewayDevice;
             }
             endpoints.put(key, endpoint);
             run(helper, VpcRoutingCommands.endpointGuard());
@@ -344,6 +353,29 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 ? Optional.ofNullable(address.dnsTransport) : Optional.empty();
     }
 
+    public Optional<String> publicFrontendIpv6Transport(String account, String region, String eni, String helper) {
+        String key = key(account, region, eni);
+        PublicAddress address = publicAddresses.get(key);
+        if (address == null || !helper.equals(address.namespace.id()) || unavailableNamespaces.contains(helper)) {
+            return Optional.empty();
+        }
+        String ipv6 = address.externalIpv6;
+        String ipv4 = address.externalTransport;
+        if (ipv6 == null || ipv4 == null) {
+            return Optional.empty();
+        }
+        try {
+            InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
+            boolean attached = Boolean.TRUE.equals(inspection.getState().getRunning()) && inspection.getNetworkSettings().getNetworks()
+                    .values().stream().anyMatch(network -> ipv4.equals(network.getIpAddress())
+                            && sameIpv6(ipv6, network.getGlobalIPv6Address()));
+            return attached && publicAddresses.get(key) == address && !unavailableNamespaces.contains(helper)
+                    && ipv6.equals(address.externalIpv6) ? Optional.of(ipv6) : Optional.empty();
+        } catch (NotFoundException absent) {
+            return Optional.empty();
+        }
+    }
+
     /** Publishes only an exact owner's listening ports; native subnet routes and security groups still apply. */
     public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
                                                        Set<Integer> ports) {
@@ -357,6 +389,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
      */
     public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
                                                         Set<Integer> ports, String externalTransport) {
+        publishFrontendListeners(account, region, eni, helper, ports, externalTransport, null);
+    }
+
+    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
+                                                       Set<Integer> ports, String externalTransport, String externalIpv6) {
         requireActive();
         String identity = key(account, region, eni);
         PublicAddress address = publicAddresses.get(identity);
@@ -374,18 +411,30 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalArgumentException("External frontend must use its own observed control transport");
             }
             long matches = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values()
-                    .stream().filter(network -> literal.equals(network.getIpAddress())).count();
+                    .stream().filter(network -> literal.equals(network.getIpAddress())
+                            && (externalIpv6 == null || sameIpv6(externalIpv6, network.getGlobalIPv6Address()))).count();
             if (matches != 1) {
                 throw new IllegalStateException("External frontend transport does not identify one owned interface");
             }
             externalDevice = deviceFor(helper, literal);
         }
+        if (externalIpv6 != null && (externalTransport == null
+                || !sameIpv6(externalIpv6, endpoint.identity.transportIpv6Address()))) {
+            throw new IllegalArgumentException("External IPv6 listener must use its registered helper transport");
+        }
         address.listeners = VpcFrontendIngress.checkedPorts(ports);
         address.dnsTransport = null;
         address.externalTransport = externalTransport;
         address.externalDevice = externalDevice;
+        address.externalIpv6 = externalIpv6;
         reconcile();
         address.dnsTransport = externalTransport == null ? address.transport : externalTransport;
+    }
+
+    private static boolean sameIpv6(String address, String observed) {
+        return observed != null && !observed.isBlank()
+                && InetAddress.ofLiteral(address) instanceof Inet6Address ip
+                && ip.equals(InetAddress.ofLiteral(observed));
     }
 
     /** Create holds the native EIP and private address before attaching the runtime. */
@@ -736,6 +785,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 denied.add(destination.address());
             }
         }
+        List<VpcRoutingCommands.GatewayApi> gateway = List.of();
         if (awsApi.enabled()) {
             for (String apiAddress : awsApi.destinations()) {
                 int previous = hops.size();
@@ -749,6 +799,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
                 if (hops.size() == previous) {
                     denied.add(apiAddress);
+                }
+            }
+            gateway = gatewayApi(endpoint, topology);
+            for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
+                String address = VpcRouteSelection.gatewayAddress(service);
+                if (gateway.stream().noneMatch(route -> route.address().equals(address))) {
+                    denied.add(address);
                 }
             }
         }
@@ -776,7 +833,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             List<VpcFrontendIngress.Decision> decisions = VpcFrontendIngress.decisions(vpc, routes, topology.gateways);
             frontends.add(new VpcFrontendIngress(own.transport, own.device, own.listeners, decisions));
             if (own.externalTransport != null) {
-                frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions));
+                VpcFrontendIngress.Ipv6 ipv6 = own.externalIpv6 == null ? null : VpcFrontendIngress.Ipv6.fromRoutes(
+                        own.externalIpv6, vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
+                        topology.gateways, prefix -> ec2.getManagedPrefixListEntries(region, prefix, null)
+                                .stream().map(PrefixListEntry::getCidr).toList());
+                frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions, ipv6));
             }
         }
         List<String> publicIngressDevices = nativeAddress == null ? List.of()
@@ -787,7 +848,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
-                identity.controlListeners(), directApi, frontends, instanceIngress);
+                identity.controlListeners(), directApi, frontends, instanceIngress, localIpv6Routes(region, vpc));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
@@ -797,7 +858,106 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (nativeAddress != null) {
             script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
         }
+        if (endpoint.gatewayDevice != null) {
+            script += VpcRoutingCommands.gatewayApi(identity.logicalAddress(), identity.transportAddress(),
+                    endpoint.gatewayDevice, gateway);
+        }
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
+    }
+
+    /**
+     * The Gateway endpoint services serving an ENI's subnet now. Read without the routing monitor,
+     * because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> gatewayEndpointServices(String account, String region, String vpc, String eni) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> {
+                NetworkInterface current = ec2.describeNetworkInterfaces(account, region, List.of(eni), Map.of())
+                        .networkInterfaces().getFirst();
+                return vpc.equals(current.getVpcId()) ? VpcRouteSelection.gatewayServices(region, vpc,
+                        current.getSubnetId(), ec2.describeRouteTables(region, List.of(), Map.of()),
+                        ec2.describeVpcEndpoints(region, List.of(), Map.of())) : Set.<String>of();
+            });
+        } catch (RuntimeException failure) {
+            LOG.debugv("Gateway endpoint services unavailable for {0}: {1}", eni, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * The private DNS names of the Interface endpoints that serve every client in this VPC now. Read without the
+     * routing monitor, because DNS asks per query; empty when routing is off or the topology cannot be read.
+     */
+    public Set<String> interfaceEndpointNames(String account, String region, String vpc) {
+        if (!enabled() || !awsApi.enabled()) {
+            return Set.of();
+        }
+        try {
+            return RequestScopes.callAs(account, region, () -> VpcRouteSelection.interfaceEndpointNames(region, vpc,
+                    ec2.describeVpcEndpoints(region, List.of(), Map.of())));
+        } catch (RuntimeException failure) {
+            LOG.debugv("Interface endpoint names unavailable for {0}: {1}", vpc, failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
+     * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
+     */
+    private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
+                endpoint.subnet, topology.tables, topology.vpcEndpoints);
+        String transport = identity.transportAddress();
+        if (services.isEmpty() || transport == null || transport.contains(":")
+                || transport.equals(identity.logicalAddress())) {
+            return List.of();
+        }
+        EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
+        String upstream = routing.publicAwsApiUpstreamHost().map(VpcRouteSelection::ipv4).orElse(null);
+        String emulator = emulatorBackend();
+        String httpAddress = upstream != null ? upstream : emulator;
+        int httpPort = upstream != null ? routing.publicAwsApiUpstreamHttpPort()
+                : reachable == null ? 0 : reachable.port();
+        String httpsAddress = routing.publicAwsApiNativeHttps() ? emulator : httpAddress;
+        int httpsPort = routing.publicAwsApiNativeHttps() ? config.tls().awsHttpsPort()
+                : upstream != null ? routing.publicAwsApiUpstreamHttpsPort() : httpPort;
+        List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
+                .getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> transport.equals(network.getIpAddress())).toList();
+        Map<String, Network.ContainerNetworkConfig> members = attachments.size() != 1 ? null
+                : docker.inspectNetworkCmd().withNetworkId(attachments.getFirst().getNetworkID()).exec()
+                        .getContainers();
+        for (String backend : new String[]{httpAddress, httpsAddress}) {
+            if (backend == null || backend.equals(transport) || members == null || members.values().stream()
+                    .map(Network.ContainerNetworkConfig::getIpv4Address)
+                    .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
+                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}'s"
+                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
+                return List.of();
+            }
+        }
+        if (endpoint.gatewayDevice == null) {
+            endpoint.gatewayDevice = deviceFor(endpoint.helper, transport);
+        }
+        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
+                VpcRouteSelection.gatewayAddress(service), httpAddress, httpPort, httpsAddress, httpsPort)).toList();
+    }
+
+    /** The emulator listener the public API bridge forwards to, when it is a literal IPv4 address. */
+    private String emulatorBackend() {
+        if (reachable == null) {
+            return null;
+        }
+        try {
+            return VpcRouteSelection.ipv4(URI.create(reachable.baseUrl(false)).getHost());
+        } catch (IllegalArgumentException notLiteral) {
+            return null;
+        }
     }
 
     private VpcRoutingCommands.NativeApi nativePublicApi(Endpoint endpoint) {
@@ -923,7 +1083,22 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private Topology topology(String region) {
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
                 ec2.describeNatGateways(region, List.of(), Map.of()),
-                ec2.describeInternetGateways(region, List.of(), Map.of()));
+                ec2.describeInternetGateways(region, List.of(), Map.of()),
+                ec2.describeVpcEndpoints(region, List.of(), Map.of()));
+    }
+
+    /** The VPC's associated IPv6 CIDR blocks, which its local route covers; none for an IPv4-only VPC. */
+    private List<String> localIpv6Routes(String region, String vpc) {
+        if (!config.services().ec2().guestIpv6()) {
+            return List.of();
+        }
+        return ec2.describeVpcs(region, List.of(vpc), Map.of()).stream()
+                .flatMap(found -> found.getIpv6CidrBlockAssociationSet().stream())
+                .filter(association -> "associated".equals(association.getIpv6CidrBlockState()))
+                .map(association -> association.getIpv6CidrBlock())
+                .filter(block -> block != null && block.contains(":"))
+                .map(block -> CidrCanonicalizer.canonicalize(block).orElseThrow())
+                .distinct().sorted().toList();
     }
 
     private Cidr4 vpcCidr(String account, String region, String vpc) {
@@ -988,8 +1163,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             List<String> matches = new ArrayList<>();
             for (JsonNode device : mapper.readTree(result.stdout())) {
                 for (JsonNode value : device.path("addr_info")) {
-                    if (literal.equals(value.path("local").asText())) {
-                        matches.add(VpcRoutingCommands.device(device.path("ifname").asText()));
+                    if (literal.equals(value.path("local").asString())) {
+                        matches.add(VpcRoutingCommands.device(device.path("ifname").asString()));
                     }
                 }
             }
@@ -997,7 +1172,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalStateException("Native address is absent or ambiguous inside its namespace: " + literal);
             }
             return matches.getFirst();
-        } catch (IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException("Cannot decode namespace addresses", failure);
         }
     }
@@ -1171,7 +1346,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways) {}
+    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
+                            List<VpcEndpoint> vpcEndpoints) {}
 
     private record EndpointPolicy(Endpoint endpoint, String script) {}
 
@@ -1187,6 +1363,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         final List<String> resolvers;
         String applied;
         NativePublicAddress publicAddress;
+        /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */
+        String gatewayDevice;
 
         Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
                  String privateDevice, List<String> resolvers) {
@@ -1203,9 +1381,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         final NetworkNamespaceLease namespace;
         String transport;
         String device;
-        String externalTransport;
+        volatile String externalTransport;
         String externalDevice;
         volatile String dnsTransport;
+        volatile String externalIpv6;
         Set<Integer> listeners = Set.of();
 
         PublicAddress(String address, NetworkNamespaceLease namespace) {
