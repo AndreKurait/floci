@@ -65,6 +65,33 @@ class KmsIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "true,true", "false,false", "\"yes\",true", "\"NO\",false",
+            "\"1\",true", "\"0\",false", "null,false"
+    })
+    void createKeyReadsMultiRegionThroughTheAwsBooleanDeserializer(String value, boolean expected) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "1.5", "[]", "{}", "\"maybe\"", "\" yes \""})
+    void createKeyRejectsMultiRegionValuesTheAwsBooleanDeserializerRefuses(String value) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
+
     /** CreateKey reads MultiRegion as KMS's deserializer reads a boolean, the reading its IAM condition key has. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
@@ -1306,10 +1333,12 @@ class KmsIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("NotFoundException"))
                 .body("message", equalTo("Alias " + ownerAliasArn + " is not found."));
+        // Another account's existing key, with no grant to this caller: AWS refuses access to it
+        // (only a grant can admit it here, as no key policy is evaluated).
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(ownerKeyArn)).then()
                 .statusCode(400)
-                .body("__type", equalTo("NotFoundException"))
-                .body("message", equalTo("Key '" + ownerKeyArn + "' does not exist"));
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("kms:DescribeKey on resource: " + ownerKeyArn));
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(callerAliasArn)).then()
                 .statusCode(200)
                 .body("KeyMetadata.Arn", equalTo(callerKeyArn));
