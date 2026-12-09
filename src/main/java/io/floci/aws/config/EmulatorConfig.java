@@ -976,6 +976,7 @@ public interface EmulatorConfig {
         IdentityStoreServiceConfig identitystore();
         BudgetsServiceConfig budgets();
         Inspector2ServiceConfig inspector2();
+        InspectorScanServiceConfig inspectorScan();
         SecurityHubServiceConfig securityhub();
         DetectiveServiceConfig detective();
         ServiceQuotasServiceConfig servicequotas();
@@ -1155,6 +1156,11 @@ public interface EmulatorConfig {
     }
 
     interface Inspector2ServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface InspectorScanServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

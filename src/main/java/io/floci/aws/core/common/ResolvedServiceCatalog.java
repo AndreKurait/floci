@@ -53,6 +53,7 @@ import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
+import io.floci.aws.services.inspectorscan.InspectorScanController;
 import io.floci.aws.services.iot.IotAuthorizerController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
@@ -680,6 +681,11 @@ public class ResolvedServiceCatalog {
                 descriptor("inspector2", "inspector2", config.services().inspector2().enabled(), true,
                         "inspector2", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector2"), Set.of(), Set.of(Inspector2Controller.class))
+                        .withRequiredRestAuthentication(),
+                descriptor("inspector-scan", "inspector-scan", config.services().inspectorScan().enabled(), true,
+                        null, null, 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector-scan"), Set.of(),
+                        Set.of(InspectorScanController.class))
                         .withRequiredRestAuthentication(),
                 descriptor("securityhub", "securityhub", config.services().securityhub().enabled(), true,
                         "securityhub", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,

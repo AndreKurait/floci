@@ -1324,6 +1324,8 @@ floci:
       enabled: true
     inspector2:
       enabled: true
+    inspector-scan:
+      enabled: true
     securityhub:
       enabled: true
     detective:

@@ -133,6 +133,7 @@ nav:
     - AWS Budgets: services/budgets.md
     - Amazon Macie: services/macie2.md
     - Amazon Inspector: services/inspector2.md
+    - Amazon Inspector Scan: services/inspector-scan.md
     - Security Hub: services/securityhub.md
     - Amazon Detective: services/detective.md
     - Amazon Verified Permissions: services/verifiedpermissions.md
