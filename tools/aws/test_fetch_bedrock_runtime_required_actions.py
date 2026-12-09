@@ -17,10 +17,7 @@ REFERENCE = {
     "Actions": [{"Name": name} for name in ("ApplyGuardrail", "InvokeModel", "InvokeTool", "RetrieveAndGenerate")],
     "Operations": [
         operation("Converse", "ApplyGuardrail", "InvokeModel", "InvokeTool"),
-        # An operation of its own action's name, one listed with one action, and one of another client have no page
-        # read.
-        operation("InvokeModel", "ApplyGuardrail", "InvokeModel"),
-        operation("InvokeModelWithBidirectionalStream", "InvokeModel"),
+        # Operations from another client have no runtime page read.
         operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "InvokeModel", client="bedrock-agent-runtime"),
     ],
 }
@@ -46,6 +43,22 @@ def test_the_action_an_operation_requires_is_read_with_its_sentence():
                     "target and the project.",
         "action": "bedrock:InvokeModel"}]
     assert f.operations(REFERENCE) == ["Converse"]
+
+
+def test_an_operation_with_its_own_action_still_contributes_its_inference_target_note():
+    reference = {**REFERENCE, "Operations": [
+        *REFERENCE["Operations"], operation("InvokeModel", "ApplyGuardrail", "InvokeModel"),
+        operation("InvokeModelWithBidirectionalStream", "InvokeModel")]}
+    built = f.build(reference, {"Converse": page(REQUIRES, DENY), "InvokeModel": page(DENY),
+                               "InvokeModelWithBidirectionalStream": page(DENY)})
+    assert f.operations(reference) == ["Converse"]
+    assert f.specified_operations(reference) == ["Converse", "InvokeModel", "InvokeModelWithBidirectionalStream"]
+    assert [row["operation"] for row in built["required"]] == ["Converse"]
+    assert [row["operation"] for row in built["omitted"]] == ["Converse"]
+    assert [row["operation"] for row in built["specified"]] == [
+        "Converse", "InvokeModel", "InvokeModelWithBidirectionalStream"]
+    assert built["specified"][1]["member"] == "modelId"
+    assert built["specified"][1]["actions"] == ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
 
 
 def test_what_a_request_leaving_a_member_out_acts_on_is_read_with_its_sentence():

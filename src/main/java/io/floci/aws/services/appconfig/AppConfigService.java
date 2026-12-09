@@ -284,7 +284,7 @@ public class AppConfigService implements Resettable {
      * deployment states are.
      */
     private Environment withState(Environment env, List<Deployment> deployments) {
-        List<Deployment> current = deployments.stream().map(this::refreshDeployment).toList();
+        List<Deployment> current = deployments.stream().map(this::environmentDeployment).toList();
         String state = READY_FOR_DEPLOYMENT;
         if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
             state = "Deploying";
@@ -303,6 +303,16 @@ public class AppConfigService implements Resettable {
         Environment answer = copy(env);
         answer.setState(state);
         return answer;
+    }
+
+    private Deployment environmentDeployment(Deployment deployment) {
+        try {
+            return refreshDeployment(deployment);
+        } catch (AwsException failure) {
+            LOG.debugv(failure, "Retaining deployment {0} state for environment response: {1}",
+                    deployment.getDeploymentNumber(), failure.getMessage());
+            return deployment;
+        }
     }
 
     public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier) {
@@ -394,7 +404,7 @@ public class AppConfigService implements Resettable {
             environment.setMonitors(checked);
         }
         environmentStore.putAllAtomically(Map.of(environmentId, environment));
-        return environment;
+        return withState(environment);
     }
 
     /**

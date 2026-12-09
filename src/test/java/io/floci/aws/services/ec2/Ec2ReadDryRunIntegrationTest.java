@@ -87,6 +87,7 @@ class Ec2ReadDryRunIntegrationTest {
             "DescribeInstanceTypeOfferings|MaxResults=abc",
             "DescribeInstances|MaxResults=abc",
             "DescribeTags|MaxResults=abc",
+            "DescribeVolumes|MaxResults=abc",
             "GetManagedPrefixListEntries|PrefixListId=pl-xyz&TargetVersion=abc"
     })
     void aDryRunWithAnIntegerThatIsNotAnIntegerIsRefusedAsTheRealCallIs(String action, String query) {

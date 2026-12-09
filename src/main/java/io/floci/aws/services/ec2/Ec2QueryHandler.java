@@ -7931,10 +7931,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVolumes(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         List<String> ids = getList(p, "VolumeId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         Integer maxResults = parseOptionalInt(p.getFirst("MaxResults"), "MaxResults");
+        checkDryRun(p);
         VolumeListResult result = service.describeVolumes(region, ids, filters, maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVolumesResponse", AwsNamespaces.EC2)
