@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -11,6 +12,9 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
@@ -136,13 +140,30 @@ class ResourcePolicyProvidersIntegrationTest {
     @Test
     void cloudWatchLogsSuppliesADestinationsPolicy() {
         String destination = name("destination");
-        String arn = json("logs", "Logs_20140328.PutDestination", "1.1", Map.of("destinationName", destination,
-                "targetArn", "arn:aws:kinesis:" + REGION + ":" + OWNER + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + OWNER + ":role/logs")).extract().path("destination.arn");
-        String sid = sid();
-        json("logs", "Logs_20140328.PutDestinationPolicy", "1.1", Map.of("destinationName", destination,
-                "accessPolicy", policy(sid, "logs:PutSubscriptionFilter", arn)));
-        assertSupplied(arn, sid);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), OWNER, Region.US_EAST_1);
+             KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), OWNER, Region.US_EAST_1)) {
+            String stream = name("logs-stream");
+            String role = name("logs-role");
+            kinesis.createStream(b -> b.streamName(stream).shardCount(1));
+            String streamArn = kinesis.describeStreamSummary(b -> b.streamName(stream))
+                    .streamDescriptionSummary().streamARN();
+            String trust = objectMapper.writeValueAsString(Map.of("Version", "2012-10-17",
+                    "Statement", List.of(Map.of("Effect", "Allow",
+                            "Principal", Map.of("Service", "logs.amazonaws.com"),
+                            "Action", "sts:AssumeRole"))));
+            String roleArn = iam.createRole(b -> b.roleName(role).assumeRolePolicyDocument(trust)).role().arn();
+            String delivery = objectMapper.writeValueAsString(Map.of("Version", "2012-10-17",
+                    "Statement", List.of(Map.of("Effect", "Allow", "Action", "kinesis:PutRecord",
+                            "Resource", streamArn))));
+            iam.putRolePolicy(b -> b.roleName(role).policyName("delivery").policyDocument(delivery));
+
+            String arn = json("logs", "Logs_20140328.PutDestination", "1.1", Map.of("destinationName", destination,
+                    "targetArn", streamArn, "roleArn", roleArn)).extract().path("destination.arn");
+            String sid = sid();
+            json("logs", "Logs_20140328.PutDestinationPolicy", "1.1", Map.of("destinationName", destination,
+                    "accessPolicy", policy(sid, "logs:PutSubscriptionFilter", arn)));
+            assertSupplied(arn, sid);
+        }
     }
 
     @Test
