@@ -57,8 +57,8 @@ REFERENCE_PAGE = "https://docs.aws.amazon.com/aws-managed-policy/latest/referenc
 # entities that already had it, so a policy Floci already served stays in the catalog once the
 # dataset deprecates it: dropping it would break the attachments stored for it. Floci resolved
 # AWSLambdaFullAccess before the catalog was generated (#2194); the dataset deprecated the two
-# AWS IoT Events policies after Floci had vendored them.
-RETAINED = ("AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess", "AWSLambdaFullAccess")
+# AWS IoT Events policies and the SMS service role after Floci had vendored them.
+RETAINED = ("AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess", "AWSLambdaFullAccess", "AWSServiceRoleForSMS")
 
 HEADER = """\
 # AWS managed policy catalog.

@@ -1,18 +1,18 @@
 {
   "AIDevOpsAgentAccessPolicy": {
-    "defaultVersionId": "v11",
+    "defaultVersionId": "v17",
     "createDate": "2026-03-26T03:42:00Z",
-    "updateDate": "2026-09-24T20:57:09Z"
+    "updateDate": "2026-11-30T20:27:07Z"
   },
   "AIDevOpsAgentActionsPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-06-23T22:27:00Z",
-    "updateDate": "2026-08-19T22:47:28Z"
+    "updateDate": "2026-11-30T21:37:08Z"
   },
   "AIDevOpsAgentFullAccess": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2026-03-26T03:42:00Z",
-    "updateDate": "2026-06-26T23:57:19Z"
+    "updateDate": "2026-11-20T22:47:06Z"
   },
   "AIDevOpsAgentReadOnlyAccess": {
     "defaultVersionId": "v2",
@@ -30,9 +30,14 @@
     "updateDate": "2026-10-13T20:37:07Z"
   },
   "AIDevOpsOperatorAppAccessPolicy": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v13",
     "createDate": "2026-03-26T03:42:00Z",
-    "updateDate": "2026-09-10T17:47:07Z"
+    "updateDate": "2026-11-11T18:07:08Z"
+  },
+  "AIDevOpsOrganizationsAccessPolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-06T22:07:08Z",
+    "updateDate": "2026-11-06T22:07:08Z"
   },
   "AIDevOpsReleaseManagementVPCPolicy": {
     "defaultVersionId": "v1",
@@ -104,6 +109,26 @@
     "createDate": "2024-11-16T00:25:12Z",
     "updateDate": "2024-11-16T00:25:12Z"
   },
+  "AWSAPIPortalServiceRolePolicy": {
+    "defaultVersionId": "v2",
+    "createDate": "2026-11-17T23:37:00Z",
+    "updateDate": "2026-11-19T17:27:08Z"
+  },
+  "AWSAccountAccessManagerAdministrator": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-18T21:37:09Z",
+    "updateDate": "2026-11-18T21:37:09Z"
+  },
+  "AWSAccountAccessManagerEntitlementManager": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-18T21:37:08Z",
+    "updateDate": "2026-11-18T21:37:08Z"
+  },
+  "AWSAccountAccessManagerReadOnlyAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-18T21:27:08Z",
+    "updateDate": "2026-11-18T21:27:08Z"
+  },
   "AWSAccountActivityAccess": {
     "defaultVersionId": "v3",
     "createDate": "2015-02-06T18:41:00Z",
@@ -120,9 +145,9 @@
     "updateDate": "2021-09-30T23:29:53Z"
   },
   "AWSAccountSettingsManagementRole": {
-    "defaultVersionId": "v11",
+    "defaultVersionId": "v13",
     "createDate": "2025-12-11T17:49:00Z",
-    "updateDate": "2026-09-30T19:27:08Z"
+    "updateDate": "2026-10-29T17:37:08Z"
   },
   "AWSAccountUsageReportAccess": {
     "defaultVersionId": "v1",
@@ -130,9 +155,9 @@
     "updateDate": "2015-02-06T18:41:19Z"
   },
   "AWSAgentRegistryServiceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-08-06T14:27:00Z",
-    "updateDate": "2026-08-21T16:57:22Z"
+    "updateDate": "2026-12-01T12:47:07Z"
   },
   "AWSAgentlessDiscoveryService": {
     "defaultVersionId": "v2",
@@ -345,7 +370,7 @@
     "updateDate": "2026-02-12T18:00:41Z"
   },
   "AWSApplicationMigrationFSxProxyPolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2026-05-31T13:12:00Z",
     "updateDate": "2026-10-25T09:47:07Z"
   },
@@ -355,9 +380,9 @@
     "updateDate": "2026-05-31T13:27:13Z"
   },
   "AWSApplicationMigrationFullAccess": {
-    "defaultVersionId": "v14",
+    "defaultVersionId": "v16",
     "createDate": "2021-04-07T06:56:00Z",
-    "updateDate": "2026-08-03T10:57:21Z"
+    "updateDate": "2026-12-08T11:57:07Z"
   },
   "AWSApplicationMigrationMGHAccess": {
     "defaultVersionId": "v1",
@@ -370,14 +395,14 @@
     "updateDate": "2026-02-12T17:58:53Z"
   },
   "AWSApplicationMigrationNetworkMigrationMultiAccount": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2025-11-10T09:04:00Z",
-    "updateDate": "2026-09-15T13:17:07Z"
+    "updateDate": "2026-11-10T08:47:08Z"
   },
   "AWSApplicationMigrationReadOnlyAccess": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2021-04-07T07:15:00Z",
-    "updateDate": "2026-07-01T14:57:15Z"
+    "updateDate": "2026-11-09T08:37:08Z"
   },
   "AWSApplicationMigrationReplicationServerPolicy": {
     "defaultVersionId": "v2",
@@ -385,9 +410,9 @@
     "updateDate": "2026-05-31T13:27:26Z"
   },
   "AWSApplicationMigrationSSMAccess": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2022-11-27T09:29:00Z",
-    "updateDate": "2026-02-12T18:00:51Z"
+    "updateDate": "2026-11-09T08:37:07Z"
   },
   "AWSApplicationMigrationServiceEc2InstancePolicy": {
     "defaultVersionId": "v2",
@@ -475,9 +500,9 @@
     "updateDate": "2022-11-10T22:48:05Z"
   },
   "AWSBackupFullAccess": {
-    "defaultVersionId": "v30",
+    "defaultVersionId": "v32",
     "createDate": "2019-11-18T22:21:00Z",
-    "updateDate": "2026-02-12T18:02:46Z"
+    "updateDate": "2026-11-29T18:17:07Z"
   },
   "AWSBackupGatewayServiceRolePolicyForVirtualMachineMetadataSync": {
     "defaultVersionId": "v1",
@@ -490,9 +515,9 @@
     "updateDate": "2026-02-12T17:59:22Z"
   },
   "AWSBackupOperatorAccess": {
-    "defaultVersionId": "v28",
+    "defaultVersionId": "v30",
     "createDate": "2019-11-18T22:23:00Z",
-    "updateDate": "2026-02-12T17:59:22Z"
+    "updateDate": "2026-11-29T18:17:07Z"
   },
   "AWSBackupOrganizationAdminAccess": {
     "defaultVersionId": "v3",
@@ -520,9 +545,14 @@
     "updateDate": "2020-05-12T17:37:29Z"
   },
   "AWSBackupServiceRolePolicyForBackup": {
-    "defaultVersionId": "v30",
+    "defaultVersionId": "v31",
     "createDate": "2019-01-10T21:01:00Z",
-    "updateDate": "2026-02-23T19:42:11Z"
+    "updateDate": "2026-11-29T18:17:08Z"
+  },
+  "AWSBackupServiceRolePolicyForBackupAppliance": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T18:27:08Z",
+    "updateDate": "2026-11-29T18:27:08Z"
   },
   "AWSBackupServiceRolePolicyForIndexing": {
     "defaultVersionId": "v3",
@@ -535,9 +565,9 @@
     "updateDate": "2026-02-12T18:03:10Z"
   },
   "AWSBackupServiceRolePolicyForRestores": {
-    "defaultVersionId": "v36",
+    "defaultVersionId": "v37",
     "createDate": "2019-01-12T00:23:00Z",
-    "updateDate": "2026-08-27T23:57:07Z"
+    "updateDate": "2026-11-29T18:17:07Z"
   },
   "AWSBackupServiceRolePolicyForS3Backup": {
     "defaultVersionId": "v5",
@@ -555,9 +585,9 @@
     "updateDate": "2026-02-12T18:00:45Z"
   },
   "AWSBatchFullAccess": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2016-12-06T19:35:00Z",
-    "updateDate": "2022-10-24T16:09:09Z"
+    "updateDate": "2026-11-04T18:37:08Z"
   },
   "AWSBatchServiceEventTargetRole": {
     "defaultVersionId": "v1",
@@ -605,14 +635,19 @@
     "updateDate": "2026-09-21T19:07:08Z"
   },
   "AWSBillingReadOnlyAccess": {
-    "defaultVersionId": "v29",
+    "defaultVersionId": "v31",
     "createDate": "2020-08-27T20:08:00Z",
-    "updateDate": "2026-10-26T17:07:07Z"
+    "updateDate": "2026-11-20T21:37:08Z"
   },
   "AWSBillingServiceRolePolicy": {
     "defaultVersionId": "v1",
     "createDate": "2025-09-11T16:19:07Z",
     "updateDate": "2025-09-11T16:19:07Z"
+  },
+  "AWSBudgetsActionExecutionPolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-20T21:37:07Z",
+    "updateDate": "2026-11-20T21:37:07Z"
   },
   "AWSBudgetsActionsWithAWSResourceControlAccess": {
     "defaultVersionId": "v1",
@@ -649,15 +684,35 @@
     "createDate": "2021-06-24T06:59:05Z",
     "updateDate": "2021-06-24T06:59:05Z"
   },
+  "AWSCODAPermissionsBoundary": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-06T18:07:08Z",
+    "updateDate": "2026-11-06T18:07:08Z"
+  },
+  "AWSCODAServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-10T20:07:08Z",
+    "updateDate": "2026-11-10T20:07:08Z"
+  },
   "AWSCertificateManagerFullAccess": {
     "defaultVersionId": "v2",
     "createDate": "2016-01-21T17:02:00Z",
     "updateDate": "2020-08-17T22:18:28Z"
   },
+  "AWSCertificateManagerInventoryFullAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T20:37:07Z",
+    "updateDate": "2026-11-29T20:37:07Z"
+  },
+  "AWSCertificateManagerInventoryReadOnlyAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T20:27:07Z",
+    "updateDate": "2026-11-29T20:27:07Z"
+  },
   "AWSCertificateManagerPrivateCAAuditor": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2018-10-23T16:51:00Z",
-    "updateDate": "2020-08-17T22:54:12Z"
+    "updateDate": "2026-12-01T14:27:08Z"
   },
   "AWSCertificateManagerPrivateCAFullAccess": {
     "defaultVersionId": "v1",
@@ -665,19 +720,19 @@
     "updateDate": "2018-10-23T16:54:50Z"
   },
   "AWSCertificateManagerPrivateCAPrivilegedUser": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2019-06-20T17:43:00Z",
-    "updateDate": "2026-02-12T18:00:06Z"
+    "updateDate": "2026-12-01T14:27:08Z"
   },
   "AWSCertificateManagerPrivateCAReadOnly": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2018-10-23T16:57:00Z",
-    "updateDate": "2020-08-17T22:54:22Z"
+    "updateDate": "2026-12-01T14:27:07Z"
   },
   "AWSCertificateManagerPrivateCAUser": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2018-10-23T16:53:00Z",
-    "updateDate": "2026-02-12T17:58:48Z"
+    "updateDate": "2026-12-01T14:27:08Z"
   },
   "AWSCertificateManagerReadOnly": {
     "defaultVersionId": "v7",
@@ -820,9 +875,9 @@
     "updateDate": "2021-04-27T13:30:52Z"
   },
   "AWSCloudWatchOmniServiceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-09-22T05:37:00Z",
-    "updateDate": "2026-09-24T17:47:08Z"
+    "updateDate": "2026-11-23T22:57:06Z"
   },
   "AWSCodeArtifactAdminAccess": {
     "defaultVersionId": "v1",
@@ -955,9 +1010,14 @@
     "updateDate": "2024-10-02T16:41:39Z"
   },
   "AWSCompromisedKeyQuarantineV3": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2024-08-21T17:36:00Z",
-    "updateDate": "2026-03-16T16:27:14Z"
+    "updateDate": "2026-11-09T21:37:07Z"
+  },
+  "AWSCompromisedKeyQuarantineV4": {
+    "defaultVersionId": "v2",
+    "createDate": "2026-11-06T00:37:00Z",
+    "updateDate": "2026-11-09T22:27:07Z"
   },
   "AWSConfigMultiAccountSetupPolicy": {
     "defaultVersionId": "v5",
@@ -984,14 +1044,14 @@
     "updateDate": "2019-05-13T21:33:30Z"
   },
   "AWSConfigServiceRolePolicy": {
-    "defaultVersionId": "v96",
+    "defaultVersionId": "v99",
     "createDate": "2018-05-30T23:31:00Z",
-    "updateDate": "2026-09-23T21:07:09Z"
+    "updateDate": "2026-11-20T19:27:07Z"
   },
   "AWSConfigThirdPartyServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-06-22T17:57:23Z",
-    "updateDate": "2026-06-22T17:57:23Z"
+    "updateDate": "2026-11-09T22:37:08Z"
   },
   "AWSConfigUserAccess": {
     "defaultVersionId": "v4",
@@ -1007,6 +1067,16 @@
     "defaultVersionId": "v1",
     "createDate": "2026-10-16T01:07:08Z",
     "updateDate": "2026-10-16T01:07:08Z"
+  },
+  "AWSContinuumConfigurationsServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T00:07:07Z",
+    "updateDate": "2026-11-25T00:07:07Z"
+  },
+  "AWSContinuumForAgentsServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T21:27:08Z",
+    "updateDate": "2026-11-25T21:27:08Z"
   },
   "AWSControlTowerAccountServiceRolePolicy": {
     "defaultVersionId": "v11",
@@ -1309,9 +1379,9 @@
     "updateDate": "2024-11-20T17:44:08Z"
   },
   "AWSECRPullThroughCache_ServiceRolePolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2021-11-26T21:51:00Z",
-    "updateDate": "2026-05-12T18:12:08Z"
+    "updateDate": "2026-11-29T20:07:08Z"
   },
   "AWSElasticBeanstalkCustomPlatformforEC2Role": {
     "defaultVersionId": "v1",
@@ -1399,9 +1469,9 @@
     "updateDate": "2023-05-10T19:29:34Z"
   },
   "AWSElasticBeanstalkServiceRolePolicy": {
-    "defaultVersionId": "v8",
+    "defaultVersionId": "v9",
     "createDate": "2017-09-13T23:46:00Z",
-    "updateDate": "2026-08-18T17:17:24Z"
+    "updateDate": "2026-11-12T20:37:08Z"
   },
   "AWSElasticBeanstalkWebTier": {
     "defaultVersionId": "v9",
@@ -1444,9 +1514,9 @@
     "updateDate": "2024-01-17T13:19:58Z"
   },
   "AWSElasticDisasterRecoveryEc2InstancePolicy": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2022-05-26T12:30:00Z",
-    "updateDate": "2023-11-27T13:39:44Z"
+    "updateDate": "2026-12-01T00:57:09Z"
   },
   "AWSElasticDisasterRecoveryFailbackInstallationPolicy": {
     "defaultVersionId": "v3",
@@ -1504,9 +1574,9 @@
     "updateDate": "2026-10-12T19:07:07Z"
   },
   "AWSElasticLoadBalancingServiceRolePolicy": {
-    "defaultVersionId": "v15",
+    "defaultVersionId": "v16",
     "createDate": "2017-09-19T22:19:00Z",
-    "updateDate": "2026-10-13T19:47:07Z"
+    "updateDate": "2026-11-17T22:27:08Z"
   },
   "AWSElementalMediaConnectCreateBridge": {
     "defaultVersionId": "v1",
@@ -1659,9 +1729,9 @@
     "updateDate": "2026-02-12T17:58:33Z"
   },
   "AWSFinOpsAgentServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-10-20T16:07:08Z",
-    "updateDate": "2026-10-20T16:07:08Z"
+    "updateDate": "2026-11-20T01:47:08Z"
   },
   "AWSFinSpaceServiceRolePolicy": {
     "defaultVersionId": "v2",
@@ -1683,10 +1753,15 @@
     "createDate": "2019-04-05T19:39:00Z",
     "updateDate": "2024-10-29T18:23:36Z"
   },
+  "AWSGlueCatalogSyncServiceRole": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-12-07T17:17:08Z",
+    "updateDate": "2026-12-07T17:17:08Z"
+  },
   "AWSGlueConsoleFullAccess": {
-    "defaultVersionId": "v15",
+    "defaultVersionId": "v16",
     "createDate": "2017-08-14T13:37:00Z",
-    "updateDate": "2026-09-10T20:27:08Z"
+    "updateDate": "2026-11-29T22:47:08Z"
   },
   "AWSGlueConsoleSageMakerNotebookFullAccess": {
     "defaultVersionId": "v4",
@@ -1794,14 +1869,19 @@
     "updateDate": "2024-10-01T14:19:12Z"
   },
   "AWSIAMRoleManagerServiceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-07-15T23:57:00Z",
-    "updateDate": "2026-08-05T19:42:25Z"
+    "updateDate": "2026-12-04T18:57:07Z"
+  },
+  "AWSIPAMOutboundServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-10-28T15:07:07Z",
+    "updateDate": "2026-10-28T15:07:07Z"
   },
   "AWSIPAMServiceRolePolicy": {
-    "defaultVersionId": "v13",
+    "defaultVersionId": "v14",
     "createDate": "2021-11-30T19:08:00Z",
-    "updateDate": "2026-10-15T15:57:07Z"
+    "updateDate": "2026-11-19T17:07:08Z"
   },
   "AWSIQContractServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -2074,9 +2154,9 @@
     "updateDate": "2026-02-12T18:01:14Z"
   },
   "AWSLakeFormationDataAdmin": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2019-08-08T17:33:00Z",
-    "updateDate": "2026-02-12T18:02:56Z"
+    "updateDate": "2026-11-29T19:27:07Z"
   },
   "AWSLambdaBasicDurableExecutionRolePolicy": {
     "defaultVersionId": "v3",
@@ -2224,9 +2304,9 @@
     "updateDate": "2026-10-01T19:07:08Z"
   },
   "AWSManagedAccountUserEntitlementAccess": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-07-17T21:42:25Z",
-    "updateDate": "2026-07-17T21:42:25Z"
+    "updateDate": "2026-12-08T15:07:07Z"
   },
   "AWSManagedAdvancedFeaturesActivationAccess": {
     "defaultVersionId": "v1",
@@ -2274,9 +2354,9 @@
     "updateDate": "2025-01-08T21:22:06Z"
   },
   "AWSManagedSettingsAdminAccess": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2026-07-22T01:27:00Z",
-    "updateDate": "2026-10-22T22:57:07Z"
+    "updateDate": "2026-11-18T18:57:08Z"
   },
   "AWSManagedSettingsReadOnlyAccess": {
     "defaultVersionId": "v3",
@@ -2298,6 +2378,11 @@
     "createDate": "2025-08-14T20:34:00Z",
     "updateDate": "2026-03-17T22:12:09Z"
   },
+  "AWSMarketplaceAgenticCommerceServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-12T18:37:08Z",
+    "updateDate": "2026-11-12T18:37:08Z"
+  },
   "AWSMarketplaceAmiIngestion": {
     "defaultVersionId": "v1",
     "createDate": "2020-09-25T20:55:10Z",
@@ -2309,14 +2394,14 @@
     "updateDate": "2023-11-15T23:34:33Z"
   },
   "AWSMarketplaceDiscoveryFullAccess": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-05-07T17:12:10Z",
-    "updateDate": "2026-05-07T17:12:10Z"
+    "updateDate": "2026-12-04T18:27:07Z"
   },
   "AWSMarketplaceFullAccess": {
-    "defaultVersionId": "v8",
+    "defaultVersionId": "v9",
     "createDate": "2015-02-11T17:21:00Z",
-    "updateDate": "2026-09-11T16:27:07Z"
+    "updateDate": "2026-11-19T15:37:08Z"
   },
   "AWSMarketplaceGetEntitlements": {
     "defaultVersionId": "v2",
@@ -2329,9 +2414,9 @@
     "updateDate": "2020-12-03T08:33:40Z"
   },
   "AWSMarketplaceManageSubscriptions": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v11",
     "createDate": "2015-02-06T18:40:00Z",
-    "updateDate": "2026-05-07T16:42:22Z"
+    "updateDate": "2026-12-04T19:27:07Z"
   },
   "AWSMarketplaceMeteringFullAccess": {
     "defaultVersionId": "v1",
@@ -2354,9 +2439,9 @@
     "updateDate": "2021-10-27T15:12:37Z"
   },
   "AWSMarketplaceRead-only": {
-    "defaultVersionId": "v13",
+    "defaultVersionId": "v15",
     "createDate": "2015-02-06T18:40:00Z",
-    "updateDate": "2026-05-07T17:12:10Z"
+    "updateDate": "2026-12-04T19:27:07Z"
   },
   "AWSMarketplaceResaleAuthorizationServiceRolePolicy": {
     "defaultVersionId": "v2",
@@ -2364,24 +2449,24 @@
     "updateDate": "2025-08-01T15:19:07Z"
   },
   "AWSMarketplaceSellerFullAccess": {
-    "defaultVersionId": "v34",
+    "defaultVersionId": "v39",
     "createDate": "2019-07-02T20:40:00Z",
-    "updateDate": "2026-10-22T17:47:07Z"
+    "updateDate": "2026-11-20T05:27:06Z"
   },
   "AWSMarketplaceSellerOfferManagement": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v5",
     "createDate": "2024-11-19T00:41:00Z",
-    "updateDate": "2026-10-27T00:47:06Z"
+    "updateDate": "2026-11-20T03:57:07Z"
   },
   "AWSMarketplaceSellerProductsFullAccess": {
-    "defaultVersionId": "v16",
+    "defaultVersionId": "v18",
     "createDate": "2019-07-02T21:06:00Z",
-    "updateDate": "2026-10-22T17:47:07Z"
+    "updateDate": "2026-11-20T05:27:07Z"
   },
   "AWSMarketplaceSellerProductsReadOnly": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v9",
     "createDate": "2019-07-02T21:40:00Z",
-    "updateDate": "2026-02-12T18:01:38Z"
+    "updateDate": "2026-11-21T01:27:07Z"
   },
   "AWSMarketplaceSubsidiaryAuthorizationServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -2493,6 +2578,11 @@
     "createDate": "2025-06-10T21:52:00Z",
     "updateDate": "2026-02-12T18:02:53Z"
   },
+  "AWSNetworkFirewallIGWServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-11T19:57:07Z",
+    "updateDate": "2026-11-11T19:57:07Z"
+  },
   "AWSNetworkFirewallReadOnlyAccess": {
     "defaultVersionId": "v6",
     "createDate": "2025-06-10T21:52:00Z",
@@ -2519,9 +2609,14 @@
     "updateDate": "2019-12-03T17:35:05Z"
   },
   "AWSNetworkManagerServiceRolePolicy": {
-    "defaultVersionId": "v8",
+    "defaultVersionId": "v10",
     "createDate": "2019-12-03T14:03:00Z",
-    "updateDate": "2022-07-27T19:41:29Z"
+    "updateDate": "2026-11-18T21:47:08Z"
+  },
+  "AWSNotificationsContactAssociationsServiceLinkedRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-10T23:17:07Z",
+    "updateDate": "2026-11-10T23:17:07Z"
   },
   "AWSObservabilityAdminLogsCentralizationServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -2534,14 +2629,14 @@
     "updateDate": "2026-07-14T22:42:17Z"
   },
   "AWSObservabilityAdminTelemetryEnablementServiceRolePolicy": {
-    "defaultVersionId": "v16",
+    "defaultVersionId": "v18",
     "createDate": "2025-08-01T18:04:00Z",
-    "updateDate": "2026-10-05T22:17:07Z"
+    "updateDate": "2026-11-19T22:07:08Z"
   },
   "AWSOrganizationsFullAccess": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2018-11-06T20:31:00Z",
-    "updateDate": "2026-02-12T17:59:07Z"
+    "updateDate": "2026-11-12T18:57:07Z"
   },
   "AWSOrganizationsReadOnlyAccess": {
     "defaultVersionId": "v6",
@@ -2569,9 +2664,9 @@
     "updateDate": "2026-02-12T18:01:26Z"
   },
   "AWSPCSServiceRolePolicy": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v11",
     "createDate": "2024-08-27T16:01:00Z",
-    "updateDate": "2026-09-30T18:07:08Z"
+    "updateDate": "2026-11-10T09:47:08Z"
   },
   "AWSPanoramaApplianceRolePolicy": {
     "defaultVersionId": "v1",
@@ -2608,35 +2703,50 @@
     "createDate": "2020-12-01T13:14:43Z",
     "updateDate": "2020-12-01T13:14:43Z"
   },
+  "AWSPartnerCentralAccountManagementServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-04T23:07:08Z",
+    "updateDate": "2026-11-04T23:07:08Z"
+  },
+  "AWSPartnerCentralBusinessPlanManagement": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-10T23:37:08Z",
+    "updateDate": "2026-11-10T23:37:08Z"
+  },
   "AWSPartnerCentralChannelHandshakeApprovalManagement": {
     "defaultVersionId": "v3",
     "createDate": "2025-11-19T16:34:00Z",
     "updateDate": "2026-02-12T17:59:23Z"
   },
   "AWSPartnerCentralChannelManagement": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v10",
     "createDate": "2025-11-19T16:34:00Z",
-    "updateDate": "2026-02-14T00:57:09Z"
+    "updateDate": "2026-11-20T21:17:07Z"
   },
   "AWSPartnerCentralFullAccess": {
-    "defaultVersionId": "v15",
+    "defaultVersionId": "v19",
     "createDate": "2024-11-18T23:33:00Z",
-    "updateDate": "2026-10-17T11:37:08Z"
+    "updateDate": "2026-11-21T02:57:08Z"
   },
   "AWSPartnerCentralMarketingManagement": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v7",
     "createDate": "2025-12-01T00:34:00Z",
-    "updateDate": "2026-10-16T02:27:07Z"
+    "updateDate": "2026-11-20T04:37:07Z"
+  },
+  "AWSPartnerCentralMarketingServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-17T18:47:09Z",
+    "updateDate": "2026-11-17T18:47:09Z"
   },
   "AWSPartnerCentralOpportunityManagement": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v14",
     "createDate": "2024-11-14T19:09:00Z",
-    "updateDate": "2026-06-16T13:27:14Z"
+    "updateDate": "2026-11-20T03:37:07Z"
   },
   "AWSPartnerCentralRevenueAttributionManagement": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v3",
     "createDate": "2026-06-30T19:12:18Z",
-    "updateDate": "2026-06-30T19:12:18Z"
+    "updateDate": "2026-11-20T04:27:06Z"
   },
   "AWSPartnerCentralSandboxFullAccess": {
     "defaultVersionId": "v5",
@@ -2668,15 +2778,20 @@
     "createDate": "2026-03-23T22:12:10Z",
     "updateDate": "2026-03-23T22:12:10Z"
   },
+  "AWSPaymentsManagerServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-12-07T18:27:07Z",
+    "updateDate": "2026-12-07T18:27:07Z"
+  },
   "AWSPriceListServiceFullAccess": {
     "defaultVersionId": "v2",
     "createDate": "2017-11-22T00:36:00Z",
     "updateDate": "2024-07-02T13:34:19Z"
   },
   "AWSPrivateCAAuditor": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2023-02-14T18:33:44Z",
-    "updateDate": "2023-02-14T18:33:44Z"
+    "updateDate": "2026-12-01T14:27:08Z"
   },
   "AWSPrivateCAConnectorForKubernetesPolicy": {
     "defaultVersionId": "v3",
@@ -2689,24 +2804,24 @@
     "updateDate": "2023-02-14T18:20:59Z"
   },
   "AWSPrivateCAPrivilegedUser": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2023-02-14T18:26:00Z",
-    "updateDate": "2026-02-12T18:00:11Z"
+    "updateDate": "2026-12-01T14:27:07Z"
   },
   "AWSPrivateCAReadOnly": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2023-02-14T18:30:50Z",
-    "updateDate": "2023-02-14T18:30:50Z"
+    "updateDate": "2026-12-01T14:27:07Z"
   },
   "AWSPrivateCAUser": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2023-02-14T18:16:00Z",
-    "updateDate": "2026-02-12T18:01:42Z"
+    "updateDate": "2026-12-01T14:27:07Z"
   },
   "AWSPrivateMarketplaceAdminFullAccess": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2018-11-27T16:32:00Z",
-    "updateDate": "2026-02-12T18:01:07Z"
+    "updateDate": "2026-11-18T21:17:08Z"
   },
   "AWSPrivateMarketplaceRequests": {
     "defaultVersionId": "v4",
@@ -2764,9 +2879,9 @@
     "updateDate": "2024-06-26T09:52:11Z"
   },
   "AWSQuickSetupDeploymentRolePolicy": {
-    "defaultVersionId": "v14",
+    "defaultVersionId": "v15",
     "createDate": "2024-06-26T09:55:00Z",
-    "updateDate": "2026-09-07T15:07:07Z"
+    "updateDate": "2026-11-17T10:17:08Z"
   },
   "AWSQuickSetupDevOpsGuruPermissionsBoundary": {
     "defaultVersionId": "v1",
@@ -2779,29 +2894,29 @@
     "updateDate": "2024-06-26T09:50:21Z"
   },
   "AWSQuickSetupEnableAREXExecutionPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-11-15T22:45:53Z",
-    "updateDate": "2024-11-15T22:45:53Z"
+    "updateDate": "2026-10-27T15:57:09Z"
   },
   "AWSQuickSetupEnableDHMCExecutionPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-11-15T21:27:47Z",
-    "updateDate": "2024-11-15T21:27:47Z"
+    "updateDate": "2026-10-27T15:57:09Z"
   },
   "AWSQuickSetupJITNADeploymentRolePolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2025-04-17T09:07:00Z",
-    "updateDate": "2026-09-07T12:27:08Z"
+    "updateDate": "2026-12-08T15:27:07Z"
   },
   "AWSQuickSetupManageJITNAResourcesExecutionPolicy": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2025-04-17T21:37:00Z",
-    "updateDate": "2026-02-12T17:57:30Z"
+    "updateDate": "2026-11-12T17:27:08Z"
   },
   "AWSQuickSetupManagedInstanceProfileExecutionPolicy": {
-    "defaultVersionId": "v8",
+    "defaultVersionId": "v10",
     "createDate": "2024-11-15T21:51:00Z",
-    "updateDate": "2026-06-03T14:12:12Z"
+    "updateDate": "2026-11-18T09:57:08Z"
   },
   "AWSQuickSetupPatchPolicyBaselineAccess": {
     "defaultVersionId": "v1",
@@ -2844,9 +2959,9 @@
     "updateDate": "2024-06-26T09:48:42Z"
   },
   "AWSQuickSetupSSMLifecycleManagementExecutionPolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2024-11-15T21:55:00Z",
-    "updateDate": "2026-02-12T18:01:58Z"
+    "updateDate": "2026-10-27T15:57:08Z"
   },
   "AWSQuickSetupSSMManageResourcesExecutionPolicy": {
     "defaultVersionId": "v1",
@@ -2859,14 +2974,14 @@
     "updateDate": "2024-06-26T09:53:37Z"
   },
   "AWSQuickSetupStartSSMAssociationsExecutionPolicy": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2025-08-08T12:04:00Z",
-    "updateDate": "2026-03-05T16:57:14Z"
+    "updateDate": "2026-10-27T15:57:08Z"
   },
   "AWSQuickSetupStartStopInstancesExecutionPolicy": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2025-08-08T12:04:00Z",
-    "updateDate": "2026-02-12T17:57:46Z"
+    "updateDate": "2026-10-27T15:57:08Z"
   },
   "AWSQuickSightAssetBundleExportPolicy": {
     "defaultVersionId": "v1",
@@ -2934,9 +3049,9 @@
     "updateDate": "2021-09-07T23:26:19Z"
   },
   "AWSReachabilityAnalyzerServiceRolePolicy": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2022-11-23T17:12:00Z",
-    "updateDate": "2026-08-14T17:17:24Z"
+    "updateDate": "2026-11-13T18:07:08Z"
   },
   "AWSRefactoringToolkitFullAccess": {
     "defaultVersionId": "v8",
@@ -3009,9 +3124,9 @@
     "updateDate": "2023-11-14T16:43:41Z"
   },
   "AWSResourceExplorerServiceRolePolicy": {
-    "defaultVersionId": "v57",
+    "defaultVersionId": "v62",
     "createDate": "2022-10-25T20:35:00Z",
-    "updateDate": "2026-10-08T14:07:07Z"
+    "updateDate": "2026-11-26T00:37:07Z"
   },
   "AWSResourceGroupsReadOnlyAccess": {
     "defaultVersionId": "v2",
@@ -3019,9 +3134,9 @@
     "updateDate": "2019-02-05T17:56:25Z"
   },
   "AWSRevenueAttributionManagement": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-06-30T16:57:13Z",
-    "updateDate": "2026-06-30T16:57:13Z"
+    "updateDate": "2026-10-31T13:37:06Z"
   },
   "AWSRoboMakerReadOnlyAccess": {
     "defaultVersionId": "v2",
@@ -3134,9 +3249,9 @@
     "updateDate": "2026-06-11T23:42:19Z"
   },
   "AWSSecurityAgentWebAppPolicy": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v12",
     "createDate": "2026-02-05T23:19:00Z",
-    "updateDate": "2026-10-12T16:17:07Z"
+    "updateDate": "2026-11-20T18:07:06Z"
   },
   "AWSSecurityHubFullAccess": {
     "defaultVersionId": "v9",
@@ -3159,9 +3274,9 @@
     "updateDate": "2026-06-27T00:42:14Z"
   },
   "AWSSecurityHubV2ServiceRolePolicy": {
-    "defaultVersionId": "v8",
+    "defaultVersionId": "v9",
     "createDate": "2025-06-10T17:37:00Z",
-    "updateDate": "2026-06-27T00:42:11Z"
+    "updateDate": "2026-11-09T20:37:08Z"
   },
   "AWSSecurityIncidentResponseCaseFullAccess": {
     "defaultVersionId": "v4",
@@ -3234,9 +3349,9 @@
     "updateDate": "2024-05-03T17:12:41Z"
   },
   "AWSServiceRoleForAIDevOpsPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v4",
     "createDate": "2026-02-16T14:27:00Z",
-    "updateDate": "2026-03-27T00:42:09Z"
+    "updateDate": "2026-11-30T20:17:08Z"
   },
   "AWSServiceRoleForAWSTransform": {
     "defaultVersionId": "v12",
@@ -3289,9 +3404,9 @@
     "updateDate": "2022-12-13T23:52:45Z"
   },
   "AWSServiceRoleForImageBuilder": {
-    "defaultVersionId": "v28",
+    "defaultVersionId": "v29",
     "createDate": "2019-11-29T22:02:00Z",
-    "updateDate": "2026-07-09T15:27:28Z"
+    "updateDate": "2026-10-27T23:37:07Z"
   },
   "AWSServiceRoleForIoTSiteWise": {
     "defaultVersionId": "v8",
@@ -3314,9 +3429,9 @@
     "updateDate": "2023-11-29T14:03:36Z"
   },
   "AWSServiceRoleForPrivateMarketplaceAdminPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-02-14T22:28:01Z",
-    "updateDate": "2024-02-14T22:28:01Z"
+    "updateDate": "2026-11-18T21:17:08Z"
   },
   "AWSServiceRoleForProcurementInsightsPolicy": {
     "defaultVersionId": "v1",
@@ -3444,14 +3559,14 @@
     "updateDate": "2025-10-23T21:19:07Z"
   },
   "AWSSystemsManagerEnableConfigRecordingExecutionPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-06-26T09:40:20Z",
-    "updateDate": "2024-06-26T09:40:20Z"
+    "updateDate": "2026-10-27T15:57:09Z"
   },
   "AWSSystemsManagerEnableExplorerExecutionPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-06-26T09:42:47Z",
-    "updateDate": "2024-06-26T09:42:47Z"
+    "updateDate": "2026-10-27T15:57:08Z"
   },
   "AWSSystemsManagerForSAPFullAccess": {
     "defaultVersionId": "v3",
@@ -3599,9 +3714,9 @@
     "updateDate": "2026-10-06T07:37:08Z"
   },
   "AWSTransformNetworkMigrationAgentPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v4",
     "createDate": "2026-08-06T15:27:00Z",
-    "updateDate": "2026-09-01T10:37:07Z"
+    "updateDate": "2026-11-10T08:47:08Z"
   },
   "AWSTransformRevenueAttributionPolicy": {
     "defaultVersionId": "v1",
@@ -3619,9 +3734,9 @@
     "updateDate": "2026-10-22T22:07:07Z"
   },
   "AWSTransformServerMigrationAgentPolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v5",
     "createDate": "2026-08-06T15:27:00Z",
-    "updateDate": "2026-10-11T08:47:08Z"
+    "updateDate": "2026-11-12T06:37:07Z"
   },
   "AWSTrustedAdvisorPriorityFullAccess": {
     "defaultVersionId": "v1",
@@ -3699,24 +3814,24 @@
     "updateDate": "2024-12-01T14:06:06Z"
   },
   "AWSWAFConsoleFullAccess": {
-    "defaultVersionId": "v22",
+    "defaultVersionId": "v23",
     "createDate": "2020-04-06T18:38:00Z",
-    "updateDate": "2026-07-01T04:12:13Z"
+    "updateDate": "2026-11-19T17:37:08Z"
   },
   "AWSWAFConsoleReadOnlyAccess": {
-    "defaultVersionId": "v21",
+    "defaultVersionId": "v22",
     "createDate": "2020-04-06T18:43:00Z",
-    "updateDate": "2026-07-01T04:12:24Z"
+    "updateDate": "2026-11-19T17:37:09Z"
   },
   "AWSWAFFullAccess": {
-    "defaultVersionId": "v17",
+    "defaultVersionId": "v19",
     "createDate": "2015-10-06T20:44:00Z",
-    "updateDate": "2026-07-28T21:42:26Z"
+    "updateDate": "2026-11-30T20:47:08Z"
   },
   "AWSWAFReadOnlyAccess": {
-    "defaultVersionId": "v13",
+    "defaultVersionId": "v14",
     "createDate": "2015-10-06T20:43:00Z",
-    "updateDate": "2026-07-01T04:27:31Z"
+    "updateDate": "2026-11-30T20:47:08Z"
   },
   "AWSWellArchitectedAgentOrganizationsServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -3742,6 +3857,11 @@
     "defaultVersionId": "v1",
     "createDate": "2022-11-27T20:36:44Z",
     "updateDate": "2022-11-27T20:36:44Z"
+  },
+  "AWSXRayAPIKeyAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-10-27T18:17:07Z",
+    "updateDate": "2026-10-27T18:17:07Z"
   },
   "AWSXRayDaemonWriteAccess": {
     "defaultVersionId": "v2",
@@ -3779,9 +3899,9 @@
     "updateDate": "2025-07-01T19:07:07Z"
   },
   "AWS_ConfigRole": {
-    "defaultVersionId": "v73",
+    "defaultVersionId": "v76",
     "createDate": "2020-09-15T20:30:00Z",
-    "updateDate": "2026-09-23T21:07:08Z"
+    "updateDate": "2026-11-20T19:37:07Z"
   },
   "AWSrePostPrivateCloudWatchAccess": {
     "defaultVersionId": "v1",
@@ -3789,9 +3909,9 @@
     "updateDate": "2023-11-15T16:37:33Z"
   },
   "AccessAnalyzerServiceRolePolicy": {
-    "defaultVersionId": "v23",
+    "defaultVersionId": "v24",
     "createDate": "2019-12-02T17:13:00Z",
-    "updateDate": "2026-02-12T17:59:49Z"
+    "updateDate": "2026-11-17T20:17:08Z"
   },
   "AccountAccessManagerServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -3799,7 +3919,7 @@
     "updateDate": "2026-06-29T19:12:30Z"
   },
   "AccountManagementFromVercel": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2025-12-11T16:34:00Z",
     "updateDate": "2026-10-08T13:47:08Z"
   },
@@ -3809,9 +3929,9 @@
     "updateDate": "2015-02-06T18:39:46Z"
   },
   "AdministratorAccess-AWSElasticBeanstalk": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v11",
     "createDate": "2021-01-22T19:36:00Z",
-    "updateDate": "2026-05-19T20:12:27Z"
+    "updateDate": "2026-11-18T15:27:07Z"
   },
   "AdministratorAccess-Amplify": {
     "defaultVersionId": "v12",
@@ -3819,14 +3939,14 @@
     "updateDate": "2024-04-04T20:35:31Z"
   },
   "AgentRegistryFullAccess": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v4",
     "createDate": "2026-08-06T18:12:00Z",
-    "updateDate": "2026-08-31T17:07:08Z"
+    "updateDate": "2026-11-20T20:57:07Z"
   },
   "AgentRegistryReadOnlyAccess": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-08-06T18:12:29Z",
-    "updateDate": "2026-08-06T18:12:29Z"
+    "updateDate": "2026-11-20T20:57:08Z"
   },
   "AlexaForBusinessDeviceSetup": {
     "defaultVersionId": "v2",
@@ -3914,9 +4034,9 @@
     "updateDate": "2026-10-02T18:57:08Z"
   },
   "AmazonAthenaFullAccess": {
-    "defaultVersionId": "v15",
+    "defaultVersionId": "v16",
     "createDate": "2016-11-30T16:46:00Z",
-    "updateDate": "2026-02-12T18:03:09Z"
+    "updateDate": "2026-11-26T00:07:07Z"
   },
   "AmazonAthenaServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -3939,14 +4059,14 @@
     "updateDate": "2020-04-22T20:47:32Z"
   },
   "AmazonAuroraDSQLConsoleFullAccess": {
-    "defaultVersionId": "v16",
+    "defaultVersionId": "v17",
     "createDate": "2024-12-03T15:36:00Z",
-    "updateDate": "2026-05-13T18:57:14Z"
+    "updateDate": "2026-11-18T17:57:11Z"
   },
   "AmazonAuroraDSQLFullAccess": {
-    "defaultVersionId": "v16",
+    "defaultVersionId": "v17",
     "createDate": "2024-12-03T15:36:00Z",
-    "updateDate": "2026-05-13T18:57:08Z"
+    "updateDate": "2026-11-18T17:57:11Z"
   },
   "AmazonAuroraDSQLReadOnlyAccess": {
     "defaultVersionId": "v10",
@@ -4019,14 +4139,19 @@
     "updateDate": "2026-08-03T16:57:25Z"
   },
   "AmazonBioDiscoveryFullAccess": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-08-18T06:27:20Z",
-    "updateDate": "2026-08-18T06:27:20Z"
+    "updateDate": "2026-11-06T22:37:08Z"
   },
   "AmazonBioDiscoveryInAppFullAccess": {
     "defaultVersionId": "v1",
     "createDate": "2026-08-18T06:47:14Z",
     "updateDate": "2026-08-18T06:47:14Z"
+  },
+  "AmazonBioDiscoveryServiceLinkedRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-12T00:17:08Z",
+    "updateDate": "2026-11-12T00:17:08Z"
   },
   "AmazonBraketFullAccess": {
     "defaultVersionId": "v13",
@@ -4039,9 +4164,9 @@
     "updateDate": "2026-07-06T19:12:15Z"
   },
   "AmazonBraketServiceRolePolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2020-08-04T17:12:00Z",
-    "updateDate": "2026-07-06T18:42:30Z"
+    "updateDate": "2026-11-13T19:47:08Z"
   },
   "AmazonChimeFullAccess": {
     "defaultVersionId": "v3",
@@ -4179,9 +4304,9 @@
     "updateDate": "2019-03-21T21:32:25Z"
   },
   "AmazonCognitoIdpServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2020-06-26T22:30:20Z",
-    "updateDate": "2020-06-26T22:30:20Z"
+    "updateDate": "2026-11-10T19:27:08Z"
   },
   "AmazonCognitoPowerUser": {
     "defaultVersionId": "v9",
@@ -4204,9 +4329,9 @@
     "updateDate": "2023-02-01T22:36:27Z"
   },
   "AmazonConnectCampaignsServiceLinkedRolePolicy": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2021-09-23T20:54:00Z",
-    "updateDate": "2026-06-18T23:12:23Z"
+    "updateDate": "2026-11-23T17:37:07Z"
   },
   "AmazonConnectReadOnlyAccess": {
     "defaultVersionId": "v4",
@@ -4214,14 +4339,14 @@
     "updateDate": "2024-06-19T15:15:33Z"
   },
   "AmazonConnectServiceLinkedRolePolicy": {
-    "defaultVersionId": "v56",
+    "defaultVersionId": "v57",
     "createDate": "2018-09-07T00:21:00Z",
-    "updateDate": "2026-10-02T23:27:08Z"
+    "updateDate": "2026-11-05T23:47:08Z"
   },
   "AmazonConnectSynchronizationServiceRolePolicy": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v9",
     "createDate": "2023-10-27T22:38:00Z",
-    "updateDate": "2026-10-06T17:57:08Z"
+    "updateDate": "2026-12-08T17:27:08Z"
   },
   "AmazonConnectVoiceIDFullAccess": {
     "defaultVersionId": "v1",
@@ -4429,19 +4554,19 @@
     "updateDate": "2026-04-16T17:27:15Z"
   },
   "AmazonEC2ContainerRegistryFullAccess": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2015-12-21T17:06:00Z",
-    "updateDate": "2020-12-05T00:04:19Z"
+    "updateDate": "2026-11-17T21:07:08Z"
   },
   "AmazonEC2ContainerRegistryPowerUser": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2015-12-21T17:05:00Z",
-    "updateDate": "2019-12-10T20:48:08Z"
+    "updateDate": "2026-11-17T21:17:08Z"
   },
   "AmazonEC2ContainerRegistryPullOnly": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2024-10-04T16:58:49Z",
-    "updateDate": "2024-10-04T16:58:49Z"
+    "updateDate": "2026-11-17T21:27:08Z"
   },
   "AmazonEC2ContainerRegistryReadOnly": {
     "defaultVersionId": "v3",
@@ -4524,9 +4649,9 @@
     "updateDate": "2026-02-12T17:57:51Z"
   },
   "AmazonECSInfrastructureRoleForGatewayHostSharedALB": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-09-25T21:17:07Z",
-    "updateDate": "2026-09-25T21:17:07Z"
+    "updateDate": "2026-11-09T15:47:07Z"
   },
   "AmazonECSInfrastructureRolePolicyForLoadBalancers": {
     "defaultVersionId": "v6",
@@ -4534,9 +4659,9 @@
     "updateDate": "2026-02-12T18:01:05Z"
   },
   "AmazonECSInfrastructureRolePolicyForManagedInstances": {
-    "defaultVersionId": "v13",
+    "defaultVersionId": "v14",
     "createDate": "2025-09-26T18:04:00Z",
-    "updateDate": "2026-10-22T21:27:07Z"
+    "updateDate": "2026-11-20T17:27:06Z"
   },
   "AmazonECSInfrastructureRolePolicyForServiceConnectTransportLayerSecurity": {
     "defaultVersionId": "v4",
@@ -4659,9 +4784,9 @@
     "updateDate": "2024-10-14T21:12:40Z"
   },
   "AmazonEKSServiceRolePolicy": {
-    "defaultVersionId": "v29",
+    "defaultVersionId": "v30",
     "createDate": "2020-02-21T20:10:00Z",
-    "updateDate": "2026-10-22T16:37:07Z"
+    "updateDate": "2026-11-09T22:37:08Z"
   },
   "AmazonEKSVPCResourceController": {
     "defaultVersionId": "v1",
@@ -4704,9 +4829,9 @@
     "updateDate": "2023-08-02T19:15:33Z"
   },
   "AmazonEMRServerlessServiceRolePolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2022-05-20T23:15:00Z",
-    "updateDate": "2024-01-25T18:21:43Z"
+    "updateDate": "2026-11-09T22:17:08Z"
   },
   "AmazonEMRServicePolicyForSessions": {
     "defaultVersionId": "v1",
@@ -4777,6 +4902,21 @@
     "defaultVersionId": "v1",
     "createDate": "2020-01-13T16:21:55Z",
     "updateDate": "2020-01-13T16:21:55Z"
+  },
+  "AmazonElasticFileSystemEndpointClientFullAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:09Z",
+    "updateDate": "2026-11-29T22:07:09Z"
+  },
+  "AmazonElasticFileSystemEndpointClientReadOnlyAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:08Z",
+    "updateDate": "2026-11-29T22:07:08Z"
+  },
+  "AmazonElasticFileSystemEndpointClientReadWriteAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:07Z",
+    "updateDate": "2026-11-29T22:07:07Z"
   },
   "AmazonElasticFileSystemFullAccess": {
     "defaultVersionId": "v10",
@@ -4864,9 +5004,9 @@
     "updateDate": "2026-02-12T17:58:23Z"
   },
   "AmazonEventBridgeFullAccess": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2019-07-11T14:08:00Z",
-    "updateDate": "2026-02-12T17:58:25Z"
+    "updateDate": "2026-11-19T18:17:08Z"
   },
   "AmazonEventBridgePipesFullAccess": {
     "defaultVersionId": "v1",
@@ -4919,9 +5059,9 @@
     "updateDate": "2022-10-25T09:05:23Z"
   },
   "AmazonFSxConsoleFullAccess": {
-    "defaultVersionId": "v20",
+    "defaultVersionId": "v21",
     "createDate": "2018-11-28T16:36:00Z",
-    "updateDate": "2026-02-12T18:02:11Z"
+    "updateDate": "2026-11-21T20:07:06Z"
   },
   "AmazonFSxConsoleReadOnlyAccess": {
     "defaultVersionId": "v8",
@@ -4929,9 +5069,9 @@
     "updateDate": "2026-02-12T17:59:08Z"
   },
   "AmazonFSxFullAccess": {
-    "defaultVersionId": "v13",
+    "defaultVersionId": "v14",
     "createDate": "2018-11-28T16:34:00Z",
-    "updateDate": "2026-02-12T17:58:13Z"
+    "updateDate": "2026-11-21T20:07:07Z"
   },
   "AmazonFSxReadOnlyAccess": {
     "defaultVersionId": "v1",
@@ -5074,9 +5214,9 @@
     "updateDate": "2024-04-25T13:21:03Z"
   },
   "AmazonInspector2FullAccess_v2": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v11",
     "createDate": "2025-07-03T16:07:00Z",
-    "updateDate": "2026-07-08T19:12:18Z"
+    "updateDate": "2026-11-05T00:57:07Z"
   },
   "AmazonInspector2ManagedCisPolicy": {
     "defaultVersionId": "v1",
@@ -5099,9 +5239,9 @@
     "updateDate": "2026-06-16T19:27:15Z"
   },
   "AmazonInspector2ThirdPartyServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2026-06-26T15:27:27Z",
-    "updateDate": "2026-06-26T15:27:27Z"
+    "updateDate": "2026-10-27T20:37:07Z"
   },
   "AmazonInspectorFullAccess": {
     "defaultVersionId": "v5",
@@ -5184,9 +5324,9 @@
     "updateDate": "2017-12-01T23:14:32Z"
   },
   "AmazonLaunchWizardFullAccessV2": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2023-09-01T17:14:00Z",
-    "updateDate": "2026-10-20T16:37:07Z"
+    "updateDate": "2026-11-23T20:37:07Z"
   },
   "AmazonLexChannelsAccess": {
     "defaultVersionId": "v1",
@@ -5684,9 +5824,9 @@
     "updateDate": "2019-05-15T16:51:50Z"
   },
   "AmazonRDSEnhancedMonitoringRole": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2015-11-11T19:58:29Z",
-    "updateDate": "2015-11-11T19:58:29Z"
+    "updateDate": "2026-12-07T19:17:07Z"
   },
   "AmazonRDSFullAccess": {
     "defaultVersionId": "v14",
@@ -5704,9 +5844,9 @@
     "updateDate": "2026-07-22T23:42:28Z"
   },
   "AmazonRDSPreviewServiceRolePolicy": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2018-05-31T18:02:00Z",
-    "updateDate": "2024-08-07T01:02:38Z"
+    "updateDate": "2026-12-07T21:17:07Z"
   },
   "AmazonRDSReadOnlyAccess": {
     "defaultVersionId": "v7",
@@ -5769,9 +5909,9 @@
     "updateDate": "2024-02-08T00:24:13Z"
   },
   "AmazonRedshiftServiceLinkedRolePolicy": {
-    "defaultVersionId": "v15",
+    "defaultVersionId": "v16",
     "createDate": "2017-09-18T19:19:00Z",
-    "updateDate": "2025-02-19T17:22:07Z"
+    "updateDate": "2026-11-06T19:27:07Z"
   },
   "AmazonRekognitionCustomLabelsFullAccess": {
     "defaultVersionId": "v4",
@@ -5918,6 +6058,21 @@
     "createDate": "2026-04-07T12:57:09Z",
     "updateDate": "2026-04-07T12:57:09Z"
   },
+  "AmazonS3FilesEndpointClientFullAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:08Z",
+    "updateDate": "2026-11-29T22:07:08Z"
+  },
+  "AmazonS3FilesEndpointClientReadOnlyAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:09Z",
+    "updateDate": "2026-11-29T22:07:09Z"
+  },
+  "AmazonS3FilesEndpointClientReadWriteAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T22:07:08Z",
+    "updateDate": "2026-11-29T22:07:08Z"
+  },
   "AmazonS3FilesFullAccess": {
     "defaultVersionId": "v1",
     "createDate": "2026-04-07T12:42:08Z",
@@ -6058,6 +6213,41 @@
     "createDate": "2017-11-13T19:20:00Z",
     "updateDate": "2026-06-26T19:12:18Z"
   },
+  "AmazonSageMakerAICoreAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T19:07:08Z",
+    "updateDate": "2026-11-29T19:07:08Z"
+  },
+  "AmazonSageMakerAIDataPreparationAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T22:37:08Z",
+    "updateDate": "2026-11-25T22:37:08Z"
+  },
+  "AmazonSageMakerAIKnowledgeBaseEvaluationAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T22:37:08Z",
+    "updateDate": "2026-11-25T22:37:08Z"
+  },
+  "AmazonSageMakerAIModelDeploymentAndCustomizationAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T22:37:08Z",
+    "updateDate": "2026-11-25T22:37:08Z"
+  },
+  "AmazonSageMakerAIModelMonitoringAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T19:17:07Z",
+    "updateDate": "2026-11-29T19:17:07Z"
+  },
+  "AmazonSageMakerAIPromptOptimizationAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T22:47:07Z",
+    "updateDate": "2026-11-25T22:47:07Z"
+  },
+  "AmazonSageMakerAIUnifiedEvaluationAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-25T22:47:08Z",
+    "updateDate": "2026-11-25T22:47:08Z"
+  },
   "AmazonSageMakerAdmin-ServiceCatalogProductsServiceRolePolicy": {
     "defaultVersionId": "v12",
     "createDate": "2020-11-27T18:48:00Z",
@@ -6109,9 +6299,9 @@
     "updateDate": "2026-04-08T20:27:08Z"
   },
   "AmazonSageMakerClusterInstanceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2023-11-29T15:11:26Z",
-    "updateDate": "2026-10-16T20:17:08Z"
+    "updateDate": "2026-11-06T22:37:07Z"
   },
   "AmazonSageMakerCoreServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -6143,6 +6333,11 @@
     "createDate": "2022-11-30T10:06:48Z",
     "updateDate": "2022-11-30T10:06:48Z"
   },
+  "AmazonSageMakerGlobalInferenceGatewayExecutionAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-17T23:37:08Z",
+    "updateDate": "2026-11-17T23:37:08Z"
+  },
   "AmazonSageMakerGroundTruthExecution": {
     "defaultVersionId": "v3",
     "createDate": "2020-07-09T19:30:00Z",
@@ -6162,6 +6357,16 @@
     "defaultVersionId": "v1",
     "createDate": "2026-09-09T23:27:07Z",
     "updateDate": "2026-09-09T23:27:07Z"
+  },
+  "AmazonSageMakerHyperPodInferenceGatewayGlobalRoutingAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-17T23:17:08Z",
+    "updateDate": "2026-11-17T23:17:08Z"
+  },
+  "AmazonSageMakerHyperPodInferenceGatewayMetricsPublisherAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-17T21:57:08Z",
+    "updateDate": "2026-11-17T21:57:08Z"
   },
   "AmazonSageMakerHyperPodObservabilityAdminAccess": {
     "defaultVersionId": "v6",
@@ -6394,14 +6599,14 @@
     "updateDate": "2026-02-12T18:00:44Z"
   },
   "AmazonVPCNetworkAccessAnalyzerFullAccessPolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2023-06-15T22:56:00Z",
-    "updateDate": "2026-08-14T17:17:25Z"
+    "updateDate": "2026-11-13T18:17:08Z"
   },
   "AmazonVPCReachabilityAnalyzerFullAccessPolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v5",
     "createDate": "2023-06-14T20:12:00Z",
-    "updateDate": "2026-08-14T17:07:19Z"
+    "updateDate": "2026-11-13T18:17:08Z"
   },
   "AmazonVPCReachabilityAnalyzerPathComponentReadPolicy": {
     "defaultVersionId": "v1",
@@ -6533,6 +6738,11 @@
     "createDate": "2023-10-06T21:32:00Z",
     "updateDate": "2024-11-14T19:09:39Z"
   },
+  "AmplifyGen3ServiceRolePolicy": {
+    "defaultVersionId": "v2",
+    "createDate": "2026-11-25T18:57:00Z",
+    "updateDate": "2026-11-27T05:17:08Z"
+  },
   "AnthropicFullAccess": {
     "defaultVersionId": "v3",
     "createDate": "2026-04-01T04:57:00Z",
@@ -6584,19 +6794,19 @@
     "updateDate": "2018-08-13T22:31:21Z"
   },
   "AssuranceOperatorPolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v4",
     "createDate": "2026-10-21T15:17:07Z",
-    "updateDate": "2026-10-21T15:17:07Z"
+    "updateDate": "2026-11-18T20:47:09Z"
   },
   "AssuranceServiceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v5",
     "createDate": "2026-08-26T21:07:08Z",
-    "updateDate": "2026-10-20T15:37:08Z"
+    "updateDate": "2026-11-09T20:07:07Z"
   },
   "AuroraDsqlServiceLinkedRolePolicy": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2024-12-03T15:06:00Z",
-    "updateDate": "2026-02-12T18:01:12Z"
+    "updateDate": "2026-11-12T00:37:08Z"
   },
   "AutoScalingConsoleFullAccess": {
     "defaultVersionId": "v2",
@@ -6669,9 +6879,9 @@
     "updateDate": "2025-09-19T22:04:06Z"
   },
   "BedrockAgentCoreRuntimeIdentityServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2025-10-11T01:04:08Z",
-    "updateDate": "2025-10-11T01:04:08Z"
+    "updateDate": "2026-11-19T19:47:08Z"
   },
   "BedrockAgentCoreRuntimeInstancesInstanceRolePolicy": {
     "defaultVersionId": "v1",
@@ -6684,14 +6894,24 @@
     "updateDate": "2026-08-06T10:12:23Z"
   },
   "Billing": {
-    "defaultVersionId": "v31",
+    "defaultVersionId": "v33",
     "createDate": "2016-11-10T17:33:00Z",
-    "updateDate": "2026-10-26T17:07:08Z"
+    "updateDate": "2026-11-20T22:07:07Z"
   },
   "BudgetsServiceRolePolicy": {
     "defaultVersionId": "v1",
     "createDate": "2025-07-30T21:07:06Z",
     "updateDate": "2025-07-30T21:07:06Z"
+  },
+  "CertificateManagerInventoryServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T20:47:08Z",
+    "updateDate": "2026-11-19T20:47:08Z"
+  },
+  "CertificateManagerOrganizationManagementServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T18:47:08Z",
+    "updateDate": "2026-11-19T18:47:08Z"
   },
   "CertificateManagerServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -6759,9 +6979,9 @@
     "updateDate": "2019-07-23T09:59:27Z"
   },
   "CloudWatchAPIKeyAccess": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-05-08T08:57:00Z",
-    "updateDate": "2026-06-04T20:42:29Z"
+    "updateDate": "2026-11-03T13:57:07Z"
   },
   "CloudWatchActionsEC2Access": {
     "defaultVersionId": "v1",
@@ -6769,14 +6989,14 @@
     "updateDate": "2015-07-07T00:00:33Z"
   },
   "CloudWatchAgentAdminPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2018-03-07T00:52:00Z",
-    "updateDate": "2024-02-05T20:59:57Z"
+    "updateDate": "2026-11-03T13:57:08Z"
   },
   "CloudWatchAgentServerPolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2018-03-07T01:06:00Z",
-    "updateDate": "2024-02-06T16:37:37Z"
+    "updateDate": "2026-11-03T13:57:08Z"
   },
   "CloudWatchApplicationInsightsFullAccess": {
     "defaultVersionId": "v4",
@@ -6819,7 +7039,7 @@
     "updateDate": "2016-01-14T18:35:49Z"
   },
   "CloudWatchEventsFullAccess": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2016-01-14T18:37:00Z",
     "updateDate": "2026-02-12T18:00:32Z"
   },
@@ -6829,9 +7049,9 @@
     "updateDate": "2016-01-14T18:36:33Z"
   },
   "CloudWatchEventsReadOnlyAccess": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2016-01-14T18:27:00Z",
-    "updateDate": "2022-12-01T16:29:31Z"
+    "updateDate": "2026-11-12T17:27:08Z"
   },
   "CloudWatchEventsServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -6844,9 +7064,9 @@
     "updateDate": "2022-11-27T13:23:49Z"
   },
   "CloudWatchFullAccessV2": {
-    "defaultVersionId": "v18",
+    "defaultVersionId": "v21",
     "createDate": "2023-08-01T11:32:00Z",
-    "updateDate": "2026-10-20T18:57:07Z"
+    "updateDate": "2026-11-23T22:17:06Z"
   },
   "CloudWatchInternetMonitorFullAccess": {
     "defaultVersionId": "v1",
@@ -6859,7 +7079,7 @@
     "updateDate": "2024-11-12T23:11:17Z"
   },
   "CloudWatchInternetMonitorServiceRolePolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2022-11-27T17:46:00Z",
     "updateDate": "2023-07-20T04:46:37Z"
   },
@@ -6909,29 +7129,49 @@
     "updateDate": "2026-09-01T01:47:07Z"
   },
   "CloudWatchNetworkMonitorServiceRolePolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2023-12-21T18:53:00Z",
-    "updateDate": "2026-08-25T13:27:18Z"
+    "updateDate": "2026-10-29T13:17:07Z"
   },
   "CloudWatchOmniAWSIntegrationPolicy": {
     "defaultVersionId": "v1",
     "createDate": "2026-09-22T04:07:08Z",
     "updateDate": "2026-09-22T04:07:08Z"
   },
+  "CloudWatchOmniAWSIntegrationPolicyV2": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-16T18:27:07Z",
+    "updateDate": "2026-11-16T18:27:07Z"
+  },
+  "CloudWatchOmniDevOpsAgentInvestigationServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T02:47:08Z",
+    "updateDate": "2026-11-19T02:47:08Z"
+  },
   "CloudWatchOmniDomainAccessPolicy": {
     "defaultVersionId": "v1",
     "createDate": "2026-09-22T01:47:08Z",
     "updateDate": "2026-09-22T01:47:08Z"
+  },
+  "CloudWatchOmniGrantEnforcementPolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T03:17:08Z",
+    "updateDate": "2026-11-19T03:17:08Z"
   },
   "CloudWatchOmniModelInferencePolicy": {
     "defaultVersionId": "v1",
     "createDate": "2026-09-22T01:47:08Z",
     "updateDate": "2026-09-22T01:47:08Z"
   },
+  "CloudWatchOmniProvisioningPolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-23T22:27:07Z",
+    "updateDate": "2026-11-23T22:27:07Z"
+  },
   "CloudWatchOmniSpaceAccessPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v6",
     "createDate": "2026-09-22T01:47:07Z",
-    "updateDate": "2026-10-14T22:17:08Z"
+    "updateDate": "2026-11-25T19:47:07Z"
   },
   "CloudWatchOpenSearchDashboardAccess": {
     "defaultVersionId": "v3",
@@ -6944,9 +7184,9 @@
     "updateDate": "2026-02-12T17:59:00Z"
   },
   "CloudWatchReadOnlyAccess": {
-    "defaultVersionId": "v25",
+    "defaultVersionId": "v29",
     "createDate": "2015-02-06T18:40:00Z",
-    "updateDate": "2026-09-22T16:57:07Z"
+    "updateDate": "2026-11-24T23:47:07Z"
   },
   "CloudWatchSyntheticsFullAccess": {
     "defaultVersionId": "v14",
@@ -6989,19 +7229,24 @@
     "updateDate": "2025-11-15T01:19:07Z"
   },
   "ComputeOptimizerReadOnlyAccess": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2020-03-07T00:11:00Z",
     "updateDate": "2024-11-20T21:08:59Z"
   },
   "ComputeOptimizerServiceRolePolicy": {
-    "defaultVersionId": "v10",
+    "defaultVersionId": "v11",
     "createDate": "2019-12-03T08:45:00Z",
-    "updateDate": "2026-05-27T17:42:11Z"
+    "updateDate": "2026-11-06T20:57:07Z"
   },
   "ConfigConformsServiceRolePolicy": {
     "defaultVersionId": "v6",
     "createDate": "2019-07-25T21:38:00Z",
     "updateDate": "2023-01-12T04:17:34Z"
+  },
+  "ConnectCampaignsInternalReserveRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T23:27:08Z",
+    "updateDate": "2026-11-19T23:27:08Z"
   },
   "ConsoleFullAccessFromVercel": {
     "defaultVersionId": "v5",
@@ -7012,6 +7257,11 @@
     "defaultVersionId": "v6",
     "createDate": "2025-12-11T16:49:00Z",
     "updateDate": "2026-10-08T13:47:07Z"
+  },
+  "ContinuumThreatsServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-13T17:27:08Z",
+    "updateDate": "2026-11-13T17:27:08Z"
   },
   "CostOptimizationHubAdminAccess": {
     "defaultVersionId": "v4",
@@ -7029,9 +7279,9 @@
     "updateDate": "2025-07-17T18:07:07Z"
   },
   "CustomerProfilesServiceLinkedRolePolicy": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2023-03-07T22:56:00Z",
-    "updateDate": "2026-03-05T21:12:08Z"
+    "updateDate": "2026-11-30T04:57:08Z"
   },
   "DAXServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -7109,9 +7359,9 @@
     "updateDate": "2019-12-23T19:47:15Z"
   },
   "EC2ImageBuilderExecutionPolicy": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v3",
     "createDate": "2026-06-04T17:12:00Z",
-    "updateDate": "2026-07-08T16:27:23Z"
+    "updateDate": "2026-10-27T23:47:08Z"
   },
   "EC2ImageBuilderLifecycleExecutionPolicy": {
     "defaultVersionId": "v1",
@@ -7134,9 +7384,9 @@
     "updateDate": "2020-12-11T19:48:15Z"
   },
   "ECRReplicationServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v2",
     "createDate": "2020-12-04T22:11:28Z",
-    "updateDate": "2020-12-04T22:11:28Z"
+    "updateDate": "2026-10-29T18:47:07Z"
   },
   "ECRTemplateServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -7214,7 +7464,7 @@
     "updateDate": "2026-09-29T19:37:07Z"
   },
   "FMSServiceRolePolicy": {
-    "defaultVersionId": "v37",
+    "defaultVersionId": "v38",
     "createDate": "2018-03-28T23:01:00Z",
     "updateDate": "2026-04-06T21:57:08Z"
   },
@@ -7224,9 +7474,14 @@
     "updateDate": "2018-11-28T10:40:24Z"
   },
   "FinOpsAgentAgentPolicy": {
-    "defaultVersionId": "v5",
+    "defaultVersionId": "v6",
     "createDate": "2026-06-03T19:57:00Z",
-    "updateDate": "2026-10-02T18:27:07Z"
+    "updateDate": "2026-11-20T02:07:08Z"
+  },
+  "FinOpsAgentIdentityReaderPolicy": {
+    "defaultVersionId": "v2",
+    "createDate": "2026-10-29T17:17:00Z",
+    "updateDate": "2026-11-09T18:17:07Z"
   },
   "FinOpsAgentOperatorPolicy": {
     "defaultVersionId": "v1",
@@ -7293,6 +7548,11 @@
     "createDate": "2024-11-06T22:32:59Z",
     "updateDate": "2024-11-06T22:32:59Z"
   },
+  "IAMCredentialBrokerFullAccess": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-30T00:37:07Z",
+    "updateDate": "2026-11-30T00:37:07Z"
+  },
   "IAMDeleteRootUserCredentials": {
     "defaultVersionId": "v1",
     "createDate": "2024-11-06T22:47:58Z",
@@ -7357,6 +7617,11 @@
     "defaultVersionId": "v2",
     "createDate": "2023-05-02T16:15:00Z",
     "updateDate": "2024-11-15T20:55:16Z"
+  },
+  "KiroVpcConnectionPolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-16T23:27:08Z",
+    "updateDate": "2026-11-16T23:27:08Z"
   },
   "LakeFormationDataAccessServiceRolePolicy": {
     "defaultVersionId": "v2",
@@ -7454,9 +7719,9 @@
     "updateDate": "2026-09-24T18:17:08Z"
   },
   "NetworkSecurityManagerServiceRolePolicy": {
-    "defaultVersionId": "v1",
+    "defaultVersionId": "v3",
     "createDate": "2026-08-18T18:27:18Z",
-    "updateDate": "2026-08-18T18:27:18Z"
+    "updateDate": "2026-11-12T22:37:08Z"
   },
   "NovaActServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -7484,9 +7749,9 @@
     "updateDate": "2026-10-16T01:27:08Z"
   },
   "PartnerCentralIncentiveBenefitManagement": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v7",
     "createDate": "2026-02-11T16:42:00Z",
-    "updateDate": "2026-03-12T16:57:13Z"
+    "updateDate": "2026-12-07T18:17:06Z"
   },
   "PowerUserAccess": {
     "defaultVersionId": "v12",
@@ -7539,9 +7804,9 @@
     "updateDate": "2023-04-20T22:34:36Z"
   },
   "ROSAControlPlaneOperatorPolicy": {
-    "defaultVersionId": "v7",
+    "defaultVersionId": "v8",
     "createDate": "2023-04-24T23:02:00Z",
-    "updateDate": "2026-07-28T23:12:18Z"
+    "updateDate": "2026-11-13T23:47:08Z"
   },
   "ROSAImageRegistryOperatorPolicy": {
     "defaultVersionId": "v8",
@@ -7579,9 +7844,9 @@
     "updateDate": "2023-08-04T19:59:14Z"
   },
   "ROSANodePoolManagementPolicy": {
-    "defaultVersionId": "v9",
+    "defaultVersionId": "v10",
     "createDate": "2023-06-08T20:48:00Z",
-    "updateDate": "2026-07-29T16:57:30Z"
+    "updateDate": "2026-11-04T19:07:07Z"
   },
   "ROSASRESupportPolicy": {
     "defaultVersionId": "v6",
@@ -7614,9 +7879,9 @@
     "updateDate": "2026-06-10T18:57:15Z"
   },
   "ReadOnlyAccess": {
-    "defaultVersionId": "v190",
+    "defaultVersionId": "v193",
     "createDate": "2015-02-06T18:39:00Z",
-    "updateDate": "2026-09-24T17:37:08Z"
+    "updateDate": "2026-11-13T14:27:09Z"
   },
   "ResourceGroupsServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -7637,6 +7902,11 @@
     "defaultVersionId": "v3",
     "createDate": "2015-02-06T18:39:00Z",
     "updateDate": "2023-08-10T13:42:58Z"
+  },
+  "Route53PrivateHealthChecksServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-10-30T20:07:08Z",
+    "updateDate": "2026-10-30T20:07:08Z"
   },
   "Route53RecoveryReadinessServiceRolePolicy": {
     "defaultVersionId": "v5",
@@ -7668,6 +7938,11 @@
     "createDate": "2024-11-06T21:51:02Z",
     "updateDate": "2024-11-06T21:51:02Z"
   },
+  "SSEConnectServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-29T19:57:08Z",
+    "updateDate": "2026-11-29T19:57:08Z"
+  },
   "SSMQuickSetupRolePolicy": {
     "defaultVersionId": "v3",
     "createDate": "2024-06-25T15:20:00Z",
@@ -7679,14 +7954,14 @@
     "updateDate": "2026-08-26T22:47:07Z"
   },
   "SageMakerStudioAdminIAMDefaultExecutionPolicy": {
-    "defaultVersionId": "v27",
+    "defaultVersionId": "v30",
     "createDate": "2025-08-18T17:19:00Z",
-    "updateDate": "2026-10-15T21:47:07Z"
+    "updateDate": "2026-11-17T21:17:08Z"
   },
   "SageMakerStudioAdminIAMPermissiveExecutionPolicy": {
-    "defaultVersionId": "v24",
+    "defaultVersionId": "v27",
     "createDate": "2025-08-18T17:19:00Z",
-    "updateDate": "2026-10-15T21:47:07Z"
+    "updateDate": "2026-11-17T18:07:08Z"
   },
   "SageMakerStudioAdminProjectUserRolePolicy": {
     "defaultVersionId": "v6",
@@ -7739,9 +8014,9 @@
     "updateDate": "2026-10-13T21:57:08Z"
   },
   "SageMakerStudioDomainExecutionRolePolicy": {
-    "defaultVersionId": "v23",
+    "defaultVersionId": "v27",
     "createDate": "2024-11-20T21:56:00Z",
-    "updateDate": "2026-08-12T17:27:19Z"
+    "updateDate": "2026-11-12T19:47:07Z"
   },
   "SageMakerStudioDomainServiceRolePolicy": {
     "defaultVersionId": "v1",
@@ -7749,14 +8024,14 @@
     "updateDate": "2024-11-20T21:56:22Z"
   },
   "SageMakerStudioEMRContainersSystemNamespaceRolePolicy": {
-    "defaultVersionId": "v6",
+    "defaultVersionId": "v7",
     "createDate": "2025-10-23T18:34:00Z",
-    "updateDate": "2026-02-12T18:01:48Z"
+    "updateDate": "2026-11-13T21:17:07Z"
   },
   "SageMakerStudioEMRInstanceRolePolicy": {
-    "defaultVersionId": "v4",
+    "defaultVersionId": "v6",
     "createDate": "2025-02-27T00:22:00Z",
-    "updateDate": "2026-06-01T23:27:10Z"
+    "updateDate": "2026-11-20T17:47:07Z"
   },
   "SageMakerStudioEMRServiceRolePolicy": {
     "defaultVersionId": "v9",
@@ -7769,14 +8044,14 @@
     "updateDate": "2026-02-12T18:00:59Z"
   },
   "SageMakerStudioProjectProvisioningRolePolicy": {
-    "defaultVersionId": "v84",
+    "defaultVersionId": "v86",
     "createDate": "2024-11-20T21:58:00Z",
-    "updateDate": "2026-10-12T16:17:08Z"
+    "updateDate": "2026-11-17T21:17:09Z"
   },
   "SageMakerStudioProjectRoleMachineLearningPolicy": {
-    "defaultVersionId": "v45",
+    "defaultVersionId": "v48",
     "createDate": "2024-11-20T21:55:00Z",
-    "updateDate": "2026-10-14T19:37:07Z"
+    "updateDate": "2026-11-13T20:47:08Z"
   },
   "SageMakerStudioProjectUserRolePermissionsBoundary": {
     "defaultVersionId": "v19",
@@ -7784,9 +8059,9 @@
     "updateDate": "2026-02-12T17:58:21Z"
   },
   "SageMakerStudioProjectUserRolePolicy": {
-    "defaultVersionId": "v75",
+    "defaultVersionId": "v77",
     "createDate": "2024-11-20T21:59:00Z",
-    "updateDate": "2026-08-27T20:57:08Z"
+    "updateDate": "2026-11-13T20:47:08Z"
   },
   "SageMakerStudioQueryExecutionRolePolicy": {
     "defaultVersionId": "v6",
@@ -7799,14 +8074,14 @@
     "updateDate": "2026-03-31T21:12:16Z"
   },
   "SageMakerStudioUserIAMDefaultExecutionPolicy": {
-    "defaultVersionId": "v31",
+    "defaultVersionId": "v35",
     "createDate": "2025-08-18T17:19:00Z",
-    "updateDate": "2026-10-14T19:37:08Z"
+    "updateDate": "2026-11-18T17:37:08Z"
   },
   "SageMakerStudioUserIAMPermissiveExecutionPolicy": {
-    "defaultVersionId": "v26",
+    "defaultVersionId": "v29",
     "createDate": "2025-08-18T17:19:00Z",
-    "updateDate": "2026-10-14T19:37:08Z"
+    "updateDate": "2026-11-18T17:37:09Z"
   },
   "SecretsManagerReadWrite": {
     "defaultVersionId": "v6",
@@ -7824,9 +8099,9 @@
     "updateDate": "2026-02-12T18:01:23Z"
   },
   "SecurityAudit": {
-    "defaultVersionId": "v94",
+    "defaultVersionId": "v95",
     "createDate": "2015-02-06T18:41:00Z",
-    "updateDate": "2026-09-30T20:27:08Z"
+    "updateDate": "2026-11-13T14:07:08Z"
   },
   "SecurityLakeResourceManagementServiceRolePolicy": {
     "defaultVersionId": "v7",
@@ -7889,14 +8164,19 @@
     "updateDate": "2024-04-16T16:05:16Z"
   },
   "SupportUser": {
-    "defaultVersionId": "v11",
+    "defaultVersionId": "v12",
     "createDate": "2016-11-10T17:21:00Z",
-    "updateDate": "2026-02-12T18:03:12Z"
+    "updateDate": "2026-11-05T18:07:07Z"
   },
   "SystemAdministrator": {
     "defaultVersionId": "v12",
     "createDate": "2016-11-10T17:23:00Z",
     "updateDate": "2026-02-12T18:02:37Z"
+  },
+  "TagsHealthServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-10-28T22:27:08Z",
+    "updateDate": "2026-10-28T22:27:08Z"
   },
   "TranslateFullAccess": {
     "defaultVersionId": "v2",
@@ -7929,9 +8209,14 @@
     "updateDate": "2023-03-30T02:45:07Z"
   },
   "ViewOnlyAccess": {
-    "defaultVersionId": "v47",
+    "defaultVersionId": "v49",
     "createDate": "2016-11-10T17:20:00Z",
-    "updateDate": "2026-10-14T18:07:08Z"
+    "updateDate": "2026-11-13T15:27:08Z"
+  },
+  "VirtualEdgeNetworkServiceRolePolicy": {
+    "defaultVersionId": "v1",
+    "createDate": "2026-11-19T19:57:09Z",
+    "updateDate": "2026-11-19T19:57:09Z"
   },
   "WAFLoggingServiceRolePolicy": {
     "defaultVersionId": "v2",
@@ -7954,14 +8239,14 @@
     "updateDate": "2026-09-30T18:37:07Z"
   },
   "WellArchitectedConsoleFullAccess": {
-    "defaultVersionId": "v2",
+    "defaultVersionId": "v5",
     "createDate": "2018-11-29T18:19:00Z",
-    "updateDate": "2026-07-09T17:27:22Z"
+    "updateDate": "2026-11-26T17:37:07Z"
   },
   "WellArchitectedConsoleReadOnlyAccess": {
-    "defaultVersionId": "v3",
+    "defaultVersionId": "v4",
     "createDate": "2018-11-29T18:21:00Z",
-    "updateDate": "2026-07-09T17:27:19Z"
+    "updateDate": "2026-10-29T22:17:07Z"
   },
   "WorkLinkServiceRolePolicy": {
     "defaultVersionId": "v1",
