@@ -1062,4 +1062,5 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType("es:domain", "es", true));
     }
+
 }
