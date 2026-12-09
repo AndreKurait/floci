@@ -66,7 +66,9 @@ class JacksonConfigTest {
     @Test
     void accessorsAreNamedAsJackson2NamedThem() {
         // Jackson 3 keeps a name that starts with two capitals ("ETag"); Jackson 2 lower-cased them.
-        assertEquals("{\"etag\":\"x\",\"vpcid\":\"v\"}", JacksonConfig.jsonMapper().writeValueAsString(new Tagged()));
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        assertEquals(mapper.readTree("{\"etag\":\"x\",\"vpcid\":\"v\"}"),
+                mapper.readTree(mapper.writeValueAsString(new Tagged())));
         assertEquals("x", JacksonConfig.jsonMapper().readValue("{\"etag\":\"x\"}", Tagged.class).getETag());
     }
 
