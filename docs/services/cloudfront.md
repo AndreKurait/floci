@@ -508,6 +508,12 @@ viewer field encryption and profile-reference deletion constraints are outside t
   service-principal bucket-policy grants (including the distribution `AWS:SourceArn`) when strict S3
   authentication is enabled. OAC `always`, `never`, and unsigned `no-override` requests follow their
   documented signing behavior; signed `no-override` viewer requests retain their authorization.
+- With strict S3 authentication enabled, a missing key, or one whose current version is a delete
+  marker, answers 404 only when the requester may also `s3:ListBucket` the bucket, and 403 otherwise,
+  as S3 does. The requester is the OAC (`always`, or `no-override` without a viewer signature), the
+  OAI, or an anonymous viewer, and the listing grant can come from the bucket policy, a bucket ACL
+  `READ` grant to an OAI, or a public bucket ACL. A signed `no-override` viewer whose read is
+  authorized still gets 404 without `s3:ListBucket`.
 - Requests to custom origins carry what the matched cache behavior forwards. With a cache policy,
   the viewer headers, cookies and query strings selected by the cache policy's
   `ParametersInCacheKeyAndForwardedToOrigin` and by the origin request policy are forwarded (the
@@ -550,8 +556,33 @@ viewer field encryption and profile-reference deletion constraints are outside t
   behavior that references one forwards what its settings select. The four Amplify-only managed
   cache policies (`Amplify-Default`, `Amplify-DefaultNoCookies`, `Amplify-ImageOptimization` and
   `Amplify-StaticContent`) are not modeled: a behavior that references one forwards nothing.
-- In-process S3 origins do not apply forwarding settings: viewer query strings, cookies and headers
-  do not change the S3 read, apart from the viewer's `Range` and `If-Range` on a GET or HEAD.
+- Except for the presigned requests below, in-process S3 origins do not apply forwarding settings:
+  viewer query strings, cookies and headers do not change the S3 read, apart from the viewer's
+  `Range` and `If-Range` on a GET or HEAD.
+- A request to an S3 origin, of any method but `OPTIONS`, whose forwarded query string carries a
+  SigV4 presigned-URL parameter that S3 reads as a presign (`X-Amz-Algorithm`, `X-Amz-Credential` or
+  `X-Amz-Signature`) is sent to Floci's S3 with the origin's domain name as `Host`, carrying the
+  headers the behavior forwards. A write is sent on only when the query carries every parameter a
+  presigned URL needs (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`,
+  `X-Amz-SignedHeaders` and a nonblank `X-Amz-Signature`); otherwise it is an unsigned write, refused
+  with 403. S3 then answers the request as it answers the same request sent to the bucket: it refuses
+  an expired URL, verifies the signature against that host when `floci.auth.validate-signatures` or
+  `floci.services.s3.enforce-auth` is on (so a tampered URL is refused), and applies conditional
+  headers such as `If-None-Match` and a read's `Range`. So a URL presigned for
+  `<bucket>.s3.<region>.amazonaws.com` can be sent to the distribution, as on AWS. With neither
+  setting on, Floci's S3 verifies no signature, so a presigned write through a distribution is no
+  more checked than one sent to the bucket. The behavior has to forward the query string and the
+  signed headers, for example with the managed `AllViewerExceptHostHeader` origin request policy.
+  Forwarded `X-Forwarded-Host`, `Forwarded`, `X-Forwarded-Port` and `X-Forwarded-Proto` are dropped,
+  since S3 routes on `Host` alone. Under a behavior that forwards no query string, S3 sees no
+  presigned URL, as on AWS: a write is refused with 403 and a read is served as an anonymous one.
+  Floci answers 502 without sending the request on when the behavior forwards the viewer's `Host`,
+  which names the distribution rather than the bucket, or when the origin's domain name is not a
+  virtual-hosted S3 REST endpoint (a bare bucket name or a website endpoint), which names no host S3
+  could verify the signature against. CloudFront verifies no SigV4 signature itself, so
+  `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
+  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
+  header is still verified, since OAC `no-override` reads take their principal from it.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
@@ -732,6 +763,17 @@ viewer field encryption and profile-reference deletion constraints are outside t
 - CloudFormation distribution create and update preserve `ViewerCertificate`, including resolved
   references and conditions. The CloudFormation names `AcmCertificateArn`, `IamCertificateId` and
   `SslSupportMethod` map to the corresponding CloudFront API fields.
+
+- `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
+  models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
+  `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
+  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
+  Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
+  each needs an ARN and an event type its kind allows. They are stored and returned, but neither
+  kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
+  intrinsic that returns a list (`Fn::If` choosing a list, `Fn::Split`), and an `AWS::NoValue` item
+  or branch is left out.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
@@ -1013,15 +1055,18 @@ signatures must still return 403. Verify those cases through the proxy after con
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
+- Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
+  request is served without invoking it
 - CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
   `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)
 - Persistent edge caching and global CDN propagation
-- Forwarding POST, PUT, PATCH and DELETE to S3 origins. AWS passes them to S3, which evaluates them
-  against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's in-process S3 origin answers
-  them with 403 `Access Denied`, as S3 does for a request that holds no write grant.
+- Forwarding POST, PUT, PATCH and DELETE without a presigned query to S3 origins. AWS passes them to
+  S3, which evaluates them against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's
+  in-process S3 origin answers them with 403 `Access Denied`, as S3 does for a request that holds no
+  write grant. A presigned request is forwarded: see the S3 origin notes above.
 
 ### Key value store version checks
 

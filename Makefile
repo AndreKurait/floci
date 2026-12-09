@@ -75,6 +75,8 @@
 # src/main/resources/aws/iam-cloudtrail-shapes.json, how a CloudTrail record names and types an IAM
 # call's members and errors, is generated from botocore's IAM model by
 # tools/aws/regen_iam_cloudtrail_shapes.py.
+# src/main/resources/aws/network-firewall-request-shapes.json, the ListTagsForResource page bounds,
+# is generated from botocore's Network Firewall model by tools/aws/regen_network_firewall_shapes.py.
 # src/main/resources/aws/cloudtrail-s3-data-events.json, the name CloudTrail records each S3 data event
 # under and whether it is read-only, is generated from botocore's S3 model, the S3 user guide's data
 # events table, which tools/aws/fetch_cloudtrail_s3_data_events.py vendors, and AWS's S3 service
@@ -361,6 +363,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_apigateway_documentation_shapes.py
 	$(PYTHON) tools/aws/regen_ecs_shapes.py
 	$(PYTHON) tools/aws/regen_eks_shapes.py
+	$(PYTHON) tools/aws/regen_sqs_shapes.py
 	$(PYTHON) tools/aws/regen_organizations_shapes.py
 	$(PYTHON) tools/aws/regen_emr_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_rpcv2_cbor_shapes.py
@@ -371,6 +374,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_iam_paginators.py
 	$(PYTHON) tools/aws/regen_iam_no_auth_operations.py
 	$(PYTHON) tools/aws/regen_iam_cloudtrail_shapes.py
+	$(PYTHON) tools/aws/regen_network_firewall_shapes.py
 
 aws-data-check: aws-data-check-botocore ## CI gate: the vendored AWS data must match a fresh generation
 	@$(PYTHON) tools/aws/regen_partitions.py --check || { \
@@ -561,6 +565,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_sqs_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/sqs-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_organizations_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/organizations-request-shapes.json is out of date."; \
@@ -614,6 +624,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_iam_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/iam-cloudtrail-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_network_firewall_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/network-firewall-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
@@ -691,7 +707,7 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 # leaves alone; without it, as on the weekly run, it runs every check.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
 IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 	tools/aws/regen_service_namespaces.py tools/aws/test_regen_service_namespaces.py
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
@@ -727,7 +743,7 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/dms-roles.json tools/aws/sources/ec2-roles.json \
 	tools/aws/sources/ecs-roles.json tools/aws/sources/es-roles.json \
 	tools/aws/sources/firehose-roles.json tools/aws/sources/glue-roles.json tools/aws/sources/logs-roles.json \
-	tools/aws/sources/pipes-roles.json \
+	tools/aws/sources/pipes-roles.json tools/aws/sources/quicksight-roles.json \
 	tools/aws/sources/rds-roles.json \
 	tools/aws/sources/redshift-roles.json tools/aws/sources/redshift-serverless-roles.json \
 	tools/aws/sources/sagemaker-roles.json \
@@ -794,6 +810,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ssm_session_permissions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
+	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \
+	tools/aws/test_fetch_sqs_owner_accounts.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \
@@ -990,6 +1008,11 @@ iam-passed-roles-verify: ## CI gate (online): every vendored operation must stil
 		echo ""; \
 		echo "error: could not reach AWS's service reference, so nothing was verified."; \
 		exit 1; \
+	elif [ $$status -eq 3 ]; then \
+		echo ""; \
+		echo "error: the pinned botocore is not installed (pip install -r tools/aws/requirements.txt),"; \
+		echo "       so nothing was verified."; \
+		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
 		echo "error: the vendored table reads a role from an operation AWS does not pass it from,"; \
@@ -1165,11 +1188,11 @@ iam-condition-keys-verify: ## Check every IAM condition key and action pair agai
 	$(PYTHON) tools/aws/regen_iam_condition_keys.py --verify
 
 .PHONY: s3control-tag-condition-keys-sync s3control-tag-condition-keys-check s3control-tag-condition-keys-verify
-s3control-tag-condition-keys-sync: ## Regenerate the S3 Control tag condition keys from AWS and botocore
+s3control-tag-condition-keys-sync: ## Regenerate the S3 actions taking s3:ResourceAccount from AWS
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py
-s3control-tag-condition-keys-check: ## Check the S3 Control tag condition request members against pinned botocore
+s3control-tag-condition-keys-check: ## Check offline that the S3 s3:ResourceAccount action table is well formed
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --check
-s3control-tag-condition-keys-verify: ## Check the S3 Control tag condition action keys against AWS
+s3control-tag-condition-keys-verify: ## Check the S3 actions taking s3:ResourceAccount against AWS
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --verify
 
 .PHONY: request-condition-keys-sync request-condition-keys-check request-condition-keys-verify

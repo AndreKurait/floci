@@ -248,9 +248,13 @@ stands.
 `EntityFilter` of `User`, `Role` or `Group` narrows them to that one kind. `PathPrefix` and
 `PolicyUsageFilter` are not yet applied.
 
-`PathPrefix` and `Scope` filter before paging (see [Pagination](#pagination)). `ListPolicies` lists
-customer managed policies by name, then the AWS managed catalog, and does not yet apply
-`OnlyAttached` or `PolicyUsageFilter`.
+`PathPrefix`, `Scope` and `OnlyAttached` filter before paging (see [Pagination](#pagination)).
+`ListPolicies` lists customer managed policies by name, then the AWS managed catalog.
+`OnlyAttached` of `true` keeps only the policies something in the calling account carries, and an
+AWS managed policy is counted from that account's users, groups and roles rather than from the
+catalog's own counter, which is shared across accounts. `false` or an absent member lists every
+policy, and any other value is refused with `ValidationError` rather than read as `false`, the way
+this handler reads its other booleans. `PolicyUsageFilter` is not yet applied.
 
 The declared constraints are read from the model rather than from a hand-written check, for every
 operation the model constrains: `tools/aws/regen_iam_shapes.py` vendors 162 of IAM's 180, which is
@@ -975,12 +979,13 @@ reused password and nothing records one. A recording moves that one sentence and
 
 | Action | Description |
 |--------|-------------|
-| CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL. |
-| GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints and tags. |
+| CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL, with optional trusted identity propagation configuration. |
+| GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints, tags, context provider, Identity Center instance ARN and resolved identity store ARN. |
 | ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers. |
 | DeleteOpenIDConnectProvider | Deletes an OIDC identity provider. |
 | AddClientIDToOpenIDConnectProvider | Adds a client ID (audience) to a provider. |
 | RemoveClientIDFromOpenIDConnectProvider | Removes a client ID from a provider. |
+| UpdateOpenIDConnectProvider | Sets, replaces or removes the trusted identity propagation `ContextProvider` or IAM Identity Center instance association. |
 | UpdateOpenIDConnectProviderThumbprint | Replaces a provider's thumbprint list. |
 | TagOpenIDConnectProvider | Adds tags to a provider. |
 | UntagOpenIDConnectProvider | Removes tags from a provider. |
@@ -1002,6 +1007,16 @@ was never added, both succeed and change nothing, as they do on AWS.
 
 Thumbprints are stored and echoed back but never validated against the remote endpoint, since
 nothing here performs the TLS handshake they describe.
+
+`CreateOpenIDConnectProvider` and `UpdateOpenIDConnectProvider` accept `ContextProvider`
+(`SubjectSourceKey`, optional mutually exclusive `SubjectTypeValue` or `SubjectTypeSourceKey`,
+and 0 to 10 `KeyDefinitionList` mappings) and `IdentityCenterInstanceArn`. Associating an
+Identity Center instance requires a `ContextProvider`, a single `UpdateOpenIDConnectProvider`
+request may change either the context provider or the Identity Center association (not both, and
+not a value beside its own `Remove...` flag), and `RemoveContextProvider` is refused while an
+Identity Center instance is still associated. When an associated instance exists in Floci's SSO
+Admin for the calling account, `GetOpenIDConnectProvider` also returns its resolved
+`IdentityStoreArn`.
 
 ### SAML Identity Providers
 
@@ -2875,11 +2890,17 @@ EventBridge V2's requests are read beside EventBridge's, each checked on the res
 it names (an EventBridge V2 `PutEvents` on the bus its `EventBusArn` names). Every row of the table names
 the APIs it is read for (`apis`), each a protocol botocore gives a client of the operation with its API
 version, and a request is read for the rows of its own API: a Query request's by the `Version` it names,
-a REST request's by the version of the model whose route it matched. So clients that share an operation
-and an endpoint are told apart by the request itself, never by a member a caller adds: an SES v2
-`SendEmail` is not read for SES v1's `SourceArn`, nor an Elastic Load Balancing v2 request for a classic
-one's members. A request whose API neither gives, a JSON or CBOR request among them, is read for every
-row, as one no row names is. A
+a REST request's by the API version whose route it matched, its model's latest or an older one
+botocore still ships (CloudFront's routes under `/2014-05-31/`, Lambda's under `/2014-11-13/`). So
+clients that share an operation and an endpoint are told apart by the request itself, never by a
+member a caller adds: an SES v2 `SendEmail` is not read for SES v1's `SourceArn`, nor an Elastic Load
+Balancing v2 request for a classic one's members. A request whose API neither gives, a JSON or CBOR
+request among them, is read for every row, as one no row names is. Floci serves a request of every
+API version of a client by the handler of its latest, which reads what the latest reads whatever
+version the request names, so an older version's own rows are read only for an operation no newer
+version has: an EC2 `DeleteKeyPair` declaring `2014-09-01` is read as the latest reads it, the
+handler deleting the key its `KeyPairId` names whatever the version, and an EventBridge 2014-02-03
+`DeleteRule` as the latest reads one naming no event bus. A
 state machine's version or alias
 (`stateMachine:<name>:<qualifier>`) is checked on the state machine's ARN, as Step Functions
 authorizes it, so a grant or a deny on `stateMachine:<name>` covers its versions and aliases, and
@@ -3051,7 +3072,8 @@ and the database its `DatabaseInput.Name` names, and its tags on that database; 
 its `Name` names, "the workflow being run".
 
 A route no rule maps is the operation whose route it matches in botocore's model of its service,
-vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it): of the
+vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it), in every API
+version botocore ships of it, since an SDK built on an older one still sends its routes: of the
 routes it matches, the most specific, segment by segment from the left a literal before a label and a
 label before a greedy one, then the route naming more of the query. It is checked as that operation's
 action, the way a request naming its operation is, when Floci checks it on the resources AWS does:
@@ -3201,7 +3223,8 @@ Lambda, EKS, EventBridge Scheduler, EventBridge Pipes and Aurora DSQL are all ma
 so none is checked differently. S3 and S3 Control are routed by their botocore routes too, both under the
 s3 scope: operations sharing a route are told apart by the query parameters and headers their requests
 require (`UploadPart`, on `PUT /{Bucket}/{Key+}` with `PutObject`, carries `partNumber` and `uploadId`),
-and an S3 Control request, which answers a denial in S3 Control's own envelope, by the model of the route
+a required header counting only with a value, as S3 runs a `PUT` whose `x-amz-copy-source` is empty as the
+`PutObject` or `UploadPart` it shares the route with, and an S3 Control request, which answers a denial in S3 Control's own envelope, by the model of the route
 it matches. A key keeps the slashes it was sent with, read as S3 reads it, so `PUT /bucket//email.txt`
 is checked on `arn:aws:s3:::bucket//email.txt`. `DeleteObjects` names its keys in its XML body, which the
 filter does not read, so S3 checks each key itself. S3 runs only what botocore routes, so the operation that runs is
@@ -3229,16 +3252,16 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Creating an object:** a `PutObject`, `CopyObject` or `CreateMultipartUpload` also needs
   the action for each setting it applies to the new object, as the S3 user guide's permissions
   table marks them conditionally required:
-  - `s3:PutObjectTagging` for tags: the `x-amz-tagging` header, which a copy applies only with
-    `x-amz-tagging-directive: REPLACE`, or a tagged source's tags, which a copy keeps under the
-    default `COPY`;
+  - `s3:PutObjectTagging` for tags: the `x-amz-tagging` header, read from the tag-on-create
+    table, which a copy applies only with `x-amz-tagging-directive: REPLACE`, or a tagged source's
+    tags, which a copy keeps under the default `COPY`;
   - `s3:PutObjectAcl` for a canned ACL or a grant header;
   - `s3:PutObjectRetention` for `x-amz-object-lock-mode` or `x-amz-object-lock-retain-until-date`;
   - `s3:PutObjectLegalHold` for `x-amz-object-lock-legal-hold`.
 
   S3's own access check under `floci.services.s3.enforce-auth`, which evaluates bucket policies
   and ACLs, checks the same actions, and offers the bucket policy the tag and Object Lock keys the
-  request sets.
+  request sets; `s3:PutObjectTagging` is offered the tag keys alone, as for identity policies.
 - **Restore and select:** `RestoreObject` is checked as `s3:RestoreObject`, and
   `SelectObjectContent` as `s3:GetObject`, which the S3 user guide's permissions table requires for it
   alone; botocore gives its request no version.
@@ -3568,11 +3591,13 @@ adding one is, since the Service Reference lists `iam:PassRole` for both.
 Every other operation the Service Reference lists with `iam:PassRole`, in the services Floci serves
 over the JSON and Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are
 authorized as operations, is checked from a table generated from the Service Reference and
-botocore's models, `src/main/resources/aws/iam-passed-roles.json`. A request member names a role
-when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or one of those followed by
-`Update` or `Override`) and it holds a string, or a list or map of them; it is read from a JSON or
-CBOR body, from Query form parameters, in either list form, or from a REST-XML body by the elements
-botocore names, and its role is passed to the service the Service Reference names. In a JSON body a
+botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
+passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
+request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
+one of those followed by `Update` or `Override`) and it holds a string, or a list or map of them; it
+is read from a JSON or CBOR body, from Query form parameters, in either list form, or from a REST-XML
+body by the elements botocore names, and its role is passed to the service the Service Reference
+names. In a JSON body a
 member is also read through a list or map whose values are lists or maps, as an AppConfig extension's
 `Actions` maps each action point to a list of actions, each passing the role its `RoleArn` names. A JSON number or
 Boolean in such a member is read as the text a handler reads it as, so `"JobFlowRole":123456` names
@@ -3585,7 +3610,7 @@ by operation, as the Service Reference lists it, so S3's `PutBucketReplication`,
 `ReplicationConfiguration` names, and S3 Access Grants' `CreateAccessGrantsLocation` on its
 `IAMRoleArn`, with no `iam:PassedToService`. That covers Athena, CloudTrail, CloudWatch metric streams (to
 `streams.metrics.cloudwatch.amazonaws.com`), CodeBuild, CodeDeploy, CodePipeline, Cognito, Config,
-DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, OpenSearch, SageMaker, Secrets Manager,
+DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, OpenSearch, QuickSight, SageMaker, Secrets Manager,
 Budgets actions, SES, SSM, Service Catalog, SWF, Textract, Transcribe and Transfer Family, among
 others. The table lists an operation whether or not Floci serves it, so one Floci serves later is
 checked from the start; one it does not serve answers `AccessDenied` rather than its usual error
@@ -3607,7 +3632,13 @@ when the caller may not pass the role.
   role attached to the Redshift cluster a SageMaker dataset is generated from, the EMR roles a
   SageMaker domain's execution role assumes or passes itself ("The SageMaker AI execution role also
   has the special permission called iam:PassRole which allows SageMaker AI to pass temporary runtime
-  execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, and an
+  execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, a QuickSight
+  Snowflake or Starburst data source's `DatabaseAccessControlRole`, a role of the database (when the
+  request names none, "the default Snowflake role is used"), a QuickSight Athena data source's
+  `ConsumerAccountRoleArn` ("Amazon Quick Sight first assumes the RoleArn and then assumes the
+  ConsumerAccountRoleArn"), every role in its credentials' `AlternateDataSourceParameters`, an allow list
+  ("The API operation compares the DataSourceParameters structure that's in the request with the
+  structures in the AlternateDataSourceParameters allow list"), and an
   OpenSearch domain's SAML master backend role, an identity provider's group ("If you add admins to
   the SAML master backend role field, any user that belongs to the admins group receives full
   permissions"). So is a SageMaker Canvas `CrossAccountModelRegisterRoleArn`, "The Amazon Resource
@@ -3617,9 +3648,12 @@ when the caller may not pass the role.
 - Members the rule does not see are added from the same sources: a Cognito user pool's SMS caller
   roles, a Glue connection's `ROLE_ARN` property ("The role to be used for running queries"), the
   role that defines a Glue view, `TableInput.ViewDefinition.Definer` (Lake Formation's view
-  prerequisites ask for "The iam:PassRole permission for AWS Glue and Lake Formation"), and the
+  prerequisites ask for "The iam:PassRole permission for AWS Glue and Lake Formation"), the
   Service Catalog `AssumeRole` and `LAUNCH_ROLE` keys of a service action's definition and a
-  provisioned product's properties.
+  provisioned product's properties, and an OpenSearch UI application's
+  `iamIdentityCenterOptions.iamRoleForIdentityCenterApplicationArn`, "The ARN of the IAM role associated
+  with the IAM Identity Center application", which the OpenSearch UI policy reference has `iam:PassRole`
+  "Pass the IAM role to the AWS IAM Identity Center application".
 - Where the Service Reference passes an operation's roles to several services, the same sources say
   which goes where: a CodePipeline pipeline's `roleArn` and its rules' go to
   `codepipeline.amazonaws.com`, the service the trust policy of "a CodePipeline service role for your
@@ -3629,7 +3663,12 @@ when the caller may not pass the role.
 - OpenSearch's `AssociatePackage` is read from the `opensearch` client, which signs its requests as
   `es`, as the `es` client the Service Reference lists does: only its request names the role
   `AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn` passes. A namespace is read from
-  every client signing as the ones the reference lists that models one of its operations.
+  every client signing as the ones the reference lists that models one of its operations. The
+  Service Reference lists the `opensearch` client's own operations in an `opensearch` document,
+  named after `es` actions, while the client signs as `es`, so they are read as the `es` operations
+  Floci authorizes them as: `CreateDomain` and `UpdateDomainConfig` pass the role a domain's
+  `CognitoOptions` names to `es.amazonaws.com`, and a direct query data source's role goes to
+  `directquery.opensearchservice.amazonaws.com`.
 - SNS names its roles in attributes: a topic's `<ENDPOINT>SuccessFeedbackRoleArn` and
   `<ENDPOINT>FailureFeedbackRoleArn`, which "are used to give Amazon SNS write access to use
   CloudWatch Logs on your behalf", a platform application's `SuccessFeedbackRoleArn` and
@@ -3791,14 +3830,18 @@ As with passed roles, an operation Floci does not serve is in the table too.
   this resource.", and Elastic Beanstalk's, "A list of tags to add or update.", but not CodeDeploy's
   `ec2TagFilters`, "The Amazon EC2 tags on which to filter." A JSON or CBOR body's member is read under
   its own name, and CloudWatch's under `tags` too for an alarm's (`PutMetricAlarm` and
-  `PutCompositeAlarm`) and those `TagResource` adds. An XML body's tags are read as the CloudFront and Route 53
-  handlers apply them: every element named as the member's list names its elements, wherever it sits, a key given
-  again keeping its last value, and a tag with no key refused as `InvalidTagging`, as CloudFront's handler refuses
-  it. The table gives the member's element below the body's document element, a list's elements under the name its
-  model gives them and a structure holding nothing but a tag list read through: CloudFront's creates at
-  `Tags/Items/Tag`, its `TagResource`, whose body is the `Tags` itself, at `Items/Tag`, and Route 53's
-  `CreateHealthCheckSource` at `Tags/Tag`. A map or a flattened list in an XML body, a structure wrapping one
-  included, fails the generation rather than being read wrong. CodeDeploy
+  `PutCompositeAlarm`) and those `TagResource` adds. An XML body's tags are read as the CloudFront, Route 53, S3
+  `CreateBucket` and S3 Control `TagResource` handlers apply them: every element named as the member's list names its
+  elements, wherever it sits, a key given again keeping its last value, and a tag with no key refused as
+  `InvalidTagging`, as those handlers refuse it. The table gives the member's element below the body's document
+  element, a list's elements under the name its model gives them and a structure holding nothing but a tag list read
+  through: CloudFront's creates at `Tags/Items/Tag`, its `TagResource`, whose body is the `Tags` itself, at
+  `Items/Tag`, Route 53's `CreateHealthCheckSource` at `Tags/Tag` and S3's `CreateBucket` at `Tags/Tag` below its
+  `CreateBucketConfiguration`. A list whose model names no elements holds `member` ones, as REST-XML serializes it, and
+  is read at its path alone, since other unnamed lists of the body hold `member` elements too: S3 Control's
+  `CreateJob` at `Tags/member`, not its manifest's `Fields`. A list of keys the model gives in the query string, as
+  S3 Control's `UntagResource` gives `tagKeys`, is read there alone. A map or a flattened list in an XML body, a
+  structure wrapping one included, fails the generation rather than being read wrong. CodeDeploy
   accepts tag lists of objects with a textual `Key` and an optional textual `Value`; lowercase
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
@@ -3841,6 +3884,14 @@ As with passed roles, an operation Floci does not serve is in the table too.
   table's `anyTagging`); a request both refuse is refused as the one the sentence names first, `logs:TagResource`,
   is. Tags sent as a list are read as any create's are under another spelling, so they need one too, though the
   Logs handler applies none.
+- S3 `CreateBucket`, which the Service Reference lists with no tagging action, needs `s3:TagResource` for the tags
+  of its `CreateBucketConfiguration`: its API reference's `Tags` says "You must have the s3:TagResource permission to
+  create a general purpose bucket with tags or the s3express:TagResource permission to create a directory bucket with
+  tags", vendored in the same file. The action of the operation's own namespace is checked as any create's one
+  tagging action is, on the bucket the request names; the `s3express` one is for a directory bucket, which an
+  `s3express` request creates. The fetcher asks this of the tag members of every operation of a namespace the
+  generator grants (`STATED_TAGGING_NAMESPACES`, S3 alone), and an operation the Service Reference lists a tagging
+  action for keeps that one.
 - RDS `CreateDataGroup`, which the Service Reference lists with `rds:AddTagsToDataGroup` and
   `rds:AddTagsToResource`, needs both, each checked as any create's one tagging action is. The Service
   Reference does not say whether a create's tags need one or both, so a vendored source,
@@ -3869,9 +3920,27 @@ As with passed roles, an operation Floci does not serve is in the table too.
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
-  keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
-  creates with tags itself. A REST service is read once Floci routes its requests by operation, as
-  Inspector2 is; one it does not route yet is not read.
+  keys not named after a type, such as `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
+  requests are read as any REST service's are. A REST service is read once Floci routes its requests by
+  operation, as Inspector2 is; one it does not route yet is not read.
+- An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
+  documented "The tag-set must be encoded as URL Query parameters." The generator reads such a member as a tag
+  set for the namespaces it grants (`HEADER_TAG_NAMESPACES`, S3 alone), for `PutObject`, `CopyObject` and
+  `CreateMultipartUpload`. Floci reads the header, or where the request has none the query parameter of its name,
+  which an SDK presigner hoists it into, and parses it as the S3 handler does: a pair with no `=`, an empty key, a
+  key given twice or an undecodable escape is refused as `InvalidArgument`, and more than 10 tags as `BadRequest`,
+  before the policy is evaluated. `CopyObject`'s `Tagging` is documented "This value must be used in conjunction
+  with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
+  only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
+  read for them.
+- Request tag keys named after a type: where an action takes `<namespace>:Request<Type>Tag/<key>` and
+  `<namespace>:Request<Type>TagKeys`, and no `aws:RequestTag` nor `aws:TagKeys`, the request's tags are checked
+  under those keys, as the reference names `s3:BucketTag/${TagKey}` after the bucket (the table's
+  `requestTagNames`, for the namespaces the generator grants, `TYPED_REQUEST_TAG_NAMESPACES`, S3 alone). The
+  reference lists `s3:RequestObjectTag/<key>` and `s3:RequestObjectTagKeys` for `s3:PutObject` and
+  `s3:PutObjectTagging`, so `PutObject`, `CopyObject` and `CreateMultipartUpload` are checked with their tags
+  under those keys on `s3:PutObject` and on `s3:PutObjectTagging`, and `PutObjectTagging` with the tags of its
+  `TagSet` on its own action. `TagSet` is read as a bare tag name, as `TagList` is.
 
 A request that names its operation, in a Query `Action`, an `X-Amz-Target` header or a Smithy RPC v2
 path (`/service/<service>/operation/<operation>`), is authorized as the action AWS checks for that
@@ -4450,8 +4519,8 @@ floci populates:
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
   every create and tagging operation in the tag-on-create table whose action takes it, IAM's
   `TagRole` and EC2's `RunInstances` and `CreateTags` among them, as described under the
-  tag-on-create check above, and for `s3:PutBucketTagging` (the `<Tagging>` body) and S3 Control's
-  `s3:TagResource` (its `Tags` body).
+  tag-on-create check above, S3's `CreateBucket` and S3 Control's `TagResource` among them, and for
+  `s3:PutBucketTagging` (the `<Tagging>` body).
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
   `ResourceId.N` or `InstanceId.N`). A request naming several EC2 resources is evaluated
@@ -4559,14 +4628,12 @@ floci populates:
   selects the version whose tags are read. **`s3:DeleteObject` and `s3:PutObject` do not receive this key**, as measured on AWS.
   An allow conditioned on it denies the delete of a correctly tagged object, and a create cannot
   be gated on tags an object does not have yet.
-- `s3:RequestObjectTag/<key>`: a tag the request asks to attach. `s3:PutObject` reads these
-  from the `x-amz-tagging` header, or its query parameter when the header is absent,
-  and `s3:PutObjectTagging` from the `<Tagging>` body. A `CopyObject` offers them only with
-  `x-amz-tagging-directive: REPLACE`, from the same header or query source the copy then applies:
-  under the default `COPY` the copy keeps the source's tags and ignores both. Any pair
-  that does not decode is dropped, so a policy conditioned on the key denies such a request. Where
-  enforcement lets it through, the handler still answers a malformed header with
-  `400 InvalidTag`.
+- `s3:RequestObjectTag/<key>`: a tag the request asks to attach, read from the tag-on-create table
+  (above). `s3:PutObject` reads these from the `x-amz-tagging` header, or its query parameter when
+  the header is absent, and `s3:PutObjectTagging` from the `<Tagging>` body. A `CopyObject` offers
+  them only with `x-amz-tagging-directive: REPLACE`, from the same header or query source the copy
+  then applies: under the default `COPY` the copy keeps the source's tags and ignores both. A header
+  the handler refuses is refused before the policy is evaluated, as `400 InvalidArgument`.
 - `s3:RequestObjectTagKeys`: the case-sensitive requested object tag keys from the same
   `PutObject` header/query source or `PutObjectTagging` body. Header and query tag keys
   are URL-decoded before matching; a present header takes precedence over the query.
@@ -4704,11 +4771,9 @@ floci populates:
 - `aws:TagKeys`: the case-sensitive requested tag keys for every operation in the tag-on-create table
   whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
   `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`
-  or IAM's `UntagRole`, whose keys alone it carries. Also S3 `PutBucketTagging`, S3 Control `TagResource` (its `Tags` body) and
-  `UntagResource` (its `tagKeys` query parameters). S3 Control's come from `s3control-tag-condition-keys.json`, which
-  `tools/aws/regen_s3control_tag_condition_keys.py` builds from the Service Reference's condition
-  keys and botocore's `s3control` request members; S3's own were measured against AWS. `ForAllValues:StringEquals` can restrict the
-  complete requested set without a `Null` guard; no tags still means absent context.
+  or IAM's `UntagRole`, whose keys alone it carries, S3 Control's `UntagResource` (its `tagKeys` query parameters)
+  among them. Also S3 `PutBucketTagging`, whose keys were measured against AWS. `ForAllValues:StringEquals` can
+  restrict the complete requested set without a `Null` guard; no tags still means absent context.
 - `dynamodb:LeadingKeys`, `dynamodb:Attributes`, `dynamodb:Select`: from the DynamoDB request
   body, for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem` and
   `BatchWriteItem` (`dynamodb:Select` for `Query` and `Scan`). `LeadingKeys` holds the
