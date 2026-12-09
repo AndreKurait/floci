@@ -2369,6 +2369,7 @@ class Ec2ContainerManagerTest {
             return null;
         });
         Instance instance = launchRunningInstance(harness, "i-reboot-namespace", exitWatches);
+        awaitUntil(() -> events.contains("ready"), Duration.ofSeconds(5));
         events.clear();
 
         harness.manager.reboot(instance);
