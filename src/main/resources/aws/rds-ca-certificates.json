@@ -492,6 +492,26 @@
         "validTill": "2121-05-20T18:15:33Z"
       }
     ],
+    "me-west-1": [
+      {
+        "certificateIdentifier": "rds-ca-ecc384-g1",
+        "thumbprint": "3d0b7e44695ea94f6f6890d753384a66e9d151c6",
+        "validFrom": "2026-08-05T22:52:13Z",
+        "validTill": "2126-08-05T23:52:13Z"
+      },
+      {
+        "certificateIdentifier": "rds-ca-rsa2048-g1",
+        "thumbprint": "901efb46996fb172a441903441268420914fa0b4",
+        "validFrom": "2026-08-05T22:52:04Z",
+        "validTill": "2066-08-05T23:52:04Z"
+      },
+      {
+        "certificateIdentifier": "rds-ca-rsa4096-g1",
+        "thumbprint": "6248e77be9088b700d2736fe600818e2b5afdffe",
+        "validFrom": "2026-08-05T22:52:08Z",
+        "validTill": "2126-08-05T23:52:08Z"
+      }
+    ],
     "mx-central-1": [
       {
         "certificateIdentifier": "rds-ca-ecc384-g1",
@@ -530,6 +550,26 @@
         "thumbprint": "7d2fdd76898b78b97e4bc436777a36283ac1b412",
         "validFrom": "2021-05-19T18:11:20Z",
         "validTill": "2121-05-19T19:11:20Z"
+      }
+    ],
+    "sa-west-1": [
+      {
+        "certificateIdentifier": "rds-ca-ecc384-g1",
+        "thumbprint": "8f99e7494506a204e9da3073fc2e2ade179618b7",
+        "validFrom": "2026-09-02T04:13:44Z",
+        "validTill": "2126-09-02T05:13:44Z"
+      },
+      {
+        "certificateIdentifier": "rds-ca-rsa2048-g1",
+        "thumbprint": "c505958b099f3a50f99e9a925c5c48ee6d363302",
+        "validFrom": "2026-09-02T04:13:35Z",
+        "validTill": "2066-09-02T05:13:35Z"
+      },
+      {
+        "certificateIdentifier": "rds-ca-rsa4096-g1",
+        "thumbprint": "2c87cdca6c784990b324700937923adff61055e2",
+        "validFrom": "2026-09-02T04:13:39Z",
+        "validTill": "2126-09-02T05:13:39Z"
       }
     ],
     "us-east-1": [

@@ -275,6 +275,7 @@ class TagOnCreateTest {
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
 
+
     /**
      * Each resource type an EC2 request names gets its own specifications' tags, as {@code Ec2QueryHandler}
      * applies them, so one type's tags cannot stand in for another's.

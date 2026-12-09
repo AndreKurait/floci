@@ -28,6 +28,21 @@ class PropertyChangesReplacementTest {
     }
 
     @Test
+    void aCertificateAuthorityServiceAffiliationChangeRequiresReplacement() throws Exception {
+        String type = "AWS::ACMPCA::CertificateAuthority";
+        String first = "{\"ServiceAffiliation\":{\"ServiceAffiliationCode\":\"IAM_WORKLOAD_IDENTITY\"}}";
+        String second = "{\"ServiceAffiliation\":{\"ServiceAffiliationCode\":\"OTHER_SERVICE\"}}";
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree("{}"), MAPPER.readTree(first))
+                .requiresReplacement());
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree(second))
+                .requiresReplacement());
+        assertTrue(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree("{}"))
+                .requiresReplacement());
+        assertFalse(PropertyChanges.between(type, true, MAPPER.readTree(first), MAPPER.readTree(first))
+                .requiresReplacement());
+    }
+
+    @Test
     void aNonCreateOnlyChangeDoesNotReplace() throws Exception {
         assertFalse(between("{\"Name\":\"a.example.\",\"HostedZoneConfig\":{\"Comment\":\"x\"}}",
                 "{\"Name\":\"a.example.\",\"HostedZoneConfig\":{\"Comment\":\"y\"}}").requiresReplacement());

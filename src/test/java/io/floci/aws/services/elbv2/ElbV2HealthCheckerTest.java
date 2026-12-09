@@ -301,6 +301,7 @@ class ElbV2HealthCheckerTest {
         }
     }
 
+
     @Test
     void tcpCheckPassesOnAnOpenConnectionWithoutSpeakingHttp() throws Exception {
         NetServer server = vertx.createNetServer().connectHandler(NetSocket::close)
