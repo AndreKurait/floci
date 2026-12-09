@@ -33,7 +33,7 @@ public class RekognitionStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "streamprocessor".equals(type) && names.size() == 1
+        return RekognitionResourceType.STREAM_PROCESSOR.stem().equals(type) && names.size() == 1
                 ? Optional.of(regionResolver.buildArn("rekognition", region, RekognitionResourceType.STREAM_PROCESSOR.resource(names.getFirst())))
                 : Optional.empty();
     }

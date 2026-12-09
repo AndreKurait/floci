@@ -1071,7 +1071,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     /** The ARN of the snapshot {@code account} owns under the name the request gives, which its policy may share. */
     @Override
     public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
-        if (names.isEmpty() || !"snapshot".equals(type)) {
+        if (names.isEmpty() || !RedshiftServerlessResourceType.SNAPSHOT.stem().equals(type)) {
             return Optional.empty();
         }
         return findSnapshotOfAccount(account, names.getFirst(), region).map(RedshiftServerlessSnapshot::getSnapshotArn);

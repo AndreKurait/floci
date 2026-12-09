@@ -417,7 +417,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         if (isForeignLayerArn(arn)) {
@@ -513,7 +513,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         return arn;

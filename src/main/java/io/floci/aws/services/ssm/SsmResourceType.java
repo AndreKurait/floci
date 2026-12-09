@@ -10,7 +10,8 @@ public enum SsmResourceType implements ArnResourcePrefix {
     RESOURCE_DATA_SYNC("resource-data-sync/"),
     SESSION("session/"),
     MANAGED_INSTANCE("managed-instance/"),
-    ASSOCIATION("association/");
+    ASSOCIATION("association/"),
+    SERVICE_SETTING("servicesetting/");
 
     private final String prefix;
 

@@ -6993,14 +6993,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
-        return "task-definition".equals(type) && names.size() == 1
+        return EcsResourceType.TASK_DEFINITION.stem().equals(type) && names.size() == 1
                 ? taskDefinitionArn(names.getFirst(), region) : Optional.empty();
     }
 
     /** The cluster ECS acts on for a request naming none, {@code default}, which every account has. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "cluster".equals(type)
+        return EcsResourceType.CLUSTER.stem().equals(type)
                 ? Optional.of(regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
@@ -7010,7 +7010,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     @Override
     public List<String> taskDefinitionRoles(String kind, String reference, String region) {
-        if (!"task-definition".equals(kind)) {
+        if (!EcsResourceType.TASK_DEFINITION.stem().equals(kind)) {
             return List.of();
         }
         TaskDefinition td = findTaskDefinition(reference, region);

@@ -109,7 +109,7 @@ public class SchedulerService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "schedule-group".equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
+        return SchedulerResourceType.SCHEDULE_GROUP.stem().equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
     }
 
     /**

@@ -2091,11 +2091,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
     }
 
-    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken) {
+    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken, List<String> include) {
+        validateListClustersInclude(include);
         int limit = EksAccessEntryService.pageSize(maxResults);
         List<String> names = listClusters().stream().sorted().toList();
         return Pagination.paginate(names, name -> name, limit, nextToken, "clusters:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    private static void validateListClustersInclude(List<String> include) {
+        if (include == null || include.isEmpty()) {
+            return;
+        }
+        for (String value : include) {
+            if (value != null && !value.isEmpty() && !"all".equals(value)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid include parameter value: '" + value + "'. Valid value is 'all'.", 400);
+            }
+        }
     }
 
     /**
@@ -2809,7 +2822,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private Map<String, String> retagHoldingLock(String resourceArn, UnaryOperator<Map<String, String>> edit) {
         String resource = AwsArnUtils.isArnFor(resourceArn, "eks") ? AwsArnUtils.parse(resourceArn).resource() : "";
         String[] parts = resource.split("/", -1);
-        boolean child = !"cluster".equals(parts[0]);
+        boolean child = !EksResourceType.CLUSTER.stem().equals(parts[0]);
         if (parts.length < (child ? 3 : 2) || parts[1].isEmpty() || (child && parts[2].isEmpty())) {
             throw new AwsException("BadRequestException", "Invalid resource ARN: " + resourceArn, 400);
         }

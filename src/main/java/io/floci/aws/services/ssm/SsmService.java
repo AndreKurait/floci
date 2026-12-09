@@ -119,7 +119,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     );
 
     /** The resource part of a service setting ARN ahead of the setting id, which supplies the slash. */
-    private static final String SERVICE_SETTING_RESOURCE = "servicesetting";
+    private static final String SERVICE_SETTING_RESOURCE = SsmResourceType.SERVICE_SETTING.stem();
 
     private final StorageBackend<String, Parameter> parameterStore;
     private final StorageBackend<String, List<ParameterHistory>> historyStore;
@@ -2531,10 +2531,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return Optional.empty();
         }
         String name = names.getFirst();
-        if ("document".equals(type) && BuiltinSessionDocuments.contains(name)) {
+        if (SsmResourceType.DOCUMENT.stem().equals(type) && BuiltinSessionDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
-        if (!"parameter".equals(type)) {
+        if (!SsmResourceType.PARAMETER.stem().equals(type)) {
             return Optional.empty();
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
@@ -2558,7 +2558,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     @Override
     public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
-        if ("ssm:SendCommand".equals(operation) && "document".equals(type) && isAwsCommandDocument(name)) {
+        if ("ssm:SendCommand".equals(operation) && SsmResourceType.DOCUMENT.stem().equals(type) && isAwsCommandDocument(name)) {
             return Optional.of(new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "ssm", region,
                     "", SsmResourceType.DOCUMENT.prefix() + name).toString());
         }
@@ -2567,7 +2567,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "document".equals(type)
+        return SsmResourceType.DOCUMENT.stem().equals(type)
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();

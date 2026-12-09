@@ -163,7 +163,7 @@ public class LambdaLayerPolicyService {
     public List<Map<String, Object>> policyStatements(String layerVersionArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(layerVersionArn);
         String[] parts = arn.resource().split(":");
-        if (parts.length != 3 || !"layer".equals(parts[0])) {
+        if (parts.length != 3 || !LambdaResourceType.LAYER.stem().equals(parts[0])) {
             return List.of();
         }
         long number;

@@ -425,7 +425,7 @@ public class ElasticBeanstalkService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        if (parts.length != 3 || !"environment".equals(parts[0]) || !OPEN.equals(parts[1]) || OPEN.equals(parts[2])) {
+        if (parts.length != 3 || !ElasticBeanstalkResourceType.ENVIRONMENT.stem().equals(parts[0]) || !OPEN.equals(parts[1]) || OPEN.equals(parts[2])) {
             return Optional.empty();
         }
         return readInAccount(environmentsStore, environments, parsed.accountId(), envKey(parsed.region(), parts[2]))

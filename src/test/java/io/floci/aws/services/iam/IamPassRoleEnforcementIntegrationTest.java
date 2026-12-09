@@ -1869,6 +1869,28 @@ class IamPassRoleEnforcementIntegrationTest {
         createRunbook(user, runbook);
     }
 
+    @Test
+    void startingARunbookAwsOwnsNeedsPassRoleOnTheRoleItsRoleParameterIsGivenForSsm() {
+        String role = role("runbook-owned");
+        User user = user("passrole-runbook-owned");
+        String start = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"],\"InstanceId\":[\"i-0123456789abcdef0\"]}}";
+        String asCaller = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":"
+                + "[\"i-0123456789abcdef0\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM; with no role given the runbook runs as its caller.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .statusCode(403).body(containsString("AccessDeniedException")).body(containsString("iam:PassRole"));
+        ssm(user, "StartAutomationExecution").body(asCaller).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+        // With one for SSM the request reaches SSM.
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
     /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
     private void createRunbook(User user, String content) {
         String name = "passrole-" + suffix();
@@ -2264,7 +2286,7 @@ class IamPassRoleEnforcementIntegrationTest {
         response.statusCode(403).body(containsString("iam:PassRole"));
     }
 
-    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400. */
+    /** An {@code AccessDeniedException} from a JSON-protocol service whose denial status is 400. */
     private static void deniedJson(ValidatableResponse response) {
         response.statusCode(400).body(containsString("AccessDeniedException")).body(containsString("iam:PassRole"));
     }
