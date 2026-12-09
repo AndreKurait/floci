@@ -316,7 +316,7 @@ public class WebSocketAuthorizerService {
         AwsArnUtils.Arn route = AwsArnUtils.parse(methodArn);
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
         String sourceArn = AwsArnUtils.Arn.of("execute-api", regionResolver == null ? region : apiRegion, route.accountId(),
-                apiId + "/authorizers/" + authorizerId).toString();
+                apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
         return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,
                 region, sourceArn, route.accountId());

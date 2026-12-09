@@ -738,11 +738,11 @@ public class CloudHsmV2Service {
      */
     public Optional<String> storedBackupPolicy(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "cloudhsm")
-                .filter(resource -> resource.startsWith("backup/backup-"))
+                .filter(resource -> resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-")))
                 .flatMap(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                     return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
-                            regionKey(parsed.region(), resource.substring("backup/".length())));
+                            regionKey(parsed.region(), resource.substring(CloudHsmResourceType.BACKUP.prefix().length())));
                 })
                 .map(Backup::getResourcePolicy);
     }

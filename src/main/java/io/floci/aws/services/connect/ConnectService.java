@@ -173,7 +173,7 @@ public class ConnectService implements TagHandler {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String prefix = "instance/";
+        String prefix = ConnectResourceType.INSTANCE.prefix();
         if (!parsed.resource().startsWith(prefix) || parsed.resource().indexOf('/', prefix.length()) >= 0) {
             return Map.of();
         }
@@ -372,7 +372,7 @@ public class ConnectService implements TagHandler {
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "Invalid instance ARN: " + instanceId, 400);
         }
-        String prefix = "instance/";
+        String prefix = ConnectResourceType.INSTANCE.prefix();
         String resource = parsed.resource();
         if (!"connect".equals(parsed.service()) || !resource.startsWith(prefix) || resource.length() == prefix.length()
                 || resource.indexOf('/', prefix.length()) >= 0) {

@@ -176,7 +176,7 @@ public class IotJobTemplateService {
     }
 
     private IotJob job(String jobArn, String region) {
-        IotJob job = iotService.describeJob(resourceName(jobArn, "job/", "jobArn"), region);
+        IotJob job = iotService.describeJob(resourceName(jobArn, IotResourceType.JOB.prefix(), "jobArn"), region);
         if (!job.getJobArn().equals(jobArn)) {
             throw notFound("Job " + jobArn + " not found");
         }
