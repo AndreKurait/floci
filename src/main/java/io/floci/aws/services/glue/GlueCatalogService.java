@@ -335,7 +335,7 @@ public class GlueCatalogService {
         }
         String identifier = String.valueOf(catalog.getFederatedCatalog().get("Identifier"));
         return s3Tables.listTableBuckets(null, region).stream()
-                .filter(bucket -> identifier.endsWith(":bucket/*")
+                .filter(bucket -> identifier.endsWith(":" + S3TablesResourceType.BUCKET.resource("*"))
                         ? bucket.getArn().startsWith(identifier.substring(0, identifier.length() - 1))
                         : bucket.getArn().equals(identifier))
                 .toList();

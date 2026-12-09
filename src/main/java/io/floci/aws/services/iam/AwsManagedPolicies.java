@@ -114,7 +114,7 @@ final class AwsManagedPolicies {
 
     /** {@code arn:<partition>:iam::aws:policy}, without the trailing slash of the path. */
     static String arnPrefix(String partition) {
-        return AwsArnUtils.Arn.global(partition, "iam", "aws", "policy").toString();
+        return AwsArnUtils.Arn.global(partition, "iam", "aws", IamResourceType.POLICY.stem()).toString();
     }
 
     /** True for an AWS managed policy ARN in any partition ({@code arn:aws-cn:iam::aws:policy/...}). */

@@ -754,7 +754,7 @@ public class StsQueryHandler {
             return role.getArn();
         }
         return regionResolver.buildGlobalArn("iam", accountId,
-                "role" + IamService.normalizePath(role.getPath()) + roleName);
+                IamResourceType.ROLE.resource(IamService.normalizePath(role.getPath()), roleName));
     }
 
     private String callerSessionToken(MultivaluedMap<String, String> params) {

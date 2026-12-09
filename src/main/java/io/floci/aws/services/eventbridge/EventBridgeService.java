@@ -270,15 +270,21 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Event Buses ────────────────────────────
 
     public EventBus getOrCreateDefaultBus(String region) {
+        return getOrCreateDefaultBus(region, null);
+    }
+
+    /** The default bus of {@code accountId}, created if missing, or of the caller's account when it is null. */
+    private EventBus getOrCreateDefaultBus(String region, String accountId) {
         String key = busKey(region, "default");
-        return busStore.get(key).orElseGet(() -> {
+        return getInAccount(busStore, accountId, key).orElseGet(() -> {
+            String owner = accountId != null ? accountId : regionResolver.getAccountId();
             EventBus bus = new EventBus(
                     "default",
-                    regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.resource("default")),
+                    regionResolver.buildArn("events", region, owner, EventBridgeResourceType.EVENT_BUS.resource("default")),
                     null,
                     clock.instant()
             );
-            busStore.put(key, bus);
+            putInAccount(busStore, accountId, key, bus);
             return bus;
         });
     }
@@ -1377,7 +1383,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             String busStoreKey = busKey(region, effectiveBus);
 
             if ("default".equals(effectiveBus)) {
-                getOrCreateDefaultBus(region);
+                getOrCreateDefaultBus(region, accountId);
             } else if (getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
                 if (dropForMissingBus) {
                     LOG.infov("PutEvents dropped an event for event bus {0}, which does not exist in {1}",

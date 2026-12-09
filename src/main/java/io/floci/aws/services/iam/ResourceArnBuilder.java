@@ -15,6 +15,7 @@ import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.account.AccountRegionActions;
+import io.floci.aws.services.account.AccountResourceType;
 import io.floci.aws.services.account.AccountService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
@@ -506,7 +507,8 @@ public class ResourceArnBuilder {
             JsonNode body = readJsonBody(ctx);
             JsonNode target = body == null ? null : body.get("AccountId");
             if (target == null || target.isNull()) {
-                return List.of(AwsArnUtils.Arn.global(partition, "account", accountId, "account").toString());
+                return List.of(AwsArnUtils.Arn.global(partition, "account", accountId,
+                        AccountResourceType.ACCOUNT.stem()).toString());
             }
             String resource = target.isString() && accountService != null && accountService.isResolvable()
                     ? accountService.get().regionMemberArn(accountId, target.stringValue()).orElse("*") : "*";
@@ -1191,7 +1193,7 @@ public class ResourceArnBuilder {
         }
         String pathAndName = taskId.substring("task".length(), uuidSeparator);
         return List.of(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role" + pathAndName).toString());
+                IamResourceType.ROLE.stem() + pathAndName).toString());
     }
 
     /**

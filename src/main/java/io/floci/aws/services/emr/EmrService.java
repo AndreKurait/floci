@@ -228,6 +228,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final boolean phoenixEnabled;
     // Whether a cluster whose Applications name Livy runs Apache Livy's server (floci.services.emr.livy.enabled).
     private final boolean livyEnabled;
+    // Whether a cluster whose Applications name Flink gets EMR's Flink (floci.services.emr.flink.enabled), and the
+    // image it comes from, %s the cluster's release label.
+    private final boolean flinkEnabled;
+    private final String flinkImageTemplate;
     // The Livy servers of the clusters that run Floci's Livy, by account and cluster id, from their start until their
     // command ends; a reset drops them, which stops each that still runs.
     private final Map<String, LivyServer> livyServers = new ConcurrentHashMap<>();
@@ -470,6 +474,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hbaseEnabled = config.services().emr().hbase().enabled();
         this.phoenixEnabled = config.services().emr().phoenix().enabled();
         this.livyEnabled = config.services().emr().livy().enabled();
+        this.flinkEnabled = config.services().emr().flink().enabled();
+        this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.livyProbes = livyEnabled ? HttpClient.newBuilder().connectTimeout(LIVY_PROBE_TIMEOUT).build() : null;
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
@@ -1299,6 +1305,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
                                     EmrHbase.APPLICATION, notRun)
                                     : iamEnforced ? String.format(EmrHbase.UI_REFUSED, cluster.getId()) : null);
+                });
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Flink history server names it
+     * ({@link EmrFlinkRoutes}), at the port its {@code flink-conf} gives it ({@link EmrFlink#historyWebPort}), refused
+     * with IAM enforcement on ({@link EmrFlink#UI_REFUSED}); empty where there is none, or it runs no Flink of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> flinkCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && withFlink(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(), EmrFlink.historyWebPort(
+                                    EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                            iamEnforced ? String.format(EmrFlink.UI_REFUSED, cluster.getId()) : null);
                 });
     }
 
@@ -3786,7 +3810,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * the cluster's HDFS on its primary node; and that node.
      */
     private record OnCluster(SparkJobRunner.Storage storage, String image, Supplier<String> releaseImage,
-                             BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
     }
 
     /**
@@ -3828,10 +3852,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         queryEngine, withHdfs)
                 : null;
         SparkJobRunner.Storage onlyVolumes = volumes;
-        BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
-                : !withHdfs && hiveMetastore == null ? (stepImage, stopped) -> onlyVolumes
-                : (stepImage, stopped) -> clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
-                        nodeYarn != null ? stepImage : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn, stopped);
+        // Flink's JobManager and TaskManagers, which a detached session keeps past its step, reach S3 with a session of
+        // the instance profile's role that lasts as long as the cluster's storage, as EMR's runtime roles are for
+        // "Spark and Hive jobs", other processes on its nodes having its instance profile's credentials: for a step
+        // that runs as that role, so not one with a runtime role, whose jobs "can't ... use the EC2 instance profile of
+        // the cluster".
+        String flinkRole = withFlink(cluster) ? instanceProfileRole(cluster, accountId) : null;
+        BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs = volumes == null ? null
+                : !withHdfs && hiveMetastore == null ? (job, stopped) -> onlyVolumes
+                : (job, stopped) -> {
+                    SparkJobRunner.Storage onNodes = clusterStorage.hdfs(clusterId, accountId, region, hdfsHost,
+                            nodeYarn != null ? job.imageTemplate() : hdfsImage, dockerNetwork, hiveMetastore, nodeYarn,
+                            stopped);
+                    return flinkRole == null || !flinkRole.equals(job.executionRole()) ? onNodes
+                            : onNodes.withInstanceSession(
+                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId).orElse(null));
+                };
         return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
     }
 
@@ -3860,6 +3896,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             List<String> application = hive == null ? EmrSparkSteps.application(step, yarn) : null;
             List<String> command = hive == null && application == null ? EmrSparkSteps.command(step, pigMissing)
                     : null;
+            // A Flink step on a cluster that installs Flink, which Floci has not added, fails as a Pig one does.
+            boolean flinkMissing = command != null && !withFlink(cluster) && EmrSparkSteps.runsFlink(step)
+                    && EmrSparkSteps.installsFlink(cluster.getReleaseLabel(), cluster.getApplications(),
+                    SNAPSHOT_MAPPER);
+            if (flinkMissing) {
+                command = null;
+            }
             OnCluster onCluster = onCluster(cluster, accountId, region,
                     hive != null || application != null || command != null);
             SparkJobRunner.Storage storage = onCluster.storage();
@@ -3881,7 +3924,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         EmrSparkSteps.sparkDefaults(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                         application != null ? application : List.of(), command, Duration.ZERO,
                         EmrSparkSteps.logFolder(cluster, step), null,
-                        stepEnvironment(step, cluster, command != null && pig,
+                        stepEnvironment(step, cluster, command != null && pig, command != null && withFlink(cluster),
                                 runsQueryEngine(cluster) ? runningEngineOf(cluster) : null,
                                 hbaseStepEnvironment(cluster)),
                         List.of(),
@@ -3896,8 +3939,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     teardowns.get());
             executing.add(stepKey(accountId, step.getId()));
             String containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
-            stepExecutor.execute(() -> runStep(job, launch, onCluster.releaseImage(), onCluster.hdfs(), containerLogs,
-                    onCluster.primary()));
+            String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN : EmrSparkSteps.NOT_RUN;
+            stepExecutor.execute(() -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
+                    containerLogs, onCluster.primary()));
         }
 
         @Override
@@ -3964,13 +4008,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final String accountId;
         private final String region;
         private final Supplier<String> releaseImage;
-        private final BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs;
+        private final BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs;
         private final Instance primary;
         private String image;
         private String address;
 
         ClusterPreparation(String clusterId, String accountId, String region, Supplier<String> releaseImage,
-                           BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
             this.clusterId = clusterId;
             this.accountId = accountId;
             this.region = region;
@@ -3992,7 +4036,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 address = place != null ? place.address() : null;
                 // A node a resize added since the cluster's bootstrap runs its actions before it starts.
                 bootstrapAddedNodes(clusterId, accountId, region);
-                SparkJobRunner.Storage storage = hdfs.apply(running.imageTemplate(), cancelled);
+                SparkJobRunner.Storage storage = hdfs.apply(running, cancelled);
                 // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
                 running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
@@ -4010,15 +4054,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
     }
 
-    // A step's thread: its driver runs to its end, or the step fails at once when Floci does not run its kind. A
-    // cluster with Hive's or YARN's image is made first, when it is not there yet, so a failure to make it fails the
-    // step.
-    private void runStep(SparkJobRunner.Job job, StepLaunch launch, Supplier<String> releaseImage,
-                         BiFunction<String, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
+    // A step's thread: its driver runs to its end, or, without a job, the step fails at once with refusal, as Floci
+    // does not run its kind. A cluster with Hive's or YARN's image is made first, when it is not there yet, so a
+    // failure to make it fails the step.
+    private void runStep(SparkJobRunner.Job job, String refusal, StepLaunch launch, Supplier<String> releaseImage,
+                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
                          Instance primary) {
         String failure;
         if (job == null) {
-            failure = EmrSparkSteps.NOT_RUN;
+            failure = refusal;
         } else {
             SparkJobRunner.Outcome outcome;
             StepProgress progress = new StepProgress(launch);
@@ -4139,13 +4183,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String release = cluster.getReleaseLabel();
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
-        EmrQueryEngine engine = runningEngineOf(cluster);
-        String engineImage = engineImage(cluster);
-        boolean withHbase = withHbase(cluster);
-        boolean withPhoenix = withPhoenix(cluster);
-        boolean withLivy = withLivy(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, withLivy,
-                engine, engineImage);
+        ReleaseImages.Contents contents = ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
+                .withHbase(withHbase(cluster)).withPhoenix(withPhoenix(cluster)).withLivy(withLivy(cluster))
+                .withEngine(runningEngineOf(cluster), engineImage(cluster))
+                .withFlink(withFlink(cluster) ? String.format(flinkImageTemplate, release) : null);
+        return () -> releaseImages.image(release, spark, hive, contents);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
@@ -4255,6 +4297,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 SNAPSHOT_MAPPER) && runsYarn(cluster);
     }
 
+    // Whether a cluster's image has EMR's Flink: it installs Flink, floci.services.emr.flink.enabled adds it, its
+    // release has AWS's Flink image, which Amazon EMR on EKS has from emr-6.13.0 on, and the cluster runs YARN, which
+    // Flink's sessions and jobs run on; for one that runs the image its bootstrap actions left, that image was made
+    // with it, as Floci may have had it off then.
+    private boolean withFlink(EmrCluster cluster) {
+        return flinkEnabled && EmrSparkSteps.installsFlink(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && releaseAtLeast(cluster.getReleaseLabel(), 6, 13, 0) && runsYarn(cluster)
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasFlink());
+    }
+
     // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role, and
     // Phoenix's classifications where it runs Phoenix (ClusterStorage.Hbase); null where it runs none.
     private ClusterStorage.Hbase hbaseOf(EmrCluster cluster) {
@@ -4308,15 +4360,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The variables a step that is not a Hive step runs with: its cluster's spark-env exports and its own Properties
-    // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, on one with
-    // Floci's query engine, engine unless that is null, where the engine's CLI reaches the coordinator on the primary
-    // node, at the port its <engine>-config names, and hbase, those of a cluster's HBase, before the step's own.
-    private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig,
+    // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, for one on a
+    // cluster with EMR's Flink, its Flink classifications, on one with Floci's query engine, engine unless that is
+    // null, where the engine's CLI reaches the coordinator on the primary node, at the port its <engine>-config names,
+    // and hbase, those of a cluster's HBase, before the step's own.
+    private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig, boolean flink,
                                                        EmrQueryEngine engine, Map<String, String> hbase) {
         Map<String, String> variables = new LinkedHashMap<>(hbase);
         variables.putAll(EmrSparkSteps.environment(step, cluster.getConfigurations(), SNAPSHOT_MAPPER));
         if (pig) {
             variables.putAll(EmrSparkSteps.pigEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
+        }
+        if (flink) {
+            variables.putAll(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER));
         }
         if (engine != null) {
             variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
@@ -4348,7 +4404,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
-                .withHbase(hbaseOf(cluster));
+                .withHbase(hbaseOf(cluster))
+                .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null);
+    }
+
+    // The primary node's Flink history server, at the port the cluster's flink-conf gives it, with the variables a
+    // step's Flink takes the cluster's flink-conf and Log4j lines from, without what marks a step's image as having
+    // Floci's Flink.
+    private static ClusterStorage.FlinkHistory flinkHistoryOf(EmrCluster cluster) {
+        Map<String, String> variables = new LinkedHashMap<>(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(),
+                SNAPSHOT_MAPPER));
+        variables.remove(EmrServerlessSparkRunner.FLINK_VARIABLE);
+        return new ClusterStorage.FlinkHistory(EmrFlink.historyWebPort(
+                EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)), Map.copyOf(variables));
     }
 
     // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by
@@ -5053,6 +5121,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             message = null;
             // Asked before the image is the cluster's, while it says only that the release's image made this one.
             cluster.setBootstrapImageRunsYarn(runsYarn(cluster));
+            cluster.setBootstrapImageHasFlink(withFlink(cluster));
         } else if (outcome.exitCode() != null) {
             message = BOOTSTRAP_ACTION_FAILED.formatted(master, outcome.failedAction());
             errorDetails = List.of(bootstrapErrorDetail(BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE, master,
