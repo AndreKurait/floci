@@ -1130,6 +1130,7 @@
     "S3Destination",
     "SyncType"
   ],
+  "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],
