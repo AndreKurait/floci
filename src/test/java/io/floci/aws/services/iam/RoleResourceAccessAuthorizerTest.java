@@ -8,6 +8,8 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -66,6 +68,51 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
     }
 
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalGrantUsesTheInvokingRolesOwnTags(String environment, boolean allowed) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isEmpty(), equalTo(allowed));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalDenyUsesTheInvokingRolesOwnTags(String environment, boolean denied) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isPresent(), equalTo(denied));
+        if (denied) {
+            assertThat(refusal.orElseThrow(), containsString("with an explicit deny"));
+        }
+    }
+
+    @Test
+    void requestPrincipalTagsCannotOverrideTheInvokingRolesOwnTags() {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", "dev"));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1",
+                Map.of("AWS:PRINCIPALTAG/Environment", List.of("prod")));
+
+        assertThat(refusal.isPresent(), equalTo(true));
+    }
+
     @Test
     void aFunctionOfAnotherAccountNeedsItsResourcePolicyToGrantTheRole() {
         when(functionPolicies.getResourcePolicies("lambda", ACTION, OTHER_FUNCTION))
@@ -102,8 +149,7 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A request a service sends as the role is checked as the same request made directly: Invoke as the
      * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
-     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
-     * action the function alone.
+     * written into the name or given as a separate Qualifier is part of the function it invokes.
      */
     @Test
     void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
@@ -113,9 +159,28 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
         assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
-        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
+        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")).isPresent(), equalTo(true));
         String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
         assertThat(refusal, containsString("lambda:InvokeFunction"));
+        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void anExplicitDenyOnTheEffectiveAliasRefusesTheInvocation(boolean embeddedQualifier) {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s:live"}]}
+                """.formatted(OWN_FUNCTION))));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode()
+                .put("FunctionName", embeddedQualifier ? OWN_FUNCTION + ":live" : OWN_FUNCTION);
+        if (!embeddedQualifier) {
+            invoke.put("Qualifier", "live");
+        }
+
+        String refusal = requestRefusal(invoke).orElseThrow();
+
+        assertThat(refusal, containsString("with an explicit deny"));
         assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
     }
 

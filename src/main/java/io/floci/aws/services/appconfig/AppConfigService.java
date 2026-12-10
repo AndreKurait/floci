@@ -284,7 +284,10 @@ public class AppConfigService implements Resettable {
      * deployment states are.
      */
     Environment withState(Environment env, List<Deployment> deployments) {
-        List<Deployment> current = deployments.stream().map(this::environmentDeployment).toList();
+        List<Deployment> current = deployments.stream()
+                .sorted(Comparator.comparingInt(Deployment::getDeploymentNumber).reversed())
+                .map(this::environmentDeployment)
+                .toList();
         String state = READY_FOR_DEPLOYMENT;
         if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
             state = "Deploying";

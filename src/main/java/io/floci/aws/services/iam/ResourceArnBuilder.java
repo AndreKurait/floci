@@ -70,6 +70,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -653,8 +654,36 @@ public class ResourceArnBuilder {
      */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId) {
-        return RequestChecks.of(operation, request, partition, region, accountId,
+        JsonNode effectiveRequest = resolvedInvocationRequest(operation, request, partition, region, accountId);
+        if (effectiveRequest != request) {
+            AwsArnUtils.Arn target = AwsArnUtils.parse(JsonNodes.asText(effectiveRequest.path("FunctionName")));
+            return RequestChecks.of(operation, effectiveRequest, target.partition(), target.region(),
+                    target.accountId(), storedResourceArns("lambda"));
+        }
+        return RequestChecks.of(operation, effectiveRequest, partition, region, accountId,
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))));
+    }
+
+    private static JsonNode resolvedInvocationRequest(String operation, JsonNode request, String partition,
+                                                      String region, String accountId) {
+        if ((!"lambda:Invoke".equals(operation) && !"lambda:InvokeWithResponseStream".equals(operation))
+                || !(request instanceof ObjectNode body)) {
+            return request;
+        }
+        String name = JsonNodes.asText(body.path("FunctionName"), null);
+        String qualifier = JsonNodes.asText(body.path("Qualifier"), null);
+        if (name == null) {
+            return request;
+        }
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithQualifier(name, qualifier);
+        String resource = LambdaResourceType.FUNCTION.prefix() + ref.name()
+                + (ref.qualifier() == null ? "" : ":" + ref.qualifier());
+        String arn = new AwsArnUtils.Arn(AwsArnUtils.partitionOrDefault(name, partition), "lambda",
+                ref.region() != null ? ref.region() : region,
+                ref.account() != null ? ref.account() : accountId, resource).toString();
+        ObjectNode qualified = body.deepCopy();
+        qualified.put("FunctionName", arn);
+        return qualified;
     }
 
     /**
