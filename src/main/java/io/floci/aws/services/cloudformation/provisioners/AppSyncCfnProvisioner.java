@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -175,6 +176,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         this(appSyncService, System::nanoTime, Thread::sleep);
     }
 
+    /** For tests that put the wait for schema compilation on a timeline they control. */
     AppSyncCfnProvisioner(AppSyncService appSyncService, LongSupplier nanoTime, Sleeper sleeper) {
         this.appSyncService = appSyncService;
         this.nanoTime = nanoTime;
@@ -256,7 +258,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Arn", api.getArn());
         AwsArnUtils.Arn apiArn = AwsArnUtils.parse(api.getArn());
         r.getAttributes().put("GraphQLEndpointArn", new AwsArnUtils.Arn(apiArn.partition(), apiArn.service(),
-                apiArn.region(), apiArn.accountId(), "endpoints/graphql-api/" + api.getApiId()).toString());
+                apiArn.region(), apiArn.accountId(), AppSyncResourceType.GRAPHQL_ENDPOINT.resource(api.getApiId())).toString());
         Map<String, String> uris = api.getUris() == null ? Map.of() : api.getUris();
         String graphqlUrl = uris.get("GRAPHQL");
         String realtimeUrl = uris.get("REALTIME");
@@ -458,7 +460,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
 
         String keyArn = AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
-                "apis/" + apiId + "/apikeys/" + key.getId()).toString();
+                AppSyncResourceType.API_KEY.resource(apiId, key.getId())).toString();
         r.setPhysicalId(keyArn);
         // On AWS the key id and the key value are the same string (the da2-… secret), and both
         // attributes are published: ApiKey is what a client sends as x-api-key.

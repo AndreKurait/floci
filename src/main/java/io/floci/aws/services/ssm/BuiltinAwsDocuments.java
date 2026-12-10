@@ -34,6 +34,11 @@ final class BuiltinAwsDocuments {
         return name != null && MANAGED.containsKey(name);
     }
 
+    static boolean isSession(String name) {
+        Managed document = name == null ? null : MANAGED.get(name);
+        return document != null && SESSION_TYPE.equals(document.documentType());
+    }
+
     static Optional<SsmDocument> find(String name) {
         return Optional.ofNullable(name == null ? null : MANAGED.get(name))
                 .map(managed -> document(name, managed));
