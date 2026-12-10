@@ -1,4 +1,4 @@
-"""Compile unchanged sources, retrying only explicit transient artifact transfers."""
+"""Run Maven, retrying only explicit transient artifact transfers."""
 
 import re
 import subprocess
@@ -33,12 +33,11 @@ def run_attempt(command, output):
         return process.wait(), "".join(lines)
 
 
-def compile_with_retry(maven=None, *, runner=None, sleeper=None, output=None):
+def maven_with_retry(command, *, runner=None, sleeper=None, output=None):
     runner = runner or run_attempt
     sleeper = sleeper or time.sleep
     output = output or sys.stdout
-    # Check missing releases again rather than retaining a failed transfer's negative cache.
-    command = list(maven or ["./mvnw"]) + ["-U", "test-compile", "-B"]
+    command = list(command)
     attempts = len(BACKOFF_SECONDS) + 1
     for attempt in range(attempts):
         status, log = runner(command, output)
@@ -50,13 +49,23 @@ def compile_with_retry(maven=None, *, runner=None, sleeper=None, output=None):
         delay = BACKOFF_SECONDS[attempt]
         output.write(
             f"Maven artifact transfer was throttled or temporarily unavailable; "
-            f"retrying compilation in {delay}s (attempt {attempt + 2}/{attempts}).\n"
+            f"retrying Maven in {delay}s (attempt {attempt + 2}/{attempts}).\n"
         )
         output.flush()
         sleeper(delay)
-    raise AssertionError("Unreachable compile retry state")
+    raise AssertionError("Unreachable Maven retry state")
+
+
+def compile_with_retry(maven=None, *, runner=None, sleeper=None, output=None):
+    # Check missing releases again rather than retaining a failed transfer's negative cache.
+    command = list(maven or ["./mvnw"]) + ["-U", "test-compile", "-B"]
+    return maven_with_retry(command, runner=runner, sleeper=sleeper, output=output)
 
 
 if __name__ == "__main__":
-    result = compile_with_retry()
+    result = (
+        maven_with_retry(["./mvnw", "-U", *sys.argv[1:]])
+        if len(sys.argv) > 1
+        else compile_with_retry()
+    )
     sys.exit(result if result >= 0 else 128 - result)
