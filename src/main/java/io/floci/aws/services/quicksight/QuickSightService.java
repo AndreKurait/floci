@@ -118,7 +118,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         resources.putForAccount(account, key, new QuickSightResource(resource));
         ObjectNode response = response().put("Arn", JsonNodes.asText(resource.path("Arn"))).put(idField, id);
         if (resourceKind == ResourceKind.DASHBOARD) {
-            response.put("CreationStatus", "CREATION_SUCCESSFUL").put("VersionArn", JsonNodes.asText(resource.path("Arn")) + "/version/1");
+            response.put("CreationStatus", "CREATION_SUCCESSFUL").put("VersionArn",
+                    JsonNodes.asText(resource.path("Arn")) + QuickSightArnSegment.DASHBOARD_VERSION.resource("1"));
         } else if (resourceKind == ResourceKind.DATA_SOURCE) {
             response.put("CreationStatus", "CREATION_SUCCESSFUL");
         }

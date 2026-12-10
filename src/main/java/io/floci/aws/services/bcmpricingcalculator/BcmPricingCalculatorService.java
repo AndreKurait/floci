@@ -43,7 +43,7 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
     public record UsageBatchResult(List<WorkloadEstimateUsage> items, List<UsageError> errors) {}
 
     private static final String NAMESPACE = "bcm-pricing-calculator";
-    private static final String WORKLOAD_ESTIMATE = "workload-estimate/";
+    private static final String WORKLOAD_ESTIMATE = BcmPricingCalculatorResourceType.WORKLOAD_ESTIMATE.prefix();
 
     private final StorageBackend<String, WorkloadEstimate> estimates;
     private final StorageBackend<String, WorkloadEstimateUsage> usages;

@@ -169,7 +169,8 @@ public class IotPackageService {
             }
             Instant now = Instant.now();
             IotPackageVersion created = new IotPackageVersion(packageName, versionName,
-                    regionResolver.buildArn("iot", region, IotResourceType.PACKAGE.resource(packageName) + "/version/" + versionName),
+                    regionResolver.buildArn("iot", region,
+                            IotResourceType.PACKAGE.resource(packageName) + IotArnSegment.PACKAGE_VERSION.resource(versionName)),
                     description, attributes == null ? Map.of() : attributes, artifact, recipe, DRAFT, now, now,
                     tags == null ? Map.of() : tags);
             versionStore.put(versionKey(region, packageName, versionName), created);

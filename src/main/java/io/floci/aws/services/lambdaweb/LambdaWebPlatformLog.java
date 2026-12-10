@@ -80,7 +80,8 @@ final class LambdaWebPlatformLog {
         String runtimeVersion = runtimeVersion(runtime);
         record.put("runtimeVersion", runtime + ":" + runtimeVersion);
         record.put("runtimeVersionArn", AwsArnUtils.Arn.of("lambda", region, "",
-                LambdaWebResourceType.RUNTIME.prefix() + runtime + "/version/" + runtimeVersion).toString());
+                LambdaWebResourceType.RUNTIME.prefix() + runtime
+                        + LambdaWebArnSegment.RUNTIME_VERSION.resource(runtimeVersion)).toString());
         record.put("functionName", functionName);
         record.put("revisionId", revisionId);
         record.put("instanceId", instanceId);
