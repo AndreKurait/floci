@@ -170,7 +170,11 @@ port `24224`, is rejected at launch. A `fluentbit` or `fluentd` FireLens
 container is acted on at launch: Floci generates the router config (unix socket input, TCP forward
 on bridge/awsvpc, ECS metadata, optional include of a `config-file-type=file` or `s3` extra
 config, and one output per `awsfirelens` container), starts that router first, and points application
-containers with `logDriver: awsfirelens` at the generated unix socket. A container with
+containers with `logDriver: awsfirelens` at the generated unix socket. As the ECS agent does, the
+router goes first only while it declares no `dependsOn` of its own: a router that waits on an
+application container (for example `START` on the container whose logs it ships) starts in
+`dependsOn` order instead, and that container's logs reach it once it is up, since the log driver
+connects asynchronously. A container with
 `logDriver: awslogs` streams to CloudWatch Logs through Floci, in the `awslogs-group` log group
 and the `awslogs-region` region (the task's region when it is not set). The log stream is
 `<awslogs-stream-prefix>/<container-name>/<task-id>`, or the Docker container ID when no prefix is
