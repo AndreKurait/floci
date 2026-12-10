@@ -3013,9 +3013,12 @@ and `CreateCluster` against the cluster its body names, from a measured entry qu
 guide's example policy for creating a cluster, as the Service Reference lists no resource type for it.
 A node group, add-on or Fargate profile, whose ARN ends in an id EKS minted, is checked against the ARN
 EKS holds it under, found by the names its path gives in the request's Region, or with its names open
-when EKS holds none; an access entry, Pod Identity association, identity provider config or capability
-is checked with the parts of its ARN the request does not give open, so a policy names it with a
-wildcard, such as `access-entry/<cluster>/*`. Listing or creating them, and the other routes under a
+when EKS holds none. An access entry is checked against the ARN EKS holds it under, found by its
+cluster and its principal's ARN, or as one of its cluster's entries, `access-entry/<cluster>/*`, when
+the cluster holds none for that principal, so a policy on the cluster's entries lets the request reach
+EKS, which answers that the entry is not found. A Pod Identity association, identity provider config
+or capability is checked with the parts of its ARN the request does not give open, so a policy names
+it with a wildcard, such as `podidentityassociation/<cluster>/*`. Listing or creating them, and the other routes under a
 cluster, are checked against the cluster. An EKS tagging request is checked against the ARN its
 `/tags/{resourceArn}` carries, and EKS tags the resource whose ARN is that whole ARN.
 
@@ -3202,7 +3205,24 @@ each layer version their `Layers` give, and a request giving none is not checked
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
 (`tools/aws/fetch_rds_cluster_group_permissions.py`): the Service Reference lists `cluster-group` for the action, and
-a group's ARN holds a resource ID the service mints, which the request does not carry. CloudWatch's PromQL
+a group's ARN holds a resource ID the service mints, which the request does not carry. A Verified Permissions
+request naming its policy store by an alias (`policy-store-alias/<name>` in its `policyStoreId`) is checked as the
+user guide's "Controlling access to policy store aliases" says, whose sentence its own script vendors
+(`tools/aws/fetch_verifiedpermissions_alias_permissions.py`): "Amazon Verified Permissions authorizes
+verifiedpermissions:GetPolicyStoreAlias against the policy store alias and the requested operation against the
+associated policy store". So `IsAuthorized` or `GetPolicyStore` naming an alias is checked as its own action on the
+store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, and one naming the store by
+its id as its own action alone, wherever its request takes a `policyStoreId`: at its top level, in each of
+`BatchGetPolicy`'s `requests`, or in `ListPolicyStoreAliases`'s `filter`. A batch call, which the Service Reference
+lists with no action, is checked as the action its API reference page includes, which its own script vendors
+(`tools/aws/fetch_verifiedpermissions_required_actions.py`): "The BatchIsAuthorized operation doesn't have its own IAM
+permission. To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in
+their IAM policies." So `BatchIsAuthorized` is checked as `verifiedpermissions:IsAuthorized`,
+`BatchIsAuthorizedWithToken` as `verifiedpermissions:IsAuthorizedWithToken` and `BatchGetPolicy` as
+`verifiedpermissions:GetPolicy`, each on the stores it names. An alias operation's `aliasName`, which botocore documents as "must always be
+prefixed with `policy-store-alias/`", is that alias's resource part as its ARN gives it, read for the namespaces the
+generator grants (`PREFIXED_NAME_NAMESPACES`, Verified Permissions alone). A policy store's tags are read for
+`aws:ResourceTag`. CloudWatch's PromQL
 operations, which neither botocore nor the Service Reference model, are authorized as the CloudWatch user guide's "IAM
 permissions for PromQL" table gives the paths of each, which its own script vendors
 (`tools/aws/fetch_cloudwatch_promql_permissions.py`) with the paths each operation's page gives as its valid URIs: an
@@ -4970,11 +4990,21 @@ floci populates:
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html),
   gives each: "the principalArn present in the access entry requests", "the access entry type", "the Kubernetes
   username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
-  read: the page names the `accessScope` structure, not which of its values the key holds. Nor is
-  `DisassociateAccessPolicy`'s `eks:policyArn`, which its request carries in its path. The keys the Service
-  Reference gives the access entry itself, its stored principal, type, groups and username on the operations
-  acting on one, are not read yet: those requests are checked on an access entry ARN whose identity and id are
-  left open, which names no one entry to read them from.
+  read: the page names the `accessScope` structure, not which of its values the key holds.
+  `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
+  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS alone).
+- `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
+  access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
+  on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
+  `AssociateAccessPolicy`, `DisassociateAccessPolicy`, `ListAssociatedAccessPolicies`). Those requests name the
+  entry by its cluster and its principal's ARN, which the
+  [EKS User Guide](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html) says names one
+  entry ("An IAM principal can't be included in more than one access entry."), so the entry is found as its
+  handler finds it and checked on its own ARN, or as one of its cluster's entries where the cluster holds none
+  for that principal. The guide's sentence and the API reference's description of
+  `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
+  `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
+  request-resource table gives the access entry these keys as its `resourceKeys`.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

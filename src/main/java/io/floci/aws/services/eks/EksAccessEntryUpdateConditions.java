@@ -14,10 +14,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Conditions for the native UpdateAccessEntry route only. */
 @ApplicationScoped
 public class EksAccessEntryUpdateConditions {
+    private static final Set<String> REQUEST_ONLY_KEYS = Set.of("eks:username", "eks:kubernetesGroups");
+
     private final EksService eks;
     private final ResourceArnBuilder arnBuilder;
 
@@ -25,6 +28,10 @@ public class EksAccessEntryUpdateConditions {
     public EksAccessEntryUpdateConditions(EksService eks, ResourceArnBuilder arnBuilder) {
         this.eks = eks;
         this.arnBuilder = arnBuilder;
+    }
+
+    public static Set<String> requestOnlyKeys(String action) {
+        return "eks:UpdateAccessEntry".equals(action) ? REQUEST_ONLY_KEYS : Set.of();
     }
 
     public Map<String, List<String>> resolve(ContainerRequestContext context) {

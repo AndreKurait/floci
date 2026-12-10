@@ -113,6 +113,11 @@ public class RoleResourceAccessAuthorizer {
                 .filter(document -> document != null && !document.isBlank())
                 .toList();
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        String principalTagPrefix = "aws:PrincipalTag/";
+        serviceContext.keySet().removeIf(key ->
+                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
+        invokingRole.get().getTags().forEach((key, value) ->
+                serviceContext.put(principalTagPrefix + key, List.of(value)));
         serviceContext.put("aws:PrincipalArn", List.of(invokingRoleArn));
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 serviceContext, resourceArn, requestedRegion, roleId.accountId(), ownerAccount);

@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -117,6 +118,55 @@ class MavenCompileTest(unittest.TestCase):
             self.assertEqual([15], delays)
             self.assertIn("HTTP Status: 429", output.getvalue())
             self.assertIn("compiled", output.getvalue())
+
+    def test_install_retries_the_observed_bom_transfer_without_changing_goals(self):
+        command = [
+            "./mvnw", "-U", "-f", "compatibility-tests/clock/pom.xml",
+            "clean", "install", "-B", "-ntp",
+        ]
+        calls = []
+        delays = []
+        responses = iter([
+            (1, "Non-resolvable import POM: Could not transfer artifact "
+             "io.quarkus.platform:quarkus-bom:pom:4.0.1 from/to central: HTTP Status: 429\n"),
+            (0, "Tests run: 4, Failures: 0, Errors: 0\nBUILD SUCCESS\n"),
+        ])
+
+        def runner(arguments, output):
+            calls.append(list(arguments))
+            return next(responses)
+
+        result = maven_compile.maven_with_retry(
+            command, runner=runner, sleeper=delays.append, output=io.StringIO()
+        )
+        self.assertEqual(0, result)
+        self.assertEqual([command, command], calls)
+        self.assertEqual([15], delays)
+
+    def test_cli_passes_fixture_goals_and_preserves_a_real_test_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            history = root / "calls.json"
+            fake = root / "mvnw"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "Path('calls.json').write_text(json.dumps(sys.argv[1:]))\n"
+                "print('Could not transfer artifact example:jar:1: HTTP Status: 429')\n"
+                "print('There are test failures')\n"
+                "sys.exit(23)\n"
+            )
+            fake.chmod(0o700)
+            arguments = ["-f", "compatibility-tests/clock/pom.xml", "clean", "install", "-B", "-ntp"]
+            result = subprocess.run(
+                [sys.executable, str(Path(maven_compile.__file__).resolve()), *arguments],
+                cwd=root, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(23, result.returncode)
+            self.assertEqual(["-U", *arguments], json.loads(history.read_text()))
+            self.assertIn("There are test failures", result.stdout)
+            self.assertNotIn("retrying", result.stdout)
 
 
 if __name__ == "__main__":

@@ -1305,7 +1305,7 @@ public final class RequestResources {
             }
             for (String value : values(form, body, resource.find().getFirst())) {
                 foundOne(arns, resource.types().getFirst(), List.of(resource.find().getFirst().path()),
-                        List.of(value), formats, partition, region, account, accountId, stored);
+                        List.of(value), Map.of(), formats, partition, region, account, accountId, stored);
             }
             return;
         }
@@ -1324,21 +1324,25 @@ public final class RequestResources {
         if (account == null) {
             return;
         }
+        Map<String, String> filled = new HashMap<>();
+        resource.fill().forEach((variable, member) -> filled.put(variable,
+                names.get(resource.find().indexOf(member))));
         foundOne(arns, resource.types().getFirst(), resource.find().stream().map(RequestResourceMembers.Member::path)
-                .toList(), names, formats, partition, region, account, accountId, stored);
+                .toList(), names, filled, formats, partition, region, account, accountId, stored);
     }
 
     /**
      * The resource of the type {@code stored} finds by the values of the members in the account, or else its ARN with
-     * its id open.
+     * the variables {@code filled} gives filled (an access entry's cluster) and the others open.
      */
     private static void foundOne(Set<String> arns, String type, List<String> members, List<String> names,
-                                 Map<String, RequestResourceMembers.ArnFormat> formats, String partition,
-                                 String region, String account, String accountId, StoredResourceArns stored) {
+                                 Map<String, String> filled, Map<String, RequestResourceMembers.ArnFormat> formats,
+                                 String partition, String region, String account, String accountId,
+                                 StoredResourceArns stored) {
         Optional<String> found = stored == null ? Optional.empty()
                 : account.equals(accountId) ? stored.findByMembers(type, members, names, region)
                 : stored.findInAccount(type, names, account, region);
-        arns.add(found.orElseGet(() -> render(formats.get(type).format(), Map.of(), partition, region, account)));
+        arns.add(found.orElseGet(() -> render(formats.get(type).format(), filled, partition, region, account)));
     }
 
     /**
@@ -1612,6 +1616,16 @@ public final class RequestResources {
         }
     }
 
+    /** EC2 structures present on the wire, including ones without any selected resource field. */
+    private static final class Ec2QueryForm extends HashMap<String, String> {
+
+        private final Set<String> structures = new HashSet<>();
+
+        Ec2QueryForm(Map<String, String> sent) {
+            super(sent);
+        }
+    }
+
     /** Normalize only generated EC2 wire members; JSON task inputs keep their SDK names. */
     private static Map<String, String> ec2Query(RequestResourceMembers.Table table, String operation,
                                                Map<String, String> sent) {
@@ -1619,7 +1633,7 @@ public final class RequestResources {
         if (sent.isEmpty() || members == null) {
             return sent;
         }
-        Map<String, String> form = new HashMap<>(sent);
+        Ec2QueryForm form = new Ec2QueryForm(sent);
         // Ignore forged SDK/Query spellings the EC2 handler itself does not read.
         members.keySet().forEach(member -> form.keySet().removeIf(
                 key -> key.equals(member.name()) || key.startsWith(member.name() + ".")));
@@ -1633,7 +1647,7 @@ public final class RequestResources {
      * {@code NetworkInterface.1.SecurityGroupId.2} as {@code NetworkInterfaces.member.1.Groups.member.2}. A list is
      * read as the EC2 handler reads it, from 1 to its first missing element.
      */
-    private static void fromWire(Map<String, String> sent, Map<String, String> form,
+    private static void fromWire(Map<String, String> sent, Ec2QueryForm form,
                                  RequestResourceMembers.Member member, List<String> wire, String from, String to) {
         String sentKey = from + wire.getFirst();
         String formKey = to + member.name();
@@ -1644,11 +1658,14 @@ public final class RequestResources {
         }
         for (int index = 1; member.field() == null ? sent.containsKey(sentKey + "." + index)
                 : sendsUnder(sent, sentKey + "." + index + "."); index++) {
+            if (member.field() != null) {
+                form.structures.add(formKey + ".member." + index);
+            }
             fromWireAt(sent, form, member.field(), rest, sentKey + "." + index, formKey + ".member." + index);
         }
     }
 
-    private static void fromWireAt(Map<String, String> sent, Map<String, String> form,
+    private static void fromWireAt(Map<String, String> sent, Ec2QueryForm form,
                                    RequestResourceMembers.Member field, List<String> wire, String sentKey,
                                    String formKey) {
         if (field == null) {
@@ -1712,13 +1729,17 @@ public final class RequestResources {
 
     /** Whether a form gives anything of a list's structure under {@code prefix}. */
     private static boolean hasElement(Map<String, String> form, String prefix) {
+        if (form instanceof Ec2QueryForm ec2 && ec2.structures.contains(prefix.substring(0, prefix.length() - 1))) {
+            return true;
+        }
         return form.keySet().stream().anyMatch(key -> key.startsWith(prefix));
     }
 
     /**
      * A form's values of a member under {@code prefix}: each element of a list from 1 to the first that does not
      * give the member, or its field, as a handler loops over them; for a {@link ReadPastAGap}, each element it
-     * numbers, one that does not give the field giving nothing.
+     * numbers, one that does not give the field giving nothing. Normalized EC2 structures keep their wire presence,
+     * so an absent optional field does not end the surrounding list.
      */
     private static void addFormValues(List<String> values, Map<String, String> form, String prefix,
                                       RequestResourceMembers.Member member) {
@@ -1757,6 +1778,9 @@ public final class RequestResources {
     private static boolean given(Map<String, String> form, String element, RequestResourceMembers.Member field) {
         if (field == null) {
             return form.containsKey(element);
+        }
+        if (form instanceof Ec2QueryForm ec2) {
+            return ec2.structures.contains(element);
         }
         return form.containsKey(element + "." + field.name() + (field.list() ? ".member.1" : ""));
     }
