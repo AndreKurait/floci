@@ -190,6 +190,16 @@ public interface EmulatorConfig {
 
         @WithDefault("floci/network-helper:local")
         String helperImage();
+
+        /**
+         * How many protected helpers receive a security-group policy write, or a liveness inspection, at
+         * once in one policy pass. Every policy names every managed peer, so each registration or
+         * retirement of a protected endpoint rewrites every helper's policy; a larger value shortens that
+         * pass, during which security-group, load balancer and Auto Scaling calls wait, at the cost of more
+         * concurrent Docker requests. Values below 1 mean the default.
+         */
+        @WithDefault("4")
+        int policyWriteConcurrency();
     }
 
     interface ProtocolsConfig {

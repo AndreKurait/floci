@@ -205,6 +205,7 @@ floci:
     security-group-enforcement:
       enabled: false
       helper-image: floci/network-helper:local
+      policy-write-concurrency: 4  # FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_POLICY_WRITE_CONCURRENCY - helpers written at once per policy pass
   # hostname: ""  # When set, overrides the hostname in response URLs (e.g. SQS QueueUrl).
                    # Needed for multi-container Docker setups. Example: FLOCI_HOSTNAME=floci
   default-region: us-east-1
