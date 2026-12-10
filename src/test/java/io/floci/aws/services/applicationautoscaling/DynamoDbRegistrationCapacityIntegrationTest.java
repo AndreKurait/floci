@@ -2,6 +2,7 @@ package io.floci.aws.services.applicationautoscaling;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +47,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -69,6 +71,9 @@ class DynamoDbRegistrationCapacityIntegrationTest {
     private static final String SIBLING = "untouched-index";
     private static final Region REGION = Region.US_EAST_1;
     private static final ExecutionAttribute<WireCall> WIRE = new ExecutionAttribute<>("ddb-registration-wire");
+
+    @Inject
+    ApplicationAutoScalingService service;
 
     private final List<WireCall> calls = new ArrayList<>();
     private final Set<Target> reservedTargets = new LinkedHashSet<>();
@@ -149,6 +154,59 @@ class DynamoDbRegistrationCapacityIntegrationTest {
     void registrationInsideBoundsLeavesTheWholeTableUnchanged(Target target) {
         create(target, 9);
         exercise(target, 7, 12, 9, null);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Target.class)
+    void scheduledBoundsClampOnlySelectedCapacityAndRetainIdentity(Target target) {
+        create(target, 5);
+        register(target, 1, 20);
+        ObjectNode beforeTarget = onlyTarget(target);
+        ObjectNode beforeTable = activeTable();
+        Instant deadline = Instant.parse("2099-06-15T10:00:00Z");
+        scheduleBounds(target, "raise", 7, 12, deadline);
+        service.runScheduledActions(deadline);
+        ObjectNode expectedTable = beforeTable.deepCopy();
+        selectedThroughput(expectedTable, target).put(target.field(), 7);
+        assertEquals(stableTable(expectedTable, target), stableTable(activeTable(), target));
+        ObjectNode expectedTarget = beforeTarget.deepCopy();
+        expectedTarget.put("MinCapacity", 7).put("MaxCapacity", 12);
+        assertEquals(expectedTarget, onlyTarget(target));
+        scheduleBounds(target, "lower", 2, 4, deadline.plusSeconds(1));
+        service.runScheduledActions(deadline.plusSeconds(1));
+        selectedThroughput(expectedTable, target).put(target.field(), 4);
+        assertEquals(stableTable(expectedTable, target), stableTable(activeTable(), target));
+        expectedTarget.put("MinCapacity", 2).put("MaxCapacity", 4);
+        assertEquals(expectedTarget, onlyTarget(target));
+        service.runScheduledActions(deadline.plusSeconds(2));
+        assertEquals(2, scaling.describeScalingActivities(b -> b.serviceNamespace("dynamodb")
+                .resourceId(target.resource(table)).scalableDimension(target.dimension()))
+                .scalingActivities().stream().filter(a -> "Successful".equals(a.statusCodeAsString())).count());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Target.class)
+    void scheduledFailurePreservesTargetBoundsAndRecordsFailure(Target target) {
+        create(target, 5);
+        register(target, 1, 20);
+        ObjectNode before = onlyTarget(target);
+        Instant deadline = Instant.parse("2099-06-15T10:00:00Z");
+        scheduleBounds(target, "deleted", 7, 12, deadline);
+        dynamo.deleteTable(b -> b.tableName(table));
+        service.runScheduledActions(deadline);
+        assertEquals(before, onlyTarget(target));
+        assertThrows(ResourceNotFoundException.class, () -> dynamo.describeTable(b -> b.tableName(table)));
+        service.runScheduledActions(deadline.plusSeconds(1));
+        assertEquals(1, scaling.describeScalingActivities(b -> b.serviceNamespace("dynamodb")
+                .resourceId(target.resource(table)).scalableDimension(target.dimension()))
+                .scalingActivities().stream().filter(a -> "Failed".equals(a.statusCodeAsString())).count());
+    }
+
+    private void scheduleBounds(Target target, String name, int min, int max, Instant deadline) {
+        assertEquals(200, scaling.putScheduledAction(b -> b.serviceNamespace("dynamodb")
+                .resourceId(target.resource(table)).scalableDimension(target.dimension()).scheduledActionName(name)
+                .schedule(ScheduledActionFixtures.schedule(deadline))
+                .scalableTargetAction(ScheduledActionFixtures.bounds(min, max))).sdkHttpResponse().statusCode());
     }
 
     private void create(Target target, long capacity) {

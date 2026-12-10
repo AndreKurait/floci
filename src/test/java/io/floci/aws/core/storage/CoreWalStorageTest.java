@@ -200,7 +200,7 @@ class CoreWalStorageTest {
             raf.setLength(walSize - 3);
         }
 
-        // Load a new instance — should recover the first complete entry
+        // Load a new instance: should recover the first complete entry
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
                 new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
         store2.load();

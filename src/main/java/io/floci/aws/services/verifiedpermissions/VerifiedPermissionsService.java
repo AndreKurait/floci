@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -21,6 +22,7 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyStoreAlias;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -61,11 +63,12 @@ public class VerifiedPermissionsService implements Resettable {
     private final KmsService kmsService;
     private final ObjectMapper objectMapper;
     private final CedarSidecarClient cedarClient;
+    private final RequestContext requestContext;
 
     @Inject
     public VerifiedPermissionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                       ObjectMapper objectMapper, KmsService kmsService,
-                                      CedarSidecarClient cedarClient) {
+                                      CedarSidecarClient cedarClient, RequestContext requestContext) {
         this(storageFactory.create("verifiedpermissions", "verifiedpermissions-policy-stores.json",
                         new TypeReference<Map<String, PolicyStore>>() {}),
                 storageFactory.create("verifiedpermissions", "verifiedpermissions-policy-store-aliases.json",
@@ -78,7 +81,7 @@ public class VerifiedPermissionsService implements Resettable {
                         new TypeReference<Map<String, IdempotencyRecord>>() {}),
                 storageFactory.create("verifiedpermissions", "verifiedpermissions-identity-sources.json",
                         new TypeReference<Map<String, IdentitySource>>() {}),
-                regionResolver, objectMapper, kmsService, cedarClient);
+                regionResolver, objectMapper, kmsService, cedarClient, requestContext);
     }
 
     VerifiedPermissionsService(StorageBackend<String, PolicyStore> policyStores,
@@ -88,7 +91,7 @@ public class VerifiedPermissionsService implements Resettable {
                                StorageBackend<String, IdempotencyRecord> idempotency,
                                StorageBackend<String, IdentitySource> identitySources,
                                RegionResolver regionResolver, ObjectMapper objectMapper, KmsService kmsService,
-                               CedarSidecarClient cedarClient) {
+                               CedarSidecarClient cedarClient, RequestContext requestContext) {
         this.policyStores = policyStores;
         this.aliases = aliases;
         this.policies = policies;
@@ -99,6 +102,7 @@ public class VerifiedPermissionsService implements Resettable {
         this.kmsService = kmsService;
         this.objectMapper = objectMapper;
         this.cedarClient = cedarClient;
+        this.requestContext = requestContext;
     }
 
     public synchronized PolicyStore createPolicyStore(JsonNode request, String region) {
@@ -581,6 +585,16 @@ public class VerifiedPermissionsService implements Resettable {
         if (!aliasesAllowed) {
             throw validation("A policy store alias cannot be used for this operation.");
         }
+        validateAliasName(identifier);
+        VerifiedPermissionsRequestSnapshot snapshot = requestSnapshot(false);
+        VerifiedPermissionsRequestSnapshot.Resolution authorized = snapshot == null ? null
+                : snapshot.find(regionResolver.getAccountId(), region, identifier);
+        if (authorized != null) {
+            if (authorized.storeId() == null) {
+                throw notFound("Policy store not found: " + identifier);
+            }
+            return authorized.storeId();
+        }
         PolicyStoreAlias alias = getAlias(identifier, region);
         if (!"Active".equals(alias.state())) {
             throw notFound("Policy store not found: " + identifier);
@@ -589,25 +603,51 @@ public class VerifiedPermissionsService implements Resettable {
     }
 
     /**
-     * The ARN of the policy store a {@code policyStoreId} names in the account and Region, read in place: by its id,
+     * The ARN of the policy store a {@code policyStoreId} names in the account and Region: by its id,
      * or by the active alias of it an alias name names, as {@link #resolveStoreId} reads the identifier; empty when
-     * the account holds no such store or the identifier is none the handler takes.
+     * the account holds no such store or the identifier is none the handler takes. Alias resolutions, including
+     * absent targets, are retained for dispatch in the current request's authorization snapshot.
      */
     Optional<String> storeArnInAccount(String identifier, String accountId, String region) {
         if (identifier == null || !STORE_ID.matcher(identifier).matches()) {
             return Optional.empty();
         }
-        String id = identifier;
-        if (identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
-            Optional<PolicyStoreAlias> alias = AccountAwareStorageBackend.readInAccount(aliases, accountId,
-                    aliasKey(region, identifier)).filter(found -> "Active".equals(found.state()));
-            if (alias.isEmpty()) {
-                return Optional.empty();
+        boolean isAlias = identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix());
+        VerifiedPermissionsRequestSnapshot snapshot = isAlias ? requestSnapshot(true) : null;
+        if (snapshot != null) {
+            VerifiedPermissionsRequestSnapshot.Resolution existing = snapshot.find(accountId, region, identifier);
+            if (existing != null) {
+                return Optional.ofNullable(existing.storeArn());
             }
-            id = alias.get().policyStoreId();
         }
-        return AccountAwareStorageBackend.readInAccount(policyStores, accountId, storeKey(region, id))
-                .map(PolicyStore::arn);
+        String id = identifier;
+        if (isAlias) {
+            id = AccountAwareStorageBackend.readInAccount(aliases, accountId, aliasKey(region, identifier))
+                    .filter(found -> "Active".equals(found.state()))
+                    .map(PolicyStoreAlias::policyStoreId).orElse(null);
+        }
+        PolicyStore store = id == null ? null
+                : AccountAwareStorageBackend.readInAccount(policyStores, accountId, storeKey(region, id)).orElse(null);
+        if (snapshot != null) {
+            snapshot.remember(accountId, region, identifier, store);
+        }
+        return Optional.ofNullable(store).map(PolicyStore::arn);
+    }
+
+    private VerifiedPermissionsRequestSnapshot requestSnapshot(boolean create) {
+        if (requestContext == null) {
+            return null;
+        }
+        try {
+            if (requestContext.getAuthorizedSnapshot() == null && create) {
+                requestContext.setAuthorizedSnapshot(new VerifiedPermissionsRequestSnapshot());
+            }
+            return requestContext.getAuthorizedSnapshot() instanceof VerifiedPermissionsRequestSnapshot snapshot
+                    ? snapshot : null;
+        } catch (ContextNotActiveException ignored) {
+            // Background service calls have no HTTP authorization snapshot to retain.
+            return null;
+        }
     }
 
     /**

@@ -58,6 +58,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
     private PolicyWriterJournal journal;
     private VpcRoutingManager routing;
     private SecurityGroupFirewallManager manager;
+    private List<Runnable> peerRefresh;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -69,8 +70,9 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         docker = SecurityGroupDnsFixture.policyDocker(mock(DockerClient.class, RETURNS_DEEP_STUBS));
         lifecycle = mock(ContainerLifecycleManager.class);
         journal = new PolicyWriterJournal(config);
+        peerRefresh = new ArrayList<>();
         manager = spy(new SecurityGroupFirewallManager(docker, mock(ContainerBuilder.class),
-                lifecycle, config, mock(EmbeddedDnsServer.class), journal));
+                lifecycle, config, mock(EmbeddedDnsServer.class), journal, peerRefresh::add));
         doNothing().when(manager).reconcileAll();
         doNothing().when(manager).admit(anyString(), anyBoolean());
         routing = mock(VpcRoutingManager.class);
@@ -123,12 +125,15 @@ class SecurityGroupFirewallRetirementOwnershipTest {
 
     @Test
     void capturedRollbackLeavesReadmittedHelperInPlace() {
+        when(docker.inspectContainerCmd("helper-old").exec().getState().getRunning()).thenReturn(true);
         doThrow(new IllegalStateException("Route reconciliation failed")).doNothing()
                 .when(routing).register(any(), anyString(), any());
         assertThrows(IllegalStateException.class, () -> register("helper-old", "172.18.0.2"));
         Runnable rollback = manager.captureUnregister("eni-a");
 
         registerExistingHelper("helper-old", "172.18.0.2");
+        assertEquals(1, peerRefresh.size());
+        peerRefresh.removeFirst().run();
         rollback.run();
 
         assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
