@@ -387,25 +387,25 @@ public class EventBridgeV2Delivery {
         if (qualifier != null) {
             invoke.put("Qualifier", qualifier);
         }
-        if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
-            return accessDenied(functionArn);
-        }
-        byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
-        if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
-            try {
-                if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
-                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
-                            + "parse payload into json: No payload content found", UUID.randomUUID().toString());
-                }
-            } catch (JacksonException e) {
-                return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
-                        + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
-                        + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
-                        + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]",
-                        UUID.randomUUID().toString());
-            }
-        }
         try {
+            if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
+                return accessDenied(functionArn);
+            }
+            byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
+            if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
+                try {
+                    if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
+                        return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
+                                + "parse payload into json: No payload content found", UUID.randomUUID().toString());
+                    }
+                } catch (JacksonException e) {
+                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
+                            + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
+                            + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
+                            + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]",
+                            UUID.randomUUID().toString());
+                }
+            }
             AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
             InvokeResult result = RequestScopes.callAs(arn.accountId(), arn.region(), () -> lambdaService.invoke(
                     arn.region(), functionArn, qualifier, payload, type, null, durableExecutionName));
@@ -590,11 +590,6 @@ public class EventBridgeV2Delivery {
             return;
         }
         String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
-        if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
-            LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
-                    + "{1}, so nothing was sent", subscriber.getArn(), queueArn);
-            return;
-        }
         String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
         attributes.put("BUS_ARN", new MessageAttributeValue(subscriber.getEventBusArn(), "String"));
@@ -605,6 +600,11 @@ public class EventBridgeV2Delivery {
         attributes.put("EXHAUSTED_RETRY_CONDITION", new MessageAttributeValue(condition, "String"));
         attributes.put("RETRY_ATTEMPTS", new MessageAttributeValue(String.valueOf(retries), "String"));
         try {
+            if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
+                LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
+                        + "{1}, so nothing was sent", subscriber.getArn(), queueArn);
+                return;
+            }
             String body = deadLetterBody(batch, failure, condition, retries, targetArn);
             boolean fifo = queue.resource().endsWith(".fifo");
             JsonNode first = batch.published().get(0).systemMetadata();

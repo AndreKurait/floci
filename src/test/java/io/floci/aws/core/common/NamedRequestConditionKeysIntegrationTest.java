@@ -12,6 +12,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -26,11 +28,13 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +57,32 @@ class NamedRequestConditionKeysIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @ParameterizedTest
+    @CsvSource({
+            "ListAssessments,AssessmentSummaryList",
+            "ListChangeSets,ChangeSetSummaryList",
+            "ListEntities,EntitySummaryList"
+    })
+    void aMarketplaceCatalogConditionControlsValidRestJsonRequests(String operation, String summaryMember) {
+        String body = "ListEntities".equals(operation)
+                ? "{\"Catalog\":\"AWSMarketplace\",\"EntityType\":\"SaaSProduct\"}"
+                : "{\"Catalog\":\"AWSMarketplace\"}";
+        UserCredentials matching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"AWSMarketplace\"}}");
+        UserCredentials nonmatching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"OtherCatalog\"}}");
+
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(matching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(403)
+                .body(containsString("AccessDenied"))
+                .body(containsString("with an explicit deny"));
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(nonmatching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(200)
+                .body(summaryMember, instanceOf(List.class));
+    }
 
     @Test
     void aSecretsManagerNameIsReadFromItsJsonBody() {
