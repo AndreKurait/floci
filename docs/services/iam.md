@@ -3213,7 +3213,10 @@ verifiedpermissions:GetPolicyStoreAlias against the policy store alias and the r
 associated policy store". So `IsAuthorized` or `GetPolicyStore` naming an alias is checked as its own action on the
 store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, and one naming the store by
 its id as its own action alone, wherever its request takes a `policyStoreId`: at its top level, in each of
-`BatchGetPolicy`'s `requests`, or in `ListPolicyStoreAliases`'s `filter`. A batch call, which the Service Reference
+`BatchGetPolicy`'s `requests`, or in `ListPolicyStoreAliases`'s `filter`. `ListPolicyStoreAliases` is an exception:
+its metadata defines no resource type, so its own action is checked on `*`, including when `filter.policyStoreId`
+is provided. An alias filter additionally requires `verifiedpermissions:GetPolicyStoreAlias` on the alias. A grant
+of the list action on a store ARN alone does not authorize the operation. A batch call, which the Service Reference
 lists with no action, is checked as the action its API reference page includes, which its own script vendors
 (`tools/aws/fetch_verifiedpermissions_required_actions.py`): "The BatchIsAuthorized operation doesn't have its own IAM
 permission. To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in
@@ -4995,8 +4998,11 @@ floci populates:
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS alone).
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
-  on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
-  `AssociateAccessPolicy`, `DisassociateAccessPolicy`, `ListAssociatedAccessPolicies`). Those requests name the
+  on operations acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
+  `AssociateAccessPolicy`, `DisassociateAccessPolicy`, `ListAssociatedAccessPolicies`). For `UpdateAccessEntry`,
+  `eks:username` and `eks:kubernetesGroups` instead come only from the request body: a supplied value replaces the
+  stored value in the condition context, and an omitted key remains absent, even if the entry stores a value.
+  Other operations retain the stored-value behavior. Those requests name the
   entry by its cluster and its principal's ARN, which the
   [EKS User Guide](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html) says names one
   entry ("An IAM principal can't be included in more than one access entry."), so the entry is found as its
