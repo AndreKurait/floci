@@ -145,6 +145,46 @@ class RequestResourcesTest {
     }
 
     @Test
+    void ec2StructureListsSkipAbsentOptionalResourceFields() {
+        List<String> expected = of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"SubnetId":"subnet-one"},{"Groups":["sg-two"]}]}
+                """));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-two"));
+        assertEquals(expected, of("ec2:RunInstances", form("NetworkInterface.1.SubnetId=subnet-one"
+                + "&NetworkInterface.2.SecurityGroupId.1=sg-two")));
+    }
+
+    @Test
+    void ec2StructureListsRetainElementsWithOnlyNonResourceFields() {
+        List<String> expected = of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"DeviceIndex":0},{"Groups":["sg-two"],
+                 "SubnetId":"subnet-two","NetworkInterfaceId":"eni-two"}]}
+                """));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-two"));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:subnet/subnet-two"));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:network-interface/eni-two"));
+        assertEquals(expected, of("ec2:RunInstances", form("NetworkInterface.1.DeviceIndex=0"
+                + "&NetworkInterface.2.SecurityGroupId.1=sg-two&NetworkInterface.2.SubnetId=subnet-two"
+                + "&NetworkInterface.2.NetworkInterfaceId=eni-two")));
+    }
+
+    @Test
+    void ec2StructureListsStillStopAtAnAbsentElement() {
+        assertEquals(of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"SubnetId":"subnet-one"}]}
+                """)), of("ec2:RunInstances", form("NetworkInterface.1.SubnetId=subnet-one"
+                + "&NetworkInterface.3.SecurityGroupId.1=sg-three&NetworkInterface.3.SubnetId=subnet-three")));
+    }
+
+    @Test
+    void ec2NestedScalarListsStillStopAtTheirFirstMissingIndex() {
+        assertEquals(of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"Groups":["sg-one"]},{"Groups":["sg-two"]}]}
+                """)), of("ec2:RunInstances", form("NetworkInterface.1.SecurityGroupId.1=sg-one"
+                + "&NetworkInterface.1.SecurityGroupId.3=sg-skipped&NetworkInterface.2.SecurityGroupId.1=sg-two")));
+    }
+
+    @Test
     void vpcEndpointModificationChecksAddedAndRemovedResources() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         List<String> expected = List.of(prefix + "route-table/rtb-add", prefix + "security-group/sg-add",
