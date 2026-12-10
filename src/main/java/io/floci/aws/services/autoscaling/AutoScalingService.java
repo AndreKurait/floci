@@ -381,7 +381,7 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
                         AutoScalingResourceType.LAUNCH_CONFIGURATION.resource(
-                                UUID.randomUUID() + ":launchConfigurationName/" + name)).toString());
+                                UUID.randomUUID() + AutoScalingArnSegment.LAUNCH_CONFIGURATION_NAME.resource(name))).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -576,7 +576,7 @@ public class AutoScalingService implements PassedRoleLookup {
         asg.setMetricsIncarnation(UUID.randomUUID().toString());
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
                 AutoScalingResourceType.AUTO_SCALING_GROUP.resource(
-                        UUID.randomUUID() + ":autoScalingGroupName/" + name)).toString());
+                        UUID.randomUUID() + AutoScalingArnSegment.AUTO_SCALING_GROUP_NAME.resource(name))).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
