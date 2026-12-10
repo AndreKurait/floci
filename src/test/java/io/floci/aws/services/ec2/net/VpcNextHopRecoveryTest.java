@@ -81,12 +81,32 @@ class VpcNextHopRecoveryTest {
         assertFalse(result.calls().contains("nft -f -"));
     }
 
+    @Test
+    void natUpdatesRetainedNextHopsAndRemovesOnlyObsoleteRoutes() throws Exception {
+        String script = VpcRoutingCommands.nat("198.51.100.1", Cidr4.parse("10.0.0.0/16").orElseThrow(),
+                "eth0", "eth1", List.of(new VpcRoutingCommands.Hop("192.0.2.1", "10.0.1.10", "eth1", false)));
+        Run result = runScript(script, 0, 0);
+
+        assertEquals(0, result.exit());
+        assertFalse(result.calls().contains("ip -4 route flush proto 186"));
+        assertEquals(List.of("ip -4 route del 192.0.2.2/32 proto 186", "ip -4 route del 192.0.2.3 proto 186"),
+                result.calls().stream().filter(call -> call.startsWith("ip -4 route del ")).toList());
+        assertTrue(result.calls().contains("ip -4 route replace 192.0.2.1/32 via 10.0.1.10 dev eth1 proto 186"));
+        assertEquals("nft -f -", result.calls().getLast());
+    }
+
     private Run run(List<VpcRoutingCommands.Hop> hops, int neighborExit) throws Exception {
         return run(hops, List.of(), neighborExit, 0);
     }
 
     private Run run(List<VpcRoutingCommands.Hop> hops, List<String> denied, int neighborExit,
                     int deleteExit) throws Exception {
+        String script = VpcRoutingCommands.endpoint("10.0.2.10", "eth1", List.of(), hops,
+                denied, List.of(), List.of(), false, null, List.of());
+        return runScript(script, neighborExit, deleteExit);
+    }
+
+    private Run runScript(String script, int neighborExit, int deleteExit) throws Exception {
         Path calls = directory.resolve("calls");
         Path rules = directory.resolve("rules");
         Path output = directory.resolve("output");
@@ -109,8 +129,6 @@ class VpcNextHopRecoveryTest {
                     cat >> "$FLOCI_TEST_RULES"
                 }
                 """;
-        String script = VpcRoutingCommands.endpoint("10.0.2.10", "eth1", List.of(), hops,
-                denied, List.of(), List.of(), false, null, List.of());
         ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", stubs + script)
                 .redirectErrorStream(true).redirectOutput(output.toFile());
         builder.environment().put("FLOCI_TEST_CALLS", calls.toString());
