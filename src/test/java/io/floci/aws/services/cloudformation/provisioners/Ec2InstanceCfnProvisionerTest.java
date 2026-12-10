@@ -479,6 +479,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+        assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("Instance i-1 did not reach terminated within 90s", failure.getMessage());
         assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
         verify(ec2, times(361)).describeInstances("us-east-1", List.of("i-1"), null);
@@ -502,6 +503,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+        assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("Instance i-1 did not reach terminated within 90s", failure.getMessage());
         assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
     }

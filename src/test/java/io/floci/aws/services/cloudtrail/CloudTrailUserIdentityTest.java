@@ -156,7 +156,7 @@ class CloudTrailUserIdentityTest {
                 false, Map.of(), new IamService.CallerArns.SessionMfa(true, 12), null, ISSUED,
                 Map.of("aws:SourceIdentity", "source"))));
         when(iam.findSessionOrigin(SESSION_KEY)).thenReturn(Optional.of(
-                new IamService.SessionOrigin(ROLE_ARN, ROLE_ID, "identity.example.com")));
+                new IamService.SessionOrigin(ROLE_ARN, ROLE_ID, "identity.example.com", false, null)));
         JsonNode context = managementIdentity(SESSION_KEY).path("sessionContext");
         assertEquals("source", context.path("sourceIdentity").asText());
         assertEquals("identity.example.com", context.path("webIdFederationData").path("federatedProvider").asText());
@@ -173,7 +173,7 @@ class CloudTrailUserIdentityTest {
                 false, Map.of(), new IamService.CallerArns.SessionMfa(false, 0), null, ISSUED,
                 Map.of("aws:SourceIdentity", "source"))));
         when(iam.findSessionOrigin("federated-key")).thenReturn(Optional.of(
-                new IamService.SessionOrigin(issuerArn, "issuer-id", null)));
+                new IamService.SessionOrigin(issuerArn, "issuer-id", null, false, null)));
         JsonNode identity = managementIdentity("federated-key");
         assertEquals("FederatedUser", identity.path("type").asText());
         assertEquals("source", identity.path("sessionContext").path("sourceIdentity").asText());

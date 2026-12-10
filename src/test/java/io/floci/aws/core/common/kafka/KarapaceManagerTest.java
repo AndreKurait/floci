@@ -107,7 +107,7 @@ class KarapaceManagerTest {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
                 dockerHostResolver, readyTimeout,
-                time::nanoTime, millis -> time.sleepAdvancing(Duration.ofMillis(millis)));
+                time::nanoTime, time::sleepAdvancing);
     }
 
     @AfterEach

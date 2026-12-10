@@ -344,6 +344,10 @@ class AppSyncCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertTrue(e.getMessage().contains("did not complete within 120s"), e.getMessage());
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Schema creation for API " + API_ID + " did not complete within 120s (status PROCESSING).",
+                e.getMessage());
+        assertNull(r.getPhysicalId());
         assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
     }
 
