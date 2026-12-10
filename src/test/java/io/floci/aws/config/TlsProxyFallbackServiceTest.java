@@ -6,6 +6,7 @@ import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
@@ -57,6 +58,7 @@ class TlsProxyFallbackServiceTest {
     private static final String PAYLOAD = "GET /ping HTTP/1.1\r\nHost: retained.example\r\n"
             + "X-Fixture: unchanged\r\n\r\n";
     private final List<SelfSignedCertificate> certificates = new ArrayList<>();
+    private final List<NetClient> clients = new ArrayList<>();
     private Vertx vertx;
     private TlsProxyServer proxy;
 
@@ -71,6 +73,7 @@ class TlsProxyFallbackServiceTest {
             proxy.stop();
         }
         vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        clients.clear();
         certificates.forEach(SelfSignedCertificate::delete);
     }
 
@@ -413,7 +416,9 @@ class TlsProxyFallbackServiceTest {
         NetClientOptions options = new NetClientOptions().setSsl(true).setConnectTimeout(2000)
                 .setHostnameVerificationAlgorithm("HTTPS")
                 .setTrustOptions(new PemTrustOptions().addCertPath(backend.certificate().certificatePath()));
-        return vertx.createNetClient(options).connect(port, "127.0.0.1", backend.name())
+        NetClient client = vertx.createNetClient(options);
+        clients.add(client);
+        return client.connect(port, "127.0.0.1", backend.name())
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 

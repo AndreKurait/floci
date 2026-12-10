@@ -1672,12 +1672,14 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     /**
-     * The document an association runs: the caller's by its name or ARN, or, by its ARN, one another account shared
-     * with the caller. A document of another account not shared with the caller does not exist for it.
+     * The document an association runs: an AWS-managed Command document by its name, the caller's by its
+     * name or ARN, or, by its ARN, one another account shared with the caller. A document of another
+     * account not shared with the caller does not exist for it.
      */
     private SsmDocument associatedDocument(String nameOrArn, String region) {
         if (!AwsArnUtils.looksLikeArn(nameOrArn)) {
-            return requireOwnedDocument(nameOrArn, region);
+            return BuiltinAwsDocuments.findAssociable(nameOrArn)
+                    .orElseGet(() -> requireOwnedDocument(nameOrArn, region));
         }
         AwsArnUtils.Arn arn;
         try {
@@ -1708,7 +1710,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     public Optional<SsmDocument> findDocument(String name, String region) {
-        return BuiltinSessionDocuments.find(name).or(() -> findOwnedDocument(name, region));
+        return BuiltinAwsDocuments.find(name).or(() -> findOwnedDocument(name, region));
     }
 
     /**
@@ -1737,7 +1739,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     public static String documentArn(String region, String accountId, String name) {
-        String owner = BuiltinSessionDocuments.contains(name) ? "" : accountId;
+        String owner = BuiltinAwsDocuments.contains(name) ? "" : accountId;
         return AwsArnUtils.Arn.of("ssm", region, owner, DOCUMENT_PREFIX + name).toString();
     }
 
@@ -1770,7 +1772,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public synchronized SsmDocument createDocument(String name, String content, String documentType,
                                                    Map<String, String> tags, String region) {
         validateTagKeys(tags);
-        if (BuiltinSessionDocuments.contains(name)) {
+        if (BuiltinAwsDocuments.contains(name)) {
             throw new AwsException("InvalidDocumentName", "Document name " + name + " is reserved.", 400);
         }
         String storageKey = regionKey(region, name);
@@ -1814,7 +1816,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     /** The built-in Session documents StartSession starts are owned by AWS; their ARNs have no account. */
     public static boolean isAwsSessionDocument(String name) {
-        return BuiltinSessionDocuments.contains(name) || SsmSessionDocument.isAwsSessionDocument(name);
+        return BuiltinAwsDocuments.isSession(name) || SsmSessionDocument.isAwsSessionDocument(name);
     }
 
     /** The built-in command documents this emulator executes are owned by AWS. */
@@ -1909,7 +1911,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 d.setOwner(accountId);
             }
         }
-        docs.addAll(BuiltinSessionDocuments.list());
+        docs.addAll(BuiltinAwsDocuments.list());
         if (filters == null || filters.isEmpty()) {
             return docs;
         }
@@ -1937,7 +1939,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return switch (filterValue.toLowerCase(Locale.ROOT)) {
             case "all" -> true;
             case "self", "private" -> accountId.equals(documentOwner);
-            case "amazon" -> BuiltinSessionDocuments.OWNER.equals(documentOwner);
+            case "amazon" -> BuiltinAwsDocuments.OWNER.equals(documentOwner);
             case "public", "thirdparty" -> false;
             default -> filterValue.equals(documentOwner);
         };
@@ -2524,7 +2526,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
      * account names, which the tagging operations act on as {@link #parameterTagName} reads it, the account-less ARN
      * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
-     * of an AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     * of an AWS-owned managed document. Other resource identifiers use their regular ARN template.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
@@ -2532,7 +2534,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return Optional.empty();
         }
         String name = names.getFirst();
-        if (SsmResourceType.DOCUMENT.stem().equals(type) && BuiltinSessionDocuments.contains(name)) {
+        if (SsmResourceType.DOCUMENT.stem().equals(type) && BuiltinAwsDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
         if (!SsmResourceType.PARAMETER.stem().equals(type)) {

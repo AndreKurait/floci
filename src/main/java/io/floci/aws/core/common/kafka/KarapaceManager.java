@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -61,12 +62,6 @@ public class KarapaceManager implements ContainerTeardown {
     private CompletableFuture<Void> teardown;
 
     private record ManagedContainer(String id, int hostPort) {
-    }
-
-    /** The pause between two readiness probes. */
-    @FunctionalInterface
-    interface Sleeper {
-        void sleepMillis(long millis) throws InterruptedException;
     }
 
     @Inject
@@ -241,7 +236,7 @@ public class KarapaceManager implements ContainerTeardown {
                 return;
             }
             try {
-                sleeper.sleepMillis(interval.toMillis());
+                sleeper.sleep(interval);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for Karapace to become ready at " + restBaseUri, e);

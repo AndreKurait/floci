@@ -41,6 +41,15 @@ class SsmSessionDocumentTest {
     }
 
     @Test
+    void builtinDocumentOwnershipKeepsSessionAndCommandTypesSeparate() {
+        assertTrue(SsmService.isAwsSessionDocument("AWS-StartSSHSession"));
+        assertTrue(SsmService.isAwsSessionDocument("AWS-StartPortForwardingSession"));
+        assertTrue(SsmService.isAwsSessionDocument("AWS-StartPortForwardingSessionToRemoteHost"));
+        assertFalse(SsmService.isAwsSessionDocument("AWS-UpdateSSMAgent"));
+        assertFalse(SsmService.isAwsSessionDocument("AWS-RunShellScript"));
+    }
+
+    @Test
     void theDefaultDocumentIsTheAccountsPreferencesOrTheDocumentedDefaults() {
         SsmService documents = mock(SsmService.class);
         when(documents.getDocument("SSM-SessionManagerRunShell", "us-east-1"))
