@@ -185,7 +185,7 @@ jobs:
     - name: Bootstrap Maven distribution
       run: bash .github/ci/bootstrap-maven.sh
     - name: Test and install the isolated AppConfig clock fixture
-      run: ./mvnw -f compatibility-tests/clock/pom.xml clean install -B -ntp
+      run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
     - name: Build native executable (quick build)
       run: ./mvnw clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
     - name: Record native build size
