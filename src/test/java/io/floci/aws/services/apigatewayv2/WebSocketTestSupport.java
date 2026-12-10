@@ -135,9 +135,8 @@ public final class WebSocketTestSupport {
     // ──────────────────────────── WebSocket close ────────────────────────────
 
     /**
-     * Closes the client side and waits for the server's Close frame. The server runs its close
-     * handler (which unregisters the connection and dispatches {@code $disconnect}) before it
-     * echoes the Close frame, so once the echo has arrived the connection is gone server-side.
+     * Closes the client side and waits for its input to close. Tests that depend on server-side
+     * unregistration or {@code $disconnect} completion must await that condition separately.
      */
     public static void closeAndAwait(WebSocket ws) {
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();

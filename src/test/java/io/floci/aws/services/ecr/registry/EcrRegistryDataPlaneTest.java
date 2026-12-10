@@ -1306,23 +1306,21 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    return request.send(Buffer.buffer("{}"));
+                    // Register body collection on the event loop before returning to the test thread.
+                    return request.send(Buffer.buffer("{}"))
+                            .compose(response -> response.body()
+                                    .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
-                // Read the body inside the response's own future chain. A body() registered from
-                // the test thread after get() races the event loop, which may already have
-                // delivered the whole response, and then yields an empty buffer.
-                .compose(response -> response.body()
-                        .map(body -> new ManifestResponse(response.statusCode(), body.toString())))
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
     private RegistryResponse request(int port, HttpMethod method, String path) throws Exception {
         return vertx.createHttpClient().request(new RequestOptions().setHost("127.0.0.1").setPort(port)
                         .setMethod(method).setURI(path))
-                .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send())
-                .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
-                        response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
-                        body.toString())))
+                .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send()
+                        .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
+                                response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
+                                body.toString()))))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 

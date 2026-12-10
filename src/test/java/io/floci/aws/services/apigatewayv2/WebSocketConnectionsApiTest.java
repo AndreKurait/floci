@@ -196,8 +196,8 @@ class WebSocketConnectionsApiTest {
         // We need a new listener to capture the pushed message
         // Actually, the first capture already consumed its future. Let's reconnect.
         WebSocketTestSupport.closeAndAwait(ws);
-        assertFalse(connectionManager.isConnected(connectionId),
-                "the server unregisters a connection before it echoes the client's Close frame");
+        awaitServerSideClose(connectionId);
+        assertFalse(connectionManager.isConnected(connectionId), "the server unregisters the closed connection");
 
         // Reconnect with a fresh capture
         WebSocketTestSupport.MessageCapture pushCapture = new WebSocketTestSupport.MessageCapture();
@@ -488,8 +488,7 @@ class WebSocketConnectionsApiTest {
     // ──────────────────────────── Helpers ────────────────────────────
 
     /**
-     * A server-initiated close completes server-side only when the client's Close reply arrives,
-     * which is after the client has seen the server's Close frame.
+     * Waits for the server's close handler to unregister the connection independently of client-side closure.
      */
     private void awaitServerSideClose(String connectionId) {
         await().atMost(Duration.ofSeconds(15))

@@ -189,6 +189,19 @@ class LambdaScheduledActionServiceTest {
         verifyNoInteractions(lambda, ecs);
     }
 
+    @Test
+    void invalidDynamoDbScheduleRefusesBeforeWritingAnAction() {
+        service.registerScalableTarget("dynamodb", "table/example", "dynamodb:table:ReadCapacityUnits",
+                1, 3, null, null, null, REGION);
+        AwsException failure = assertThrows(AwsException.class, () -> service.putScheduledAction(
+                "dynamodb", "table/example", "dynamodb:table:ReadCapacityUnits", "unsupported",
+                "invalid", true, 1, 1, null, REGION, NOW));
+        assertEquals("ValidationException", failure.getErrorCode());
+        assertTrue(service.describeScheduledActions("dynamodb", "table/example",
+                "dynamodb:table:ReadCapacityUnits", List.of(), null, null, REGION).items().isEmpty());
+        verifyNoInteractions(ecs);
+    }
+
     private ScheduledAction put(String name, Integer min, Integer max) {
         return service.putScheduledAction("lambda", RESOURCE, DIMENSION, name, schedule(NOW),
                 true, min, max, null, REGION, NOW);
