@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.LogConfiguration;
@@ -198,6 +199,53 @@ class EcsContainerManagerFirelensTest {
         verify(copyCmd).withTarInputStream(any(InputStream.class));
         assertTrue(readFluentBitConf(new ByteArrayInputStream(uploadedArchive)).contains(
                 "    Endpoint http://host.docker.internal:4566"));
+    }
+
+    /**
+     * A sandbox-style task: the app waits on a mock server's START, the LogRouter waits on the app's START, and
+     * the app logs through awsfirelens. The ECS agent adds no implicit router wait when the router has a
+     * dependsOn, so the task starts in dependsOn order instead of failing with a cycle at LogRouter.
+     */
+    @Test
+    void routerWithItsOwnDependsOnStartsAfterTheApplicationItWaitsOn() {
+        ContainerDefinition mockServer = new ContainerDefinition();
+        mockServer.setName("MockServer");
+        mockServer.setImage("mock:latest");
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("App");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of(), null));
+        app.setDependsOn(List.of(new ContainerDependency("MockServer", ContainerDependency.START)));
+
+        ContainerDefinition router = router("fluentbit", List.of());
+        router.setName("LogRouter");
+        router.setDependsOn(List.of(new ContainerDependency("App", ContainerDependency.START)));
+
+        EcsTaskHandle handle = manager.startTask(task(),
+                taskDefinition(List.of(app, mockServer, router)), null, "us-east-1");
+
+        assertEquals(List.of("MockServer", "App", "LogRouter"),
+                handle.getContainerIds().keySet().stream().toList());
+        ArgumentCaptor<LogConfig> logConfig = ArgumentCaptor.forClass(LogConfig.class);
+        verify(builder).withLogConfig(logConfig.capture());
+        assertEquals("App-firelens-abc123", logConfig.getValue().getConfig().get("tag"));
+        assertEquals("true", logConfig.getValue().getConfig().get("fluentd-async"));
+    }
+
+    @Test
+    void routerLoggingThroughAwsfirelensItselfIsNotACycle() {
+        ContainerDefinition router = router("fluentbit", List.of());
+        router.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of(), null));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of("Name", "stdout"), null));
+
+        EcsTaskHandle handle = manager.startTask(task(), taskDefinition(List.of(app, router)), null, "us-east-1");
+
+        assertEquals(List.of("log_router", "app"), handle.getContainerIds().keySet().stream().toList());
     }
 
     @Test
