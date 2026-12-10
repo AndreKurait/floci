@@ -211,6 +211,25 @@ class LogsArnTagAuthorizationIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"TagResource", "UntagResource", "ListTagsForResource"})
+    void legacyLiteralGroupNameRetainsStoredTagDenial(String action) {
+        String selected = group();
+        String other = group(Map.of("team", "green"));
+        String caller = user(statement("Allow", "logs:" + action, "*") + ","
+                + "{\"Effect\":\"Deny\",\"Action\":\"logs:" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+        invoke(caller, action, selected).statusCode(400).body(containsString("AccessDeniedException"));
+        assertTags(selected, Map.of("team", "blue"));
+        ValidatableResponse allowed = invoke(caller, action, other).statusCode(200);
+        if (action.equals("ListTagsForResource")) {
+            allowed.body("tags", equalTo(Map.of("team", "green")));
+            assertTags(other, Map.of("team", "green"));
+        } else {
+            assertTags(other, expectedTags(action));
+        }
+    }
+
     @Test
     void requestedTagValuesAndKeysControlMutation() {
         String selected = group();
