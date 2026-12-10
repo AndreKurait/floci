@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -38,6 +39,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -61,6 +63,7 @@ import io.floci.aws.services.eks.model.Provider;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -558,7 +561,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             if (cluster == null || cluster.getArn() == null) {
                 String fallbackArn = AwsArnUtils.Arn.of("eks", regionOfKey(clusterKey), accountId,
-                        "cluster/" + clusterName).toString();
+                        EksResourceType.CLUSTER.prefix() + clusterName).toString();
                 appliedClusterUserData.remove(fallbackArn);
             }
             synchronized (clustersBeingDeleted) {
@@ -997,7 +1000,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String region = regionResolver.getRegion();
         String resolvedVpcId = validateSubnetsAndResolveVpcId(region, request.getResourcesVpcConfig());
         String accountId = regionResolver.getAccountId();
-        String arn = AwsArnUtils.Arn.of("eks", region, accountId, "cluster/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("eks", region, accountId, EksResourceType.CLUSTER.prefix() + name).toString();
 
         Cluster cluster = new Cluster();
         cluster.setName(name);
@@ -2063,6 +2066,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return clusterManager.isInstanceJoined(describeCluster(clusterName), instanceId);
     }
 
+    public PaginatedResult<AccessPolicy> listAccessPolicies(Integer maxResults, String nextToken) {
+        return EksAccessPolicyCatalog.list(regionResolver.getPartition(), maxResults, nextToken);
+    }
+
     public List<String> listClusters() {
         // Clusters are stored per account; like AWS, a request only sees its own Region's clusters.
         String region = regionResolver.getRegion();
@@ -2125,6 +2132,58 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw clusterNotFound(name);
         }
         return cluster;
+    }
+
+    /** Shares cluster deletion's lock and re-reads the current incarnation before updating its entry. */
+    public AccessEntry updateAccessEntryInRequestRegion(String name, String principal,
+                                                        UpdateAccessEntryRequest request) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            Cluster cluster = accessEntryUpdateCluster(name, true)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No cluster found for name: " + name, 404));
+            return accessEntries.updateReplacingIdentity(regionResolver.getAccountId(), cluster, principal, request);
+        }
+    }
+
+    /** IAM reads the actual target without migrating legacy rows before authorization. */
+    public Optional<AccessEntry> findAccessEntryUpdateTarget(String name, String principal) {
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            try {
+                return accessEntryUpdateCluster(name, false)
+                        .flatMap(cluster -> accessEntries.findUpdateTarget(regionResolver.getAccountId(), cluster, principal));
+            } catch (AwsException unavailable) {
+                if (!"InvalidRequestException".equals(unavailable.getErrorCode())) {
+                    throw unavailable;
+                }
+                // The handler answers unavailable clusters after IAM authorization.
+                return Optional.empty();
+            }
+        }
+    }
+
+    private Optional<Cluster> accessEntryUpdateCluster(String name, boolean migrateLegacy) {
+        if (name == null || !name.matches(CLUSTER_NAME_REGEX)) {
+            return Optional.empty();
+        }
+        String account = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        String key = requestClusterKey(name);
+        Predicate<Cluster> owner = cluster -> {
+            if (!name.equals(cluster.getName()) || !AwsArnUtils.isArnFor(cluster.getArn(), "eks")
+                    || (cluster.getAccountId() != null && !account.equals(cluster.getAccountId()))) {
+                return false;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            return account.equals(arn.accountId()) && region.equals(arn.region())
+                    && regionResolver.getPartition().equals(arn.partition()) && (EksResourceType.CLUSTER.prefix() + name).equals(arn.resource());
+        };
+        Optional<Cluster> found;
+        if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
+            found = migrateLegacy ? aware.getForAccountMigratingLegacy(account, key, owner)
+                    : aware.getForAccountIncludingLegacyReadOnly(account, key, owner);
+        } else {
+            found = storage.get(key);
+        }
+        return found.filter(owner);
     }
 
     public Cluster deleteCluster(String name) {
@@ -2201,6 +2260,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             String deletedPrefix = deletedFargatePrefix(cluster);
             deletedFargateArns.keys().stream().filter(key -> key.startsWith(deletedPrefix))
                     .toList().forEach(deletedFargateArns::delete);
+            // Remove only this regional cluster's children before its name can be reused.
+            String childPrefix = clusterKey(cluster) + "/";
+            nodeGroupStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(nodeGroupStorage::delete);
+            fargateProfileStorage.keys().stream().filter(key -> key.startsWith(childPrefix)).toList()
+                    .forEach(fargateProfileStorage::delete);
             synchronized (clustersBeingDeleted) {
                 // Under the lock ensureAutoModeNodeEntry takes, so an entry it makes meanwhile goes too, and before
                 // the record, so a delete whose entry cleanup fails can be retried.
@@ -2296,7 +2361,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "nodegroup/" + clusterName + "/" + nodegroupName + "/" + id).toString();
+                EksResourceType.NODEGROUP.prefix() + clusterName + "/" + nodegroupName + "/" + id).toString();
 
         Instant now = Instant.now();
         Nodegroup nodeGroup = new Nodegroup();
@@ -2633,7 +2698,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         String accountId = regionResolver.getAccountId();
         String id = UUID.randomUUID().toString();
         String arn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "fargateprofile/" + clusterName + "/" + fargateProfileName + "/" + id).toString();
+                EksResourceType.FARGATE_PROFILE.prefix() + clusterName + "/" + fargateProfileName + "/" + id)
+                .toString();
 
         FargateProfile profile = new FargateProfile();
         profile.setFargateProfileName(fargateProfileName);
@@ -2757,7 +2823,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private Map<String, String> retagHoldingLock(String resourceArn, UnaryOperator<Map<String, String>> edit) {
         String resource = AwsArnUtils.isArnFor(resourceArn, "eks") ? AwsArnUtils.parse(resourceArn).resource() : "";
         String[] parts = resource.split("/", -1);
-        boolean child = !"cluster".equals(parts[0]);
+        boolean child = !EksResourceType.CLUSTER.stem().equals(parts[0]);
         if (parts.length < (child ? 3 : 2) || parts[1].isEmpty() || (child && parts[2].isEmpty())) {
             throw new AwsException("BadRequestException", "Invalid resource ARN: " + resourceArn, 400);
         }
@@ -2773,18 +2839,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return next;
         };
         TaggableReads reads = new TaggableReads(storage::get, nodeGroupStorage::get, fargateProfileStorage::get);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" ->
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE ->
                     taggable(parts[0], clusterKey, childName, resourceArn, reads)
                             .map(found -> applyTags(found.tags(), change, found.retag()));
-            case "addon" -> addons == null ? Optional.empty() : storage.get(clusterKey)
+            case ADDON -> addons == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> addons.retag(cluster, childName, resourceArn, change));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : storage.get(clusterKey)
                             .flatMap(cluster -> podIdentityAssociations.retag(cluster, childName, resourceArn, change));
-            case "access-entry" -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty() : storage.get(clusterKey)
                     .flatMap(cluster -> accessEntries.retag(cluster, resourceArn, change));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElseThrow(() -> new AwsException("NotFoundException",
                 "Resource not found: " + resourceArn, 404));
@@ -2808,32 +2874,18 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 key -> AccountAwareStorageBackend.readInAccount(nodeGroupStorage, account, key),
                 key -> AccountAwareStorageBackend.readInAccount(fargateProfileStorage, account, key));
         Optional<Cluster> cluster = reads.cluster().apply(clusterKey);
-        Optional<Map<String, String>> tags = switch (parts[0]) {
-            case "cluster", "nodegroup", "fargateprofile" -> taggable(parts[0], clusterKey, child, arn, reads)
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE -> taggable(parts[0], clusterKey, child, arn, reads)
                     .map(Taggable::tags);
-            case "addon" -> addons == null ? Optional.empty()
+            case ADDON -> addons == null ? Optional.empty()
                     : cluster.flatMap(found -> addons.tagsInAccount(account, found, child, arn));
-            case "podidentityassociation" -> podIdentityAssociations == null ? Optional.empty()
+            case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
                     : cluster.flatMap(found -> podIdentityAssociations.tagsInAccount(account, found, child, arn));
-            case "access-entry" -> accessEntries == null ? Optional.empty()
+            case ACCESS_ENTRY -> accessEntries == null ? Optional.empty()
                     : cluster.flatMap(found -> accessEntries.tagsInAccount(account, found, arn));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.orElse(Map.of());
-    }
-
-    /**
-     * The access entry whose ARN is {@code arn} in {@code account}, read in place in the cluster the ARN names and
-     * matched on the whole ARN it records, as {@link #tagsInAccount} reads its tags; none when there is no such entry.
-     */
-    Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String[] parts = parsed.resource().split("/", -1);
-        if (accessEntries == null || parts.length < 2 || !"access-entry".equals(parts[0]) || parts[1].isEmpty()) {
-            return Optional.empty();
-        }
-        return AccountAwareStorageBackend.readInAccount(storage, account, clusterKey(parsed.region(), parts[1]))
-                .flatMap(cluster -> accessEntries.entryInAccount(account, cluster, arn));
     }
 
     /** How a cluster, node group or Fargate profile is read by its key: in the request's account, or in a given one. */
@@ -2850,25 +2902,25 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * on which resource an ARN names.
      */
     private Optional<Taggable> taggable(String type, String clusterKey, String name, String arn, TaggableReads reads) {
-        return switch (type) {
-            case "cluster" -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
+        return switch (ArnResourcePrefix.forStem(EksResourceType.values(), type)) {
+            case CLUSTER -> reads.cluster().apply(clusterKey).filter(cluster -> arn.equals(cluster.getArn()))
                     .map(cluster -> new Taggable(cluster.getTags(), next -> {
                         cluster.setTags(new HashMap<>(next));
                         storage.put(clusterKey, cluster);
                     }));
-            case "nodegroup" -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
+            case NODEGROUP -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
                     .filter(nodegroup -> arn.equals(nodegroup.getNodegroupArn()))
                     .map(nodegroup -> new Taggable(nodegroup.getTags(), next -> {
                         nodegroup.setTags(new HashMap<>(next));
                         nodeGroupStorage.put(nodeGroupKey(clusterKey, name), nodegroup);
                     }));
-            case "fargateprofile" -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
+            case FARGATE_PROFILE -> reads.fargateProfile().apply(fargateProfileKey(clusterKey, name))
                     .filter(profile -> arn.equals(profile.getFargateProfileArn()))
                     .map(profile -> new Taggable(profile.getTags(), next -> {
                         profile.setTags(new HashMap<>(next));
                         fargateProfileStorage.put(fargateProfileKey(clusterKey, name), profile);
                     }));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 
