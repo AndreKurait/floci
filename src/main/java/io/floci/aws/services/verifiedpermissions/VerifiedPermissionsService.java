@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cognito.CognitoResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -34,6 +35,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -584,6 +586,59 @@ public class VerifiedPermissionsService implements Resettable {
             throw notFound("Policy store not found: " + identifier);
         }
         return alias.policyStoreId();
+    }
+
+    /**
+     * The ARN of the policy store a {@code policyStoreId} names in the account and Region, read in place: by its id,
+     * or by the active alias of it an alias name names, as {@link #resolveStoreId} reads the identifier; empty when
+     * the account holds no such store or the identifier is none the handler takes.
+     */
+    Optional<String> storeArnInAccount(String identifier, String accountId, String region) {
+        if (identifier == null || !STORE_ID.matcher(identifier).matches()) {
+            return Optional.empty();
+        }
+        String id = identifier;
+        if (identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())) {
+            Optional<PolicyStoreAlias> alias = AccountAwareStorageBackend.readInAccount(aliases, accountId,
+                    aliasKey(region, identifier)).filter(found -> "Active".equals(found.state()));
+            if (alias.isEmpty()) {
+                return Optional.empty();
+            }
+            id = alias.get().policyStoreId();
+        }
+        return AccountAwareStorageBackend.readInAccount(policyStores, accountId, storeKey(region, id))
+                .map(PolicyStore::arn);
+    }
+
+    /**
+     * The ARN of the policy store alias a {@code policyStoreId} names in the caller's account and the Region, an alias
+     * name as {@link #resolveStoreId} reads one, whether or not the alias exists; empty for a store's own id and for
+     * an identifier the handler refuses.
+     */
+    Optional<String> aliasArnNamedBy(String identifier, String region) {
+        return identifier != null && STORE_ID.matcher(identifier).matches() && identifier.startsWith(VerifiedPermissionsIdentifierType.POLICY_STORE_ALIAS.prefix())
+                ? Optional.of(aliasArn(region, identifier))
+                : Optional.empty();
+    }
+
+    /**
+     * The tags of the policy store stored under {@code arn}, in the account the ARN names and {@code region}, the one
+     * its requests reach it in, read in place, as a policy store's ARN carries no Region; empty when the account holds
+     * no such store there.
+     */
+    Map<String, String> storedTagsInAccount(String arn, String region) {
+        if (!AwsArnUtils.isArnFor(arn, "verifiedpermissions")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(VerifiedPermissionsResourceType.POLICY_STORE.prefix())) {
+            return Map.of();
+        }
+        String id = parsed.resource().substring(VerifiedPermissionsResourceType.POLICY_STORE.prefix().length());
+        return AccountAwareStorageBackend.readInAccount(policyStores, parsed.accountId(), storeKey(region, id))
+                .filter(store -> arn.equals(store.arn()))
+                .map(PolicyStore::tags)
+                .orElse(Map.of());
     }
 
     @Override

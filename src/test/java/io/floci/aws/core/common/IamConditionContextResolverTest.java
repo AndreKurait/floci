@@ -993,6 +993,45 @@ class IamConditionContextResolverTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recordReadersSharingANamespaceRetainTheEntriesScalarAndListValues(boolean entriesFirst) {
+        String entry = "arn:aws:eks:us-east-1:123456789012:access-entry/demo/role/123456789012/team/id";
+        StoredResourceArns clusters = mock(StoredResourceArns.class);
+        StoredResourceArns entries = mock(StoredResourceArns.class);
+        when(clusters.namespace()).thenReturn("eks");
+        when(entries.namespace()).thenReturn("eks");
+        when(entries.recordedValues(eq(entry), anyCollection())).thenReturn(Map.of(
+                "type", List.of("STANDARD"),
+                "clusterName", List.of("demo"),
+                "kubernetesGroups", List.of("viewers", "ops"),
+                "principalArn", List.of("arn:aws:iam::123456789012:role/team"),
+                "username", List.of("team-user")));
+        IamConditionContextResolver reading = entriesFirst
+                ? resolverReading(entries, clusters) : resolverReading(clusters, entries);
+
+        assertEquals(Map.of(
+                "eks:accessEntryType", List.of("STANDARD"),
+                "eks:clusterName", List.of("demo"),
+                "eks:kubernetesGroups", List.of("viewers", "ops"),
+                "eks:principalArn", List.of("arn:aws:iam::123456789012:role/team"),
+                "eks:username", List.of("team-user")), reading.resourceKeys("eks:DescribeAccessEntry", entry));
+
+        Map<String, List<String>> supplied = reading.withResourceContext(Map.of(
+                "eks:username", List.of("request-user"),
+                "eks:kubernetesGroups", List.of("request-group")), "eks:UpdateAccessEntry", entry);
+        assertEquals(List.of("request-user"), supplied.get("eks:username"));
+        assertEquals(List.of("request-group"), supplied.get("eks:kubernetesGroups"));
+        assertEquals(List.of("STANDARD"), supplied.get("eks:accessEntryType"));
+        Map<String, List<String>> omitted = reading.withResourceContext(Map.of(), "eks:UpdateAccessEntry", entry);
+        assertFalse(omitted.containsKey("eks:username"));
+        assertFalse(omitted.containsKey("eks:kubernetesGroups"));
+        Map<String, List<String>> empty = reading.withResourceContext(
+                Map.of("eks:kubernetesGroups", List.of()), "eks:UpdateAccessEntry", entry);
+        assertEquals(List.of(), empty.get("eks:kubernetesGroups"));
+        assertFalse(empty.containsKey("eks:username"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"aws", "aws-cn", "aws-us-gov"})
     void callingServiceTagKeysUseEachTargetOwnersStoredTags(String partition) {
         String first = "arn:" + partition + ":ec2:unknown-region-1:123456789012:instance/i-first";
