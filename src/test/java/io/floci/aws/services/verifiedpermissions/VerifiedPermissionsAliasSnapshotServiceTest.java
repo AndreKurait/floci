@@ -9,6 +9,8 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.model.PolicyStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -41,6 +43,32 @@ class VerifiedPermissionsAliasSnapshotServiceTest {
         resources = new VerifiedPermissionsStoredResourceArns(service, resolver);
         first = store(REGION);
         second = store(REGION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {151, 152, 200})
+    void overlongAliasesKeepValidationErrorsAfterAnAbsentAuthorizationLookup(int length) {
+        String prefix = "policy-store-alias/";
+        String alias = prefix + "x".repeat(length - prefix.length());
+        assertEquals(Optional.empty(), resources.findInAccount("policy-store", List.of(alias), ACCOUNT, REGION));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.getPolicyStore(alias, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("aliasName does not satisfy the required constraints.", error.getMessage());
+    }
+
+    @Test
+    void longestValidAliasRetainsItsAuthorizedTarget() {
+        String prefix = "policy-store-alias/";
+        String alias = prefix + "x".repeat(150 - prefix.length());
+        service.createAlias(mapper.createObjectNode().put("aliasName", alias)
+                .put("policyStoreId", first.policyStoreId()), REGION);
+        assertEquals(Optional.of(first.arn()), resources.findInAccount("policy-store", List.of(alias), ACCOUNT, REGION));
+        service.deleteAlias(mapper.createObjectNode().put("aliasName", alias).put("deletionMode", "HardDelete"), REGION);
+        service.createAlias(mapper.createObjectNode().put("aliasName", alias)
+                .put("policyStoreId", second.policyStoreId()), REGION);
+
+        assertEquals(first.policyStoreId(), service.getPolicyStore(alias, REGION).policyStoreId());
     }
 
     @Test

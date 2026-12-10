@@ -23,6 +23,8 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 import software.amazon.awssdk.services.verifiedpermissions.model.AccessDeniedException;
+import software.amazon.awssdk.services.verifiedpermissions.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.verifiedpermissions.model.ValidationException;
 
 import java.net.URI;
 import java.util.List;
@@ -222,14 +224,41 @@ class VerifiedPermissionsAliasEnforcementIntegrationTest {
                 .formatted(STORE_ARN_PREFIX + store, ALIAS_ARN_PREFIX + alias));
         AtomicBoolean rebound = rebindAfterLookup(alias, other);
 
-        try (VerifiedPermissionsClient client = VerifiedPermissionsClient.builder().endpointOverride(baseUri)
-                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(credentials.accessKeyId(), credentials.secretAccessKey()))).build()) {
+        try (VerifiedPermissionsClient client = sdkClient(credentials)) {
             assertEquals(store, client.getPolicyStore(request -> request.policyStoreId(alias)).policyStoreId());
             assertTrue(rebound.get());
             assertThrows(AccessDeniedException.class, () -> client.getPolicyStore(request -> request.policyStoreId(alias)));
             assertEquals(store, client.getPolicyStore(request -> request.policyStoreId(store)).policyStoreId());
         }
+    }
+
+    @Test
+    void sdkAliasLengthValidationIsPreservedWithAuthorizationSnapshots() {
+        String user = "vp-alias-input-" + UUID.randomUUID().toString().substring(0, 8);
+        String rootAuth = auth(ACCOUNT, "iam");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), rootAuth, user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), rootAuth, user, "read",
+                allow("verifiedpermissions:*", "*"));
+        String prefix = "policy-store-alias/";
+
+        try (VerifiedPermissionsClient client = sdkClient(credentials)) {
+            for (int length : new int[]{151, 152, 200}) {
+                String alias = prefix + "x".repeat(length - prefix.length());
+                ValidationException error = assertThrows(ValidationException.class,
+                        () -> client.getPolicyStore(request -> request.policyStoreId(alias)));
+                assertEquals(400, error.statusCode());
+                assertEquals("aliasName does not satisfy the required constraints.", error.awsErrorDetails().errorMessage());
+            }
+            String validMissing = prefix + "x".repeat(150 - prefix.length());
+            assertThrows(ResourceNotFoundException.class,
+                    () -> client.getPolicyStore(request -> request.policyStoreId(validMissing)));
+        }
+    }
+
+    private VerifiedPermissionsClient sdkClient(UserCredentials credentials) {
+        return VerifiedPermissionsClient.builder().endpointOverride(baseUri)
+                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(credentials.accessKeyId(), credentials.secretAccessKey()))).build();
     }
 
     private AtomicBoolean rebindAfterLookup(String alias, String targetStore) {

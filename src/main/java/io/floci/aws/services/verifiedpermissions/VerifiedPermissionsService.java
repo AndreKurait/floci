@@ -585,6 +585,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (!aliasesAllowed) {
             throw validation("A policy store alias cannot be used for this operation.");
         }
+        validateAliasName(identifier);
         VerifiedPermissionsRequestSnapshot snapshot = requestSnapshot(false);
         VerifiedPermissionsRequestSnapshot.Resolution authorized = snapshot == null ? null
                 : snapshot.find(regionResolver.getAccountId(), region, identifier);

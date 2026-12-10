@@ -77,7 +77,9 @@ describe('CloudWatch Metrics', () => {
   });
 
   it('should put metric data with statistic values', async () => {
-    const start = new Date(Date.now() - 3600000);
+    const end = new Date();
+    const start = new Date(end.getTime() - 3600000);
+    const timestamp = new Date(end.getTime() - 60000);
 
     // Put metric data with pre-calculated statistics
     await cw.send(
@@ -86,6 +88,7 @@ describe('CloudWatch Metrics', () => {
         MetricData: [
           {
             MetricName: 'AggregatedMetric',
+            Timestamp: timestamp,
             StatisticValues: {
               SampleCount: 5,
               Sum: 150,
@@ -98,8 +101,7 @@ describe('CloudWatch Metrics', () => {
       })
     );
 
-    // Query back the statistics
-    const end = new Date();
+    // The explicit sample lies inside the query window even at an exact-second end time.
     const response = await cw.send(
       new GetMetricStatisticsCommand({
         Namespace: namespace,
