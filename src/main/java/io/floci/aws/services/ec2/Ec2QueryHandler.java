@@ -62,8 +62,6 @@ public class Ec2QueryHandler {
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of("image", "snapshot");
-    /** The RunInstances parameters a retry with the same ClientToken may change. */
-    private static final Set<String> RUN_INSTANCES_UNCOMPARED = Set.of("Action", "Version", "ClientToken", "DryRun");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -73,7 +71,8 @@ public class Ec2QueryHandler {
     private final Ec2IpamService ipamService;
     private final RegionResolver regionResolver;
     private final Ec2ClientVpnHandler clientVpnHandler;
-    private final Ec2PrivateLinkService privateLink;
+    private final Ec2PlacementGroupHandler placementGroupHandler;
+    private final Ec2PrivateLinkService privateLinkService;
     private final Ec2PrivateLinkHandler privateLinkHandler;
     private final Ec2CustomerGatewayHandler customerGatewayHandler;
 
@@ -82,7 +81,9 @@ public class Ec2QueryHandler {
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver,
-                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PlacementGroupService placementGroupService,
+                           Ec2PrivateLinkService privateLinkService,
                            Ec2CustomerGatewayService customerGateways) {
         this.service = service;
         this.config = config;
@@ -92,25 +93,80 @@ public class Ec2QueryHandler {
         this.ipamService = ipamService;
         this.regionResolver = regionResolver;
         this.clientVpnHandler = clientVpnService == null ? null : new Ec2ClientVpnHandler(clientVpnService, service);
-        this.privateLink = privateLink;
-        this.privateLinkHandler = privateLink == null ? null : new Ec2PrivateLinkHandler(privateLink, service);
+        this.placementGroupHandler = new Ec2PlacementGroupHandler(placementGroupService);
+        this.privateLinkService = privateLinkService;
+        this.privateLinkHandler = privateLinkService == null ? null : new Ec2PrivateLinkHandler(privateLinkService, service);
         this.customerGatewayHandler = customerGateways == null ? null
                 : new Ec2CustomerGatewayHandler(customerGateways, service);
     }
 
-    /** For unit tests that exercise no Client VPN, VPC endpoint service or customer gateway operation. */
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PlacementGroupService placementGroupService,
+                           Ec2PrivateLinkService privateLinkService) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, placementGroupService, privateLinkService, null);
+    }
+
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PrivateLinkService privateLinkService,
+                           Ec2CustomerGatewayService customerGateways) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, null, privateLinkService, customerGateways);
+    }
+
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PlacementGroupService placementGroupService) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, placementGroupService, null, null);
+    }
+
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PrivateLinkService privateLinkService) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, null, privateLinkService, null);
+    }
+
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, null, null, null);
+    }
+
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, null, null, null);
+                regionResolver, null, null, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         LOG.debugv("EC2 action: {0}", action);
         try {
             return switch (action) {
+                case "CreatePlacementGroup" -> placementGroupHandler.create(params, region,
+                        parseTagsForResource(params, "placement-group", Set.of("placement-group")));
+                case "DescribePlacementGroups" -> placementGroupHandler.describe(params, region);
+                case "DeletePlacementGroup" -> placementGroupHandler.delete(params, region);
                 // Instances
                 case "RunInstances" -> handleRunInstances(params, region);
                 case "CreateFleet" -> handleCreateFleet(params, region);
@@ -125,6 +181,8 @@ public class Ec2QueryHandler {
                 case "StartInstances" -> handleStartInstances(params, region);
                 case "StopInstances" -> handleStopInstances(params, region);
                 case "RebootInstances" -> handleRebootInstances(params, region);
+                case "CreateReplaceRootVolumeTask" -> handleCreateReplaceRootVolumeTask(params, region);
+                case "DescribeReplaceRootVolumeTasks" -> handleDescribeReplaceRootVolumeTasks(params, region);
                 case "GetConsoleOutput" -> handleGetConsoleOutput(params, region);
                 case "MonitorInstances" -> handleMonitoring(params, region, "MonitorInstances", true);
                 case "UnmonitorInstances" -> handleMonitoring(params, region, "UnmonitorInstances", false);
@@ -159,18 +217,21 @@ public class Ec2QueryHandler {
                 case "AssociateDhcpOptions" -> handleAssociateDhcpOptions(params, region);
                 case "DeleteDhcpOptions" -> handleDeleteDhcpOptions(params, region);
                 case "DescribeVpcEndpointServices" -> handleDescribeVpcEndpointServices(params, region);
-                case "CreateVpcEndpointServiceConfiguration" -> privateLinkHandler.create(params, region,
-                        parseTagsForResource(params, "vpc-endpoint-service"));
-                case "DescribeVpcEndpointServiceConfigurations" -> privateLinkHandler.describe(params, region);
-                case "ModifyVpcEndpointServiceConfiguration" -> privateLinkHandler.modify(params, region);
-                case "DeleteVpcEndpointServiceConfigurations" -> privateLinkHandler.delete(params, region);
-                case "DescribeVpcEndpointServicePermissions" ->
-                        privateLinkHandler.describePermissions(params, region);
-                case "ModifyVpcEndpointServicePermissions" -> privateLinkHandler.modifyPermissions(params, region);
                 case "CreateVpcEndpoint" -> handleCreateVpcEndpoint(params, region);
                 case "DescribeVpcEndpoints" -> handleDescribeVpcEndpoints(params, region);
                 case "ModifyVpcEndpoint" -> handleModifyVpcEndpoint(params, region);
                 case "DeleteVpcEndpoints" -> handleDeleteVpcEndpoints(params, region);
+                // VPC endpoint services (PrivateLink, provider side)
+                case "CreateVpcEndpointServiceConfiguration" -> privateLinkHandler.create(params, region,
+                        parseTagsForResource(params, "vpc-endpoint-service", Set.of("vpc-endpoint-service")));
+                case "DescribeVpcEndpointServiceConfigurations" -> privateLinkHandler.describe(params, region);
+                case "ModifyVpcEndpointServiceConfiguration" -> privateLinkHandler.modify(params, region);
+                case "DeleteVpcEndpointServiceConfigurations" -> privateLinkHandler.delete(params, region);
+                case "DescribeVpcEndpointServicePermissions" -> privateLinkHandler.describePermissions(params, region);
+                case "ModifyVpcEndpointServicePermissions" -> privateLinkHandler.modifyPermissions(params, region);
+                case "DescribeVpcEndpointConnections" -> privateLinkHandler.describeConnections(params, region);
+                case "AcceptVpcEndpointConnections" -> privateLinkHandler.acceptConnections(params, region);
+                case "RejectVpcEndpointConnections" -> privateLinkHandler.rejectConnections(params, region);
                 // Flow Logs
                 case "CreateFlowLogs" -> handleCreateFlowLogs(params, region);
                 case "DescribeFlowLogs" -> handleDescribeFlowLogs(params, region);
@@ -285,6 +346,10 @@ public class Ec2QueryHandler {
                 case "RegisterImage" -> handleRegisterImage(params, region);
                 case "DeregisterImage" -> handleDeregisterImage(params, region);
                 case "CopyImage" -> handleCopyImage(params, region);
+                case "DescribeImageAttribute" -> handleDescribeImageAttribute(params, region);
+                case "ModifyImageAttribute" -> handleModifyImageAttribute(params, region);
+                case "DescribeSnapshotAttribute" -> handleDescribeSnapshotAttribute(params, region);
+                case "ModifySnapshotAttribute" -> handleModifySnapshotAttribute(params, region);
                 case "DescribeSnapshots" -> handleDescribeSnapshots(params, region);
                 case "CreateSnapshot" -> handleCreateSnapshot(params, region);
                 case "DeleteSnapshot" -> handleDeleteSnapshot(params, region);
@@ -344,6 +409,7 @@ public class Ec2QueryHandler {
                 case "DescribeCapacityReservations" -> handleDescribeCapacityReservations(params, region);
                 case "ModifyCapacityReservation" -> handleModifyCapacityReservation(params, region);
                 case "CancelCapacityReservation" -> handleCancelCapacityReservation(params, region);
+            case "MoveCapacityReservationInstances" -> handleMoveCapacityReservationInstances(params, region);
                 // Dedicated Hosts
                 case "AllocateHosts" -> handleAllocateHosts(params, region);
                 case "DescribeHosts" -> handleDescribeHosts(params, region);
@@ -383,6 +449,7 @@ public class Ec2QueryHandler {
                 case "CreateNetworkInterfacePermission" -> handleCreateNetworkInterfacePermission(params, region);
                 case "DescribeNetworkInterfacePermissions" ->
                         handleDescribeNetworkInterfacePermissions(params, region);
+                case "DeleteNetworkInterfacePermission" -> handleDeleteNetworkInterfacePermission(params, region);
                 // Volumes
                 case "CreateVolume" -> handleCreateVolume(params, region);
                 case "DescribeVolumes" -> handleDescribeVolumes(params, region);
@@ -509,6 +576,8 @@ public class Ec2QueryHandler {
             mapping.setDeviceName(deviceName);
             EbsBlockDevice ebs = new EbsBlockDevice();
             ebs.setSnapshotId(snapshotId);
+            ebs.setIops(parseOptionalInt(p.getFirst(prefix + ".Ebs.Iops")));
+            ebs.setThroughput(parseOptionalInt(p.getFirst(prefix + ".Ebs.Throughput")));
             ebs.setVolumeSize(parseOptionalInt(volumeSize));
             ebs.setVolumeType(volumeType);
             ebs.setDeleteOnTermination(parseOptionalBoolean(deleteOnTermination,
@@ -866,27 +935,93 @@ public class Ec2QueryHandler {
     // ─── Instance handlers ────────────────────────────────────────────────────
 
     private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
-        String clientToken = p.getFirst("ClientToken");
-        if (dryRun(p) || !isSet(clientToken)) {
-            return runInstances(p, region);
+        Reservation res;
+        String token = p.getFirst("ClientToken");
+        boolean dryRun = Boolean.parseBoolean(p.getFirst("DryRun"));
+        if (token == null || dryRun) {
+            res = launchRunInstances(p, region, null);
+        } else {
+            Map<String, List<String>> identity = new LinkedHashMap<>();
+            p.forEach((name, values) -> {
+                if (!Set.of("Action", "Version", "ClientToken", "DryRun", "AWSAccessKeyId", "Signature",
+                        "SignatureMethod", "SignatureVersion", "Timestamp", "Expires", "SecurityToken").contains(name)
+                        && !name.startsWith("X-Amz-")) {
+                    identity.put(name, List.copyOf(values));
+                }
+            });
+            if (!anyParamStartsWith(p, "LaunchTemplate.")) {
+                LaunchTemplateData.MetadataOptions defaults = LaunchTemplateData.MetadataOptions.launchDefaults();
+                identity.putIfAbsent("MetadataOptions.HttpTokens", List.of(defaults.getHttpTokens()));
+                identity.putIfAbsent("MetadataOptions.HttpEndpoint", List.of(defaults.getHttpEndpoint()));
+                identity.putIfAbsent("MetadataOptions.HttpPutResponseHopLimit",
+                        List.of(String.valueOf(defaults.getHttpPutResponseHopLimit())));
+                identity.putIfAbsent("MetadataOptions.HttpProtocolIpv6", List.of(defaults.getHttpProtocolIpv6()));
+                identity.putIfAbsent("MetadataOptions.InstanceMetadataTags", List.of(defaults.getInstanceMetadataTags()));
+            }
+            res = service.replayRunInstances(region, token, false, identity,
+                    p.getFirst("NetworkInterface.1.NetworkInterfaceId"),
+                    () -> runInstancesScope(p, region), attempt -> launchRunInstances(p, region, attempt));
         }
-        return service.withRunInstancesClientToken(region, clientToken, () -> runInstances(p, region));
+        XmlBuilder xml = new XmlBuilder()
+                .start("RunInstancesResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("reservationId", res.getReservationId())
+                .elem("ownerId", res.getOwnerId())
+                .start("groupSet").end("groupSet")
+                .start("instancesSet");
+        Map<String, String> capacityAssociations = service.capacityReservationAssociations(region);
+        Map<String, List<VolumeAttachment>> volumeAttachments = service.instanceVolumeAttachments(res.getInstances());
+        Ec2Service.ElasticAddresses elasticAddresses = service.elasticAddresses(region);
+        for (Instance inst : res.getInstances()) {
+            xml.start("item").raw(instanceXml(inst, capacityAssociations, volumeAttachments, elasticAddresses)).end("item");
+        }
+        xml.end("instancesSet")
+                .end("RunInstancesResponse");
+        return xmlResponse(xml.build());
     }
 
-    private Response runInstances(MultivaluedMap<String, String> p, String region) {
-        // A retry of a call whose answer was lost gets the first call's reservation, with nothing applied again.
-        // It is matched on the request as sent, before a launch template or anything else is resolved.
-        String tokenScope = null;
-        if (!dryRun(p) && isSet(p.getFirst("ClientToken"))) {
-            tokenScope = service.runInstancesTokenScope(region,
-                    firstNonBlank(p.getFirst("SubnetId"), p.getFirst("NetworkInterface.1.SubnetId")),
-                    p.getFirst("Placement.AvailabilityZone"));
-            Optional<Reservation> replay = service.replayRunInstances(region, p.getFirst("ClientToken"), tokenScope,
-                    runInstancesRequest(p));
-            if (replay.isPresent()) {
-                return runInstancesResponse(region, replay.get());
+    private Ec2RunInstancesReplay.Scope runInstancesScope(MultivaluedMap<String, String> p, String region) {
+        String subnet = firstNonBlank(p.getFirst("SubnetId"), p.getFirst("NetworkInterface.1.SubnetId"));
+        String eni = p.getFirst("NetworkInterface.1.NetworkInterfaceId");
+        LaunchTemplateData template = resolveRunInstancesLaunchTemplateData(p, region, false);
+        String zone = runInstancesAvailabilityZone(p, region, template);
+        if (template != null) {
+            if (!anyParamStartsWith(p, "NetworkInterface.")) {
+                LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
+                if (primary != null) {
+                    subnet = firstNonBlank(subnet, primary.getSubnetId());
+                    eni = firstNonBlank(eni, primary.getNetworkInterfaceId());
+                }
             }
         }
+        return service.runInstancesScope(region, subnet, eni, zone, p.getFirst("Placement.HostId"));
+    }
+
+    /**
+     * The zone a launch is placed in, named by the request or, when the request names neither a
+     * zone nor a zone ID, by the launch template. Request placement replaces template placement
+     * as a whole, so a request zone ID is not combined with a template zone name.
+     */
+    private String runInstancesAvailabilityZone(MultivaluedMap<String, String> p, String region,
+                                               LaunchTemplateData template) {
+        String zone = p.getFirst("Placement.AvailabilityZone");
+        String zoneId = p.getFirst("Placement.AvailabilityZoneId");
+        if (firstNonBlank(zone, zoneId) == null && template != null && template.getPlacement() != null) {
+            zone = template.getPlacement().getAvailabilityZone();
+            zoneId = template.getPlacement().getAvailabilityZoneId();
+        }
+        if (isSet(zoneId)) {
+            if (isSet(zone)) {
+                throw new AwsException("InvalidParameterCombination",
+                        "You cannot specify both AvailabilityZone and AvailabilityZoneId", 400);
+            }
+            return Ec2Service.zoneNameForZoneId(region, zoneId);
+        }
+        return zone;
+    }
+
+    private Reservation launchRunInstances(MultivaluedMap<String, String> p, String region,
+                                          Ec2RunInstancesReplay.Attempt attempt) {
         String imageId = p.getFirst("ImageId");
         String instanceType = p.getFirst("InstanceType");
         int minCount = parseRunInstancesCount(p, "MinCount");
@@ -925,7 +1060,8 @@ public class Ec2QueryHandler {
         // the instance's primary interface (network_interface { network_interface_id = ... }).
         String networkInterfaceId = p.getFirst("NetworkInterface.1.NetworkInterfaceId");
         int networkInterfaceDeviceIndex = parseIntParam(p, "NetworkInterface.1.DeviceIndex", 0);
-        Boolean explicitDeleteOnTermination = parseOptionalBoolean(p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
+        Boolean networkInterfaceDeleteOnTermination = parseOptionalBoolean(
+                p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
         String clientToken = p.getFirst("ClientToken");
         List<String> sgIds = getList(p, "SecurityGroupId");
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
@@ -965,9 +1101,7 @@ public class Ec2QueryHandler {
         String creditSpecificationCpuCredits = p.getFirst("CreditSpecification.CpuCredits");
         String marketType = p.getFirst("InstanceMarketOptions.MarketType");
 
-        List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings =
-                parseLaunchTemplateBlockDeviceMappings(p, "");
-
+        List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings = parseLaunchTemplateBlockDeviceMappings(p, "");
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
         boolean suppliedInterfaces = p.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));
@@ -989,9 +1123,8 @@ public class Ec2QueryHandler {
             // a request entry spelling a template device differently ("xvdf") then merges into it.
             Ec2Service.requireValidLaunchDevices(launchTemplateData.getBlockDeviceMappings());
             Ec2Service.requireValidLaunchDevices(blockDeviceMappings);
-            blockDeviceMappings = LaunchTemplateData.BlockDeviceMapping.merge(
-                    launchTemplateData.getBlockDeviceMappings(),
-                    Ec2Service.spelledAs(launchTemplateData.getBlockDeviceMappings(), blockDeviceMappings));
+            blockDeviceMappings = Ec2BlockDevices.merge(
+                    launchTemplateData.getBlockDeviceMappings(), blockDeviceMappings);
             if (!suppliedInterfaces) {
                 // With neither request interfaces nor, after the checks above, a request SubnetId
                 // or PrivateIpAddress, the template's primary interface places the launch.
@@ -999,6 +1132,7 @@ public class Ec2QueryHandler {
                 if (primary != null) {
                     subnetId = primary.getSubnetId();
                     privateIpAddress = primary.getPrivateIpAddress();
+                    networkInterfaceDeleteOnTermination = primary.getDeleteOnTermination();
                     if (associatePublicIp == null) {
                         associatePublicIp = primary.getAssociatePublicIpAddress();
                     }
@@ -1032,8 +1166,7 @@ public class Ec2QueryHandler {
                 sgIds = new ArrayList<>(launchTemplateData.effectiveSecurityGroupIds());
             }
             instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
-            networkInterfaceTags = withTemplateTags(launchTemplateData.tagsForResource("network-interface"),
-                    networkInterfaceTags);
+            // Template interface tags are validated and applied only to a newly created primary below.
             volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
 
@@ -1054,28 +1187,50 @@ public class Ec2QueryHandler {
         }
 
         // AWS only allows DeleteOnTermination=true for a newly created interface.
-        if (Boolean.TRUE.equals(explicitDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
+        if (Boolean.TRUE.equals(networkInterfaceDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
             throw new AwsException("InvalidParameterCombination",
                     "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
+        }
+
+        if (launchTemplateData != null && !isSet(networkInterfaceId)) {
+            Ec2Service.validateNewResourceTags(launchTemplateData.tagsForResource("network-interface"));
+            Map<String, Tag> primaryInterfaceTags = new LinkedHashMap<>();
+            launchTemplateData.tagsForResource("network-interface")
+                    .forEach(tag -> primaryInterfaceTags.put(tag.getKey(), tag));
+            networkInterfaceTags.forEach(tag -> primaryInterfaceTags.put(tag.getKey(), tag));
+            Ec2Service.validateNewResourceTags(new ArrayList<>(primaryInterfaceTags.values()));
         }
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
         if (shutdownBehavior == null && launchTemplateData != null) {
             shutdownBehavior = launchTemplateData.getInstanceInitiatedShutdownBehavior();
         }
-        Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
+        String availabilityZone = runInstancesAvailabilityZone(p, region, launchTemplateData);
+        Reservation res = attempt == null ? service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
-                p.getFirst("Placement.AvailabilityZone"), metadataOptions,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
+                "spot".equals(marketType), privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination, shutdownBehavior)
+                : service.launchInstances(region, imageId, instanceType, minCount, maxCount,
+                keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
+                creditSpecificationCpuCredits, userDataEncoded, false,
+                p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
+                "spot".equals(marketType), privateIpAddress, capacitySpecification,
+                networkInterfaceDeleteOnTermination, shutdownBehavior, attempt);
 
-        // Apply an explicit NetworkInterface.1.DeleteOnTermination to the launched instance.
-        if (explicitDeleteOnTermination != null) {
-            for (Instance inst : res.getInstances()) {
-                service.setNetworkInterfaceDeleteOnTermination(region, inst.getInstanceId(),
-                        explicitDeleteOnTermination);
+        if (launchTemplateData != null && !isSet(networkInterfaceId)) {
+            List<Tag> templateInterfaceTags = launchTemplateData.tagsForResource("network-interface");
+            if (!templateInterfaceTags.isEmpty()) {
+                List<String> primaryIds = res.getInstances().stream()
+                        .flatMap(instance -> instance.getNetworkInterfaces().stream())
+                        .filter(networkInterface -> networkInterface.getDeviceIndex() == 0)
+                        .map(InstanceNetworkInterface::getNetworkInterfaceId)
+                        .toList();
+                if (!primaryIds.isEmpty()) {
+                    service.tagRunInstancesInterfaces(region, primaryIds, templateInterfaceTags, attempt);
+                }
             }
         }
 
@@ -1099,48 +1254,18 @@ public class Ec2QueryHandler {
                 inst.getNetworkInterfaces().forEach(eni -> eniIds.add(eni.getNetworkInterfaceId()));
             }
             if (!eniIds.isEmpty()) {
-                service.createTags(region, eniIds, networkInterfaceTags);
+                if (attempt == null) {
+                    service.createTags(region, eniIds, networkInterfaceTags);
+                } else {
+                    service.tagRunInstancesInterfaces(region, eniIds, networkInterfaceTags, attempt);
+                }
             }
         }
         if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
             service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
-        // Recorded once the whole call has succeeded, so a retry of a call that failed part way launches again.
-        if (tokenScope != null) {
-            service.recordRunInstancesRequest(region, res, tokenScope, runInstancesRequest(p));
-        }
-        return runInstancesResponse(region, res);
-    }
 
-    /** A RunInstances request as sent, every parameter but the token and the dry-run flag, in a stable order. */
-    private static List<String> runInstancesRequest(MultivaluedMap<String, String> p) {
-        List<String> request = new ArrayList<>();
-        new TreeMap<>(p).forEach((name, values) -> {
-            if (!RUN_INSTANCES_UNCOMPARED.contains(name) && !name.startsWith("X-Amz-")) {
-                values.forEach(value -> request.add(name + "=" + value));
-            }
-        });
-        return request;
-    }
-
-    private Response runInstancesResponse(String region, Reservation res) {
-        XmlBuilder xml = new XmlBuilder()
-                .start("RunInstancesResponse", AwsNamespaces.EC2)
-                .elem("requestId", UUID.randomUUID().toString())
-                .elem("reservationId", res.getReservationId())
-                .elem("ownerId", res.getOwnerId())
-                .start("groupSet").end("groupSet")
-                .start("instancesSet");
-        Map<String, String> capacityAssociations = service.capacityReservationAssociations(region);
-        Map<String, List<VolumeAttachment>> volumeAttachments = service.instanceVolumeAttachments(res.getInstances());
-        Ec2Service.ElasticAddresses elasticAddresses = service.elasticAddresses(region);
-        for (Instance inst : res.getInstances()) {
-            xml.start("item").raw(instanceXml(inst, capacityAssociations, volumeAttachments, elasticAddresses))
-                    .end("item");
-        }
-        xml.end("instancesSet")
-                .end("RunInstancesResponse");
-        return xmlResponse(xml.build());
+        return res;
     }
 
     private int parseRunInstancesCount(MultivaluedMap<String, String> p, String name) {
@@ -1180,7 +1305,7 @@ public class Ec2QueryHandler {
         if ((id == null || id.isBlank()) && (name == null || name.isBlank())) {
             return null;
         }
-        return service.resolveLaunchTemplateData(region, id, name, version, decodeUserData);
+        return service.resolveRunInstancesLaunchTemplateData(region, id, name, version, decodeUserData);
     }
 
     /**
@@ -1249,7 +1374,7 @@ public class Ec2QueryHandler {
                         launch.keyName(),
                         launch.securityGroupIds(),
                         launch.subnetId(),
-                        p.getFirst("ClientToken"),
+                        null, // A fleet token identifies the fleet request, not each member launch.
                         launch.instanceTags(),
                         launch.userData(),
                         launch.iamInstanceProfileArn(),
@@ -1714,6 +1839,73 @@ public class Ec2QueryHandler {
         return booleanResponse("RebootInstances");
     }
 
+    private Response handleCreateReplaceRootVolumeTask(MultivaluedMap<String, String> p, String region) {
+        if (p.getFirst("VolumeId") != null) {
+            // shortcut: replacing the root with an existing EBS volume needs a volume-backed guest; upgrade on demand.
+            throw new AwsException("UnsupportedOperation",
+                    "Replacing the root volume with an existing volume (VolumeId) is not supported.", 400);
+        }
+        List<Tag> tags = parseTagsForResource(p, "replace-root-volume-task", Set.of("replace-root-volume-task"));
+        ReplaceRootVolumeTask task = service.createReplaceRootVolumeTask(region, p.getFirst("InstanceId"),
+                blankToNull(p.getFirst("ImageId")), blankToNull(p.getFirst("SnapshotId")),
+                Boolean.TRUE.equals(boolParam(p, "DeleteReplacedRootVolume")), p.getFirst("ClientToken"),
+                tags, dryRun(p));
+        XmlBuilder xml = new XmlBuilder()
+                .start("CreateReplaceRootVolumeTaskResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("replaceRootVolumeTask").raw(replaceRootVolumeTaskXml(task)).end("replaceRootVolumeTask")
+                .end("CreateReplaceRootVolumeTaskResponse");
+        return xmlResponse(xml.build());
+    }
+
+    private Response handleDescribeReplaceRootVolumeTasks(MultivaluedMap<String, String> p, String region) {
+        String maxResults = p.getFirst("MaxResults");
+        PaginatedResult<ReplaceRootVolumeTask> page = service.describeReplaceRootVolumeTasks(region,
+                getList(p, "ReplaceRootVolumeTaskId"), getFiltersList(p),
+                maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
+                p.getFirst("NextToken"));
+        // After the describe, so an unknown ID, filter or NextToken fails on its own error first.
+        checkDryRun(p);
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeReplaceRootVolumeTasksResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("replaceRootVolumeTaskSet");
+        for (ReplaceRootVolumeTask task : page.items()) {
+            xml.start("item").raw(replaceRootVolumeTaskXml(task)).end("item");
+        }
+        xml.end("replaceRootVolumeTaskSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        xml.end("DescribeReplaceRootVolumeTasksResponse");
+        return xmlResponse(xml.build());
+    }
+
+    /** The members of the ReplaceRootVolumeTask shape; its times are strings in the model, sent as ISO 8601. */
+    private static String replaceRootVolumeTaskXml(ReplaceRootVolumeTask task) {
+        XmlBuilder xml = new XmlBuilder()
+                .elem("replaceRootVolumeTaskId", task.getReplaceRootVolumeTaskId())
+                .elem("instanceId", task.getInstanceId())
+                .elem("taskState", task.getTaskState())
+                .elem("startTime", task.getStartTime() == null ? null : ISO_FMT.format(task.getStartTime()));
+        if (task.getCompleteTime() != null) {
+            xml.elem("completeTime", ISO_FMT.format(task.getCompleteTime()));
+        }
+        xml.raw(tagSetXml(task.getTags()));
+        if (task.getImageId() != null) {
+            xml.elem("imageId", task.getImageId());
+        }
+        if (task.getSnapshotId() != null) {
+            xml.elem("snapshotId", task.getSnapshotId());
+        }
+        xml.elem("deleteReplacedRootVolume", String.valueOf(Boolean.TRUE.equals(task.getDeleteReplacedRootVolume())));
+        return xml.build();
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
@@ -1970,9 +2162,8 @@ public class Ec2QueryHandler {
         String cidrBlock = p.getFirst("CidrBlock");
         boolean amazonProvidedIpv6 = "true".equalsIgnoreCase(p.getFirst("AmazonProvidedIpv6CidrBlock"));
         List<Tag> vpcTags = parseTagsForResource(p, "vpc");
-        // Answered before Ec2Service checks the CIDR block and the tenancy, an order AWS does not document.
-        checkDryRun(p);
-        Vpc vpc = service.createVpc(region, cidrBlock, false, amazonProvidedIpv6, p.getFirst("InstanceTenancy"));
+        Vpc vpc = service.createVpc(region, cidrBlock, false, amazonProvidedIpv6,
+                p.getFirst("InstanceTenancy"), Boolean.parseBoolean(p.getFirst("DryRun")));
         applyResourceTags(vpcTags, region, vpc.getVpcId());
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcResponse", AwsNamespaces.EC2)
@@ -2188,7 +2379,6 @@ public class Ec2QueryHandler {
         for (ServiceDetail svc : services) {
             xml.start("item")
                     .elem("serviceName", svc.serviceName)
-                    .elem("serviceId", svc.serviceId)
                     .start("serviceType");
             for (String serviceType : svc.serviceTypes) {
                 xml.start("item").elem("serviceType", serviceType).end("item");
@@ -2200,12 +2390,19 @@ public class Ec2QueryHandler {
                     .elem("owner", svc.owner)
                     .elem("acceptanceRequired", svc.acceptanceRequired)
                     .elem("managesVpcEndpoints", svc.managesVpcEndpoints);
-            if (svc.serviceId != null) {
-                xml.start("baseEndpointDnsNameSet")
-                        .elem("item", Ec2PrivateLinkService.baseEndpointDnsName(region, svc.serviceId))
+            if (svc.endpointService != null) {
+                VpcEndpointServiceConfiguration own = svc.endpointService;
+                xml.elem("serviceId", own.getServiceId())
+                        .elem("serviceRegion", own.getRegion())
+                        .start("baseEndpointDnsNameSet")
+                        .elem("item", Ec2PrivateLinkService.baseEndpointDnsName(own))
                         .end("baseEndpointDnsNameSet")
-                        .elem("privateDnsName", svc.privateDnsName)
-                        .raw(Ec2QueryProtocol.tagSetXml(svc.tags));
+                        .start("supportedIpAddressTypeSet");
+                for (String ipType : own.getSupportedIpAddressTypes()) xml.elem("item", ipType);
+                xml.end("supportedIpAddressTypeSet")
+                        .elem("privateDnsName", own.getPrivateDnsName())
+                        .elem("privateDnsNameVerificationState", Ec2PrivateLinkService.privateDnsVerificationState(own))
+                        .raw(tagSetXml(svc.tags));
             }
             xml.end("item");
         }
@@ -2214,7 +2411,9 @@ public class Ec2QueryHandler {
     }
 
     /**
-     * Service detail for VPC endpoint service, used for filtering.
+     * Service detail for VPC endpoint service, used for filtering. {@code endpointService} is set
+     * for an endpoint service an account created, and {@code tags} are its tags when the caller
+     * owns it.
      */
     private record ServiceDetail(
             String serviceName,
@@ -2225,34 +2424,24 @@ public class Ec2QueryHandler {
             String managesVpcEndpoints,
             String serviceRegion,
             List<String> supportedIpAddressTypes,
-            String serviceId,
-            String privateDnsName,
+            VpcEndpointServiceConfiguration endpointService,
             List<Tag> tags) {
+
+        private ServiceDetail(String serviceName, List<String> serviceTypes, List<String> availabilityZones,
+                              String owner, String acceptanceRequired, String managesVpcEndpoints,
+                              String serviceRegion, List<String> supportedIpAddressTypes) {
+            this(serviceName, serviceTypes, availabilityZones, owner, acceptanceRequired, managesVpcEndpoints,
+                    serviceRegion, supportedIpAddressTypes, null, List.of());
+        }
     }
 
-    /** The caller's own endpoint services, by service name. */
-    private Map<String, ServiceDetail> ownServiceDetails(String region) {
-        Map<String, ServiceDetail> own = new LinkedHashMap<>();
-        if (privateLink == null) {
-            return own;
-        }
-        for (VpcEndpointServiceConfiguration configuration : privateLink.describe(region, List.of())) {
-            String serviceId = configuration.serviceId();
-            String serviceName = Ec2PrivateLinkService.serviceName(region, serviceId);
-            own.put(serviceName, new ServiceDetail(
-                    serviceName,
-                    List.of(configuration.gatewayLoadBalancerArns().isEmpty() ? "Interface" : "GatewayLoadBalancer"),
-                    privateLink.availabilityZones(region, configuration),
-                    regionResolver.getAccountId(),
-                    String.valueOf(configuration.acceptanceRequired()),
-                    "false",
-                    region,
-                    configuration.supportedIpAddressTypes(),
-                    serviceId,
-                    configuration.privateDnsName(),
-                    service.resourceTags(region, serviceId)));
-        }
-        return own;
+    private ServiceDetail endpointServiceDetail(VpcEndpointServiceConfiguration own) {
+        return new ServiceDetail(own.getServiceName(), List.of(own.getServiceType()),
+                privateLinkService.availabilityZones(own.getRegion(), own),
+                own.getOwnerId(), String.valueOf(own.isAcceptanceRequired()), "false", own.getRegion(),
+                own.getSupportedIpAddressTypes(), own,
+                privateLinkService.ownedByCaller(own) ? service.resourceTags(own.getRegion(), own.getServiceId())
+                        : List.of());
     }
 
     private List<ServiceDetail> buildServiceDetails(String region, List<String> requested, List<String> azNames) {
@@ -2265,8 +2454,6 @@ public class Ec2QueryHandler {
             gatewayInterfaces.put("com.amazonaws." + region + "." + name,
                     AwsRegionFacts.vpcEndpointServiceName(region, name));
         }
-
-        Map<String, ServiceDetail> own = ownServiceDetails(region);
 
         // Requested service names are echoed verbatim, exactly as AWS does. The emulator
         // supports any interface service in every AZ, so a requested (often custom) name
@@ -2287,14 +2474,11 @@ public class Ec2QueryHandler {
             }
         }
 
-        if (requested.isEmpty()) {
-            fullNames.addAll(own.keySet());
-        }
-
         for (String full : fullNames) {
-            ServiceDetail ownService = own.get(full);
-            if (ownService != null) {
-                services.add(ownService);
+            Optional<VpcEndpointServiceConfiguration> own = !requested.isEmpty() && privateLinkService != null
+                    ? privateLinkService.visibleService(region, full) : Optional.empty();
+            if (own.isPresent()) {
+                services.add(endpointServiceDetail(own.get()));
                 continue;
             }
             List<String> serviceTypes;
@@ -2314,10 +2498,10 @@ public class Ec2QueryHandler {
                     "false",
                     "false",
                     region,
-                    List.of("ipv4", "ipv6"),
-                    null,
-                    null,
-                    List.of()));
+                    List.of("ipv4", "ipv6")));
+        }
+        if (requested.isEmpty() && privateLinkService != null) {
+            privateLinkService.visibleServices(region).forEach(own -> services.add(endpointServiceDetail(own)));
         }
 
         return services;
@@ -3976,11 +4160,8 @@ public class Ec2QueryHandler {
         String azId = p.getFirst("AvailabilityZoneId");
         String ipv6CidrBlock = p.getFirst("Ipv6CidrBlock");
         List<Tag> tags = parseTagsForResource(p, "subnet", Set.of("subnet"));
-        // A dry run needs the VPC to exist and is answered before the CIDR, zone and overlap checks.
-        requireParameter(p, "VpcId");
-        service.requireVpc(region, vpcId);
-        checkDryRun(p);
-        Subnet subnet = service.createSubnet(region, vpcId, cidrBlock, az, azId, ipv6CidrBlock);
+        Subnet subnet = service.createSubnet(region, vpcId, cidrBlock, az, azId, ipv6CidrBlock,
+                Boolean.parseBoolean(p.getFirst("DryRun")));
         try {
             if (!tags.isEmpty()) {
                 service.createTags(region, List.of(subnet.getSubnetId()), tags);
@@ -4066,10 +4247,8 @@ public class Ec2QueryHandler {
         String groupName = requireParameter(p, "GroupName");
         String description = requireParameter(p, "GroupDescription");
         String vpcId = p.getFirst("VpcId");
-        // A dry run needs the (default) VPC to exist and is answered before the taken-name check.
-        service.requireSecurityGroupVpc(region, vpcId);
-        checkDryRun(p);
-        SecurityGroup sg = service.createSecurityGroup(region, groupName, description, vpcId);
+        SecurityGroup sg = service.createSecurityGroup(region, groupName, description, vpcId,
+                Boolean.parseBoolean(p.getFirst("DryRun")));
         applyResourceTags(resourceTags, region, sg.getGroupId());
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateSecurityGroupResponse", AwsNamespaces.EC2)
@@ -4253,17 +4432,32 @@ public class Ec2QueryHandler {
     }
 
     private Response handleUpdateSgRuleDescriptionsIngress(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
-        String groupId = p.getFirst("GroupId");
-        service.updateSecurityGroupRuleDescriptionsIngress(region, groupId, Collections.emptyList());
-        return booleanResponse("UpdateSecurityGroupRuleDescriptionsIngress");
+        return updateSgRuleDescriptions(p, region, false);
     }
 
     private Response handleUpdateSgRuleDescriptionsEgress(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
-        String groupId = p.getFirst("GroupId");
-        service.updateSecurityGroupRuleDescriptionsEgress(region, groupId, Collections.emptyList());
-        return booleanResponse("UpdateSecurityGroupRuleDescriptionsEgress");
+        return updateSgRuleDescriptions(p, region, true);
+    }
+
+    private Response updateSgRuleDescriptions(MultivaluedMap<String, String> p, String region, boolean egress) {
+        List<SecurityGroupRule> descriptions = new ArrayList<>();
+        for (int index = 1; ; index++) {
+            String prefix = "SecurityGroupRuleDescription." + index + ".";
+            String id = p.getFirst(prefix + "SecurityGroupRuleId");
+            String description = p.getFirst(prefix + "Description");
+            if (id == null && description == null) {
+                break;
+            }
+            SecurityGroupRule value = new SecurityGroupRule();
+            value.setSecurityGroupRuleId(id);
+            value.setDescription(description);
+            descriptions.add(value);
+        }
+        service.updateSecurityGroupRuleDescriptions(region, p.getFirst("GroupId"), p.getFirst("GroupName"),
+                parseIpPermissions(p, "IpPermissions"), descriptions, egress,
+                dryRun(p));
+        return booleanResponse(egress ? "UpdateSecurityGroupRuleDescriptionsEgress"
+                : "UpdateSecurityGroupRuleDescriptionsIngress");
     }
 
     // ─── Key Pair handlers ────────────────────────────────────────────────────
@@ -4664,6 +4858,12 @@ public class Ec2QueryHandler {
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CopyImage.html">CopyImage</a>
      */
     private Response handleCopyImage(MultivaluedMap<String, String> p, String region) {
+        if (p.containsKey("KmsKeyId") || Boolean.parseBoolean(p.getFirst("Encrypted"))
+                || p.keySet().stream().anyMatch(name -> name.startsWith("Destination")
+                        || name.equals("SnapshotCopyCompletionDurationMinutes"))) {
+            throw new AwsException("UnsupportedOperation",
+                    "CopyImage supports regional copies without encryption or placement options.", 400);
+        }
         List<Tag> imageTags = parseTagsForResource(p, "image", IMAGE_TAG_RESOURCE_TYPES);
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", IMAGE_TAG_RESOURCE_TYPES);
         // An unknown or malformed source image, or an unknown source Region, is answered with DryRunOperation too, as
@@ -4675,8 +4875,8 @@ public class Ec2QueryHandler {
                 p.getFirst("SourceImageId"),
                 p.getFirst("Name"),
                 p.getFirst("Description"),
-                Boolean.parseBoolean(p.getFirst("CopyImageTags")),
-                imageTags);
+                Boolean.parseBoolean(p.getFirst("DryRun")),
+                Boolean.parseBoolean(p.getFirst("CopyImageTags")), imageTags);
         applyResourceTags(imageTags, region, image.getImageId());
         applyImageSnapshotTags(snapshotTags, region, image);
         XmlBuilder xml = new XmlBuilder()
@@ -4686,6 +4886,106 @@ public class Ec2QueryHandler {
                 .end("CopyImageResponse");
         return xmlResponse(xml.build());
     }
+
+    private Response handleDescribeImageAttribute(MultivaluedMap<String, String> p, String region) {
+        requirePermissionAttribute(p, "launchPermission");
+        List<String> users = service.describeImageLaunchPermissions(region, p.getFirst("ImageId"),
+                Boolean.parseBoolean(p.getFirst("DryRun")));
+        return permissionResponse("DescribeImageAttribute", "imageId", p.getFirst("ImageId"),
+                "launchPermission", users);
+    }
+
+    private Response handleDescribeSnapshotAttribute(MultivaluedMap<String, String> p, String region) {
+        requirePermissionAttribute(p, "createVolumePermission");
+        List<String> users = service.describeSnapshotCreateVolumePermissions(region, p.getFirst("SnapshotId"),
+                Boolean.parseBoolean(p.getFirst("DryRun")));
+        return permissionResponse("DescribeSnapshotAttribute", "snapshotId", p.getFirst("SnapshotId"),
+                "createVolumePermission", users);
+    }
+
+    private void requirePermissionAttribute(MultivaluedMap<String, String> p, String expected) {
+        if (p.getFirst("Attribute") == null) {
+            throw new AwsException("MissingParameter", "The parameter Attribute is missing", 400);
+        }
+        if (!expected.equals(p.getFirst("Attribute"))) {
+            throw new AwsException("UnsupportedOperation", "Only the " + expected + " attribute is supported.", 400);
+        }
+    }
+
+    private Response permissionResponse(String action, String idName, String id, String permission,
+                                        List<String> users) {
+        XmlBuilder xml = new XmlBuilder().start(action + "Response", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString()).elem(idName, id).start(permission);
+        for (String user : users) {
+            xml.start("item").elem("userId", user).end("item");
+        }
+        return xmlResponse(xml.end(permission).end(action + "Response").build());
+    }
+
+    private Response handleModifyImageAttribute(MultivaluedMap<String, String> p, String region) {
+        PermissionChanges changes = permissionChanges(p, "ImageId", "LaunchPermission", "launchPermission");
+        service.modifyImageLaunchPermissions(region, p.getFirst("ImageId"), changes.add(), changes.remove(),
+                Boolean.parseBoolean(p.getFirst("DryRun")));
+        return booleanResponse("ModifyImageAttribute");
+    }
+
+    private Response handleModifySnapshotAttribute(MultivaluedMap<String, String> p, String region) {
+        PermissionChanges changes = permissionChanges(p, "SnapshotId",
+                "CreateVolumePermission", "createVolumePermission");
+        service.modifySnapshotCreateVolumePermissions(region, p.getFirst("SnapshotId"),
+                changes.add(), changes.remove(), Boolean.parseBoolean(p.getFirst("DryRun")));
+        return booleanResponse("ModifySnapshotAttribute");
+    }
+
+    private record PermissionChanges(List<String> add, List<String> remove) {}
+
+    private PermissionChanges permissionChanges(MultivaluedMap<String, String> p, String idName,
+                                                 String field, String attribute) {
+        if (p.containsKey("Attribute") && !attribute.equals(p.getFirst("Attribute"))) {
+            throw new AwsException("UnsupportedOperation", "Only the " + attribute + " attribute is supported.", 400);
+        }
+        Map<Integer, String> add = new TreeMap<>();
+        Map<Integer, String> remove = new TreeMap<>();
+        Set<String> common = Set.of("Action", "Version", idName, "Attribute", "DryRun");
+        for (String key : p.keySet()) {
+            if (common.contains(key)) {
+                continue;
+            }
+            if (!key.startsWith(field + ".")) {
+                throw new AwsException("UnsupportedOperation",
+                        "Only nested " + field + " Add/Remove UserId changes are supported.", 400);
+            }
+            String[] parts = key.substring(field.length() + 1).split("\\.", -1);
+            if (parts.length != 3 || !Set.of("Add", "Remove").contains(parts[0])
+                    || !parts[1].matches("[1-9][0-9]*") || !"UserId".equals(parts[2])) {
+                throw new AwsException("UnsupportedOperation",
+                        "Only nested " + field + " Add/Remove UserId changes are supported.", 400);
+            }
+            int index;
+            try {
+                index = Integer.parseInt(parts[1]);
+            } catch (NumberFormatException invalid) {
+                throw new AwsException("InvalidParameterValue", "Invalid permission index.", 400);
+            }
+            if (p.get(key).size() != 1) {
+                throw new AwsException("InvalidParameterValue", "Permission UserId must have one value.", 400);
+            }
+            ("Add".equals(parts[0]) ? add : remove).put(index, p.getFirst(key));
+        }
+        for (Map<Integer, String> changes : List.of(add, remove)) {
+            int expected = 1;
+            for (int index : changes.keySet()) {
+                if (index != expected++) {
+                    throw new AwsException("InvalidParameterValue", "Permission indexes must start at 1 without gaps.", 400);
+                }
+            }
+        }
+        return new PermissionChanges(new ArrayList<>(add.values()), new ArrayList<>(remove.values()));
+    }
+
+
+
+
 
     private Response handleDescribeSnapshots(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
@@ -4709,6 +5009,11 @@ public class Ec2QueryHandler {
      * a snapshot it has just started; DescribeSnapshots then reports it {@code completed}.
      */
     private Response handleCreateSnapshot(MultivaluedMap<String, String> p, String region) {
+        String location = p.getFirst("Location");
+        if (p.getFirst("OutpostArn") != null || location != null && !"regional".equals(location)) {
+            throw new AwsException("UnsupportedOperation",
+                    "CreateSnapshot supports regional snapshots without an OutpostArn.", 400);
+        }
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", Set.of("snapshot"));
         Snapshot snapshot = service.createSnapshot(region, p.getFirst("VolumeId"),
                 p.getFirst("Description"), snapshotTags, dryRun(p));
@@ -5183,13 +5488,11 @@ public class Ec2QueryHandler {
                 getList(p, "SecondaryAllocationId"),
                 getList(p, "SecondaryPrivateIpAddress"),
                 p.getFirst("SecondaryPrivateIpAddressCount"),
-                resourceTags,
-                p.getFirst("ClientToken"),
-                dryRun(p));
+                resourceTags, p.getFirst("ClientToken"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNatGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .elem("clientToken", p.getFirst("ClientToken"))
+                .elem("clientToken", natGateway.getClientToken())
                 .start("natGateway").raw(natGatewayXml(natGateway)).end("natGateway")
                 .end("CreateNatGatewayResponse");
         return xmlResponse(xml.build());
@@ -5383,12 +5686,34 @@ public class Ec2QueryHandler {
         return booleanResponse("CancelCapacityReservation");
     }
 
+    private Response handleMoveCapacityReservationInstances(MultivaluedMap<String, String> p, String region) {
+        Integer instanceCount = intOrNull(p, "InstanceCount");
+        checkDryRun(p);
+        Ec2Service.CapacityReservationMoveResult moved = service.moveCapacityReservationInstances(region,
+                p.getFirst("SourceCapacityReservationId"), p.getFirst("DestinationCapacityReservationId"),
+                instanceCount, p.getFirst("ClientToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("MoveCapacityReservationInstancesResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("sourceCapacityReservation").raw(capacityReservationXml(moved.source(), false))
+                .end("sourceCapacityReservation")
+                .start("destinationCapacityReservation").raw(capacityReservationXml(moved.destination(), false))
+                .end("destinationCapacityReservation")
+                .elem("instanceCount", moved.instanceCount())
+                .end("MoveCapacityReservationInstancesResponse");
+        return xmlResponse(xml.build());
+    }
+
     private String capacityReservationXml(CapacityReservation reservation) {
+        return capacityReservationXml(reservation, true);
+    }
+
+    private String capacityReservationXml(CapacityReservation reservation, boolean includeMetadata) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("capacityReservationId", reservation.getCapacityReservationId())
                 .elem("ownerId", reservation.getOwnerId())
-                .elem("capacityReservationArn", reservation.getCapacityReservationArn())
-                .elem("availabilityZoneId", reservation.getAvailabilityZoneId())
+                .elem("capacityReservationArn", includeMetadata ? reservation.getCapacityReservationArn() : null)
+                .elem("availabilityZoneId", includeMetadata ? reservation.getAvailabilityZoneId() : null)
                 .elem("availabilityZone", reservation.getAvailabilityZone())
                 .elem("instanceType", reservation.getInstanceType())
                 .elem("instancePlatform", reservation.getInstancePlatform())
@@ -5406,7 +5731,7 @@ public class Ec2QueryHandler {
                 .elem("createDate", reservation.getCreateDate() != null ? ISO_FMT.format(reservation.getCreateDate()) : null)
                 .elem("outpostArn", reservation.getOutpostArn())
                 .elem("placementGroupArn", reservation.getPlacementGroupArn())
-                .raw(tagSetXml(reservation.getTags()));
+                .raw(includeMetadata ? tagSetXml(reservation.getTags()) : null);
         if (reservation.getCommitmentDuration() != null) {
             xml.start("commitmentInfo")
                     .elem("commitmentDuration", reservation.getCommitmentDuration())
@@ -5599,7 +5924,12 @@ public class Ec2QueryHandler {
     private Response handleDescribeAddresses(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
         List<String> allocationIds = getList(p, "AllocationId");
-        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
+        List<Map.Entry<String, List<String>>> filters = new ArrayList<>(getFiltersList(p));
+        List<String> publicIps = getList(p, "PublicIp");
+        if (!publicIps.isEmpty()) {
+            // The addresses named by PublicIp.N are the only ones the answer may carry.
+            filters.add(Map.entry("public-ip", publicIps));
+        }
         List<Address> addrs = service.describeAddresses(region, allocationIds, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAddressesResponse", AwsNamespaces.EC2)
@@ -6245,6 +6575,13 @@ public class Ec2QueryHandler {
             xml.elem("nextToken", page.nextToken());
         }
         return endResponse(xml, "DescribeNetworkInterfacePermissions");
+    }
+
+    private Response handleDeleteNetworkInterfacePermission(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
+        service.deleteNetworkInterfacePermission(region, p.getFirst("NetworkInterfacePermissionId"),
+                "true".equalsIgnoreCase(p.getFirst("Force")));
+        return booleanResponse("DeleteNetworkInterfacePermission");
     }
 
     private static String networkInterfacePermissionXml(NetworkInterfacePermission permission) {
@@ -7299,7 +7636,6 @@ public class Ec2QueryHandler {
             MultivaluedMap<String, String> p, String prefix) {
         List<LaunchTemplateData.BlockDeviceMapping> mappings = new ArrayList<>();
         for (int i = 1; ; i++) {
-            // An empty prefix reads RunInstances' own top-level BlockDeviceMapping.N members.
             String base = (prefix.isEmpty() ? "" : prefix + ".") + "BlockDeviceMapping." + i;
             if (!anyParamStartsWith(p, base + ".")) {
                 break;
@@ -7516,6 +7852,12 @@ public class Ec2QueryHandler {
                 if (ebs.getEncrypted() != null) {
                     xml.elem("encrypted", String.valueOf(ebs.getEncrypted()));
                 }
+                if (ebs.getIops() != null) {
+                    xml.elem("iops", String.valueOf(ebs.getIops()));
+                }
+                if (ebs.getThroughput() != null) {
+                    xml.elem("throughput", String.valueOf(ebs.getThroughput()));
+                }
                 xml.end("ebs");
             }
             xml.end("item");
@@ -7554,21 +7896,19 @@ public class Ec2QueryHandler {
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");
-        String sizeStr = p.getFirst("Size");
-        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 8;
+        Integer suppliedSize = parseOptionalInt(p.getFirst("Size"));
+        int size = suppliedSize != null ? suppliedSize : 0;
+        if (suppliedSize != null && suppliedSize <= 0) {
+            throw new AwsException("InvalidParameterValue", "Size must be greater than zero.", 400);
+        }
         String encryptedStr = p.getFirst("Encrypted");
         boolean encrypted = "true".equalsIgnoreCase(encryptedStr);
-        String iopsStr = p.getFirst("Iops");
-        int iops = iopsStr != null ? Integer.parseInt(iopsStr) : 0;
-        String throughputStr = p.getFirst("Throughput");
-        Integer throughput = null;
-        if (throughputStr != null) {
-            try {
-                throughput = Integer.parseInt(throughputStr);
-            } catch (NumberFormatException e) {
-                throw new AwsException("ValidationException", "Invalid Throughput value: " + throughputStr, 400);
-            }
+        Integer suppliedIops = parseOptionalInt(p.getFirst("Iops"));
+        int iops = suppliedIops != null ? suppliedIops : 0;
+        if (suppliedIops != null && suppliedIops <= 0) {
+            throw new AwsException("InvalidParameterValue", "Iops must be greater than zero.", 400);
         }
+        Integer throughput = parseOptionalInt(p.getFirst("Throughput"));
 
         String snapshotId = p.getFirst("SnapshotId");
         String kmsKeyId = p.getFirst("KmsKeyId");
@@ -7589,20 +7929,23 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVolumes(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         List<String> ids = getList(p, "VolumeId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<Volume> volList = service.describeVolumes(region, ids, filters);
+        Integer maxResults = parseOptionalInt(p.getFirst("MaxResults"));
+        checkDryRun(p);
+        VolumeListResult result = service.describeVolumes(region, ids, filters, maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVolumesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("volumeSet");
-        for (Volume vol : volList) {
+        for (Volume vol : result.volumes()) {
             xml.start("item").raw(volumeXml(vol)).end("item");
         }
-        xml.end("volumeSet")
-                .elem("nextToken", "")
-                .end("DescribeVolumesResponse");
+        xml.end("volumeSet");
+        if (result.nextToken() != null) {
+            xml.elem("nextToken", result.nextToken());
+        }
+        xml.end("DescribeVolumesResponse");
         return xmlResponse(xml.build());
     }
 

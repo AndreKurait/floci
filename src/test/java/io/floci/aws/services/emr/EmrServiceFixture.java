@@ -388,6 +388,7 @@ final class EmrServiceFixture {
     // Not final: the events' check reads it, from the mock set up before the service is built.
     EmrService service;
     Target target = event -> { };
+    // Session-server threads can schedule wakeups while pass() advances the test clock.
     private final List<Wakeup> wakeups = new CopyOnWriteArrayList<>();
     // Records the service's wakeups and deliveries in those lists, for pass() to run.
     private final EmrService.Wakeups recorded;

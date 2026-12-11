@@ -187,7 +187,7 @@ class AslExecutorExecutionBudgetTest {
     }
 
     @Test
-    void unboundedExecutionWaitsWithoutSpinningWhenTheClockIsNegative() throws Exception {
+    void workflowBudgetKeepsAnUnclaimedActivityParkedWhenTheClockIsNegative() throws Exception {
         offset.set(-System.nanoTime() - TimeUnit.SECONDS.toNanos(10));
         doReturn(mock(Activity.class)).when(tokens).describeActivity(ACTIVITY_ARN);
         CountDownLatch enqueued = new CountDownLatch(1);
@@ -220,8 +220,8 @@ class AslExecutorExecutionBudgetTest {
         executor.executeAsync(stateMachine, execution, history, (updated, events) -> completed.countDown());
         try {
             assertTrue(enqueued.await(2, TimeUnit.SECONDS));
-            assertEquals(Thread.State.WAITING, ThreadStates.awaitParkedOrDone(history.runningThread));
-            assertEquals(0, expiryChecks.get(), "an unbounded wait should not repeatedly check expiry");
+            assertEquals(Thread.State.TIMED_WAITING, ThreadStates.awaitParkedOrDone(history.runningThread));
+            assertEquals(0, expiryChecks.get(), "the workflow budget must park without repeatedly checking expiry");
         } finally {
             if (enqueued.getCount() == 0 && completed.getCount() != 0) {
                 String token = tokens.getActivityTask(ACTIVITY_ARN, "worker").getTaskToken();

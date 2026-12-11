@@ -2,10 +2,12 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -35,18 +37,41 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final ServiceRoleCallAuthorizer roleCalls;
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess) {
+        this(config, serviceCalls, serviceRoles, roleAccess, null, null, null);
+    }
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess,
+                                           ServiceRoleCallAuthorizer roleCalls) {
+        this(config, serviceCalls, serviceRoles, roleAccess, roleCalls, null, null);
+    }
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
+                                           RegionResolver regionResolver) {
+        this(config, serviceCalls, serviceRoles, roleAccess, null, catalog, regionResolver);
+    }
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
-                                           RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
+                                           RoleResourceAccessAuthorizer roleAccess,
+                                           ServiceRoleCallAuthorizer roleCalls, ResolvedServiceCatalog catalog,
                                            RegionResolver regionResolver) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.roleCalls = roleCalls;
         this.catalog = catalog;
         this.regionResolver = regionResolver;
     }
@@ -64,7 +89,7 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
                            String accountId) {
-        if (!config.services().iam().enforcementEnabled()) {
+        if (!enforcementEnabled()) {
             return true;
         }
         if (credentials == null || credentials.isBlank()) {
@@ -76,11 +101,38 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+            if (roleCalls == null) {
+                refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+            } else {
+                Decision decision = !AwsArnUtils.isArn(sourceArn) ? Decision.DENY
+                        : "*".equals(resourceArn)
+                            ? roleCalls.authorizeUnscopedWithoutSourceContext(SERVICE, credentials, action, accountId, region)
+                            : roleCalls.authorizeWithoutSourceContext(SERVICE, credentials, action, resourceArn,
+                                    accountId, AwsArnUtils.parse(sourceArn).partition());
+                if (decision != Decision.ALLOW) {
+                    refusal = Optional.of("The registered execution-role session does not allow the backend call");
+                }
+            }
         }
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
         return refusal.isEmpty();
+    }
+
+    /** Whether backend IAM policy evaluation is enabled for this emulator. */
+    public boolean enforcementEnabled() {
+        return config.services().iam().enforcementEnabled();
+    }
+
+    /** Whether role calls already evaluate a registered, subsequently revoked execution-role session. */
+    public boolean evaluatesRegisteredRoleSessions() {
+        return roleCalls != null;
+    }
+
+    /** Only an execution-role ARN can reuse an already evaluated role session. */
+    public boolean evaluatesRegisteredRoleSessions(String credentials) {
+        return evaluatesRegisteredRoleSessions() && AwsArnUtils.isArnFor(credentials, "iam")
+                && AwsArnUtils.parse(credentials).resource().startsWith(IamResourceType.ROLE.prefix());
     }
 
     /**
@@ -113,6 +165,9 @@ public class ApiGatewayIntegrationAuthorizer {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
+        if (catalog == null || regionResolver == null || roleAccess == null) {
+            return Optional.of("Backend request authorization is not configured");
+        }
         String operation = catalog.canonicalCredentialScope(service) + ":" + action;
         String partition = regionResolver.partitionForRegion(region);
         Optional<String> refusal;
@@ -123,8 +178,19 @@ public class ApiGatewayIntegrationAuthorizer {
                 refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE), sourceArn,
                         List.of());
                 if (refusal.isEmpty()) {
-                    refusal = roleAccess.requestRefusal(credentials, operation, request, partition, region,
-                            accountId);
+                    refusal = roleCalls == null
+                            ? roleAccess.requestRefusal(credentials, operation, request, partition, region, accountId)
+                            : roleAccess.requestRefusalAs(operation, request, partition, region, accountId,
+                                    (check, context) -> {
+                                        Decision decision = "*".equals(check.resource())
+                                                ? roleCalls.authorizeUnscopedWithoutSourceContext(SERVICE, credentials,
+                                                        check.action(), accountId, region)
+                                                : roleCalls.authorizeWithoutSourceContext(SERVICE, credentials,
+                                                        check.action(), check.resource(), accountId, partition, context);
+                                        return decision == Decision.ALLOW ? Optional.empty()
+                                                : Optional.of("The registered execution-role session does not allow "
+                                                        + check.action() + " on " + check.resource());
+                                    });
                 }
             }
         } catch (IllegalArgumentException e) {
@@ -133,6 +199,24 @@ public class ApiGatewayIntegrationAuthorizer {
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
         return refusal;
+    }
+
+    /** Decides the same generated backend checks as a verified caller or an additional authorization layer. */
+    public Optional<String> serviceRequestRefusalAs(String service, String action, JsonNode request, String region,
+                                                   String accountId,
+                                                   RoleResourceAccessAuthorizer.CheckDecision decision) {
+        if (!enforcementEnabled()) {
+            return Optional.empty();
+        }
+        if (catalog == null || regionResolver == null || roleAccess == null) {
+            return Optional.of("Backend request authorization is not configured");
+        }
+        try {
+            return roleAccess.requestRefusalAs(catalog.canonicalCredentialScope(service) + ":" + action, request,
+                    regionResolver.partitionForRegion(region), region, accountId, decision);
+        } catch (IllegalArgumentException e) {
+            return Optional.of(e.getMessage());
+        }
     }
 
     private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
@@ -149,6 +233,6 @@ public class ApiGatewayIntegrationAuthorizer {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
-        return "*".equals(arn.accountId()) && "user/*".equals(arn.resource());
+        return "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 }
