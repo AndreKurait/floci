@@ -247,8 +247,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String provisionedId = id("pp");
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
-        provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix() + provisionedId).toString());
+        provisioned.put("Arn", provisionedProductArn(region, accountId, name, provisionedId));
         provisioned.put("Name", name);
         if (CONTROL_TOWER_PRODUCT_ID.equals(productId)) {
             provisioned.put("Type", "CONTROL_TOWER_ACCOUNT");
@@ -262,6 +261,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
         provisioned.put("CreatedTime", nowEpochSeconds());
         provisionedProductStore.put(provisionedId, provisioned);
         return provisionedProductWithRecord(provisioned);
+    }
+
+    private static String provisionedProductArn(String region, String accountId, String name, String id) {
+        return AwsArnUtils.Arn.of("servicecatalog", region, accountId,
+                ServiceCatalogResourceType.STACK.resource(name + "/" + id)).toString();
     }
 
     private synchronized ObjectNode provisionedProductWithRecord(ObjectNode product) {
@@ -1296,8 +1300,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String provisionedId = id("pp");
         ObjectNode provisioned = objectMapper.createObjectNode();
         provisioned.put("Id", provisionedId);
-        provisioned.put("Arn", AwsArnUtils.Arn.of("servicecatalog", region, accountId,
-                ServiceCatalogResourceType.PROVISIONED_PRODUCT.prefix() + provisionedId).toString());
+        provisioned.put("Arn", provisionedProductArn(region, accountId, provisionedProductName, provisionedId));
         provisioned.put("Name", provisionedProductName);
         provisioned.put("Type", "IMPORTED");
         provisioned.put("Status", "AVAILABLE");
@@ -1658,7 +1661,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
             }
             final String finalIdentifier = identifier;
             product = provisionedProductStore.scan(key -> true).stream()
-                    .filter(p -> finalIdentifier.equals(text(p, "Name")) || finalIdentifier.equals(text(p, "Id")))
+                    .filter(p -> provisionedProductName.equals(text(p, "Arn"))
+                            || finalIdentifier.equals(text(p, "Name")) || finalIdentifier.equals(text(p, "Id")))
                     .findFirst().orElse(null);
         }
         if (product == null) {

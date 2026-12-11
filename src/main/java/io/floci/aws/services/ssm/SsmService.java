@@ -1693,6 +1693,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return requireOwnedDocument(nameOrArn, region);
         }
         String name = arn.resource().substring(DOCUMENT_PREFIX.length());
+        if (arn.accountId().isEmpty()) {
+            return BuiltinAwsDocuments.findAssociable(name).orElseThrow(() -> missingDocument(nameOrArn));
+        }
         String caller = regionResolver.getAccountId();
         if (arn.accountId().equals(caller)) {
             return requireOwnedDocument(name, region);

@@ -1877,7 +1877,7 @@ public class SsmJsonHandler {
         documentNode.put("Name", document.getName());
         documentNode.put("DocumentType", document.getDocumentType());
         documentNode.put("Owner", document.getOwner());
-        if ("Session".equals(document.getDocumentType())) {
+        if ("Session".equals(document.getDocumentType()) || BuiltinAwsDocuments.contains(document.getName())) {
             documentNode.put("SchemaVersion", document.getSchemaVersion());
         }
         documentNode.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
