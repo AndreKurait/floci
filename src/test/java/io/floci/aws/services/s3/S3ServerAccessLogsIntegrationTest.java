@@ -50,19 +50,19 @@ class S3ServerAccessLogsIntegrationTest {
                 "logs/\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9A-F]{16}"), key));
         assertEquals(4, lines.size(), lines.toString());
 
-        String put = record(lines, " REST.PUT.OBJECT ");
+        String put = matchingRecord(lines, " REST.PUT.OBJECT ");
         // The bucket owner is its canonical user ID, as the guide's example and Floci's ACL owners give it.
         assertTrue(put.matches("[0-9a-f]{64} sal-source \\[\\d{2}/\\w{3}/\\d{4}:\\d{2}:\\d{2}:\\d{2} \\+0000] "
                 + "\\S+ - \\S+ REST.PUT.OBJECT dir/a%20b.txt \"PUT /sal-source/dir/a%20b.txt HTTP/1.1\" "
                 + "200 - - 5 \\d+ - .*"), put);
-        String get = record(lines, " REST.GET.OBJECT dir/a%20b.txt ");
+        String get = matchingRecord(lines, " REST.GET.OBJECT dir/a%20b.txt ");
         assertTrue(get.contains(" REST.GET.OBJECT dir/a%20b.txt \"GET /sal-source/dir/a%20b.txt HTTP/1.1\" 200 - "),
                 get);
         assertTrue(get.contains(" 200 - 5 5 "), get);
-        String missing = record(lines, " REST.GET.OBJECT missing.txt ");
+        String missing = matchingRecord(lines, " REST.GET.OBJECT missing.txt ");
         assertTrue(missing.contains(" REST.GET.OBJECT missing.txt \"GET /sal-source/missing.txt HTTP/1.1\" 404 "
                 + "NoSuchKey "), missing);
-        record(lines, " REST.DELETE.OBJECT dir/a%20b.txt ");
+        matchingRecord(lines, " REST.DELETE.OBJECT dir/a%20b.txt ");
         lines.forEach(line -> assertEquals(27, fields(line), line));
     }
 
@@ -73,6 +73,9 @@ class S3ServerAccessLogsIntegrationTest {
         enableLogging("sal-copy-dest", "sal-copy-logs", "dest/", "");
         given().urlEncodingEnabled(false).body("one").put("/sal-copy-src/a%2Bb.txt").then().statusCode(200);
         given().body("two").put("/sal-copy-dest/b.txt").then().statusCode(200);
+
+        // Flush the setup PUT before the copy so destination records span multiple deliveries.
+        matchingRecord(awaitLines("sal-copy-logs", "dest/", 1), " REST.PUT.OBJECT b.txt ");
 
         // A literal + in the copy source is part of the key, which the log writes encoded.
         given().header("x-amz-copy-source", "/sal-copy-src/a+b.txt").put("/sal-copy-dest/copy.txt")
@@ -88,18 +91,18 @@ class S3ServerAccessLogsIntegrationTest {
 
         List<String> source = awaitLines("sal-copy-logs", "src/", 2);
         assertEquals(2, source.size(), source.toString());
-        String copySource = record(source, " REST.COPY.OBJECT_GET ");
+        String copySource = matchingRecord(source, " REST.COPY.OBJECT_GET ");
         assertTrue(copySource.contains(" sal-copy-src ") && copySource.contains(
                 " REST.COPY.OBJECT_GET a%2Bb.txt \"PUT /sal-copy-dest/copy.txt HTTP/1.1\" 200 "), copySource);
 
         List<String> dest = awaitLines("sal-copy-logs", "dest/", 5);
         assertEquals(5, dest.size(), dest.toString());
-        record(dest, " REST.COPY.OBJECT copy.txt ");
-        String missing = record(dest, " REST.COPY.OBJECT none.txt ");
+        matchingRecord(dest, " REST.COPY.OBJECT copy.txt ");
+        String missing = matchingRecord(dest, " REST.COPY.OBJECT none.txt ");
         assertTrue(missing.contains(" 404 NoSuchKey "), missing);
-        String delete = record(dest, " BATCH.DELETE.OBJECT b.txt ");
+        String delete = matchingRecord(dest, " BATCH.DELETE.OBJECT b.txt ");
         assertTrue(delete.contains(" BATCH.DELETE.OBJECT b.txt \"POST /sal-copy-dest?delete"), delete);
-        String deleteCopy = record(dest, " BATCH.DELETE.OBJECT copy.txt ");
+        String deleteCopy = matchingRecord(dest, " BATCH.DELETE.OBJECT copy.txt ");
         assertTrue(deleteCopy.contains(" BATCH.DELETE.OBJECT copy.txt \"POST /sal-copy-dest?delete"), deleteCopy);
     }
 
@@ -111,13 +114,11 @@ class S3ServerAccessLogsIntegrationTest {
                         + "</PartitionedPrefix></TargetObjectKeyFormat>");
 
         given().body("x").put("/sal-part-source/k").then().statusCode(200);
-        // Response-end capture can finish after the client receives the response.
-        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
-            accessLogs.deliver();
-            String key = only(keys("sal-part-target", "p/"));
-            assertTrue(key.matches("p/\\d{12}/us-east-1/sal-part-source/\\d{4}/\\d{2}/\\d{2}/"
-                    + "\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9A-F]{16}"), key);
-        });
+        awaitLines("sal-part-target", "p/", 1);
+
+        String key = only(keys("sal-part-target", "p/"));
+        assertTrue(key.matches("p/\\d{12}/us-east-1/sal-part-source/\\d{4}/\\d{2}/\\d{2}/"
+                + "\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9A-F]{16}"), key);
     }
 
     @Test
@@ -164,17 +165,20 @@ class S3ServerAccessLogsIntegrationTest {
     }
 
     private List<String> awaitLines(String bucket, String prefix, int count) {
-        return await().alias("delivered access records for " + prefix).atMost(Duration.ofSeconds(8)).until(() -> {
-            accessLogs.deliver();
-            return deliveredLines(bucket, prefix);
-        }, lines -> lines.size() == count);
+        List<String> records = await("access records in " + bucket + "/" + prefix).atMost(Duration.ofSeconds(8))
+                .until(() -> {
+                    accessLogs.deliver();
+                    return deliveredLines(bucket, prefix);
+                }, lines -> lines.size() >= count);
+        assertEquals(count, records.size(), records.toString());
+        return records;
     }
 
     private static List<String> deliveredLines(String bucket, String prefix) {
         return keys(bucket, prefix).stream().flatMap(key -> lines(bucket, key).stream()).toList();
     }
 
-    private static String record(List<String> lines, String operation) {
+    private static String matchingRecord(List<String> lines, String operation) {
         List<String> matching = lines.stream().filter(line -> line.contains(operation)).toList();
         assertEquals(1, matching.size(), lines.toString());
         return matching.get(0);
