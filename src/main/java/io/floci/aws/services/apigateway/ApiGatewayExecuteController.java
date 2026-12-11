@@ -52,6 +52,7 @@ import io.floci.aws.services.apigatewayv2.proxy.CloudMapInstanceResolver;
 import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpApiForwardedHeaders;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.services.apigatewayv2.proxy.PathTemplateResolver;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
 import io.floci.aws.services.apigatewayv2.websocket.ConnectionInfo;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
@@ -484,7 +485,7 @@ public class ApiGatewayExecuteController {
             }
             ExecuteApiSigV4Authorizer.CallerIdentity caller = signature.identity();
             String resource = AwsArnUtils.Arn.of("execute-api", apiOwner.region(), apiOwner.accountId(),
-                    apiId + "/" + stageName + "/" + method + "/@connections").toString();
+                    apiId + "/" + stageName + "/" + method + ExecuteApiResourceType.CONNECTIONS.prefix()).toString();
             if (callerCallAuthorizer.authorizeRequest(caller == null ? null : caller.accessKey(),
                     caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
                     "execute-api:ManageConnections", resource, AwsRegions.partitionFor(apiOwner.region()),
@@ -1168,10 +1169,24 @@ public class ApiGatewayExecuteController {
         pathMap.putAll(extractPathParams(resource.getPath(), path));
         pathMap.putAll(greedyPathParam(resource.getPath(), path));
 
-        String rawPath = rawStagelessPath(path, rawRequestPath(uriInfo));
+        String routedPath = rawRequestPath(uriInfo);
+        String rawPath = rawStagelessPath(path, routedPath);
         Map<String, String> rawPathMap = new LinkedHashMap<>();
         rawPathMap.putAll(extractPathParams(resource.getPath(), rawPath));
-        rawPathMap.putAll(greedyPathParam(resource.getPath(), rawPath));
+        Map<String, String> rawGreedyParams = greedyPathParam(resource.getPath(), rawPath);
+        rawPathMap.putAll(rawGreedyParams);
+        rawGreedyParams.forEach((name, rawValue) -> {
+            String receivedValue = restoreGreedyPathValue(routedPath, rawValue);
+            if (receivedValue.equals(rawValue)
+                    || !PathTemplateResolver.pathValueDecodesTo(rawValue, pathMap.get(name))) {
+                return;
+            }
+            String decodedReceivedValue = PathTemplateResolver.decodePathValue(receivedValue);
+            if (decodedReceivedValue != null) {
+                pathMap.put(name, decodedReceivedValue);
+                rawPathMap.put(name, receivedValue);
+            }
+        });
 
         HttpRequestParameters mapped = mapHttpRequestParameters(scope, integration, mappingContext,
                 pathMap, rawPathMap, multiValueHeaders, multiValueQuery);
@@ -5226,6 +5241,43 @@ public class ApiGatewayExecuteController {
     String rawRequestPath(UriInfo uriInfo) {
         String rewrittenPath = routeContext.rewrittenRequestPath();
         return rewrittenPath != null ? rewrittenPath : uriInfo.getRequestUri().getRawPath();
+    }
+
+    private String restoreGreedyPathValue(String routed, String rawValue) {
+        String received = routeContext.receivedPath();
+        if (routed == null || received == null || !received.contains("//")) {
+            return rawValue;
+        }
+
+        // The received path must match the routed suffix once RESTEasy's slash collapsing is applied.
+        // Use the already extracted value to locate its boundary, including the separator before it.
+        String collapsed = received.replaceAll("/{2,}", "/");
+        if (!routed.endsWith(collapsed)) {
+            return rawValue;
+        }
+        String suffix = "/" + rawValue;
+        int end = collapsed.length();
+        if (!collapsed.endsWith(suffix)) {
+            if (!collapsed.endsWith(suffix + "/")) {
+                return rawValue;
+            }
+            end--;  // The routed capture omitted the trailing slash.
+        }
+
+        int boundary = receivedPathOffset(received, end - suffix.length());
+        return received.substring(boundary + 1, receivedPathOffset(received, end));
+    }
+
+    private static int receivedPathOffset(String received, int collapsedOffset) {
+        int offset = 0;
+        for (int i = 0; i < collapsedOffset; i++) {
+            if (received.charAt(offset++) == '/') {
+                while (offset < received.length() && received.charAt(offset) == '/') {
+                    offset++;
+                }
+            }
+        }
+        return offset;
     }
 
     private String proxyTargetPath(String normalizedPath, UriInfo uriInfo, String stageName) {

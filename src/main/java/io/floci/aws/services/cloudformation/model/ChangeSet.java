@@ -61,6 +61,7 @@ public class ChangeSet {
     public String getIncludedTemplateBody() { return includedTemplateBody; }
     public void setIncludedTemplateBody(String includedTemplateBody) { this.includedTemplateBody = includedTemplateBody; }
 
+
     public String templateForExecution() {
         return includedTemplateBody != null ? includedTemplateBody : templateBody;
     }

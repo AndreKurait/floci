@@ -674,6 +674,40 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
+     * Fails an import whose integration names a path parameter by its greedy template spelling,
+     * {@code method.request.path.proxy+}, as a request parameter source or a cache key. The method
+     * stores that parameter as {@code method.request.path.proxy}, and AWS refuses both spellings with
+     * these messages, measured against real AWS. Without the check the mapping would import and
+     * resolve to nothing.
+     */
+    private static void rejectGreedySpellingInIntegration(String httpMethod, String path,
+                                                          Map<String, Object> integrationExt) {
+        String envelope = "Errors found during import:\n\tUnable to put integration on '" + httpMethod
+                + "' for resource at path '" + path + "': ";
+        if (integrationExt.get("requestParameters") instanceof Map<?, ?> parameters) {
+            for (Object source : parameters.values()) {
+                if (source instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException", envelope
+                            + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                            + "[Invalid mapping expression parameter specified: " + expression + "]", 400);
+                }
+            }
+        }
+        if (integrationExt.get("cacheKeyParameters") instanceof List<?> keys) {
+            for (Object key : keys) {
+                if (key instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException",
+                            envelope + "Invalid cache key parameter specified", 400);
+                }
+            }
+        }
+    }
+
+    private static boolean isGreedyPathSpelling(String expression) {
+        return expression.startsWith("method.request.path.") && expression.endsWith("+");
+    }
+
+    /**
      * Validates the names in a method's {@code requestParameters} map, which are of the form
      * {@code method.request.<location>.<name>}. A name may itself contain dots ({@code filter.a}),
      * so everything after the location prefix is the name. Keys that do not carry a recognised
@@ -3228,33 +3262,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 ApiGatewayResourceType.DOMAIN_NAME.prefix() + domainName).toString();
     }
 
-    /**
-     * The certificates the caller's custom domains (REST and HTTP APIs, edge-optimized and regional) use,
-     * each with the domain's ARN, for ACM's {@code InUseBy}.
-     */
-    public List<CertificateReference> acmCertificateReferences() {
-        List<CertificateReference> references = new ArrayList<>();
-        for (String key : domainStore.keys()) {
-            int separator = key.indexOf("::");
-            if (separator <= 0) {
-                continue;
-            }
-            String region = key.substring(0, separator);
-            domainStore.get(key).ifPresent(domain -> {
-                String domainArn = domainNameArn(region, domain.getDomainName());
-                addCertificateReference(references, domain.getCertificateArn(), domainArn);
-                addCertificateReference(references, domain.getRegionalCertificateArn(), domainArn);
-            });
-        }
-        return references;
-    }
-
-    private static void addCertificateReference(List<CertificateReference> references, String certificateArn,
-                                                String resourceArn) {
-        if (certificateArn != null && !certificateArn.isBlank()) {
-            references.add(new CertificateReference(certificateArn, resourceArn));
-        }
-    }
 
     public CustomDomain createDomainName(String region, Map<String, Object> request) {
         String domainName = (String) request.get("domainName");
@@ -3376,6 +3383,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
         return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
+    }
+
+    /**
+     * The ACM certificate each of the account's custom domain names serves for its current endpoint
+     * type, held by the domain, so ACM lists the domain in {@code InUseBy} and refuses to delete the
+     * certificate. A certificate left in the other endpoint type's field after a migration is not
+     * served, so it is not held. Reads the store without taking {@code domainNameLock}.
+     */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (String key : domainStore.keys()) {
+            int separator = key.indexOf("::");
+            if (separator <= 0) {
+                continue;
+            }
+            String region = key.substring(0, separator);
+            domainStore.get(key).ifPresent(domain -> {
+                String certificateArn = v2CertificateArn(domain);
+                if (certificateArn != null && !certificateArn.isBlank()) {
+                    references.add(new CertificateReference(certificateArn,
+                            domainNameArn(region, domain.getDomainName())));
+                }
+            });
+        }
+        return references;
     }
 
     public void deleteDomainName(String region, String domainName) {
@@ -4128,8 +4160,32 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
+     * The custom domain a request's {@code Host} names, by its regional hostname
+     * ({@code {domain}.regional.local}) or by its own name, a port and letter case ignored.
+     *
+     * @return the domain's routing scope if found, or null if no domain matches
+     */
+    public CustomDomainRoute findDomainByHost(String host) {
+        String hostname = stripPort(host);
+        CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
+        return domain != null ? domain : findDomainByName(hostname);
+    }
+
+    private static String stripPort(String host) {
+        int colonIndex = host.lastIndexOf(':');
+        if (colonIndex > 0) {
+            String maybePort = host.substring(colonIndex + 1);
+            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
+                return host.substring(0, colonIndex);
+            }
+        }
+        return host;
+    }
+
+    /**
      * Resolves a custom domain by its regionalDomainName (e.g., "my-domain.regional.local").
-     * Derives the domain name from the regionalDomainName and performs a key-based lookup.
+     * Derives the domain name from the regionalDomainName and performs a key-based lookup,
+     * letter case ignored as {@link #findDomainByName} ignores it.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
@@ -4140,14 +4196,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * Resolves data-plane ownership before the caller's account context is initialized.
-     * Management reads keep their account-scoped lookup.
+     * Management reads keep their account-scoped lookup. A host name is matched regardless of
+     * letter case, as DNS matches it, and the route carries the domain's name as stored.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainEntries(key -> key.endsWith(keySuffix));
+        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches = domainEntries(key -> key.regionMatches(
+                true, key.length() - keySuffix.length(), keySuffix, 0, keySuffix.length()));
+        if (matches.size() > 1) {
+            // Names that differ only in letter case are distinct domains to the management API.
+            List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> exact = matches.stream()
+                    .filter(entry -> entry.key().endsWith(keySuffix)).toList();
+            matches = exact.isEmpty() ? matches : exact;
+        }
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -4160,7 +4223,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (delimiter <= 0) {
             throw new IllegalStateException("Invalid custom domain storage key: " + entry.key());
         }
-        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter), domainName);
+        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter),
+                entry.key().substring(delimiter + 2));
     }
 
     /**
@@ -4181,10 +4245,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     private static String domainNameOfRegional(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
+        String suffix = ".regional.local";
+        int nameLength = regionalDomainName.length() - suffix.length();
+        if (nameLength <= 0 || !regionalDomainName.regionMatches(true, nameLength, suffix, 0, suffix.length())) {
             return null;
         }
-        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+        return regionalDomainName.substring(0, nameLength);
     }
 
     private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
@@ -4193,6 +4259,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return List.of();
         }
         return domainStore.scanAllAccountEntries(matchesKey);
+    }
+
+    /** Every API mapping of a custom domain, read in the domain owner's account. */
+    public List<BasePathMapping> domainMappings(CustomDomainRoute domain) {
+        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
+        return basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
     }
 
     /**
@@ -4204,9 +4276,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the matching BasePathMapping, or null if none matches
      */
     public BasePathMapping resolveBasePathMapping(CustomDomainRoute domain, String requestPath) {
-        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
-        List<BasePathMapping> allMappings =
-                basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
+        List<BasePathMapping> allMappings = domainMappings(domain);
 
         if (allMappings.isEmpty()) {
             return null;
@@ -5677,7 +5747,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 for (Map.Entry<PathItem.HttpMethod, Operation> opEntry : operations.entrySet()) {
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
-                        applyOperation(region, apiId, resourceId, httpMethod, opEntry.getValue(), openAPI,
+                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(), openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5699,7 +5769,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (anyMethodExt != null) {
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
-                        applyOperation(region, apiId, resourceId, "ANY", anyOperation, openAPI,
+                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5762,7 +5832,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 "paths.'" + path + "'.x-amazon-apigateway-any-method", result);
     }
 
-    private void applyOperation(String region, String apiId, String resourceId, String httpMethod,
+    private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
             Operation operation, OpenAPI openAPI, Map<String, String> schemeToAuthorizerId,
             Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
             Map<String, String> validatorNameToId,
@@ -5837,7 +5907,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String location = switch (param.getIn()) {
                     case "query" -> "method.request.querystring." + param.getName();
                     case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + param.getName();
+                    case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
                     default -> null;
                 };
                 if (location != null) {
@@ -5882,6 +5952,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         if (integrationExt != null) {
+            rejectGreedySpellingInIntegration(httpMethod, path, integrationExt);
             applyIntegration(region, apiId, resourceId, httpMethod, integrationExt);
         }
         if (operation.getResponses() != null) {
@@ -5897,6 +5968,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 putMethodResponse(region, apiId, resourceId, httpMethod, status, Map.of("responseParameters", headers));
             });
         }
+    }
+
+    /**
+     * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
+     * as {@code proxy}, and a definition that declares it by its template spelling, {@code proxy+},
+     * imports as {@code method.request.path.proxy}, measured against real AWS. AWS's own examples
+     * declare it as {@code proxy}. Only a name spelled like the greedy variable that ends {@code path},
+     * the one place AWS allows one, is read that way; any other name is kept, and a {@code +} in it
+     * fails the parameter-name check.
+     */
+    private static String pathParameterName(String declared, String path) {
+        if (declared != null && declared.length() > 1 && declared.endsWith("+")
+                && path.endsWith("/{" + declared + "}")) {
+            return declared.substring(0, declared.length() - 1);
+        }
+        return declared;
     }
 
     private static final String PARAMETER_REF_PREFIX = "#/components/parameters/";

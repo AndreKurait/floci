@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** Resource prefixes within an API's execute-api ARN. */
 public enum ExecuteApiResourceType implements ArnResourcePrefix {
-    AUTHORIZER("/authorizers/");
+    AUTHORIZER("/authorizers/"),
+    CONNECTIONS("/@connections");
 
     private final String prefix;
 

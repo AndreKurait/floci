@@ -21,7 +21,7 @@ public class ApiGatewayAcmCertificateReferences implements AcmCertificateReferen
         return service.acmCertificateReferences();
     }
 
-    /** A custom domain is served with Floci's own TLS certificate for its host, so there is nothing to refresh. */
+    /** A custom domain serves the TLS Floci issues for its host, not the ACM material, so there is nothing to refresh. */
     @Override
     public void certificateReimported(String certificateArn, String region) {
     }
