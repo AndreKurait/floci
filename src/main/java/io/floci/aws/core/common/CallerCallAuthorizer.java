@@ -80,8 +80,9 @@ public class CallerCallAuthorizer {
         return authorize(accessKey, account, callerArn, action, resourceArn, partition, context);
     }
 
-    private Decision authorize(String accessKey, String account, String callerArn, String action,
-                               String resourceArn, String partition, Map<String, List<String>> requestContext) {
+    /** Includes the resource conditions resolved from the verified endpoint's backend request. */
+    public Decision authorize(String accessKey, String account, String callerArn, String action,
+                              String resourceArn, String partition, Map<String, List<String>> requestContext) {
         if (!enforcementEnabled()) {
             return Decision.ALLOW;
         }

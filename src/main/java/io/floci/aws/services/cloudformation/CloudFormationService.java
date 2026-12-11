@@ -4988,6 +4988,11 @@ public class CloudFormationService implements ResourceProvider {
                 // Older retries could save the failed deployment itself. A legacy snapshot must identify different
                 // deployment inputs before it can supply previous properties, while explicit provenance takes priority.
                 if (hasStoredSnapshot && canReplayRollbackSnapshot(stack, previousState)) {
+                    if (previousState.storedByFailedUpdate() == null) {
+                        previousState = previousState.storedByTheFailedUpdate();
+                        stack.setUpdateRollbackSnapshot(previousState);
+                        persistStack(stack);
+                    }
                     PreviousDeployment previous = previousDeployment(stack, previousState, region, ownerAccount(stack), identity);
                     if (previous.engine() != null) {
                         deployment = new RollbackDeployment(previous, null, Map.of(), null, true);

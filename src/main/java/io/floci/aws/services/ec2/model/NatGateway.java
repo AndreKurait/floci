@@ -29,6 +29,9 @@ public class NatGateway {
     private String region;
     private List<NatGatewayAddress> natGatewayAddresses = new ArrayList<>();
     private List<Tag> tags = new ArrayList<>();
+    // The original request, independent of the gateway's current tags.
+    private List<String> requestParameters = new ArrayList<>();
+    private Map<String, String> requestTags = new LinkedHashMap<>();
 
     public NatGateway() {}
 
@@ -44,6 +47,8 @@ public class NatGateway {
         createTime = source.createTime;
         region = source.region;
         clientToken = source.clientToken;
+        requestParameters = new ArrayList<>(source.requestParameters);
+        requestTags = new LinkedHashMap<>(source.requestTags);
         creationAccountId = source.creationAccountId;
         creationAvailabilityZone = source.creationAvailabilityZone;
         source.creationParameters.forEach((name, values) ->
@@ -112,4 +117,10 @@ public class NatGateway {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public List<String> getRequestParameters() { return requestParameters; }
+    public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }
+
+    public Map<String, String> getRequestTags() { return requestTags; }
+    public void setRequestTags(Map<String, String> requestTags) { this.requestTags = new LinkedHashMap<>(requestTags); }
 }

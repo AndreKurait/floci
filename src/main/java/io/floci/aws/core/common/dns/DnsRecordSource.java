@@ -30,6 +30,12 @@ public interface DnsRecordSource {
                 : resolveAuthoritative(name, type, origin);
     }
 
+    /** Carries subnet-specific endpoint selection through recursive public target resolution. */
+    default Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress,
+                                                     DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        return resolveAuthoritative(name, type, listenerAddress, origin);
+    }
+
     /** A null origin identifies a query outside any known VPC. */
     default Optional<DnsAnswer> resolveAuthoritative(String name, int type, DnsClientVpcSource.ClientVpc origin) {
         return resolveAuthoritative(name, type);
@@ -114,6 +120,11 @@ public interface DnsRecordSource {
         return resolve(name, type);
     }
 
+    default Optional<DnsAnswer> resolve(String name, int type, DnsClientVpcSource.ClientVpc origin,
+                                        String clientAddress) {
+        return resolve(name, type, origin);
+    }
+
     /**
      * Answers only from zones scoped to {@code origin}'s VPC, such as Route 53 private hosted zones
      * associated with it, or empty. The embedded DNS server lets such an answer take precedence over
@@ -123,4 +134,10 @@ public interface DnsRecordSource {
     default Optional<DnsAnswer> resolvePrivate(String name, int type, DnsClientVpcSource.ClientVpc origin) {
         return Optional.empty();
     }
+
+    default Optional<DnsAnswer> resolvePrivate(String name, int type, DnsClientVpcSource.ClientVpc origin,
+                                               String clientAddress) {
+        return resolvePrivate(name, type, origin);
+    }
+
 }

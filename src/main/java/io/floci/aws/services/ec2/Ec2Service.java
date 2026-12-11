@@ -2522,6 +2522,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             resettingInstances = false;
         }
         synchronized (this) {
+            if (routerUpdatesPaused) {
+                allVpcPeeringConnections().forEach(this::updatePeeringRouter);
+                for (AccountAwareStorageBackend.AccountEntry<TransitGateway> entry
+                        : entriesOfEveryAccount(transitGateways)) {
+                    TransitGateway gateway = entry.value();
+                    updateTransitGatewayRouter(gateway.getRegion(), gateway.getTransitGatewayId());
+                }
+            }
             routerUpdatesPaused = false;
             Map<String, Runnable> deferred = new LinkedHashMap<>(deferredRouterUpdates);
             deferredRouterUpdates.clear();
@@ -19206,6 +19214,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         ensureDefaultResources(region);
+        List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
+        String connectivity = isSet(connectivityType) ? connectivityType : "public";
+        List<String> requestParameters = Arrays.asList(subnetId, allocationId, connectivity, privateIpAddress,
+                String.join(",", secondaryEips),
+                String.join(",", secondaryPrivateIpAddresses == null ? List.of() : secondaryPrivateIpAddresses),
+                secondaryPrivateIpAddressCount);
+        Map<String, String> requestTags = tagMap(natGatewayTags);
         Subnet subnet = requireSubnet(region, subnetId);
         if (!dryRun) {
             synchronized (privateIpAllocationLock) {
@@ -19216,7 +19231,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         boolean privateGateway = "private".equalsIgnoreCase(connectivityType);
-        List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
         if (dryRun) {
             if (isSet(allocationId)) {
                 getRequiredAddress(region, allocationId);
@@ -19266,9 +19280,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         natGateway.setSubnetId(subnetId);
         natGateway.setVpcId(subnet.getVpcId());
         natGateway.setAllocationId(allocationId);
-        natGateway.setConnectivityType(connectivityType != null && !connectivityType.isBlank() ? connectivityType : "public");
+        natGateway.setConnectivityType(connectivity);
         natGateway.setCreateTime(clock.instant());
         natGateway.setRegion(region);
+        natGateway.setRequestParameters(requestParameters);
+        natGateway.setRequestTags(requestTags);
         if (routing != null) {
             natGateway.setState("pending");
             if (!routing.hasInternetGateway(region, subnet.getVpcId())) {
