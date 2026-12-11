@@ -105,7 +105,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             + "with a different payload but with an idempotent token that was already used.";
     private static final String TOO_MANY_OPERATIONS = "Too many operations for a given subscriber.";
     private static final String CONDITION_FAILED = "The conditional request failed";
-    private static final String RESOURCE_ID_PREFIX = "bulk-operation/";
+    private static final String RESOURCE_ID_PREFIX = DynamoDbResourceType.BULK_OPERATION.prefix();
 
     private final DynamoDbService dynamoDbService;
     private final S3Service s3Service;

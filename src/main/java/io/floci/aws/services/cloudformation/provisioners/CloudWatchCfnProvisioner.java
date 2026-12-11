@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +22,7 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int ALARM_NAME_MAX_LENGTH = 255;
     private static final int DEFAULT_PERIOD_SECONDS = 60;
     private static final int DEFAULT_EVALUATION_PERIODS = 1;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final CloudWatchMetricsService cloudWatchMetricsService;
 
@@ -49,9 +53,23 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         alarm.setStatistic(ctx.resolveOptional(props, "Statistic"));
         alarm.setExtendedStatistic(ctx.resolveOptional(props, "ExtendedStatistic"));
         alarm.setEvaluateLowSampleCountPercentile(ctx.resolveOptional(props, "EvaluateLowSampleCountPercentile"));
+        if (alarm.getExtendedStatistic() != null && props.hasNonNull("Metrics")) {
+            throw new AwsException("InvalidParameterCombination",
+                    "ExtendedStatistic cannot be combined with Metrics.", 400);
+        }
+        if (props.hasNonNull("Metrics")) {
+            JsonNode queries = ctx.engine().resolveNode(props.get("Metrics"));
+            if (!queries.isArray()) {
+                throw new AwsException("InvalidParameterValue", "Metrics must be a list.", 400);
+            }
+            for (JsonNode query : queries) {
+                alarm.getMetrics().add(MAPPER.convertValue(query, AlarmMetricDataQuery.class));
+            }
+        }
         alarm.setUnit(ctx.resolveOptional(props, "Unit"));
         alarm.setComparisonOperator(ctx.resolveOptional(props, "ComparisonOperator"));
-        alarm.setPeriod(parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS));
+        alarm.setPeriod(alarm.getMetrics().isEmpty()
+                ? parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS) : null);
         alarm.setEvaluationPeriods(parseIntProp(props, "EvaluationPeriods", ctx, DEFAULT_EVALUATION_PERIODS));
         // Left null when the template omits it, for the same reason the request handlers do: an
         // alarm that never carried an M must not report one back through DescribeAlarms.

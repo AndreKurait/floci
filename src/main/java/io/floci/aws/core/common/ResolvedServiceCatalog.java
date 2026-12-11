@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
@@ -14,6 +15,7 @@ import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
 import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
+import io.floci.aws.services.backup.BackupFrameworkController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreController;
@@ -28,6 +30,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePol
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
 import io.floci.aws.services.cloudfront.CloudFrontController;
+import io.floci.aws.services.cloudfront.CloudFrontFunctionTestController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
@@ -56,6 +59,7 @@ import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.inspector2.Inspector2Controller;
+import io.floci.aws.services.inspectorscan.InspectorScanController;
 import io.floci.aws.services.iot.IotAuthorizerController;
 import io.floci.aws.services.iot.IotCommandController;
 import io.floci.aws.services.iot.IotController;
@@ -107,11 +111,13 @@ import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Controller;
 import io.floci.aws.services.resourcegroups.ResourceGroupsController;
 import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.services.rum.RumController;
+import io.floci.aws.services.s3.S3ControlController;
 import io.floci.aws.services.s3.S3Controller;
 import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.s3vectors.S3VectorsController;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeController;
 import io.floci.aws.services.scheduler.SchedulerController;
+import io.floci.aws.services.securityadmin.SecurityAdminController;
 import io.floci.aws.services.securityhub.SecurityHubController;
 import io.floci.aws.services.ses.SesAccountController;
 import io.floci.aws.services.ses.SesConfigurationSetController;
@@ -132,6 +138,8 @@ import io.floci.aws.services.ses.SesTemplateController;
 import io.floci.aws.services.ses.SesTenantController;
 import io.floci.aws.services.signer.SignerController;
 import io.floci.aws.services.signin.SigninController;
+import io.floci.aws.services.ssm.SsmDataChannelController;
+import io.floci.aws.services.ssm.SsmMessagesController;
 import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.floci.aws.services.ssoportal.SsoPortalController;
 import io.floci.aws.services.swf.model.SwfConstants;
@@ -143,6 +151,7 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -169,7 +178,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         5000L, AwsNamespaces.S3, ServiceProtocol.REST_XML,
                         protocols(ServiceProtocol.REST_XML),
                         // s3express: directory-bucket (S3 Express One Zone) clients sign with it
-                        Set.of(), Set.of("s3", "s3express"), Set.of(), Set.of(S3Controller.class)).withLegacyAuthorization(),
+                        Set.of(), Set.of("s3", "s3express"), Set.of(), Set.of(S3Controller.class, S3ControlController.class))
+                        .withRequiredRestAuthentication(Set.of(S3ControlController.class))
+                        .withLegacyAuthorization(),
                 descriptor("dynamodb", "dynamodb", config.services().dynamodb().enabled(), true,
                         "dynamodb", storageMode(config.storage().services().dynamodb().mode(), config.storage().mode()),
                         config.storage().services().dynamodb().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -202,12 +213,14 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 DurableExecutionController.class,
                                 LambdaMicrovmsController.class,
                                 LambdaNetworkConnectorsController.class,
-                                LambdaWebController.class)),
+                                LambdaWebController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("apigateway", "apigateway", config.services().apigateway().enabled(), true,
                         "apigateway", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("apigateway", "execute-api"), Set.of(),
-                        Set.of(ApiGatewayController.class)),
+                        Set.of(ApiGatewayController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("iam", "iam", config.services().iam().enabled(), true,
                         "iam", config.storage().mode(), 5000L, AwsNamespaces.IAM, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -215,11 +228,13 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("kafka", "msk", config.services().msk().enabled(), true,
                         "msk", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("kafka"), Set.of(), Set.of(MskController.class)),
+                        Set.of(), Set.of("kafka"), Set.of(), Set.of(MskController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("mq", "amazonmq", config.services().amazonmq().enabled(), true,
                         "amazonmq", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("mq"), Set.of(), Set.of(AmazonMqController.class)),
+                        Set.of(), Set.of("mq"), Set.of(), Set.of(AmazonMqController.class, AmazonMqConfigurationController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("sts", "iam", config.services().iam().enabled(), false,
                         null, null, 5000L, AwsNamespaces.STS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -237,7 +252,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("memorydb", "memorydb", config.services().memorydb().enabled(), true,
                         "memorydb", storageMode(config.storage().services().memorydb().mode(), config.storage().mode()),
                         config.storage().services().memorydb().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("AmazonMemoryDB."), Set.of("memorydb"), Set.of(), Set.of()),
                 descriptor("rds", "rds", config.services().rds().enabled(), true,
                         "rds", storageMode(config.storage().services().rds().mode(), config.storage().mode()),
@@ -248,11 +263,13 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.services().rds().enabled() && config.services().rdsData().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("rds-data"), Set.of(), Set.of(RdsDataController.class)),
+                        Set.of(), Set.of("rds-data"), Set.of(), Set.of(RdsDataController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("dsql", "dsql", config.services().dsql().enabled(), true,
                         "dsql", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("dsql"), Set.of(), Set.of(DsqlController.class)),
+                        Set.of(), Set.of("dsql"), Set.of(), Set.of(DsqlController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("neptune", "neptune", config.services().neptune().enabled(), true,
                         "neptune", storageMode(config.storage().services().neptune().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.RDS, ServiceProtocol.QUERY,
@@ -291,7 +308,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of(), Set.of("AWSEventsV2"), Set.of()),
                 descriptor("servicediscovery", "cloudmap", config.services().cloudmap().enabled(), true,
                         "cloudmap", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("Route53AutoNaming_v20170314."), Set.of("servicediscovery"), Set.of(), Set.of()),
                 descriptor("elasticmapreduce", "emr", config.services().emr().enabled(), true,
                         "emr", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -302,7 +319,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.storage().services().emrserverless().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("emr-serverless"), Set.of(),
-                        Set.of(EmrServerlessController.class)),
+                        Set.of(EmrServerlessController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("emr-containers", "emrcontainers", config.services().emrcontainers().enabled(), true,
                         "emrcontainers", storageMode(config.storage().services().emrcontainers().mode(), config.storage().mode()),
                         config.storage().services().emrcontainers().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
@@ -316,7 +334,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("scheduler", "scheduler", config.services().scheduler().enabled(), true,
                         "scheduler", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of(), Set.of("scheduler"), Set.of(), Set.of(SchedulerController.class)),
+                        Set.of(), Set.of("scheduler"), Set.of(), Set.of(SchedulerController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("logs", "cloudwatchlogs", config.services().cloudwatchlogs().enabled(), true,
                         "cloudwatchlogs", storageMode(config.storage().services().cloudwatchlogs().mode(), config.storage().mode()),
                         config.storage().services().cloudwatchlogs().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -396,6 +415,11 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         null, null, 5000L, null, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
                         Set.of(), Set.of("cloudformation"), Set.of(), Set.of()),
+                descriptor("acm-pca", "acm-pca", config.services().acmPca().enabled(), true,
+                        "acm-pca", storageMode(config.storage().services().acmPca().mode(), config.storage().mode()),
+                        config.storage().services().acmPca().flushIntervalMs(), null, ServiceProtocol.JSON,
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
+                        Set.of("ACMPrivateCA."), Set.of("acm-pca"), Set.of(), Set.of()),
                 descriptor("acm", "acm", config.services().acm().enabled(), true,
                         "acm", storageMode(config.storage().services().acm().mode(), config.storage().mode()),
                         config.storage().services().acm().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -427,13 +451,15 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 SesSendController.class,
                                 SesSuppressionController.class, SesTagController.class,
                                 SesTemplateController.class, SesImportJobController.class,
-                                SesTenantController.class)),
+                                SesTenantController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("es", "opensearch", config.services().opensearch().enabled(), true,
                         "opensearch", storageMode(config.storage().services().opensearch().mode(), config.storage().mode()),
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("es"), Set.of(),
-                        Set.of(OpenSearchController.class, ElasticsearchController.class)),
+                        Set.of(OpenSearchController.class, ElasticsearchController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("ec2", "ec2", config.services().ec2().enabled(), true,
                         "ec2", storageMode(config.storage().services().ec2().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.EC2, ServiceProtocol.QUERY,
@@ -448,12 +474,14 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "appconfig", storageMode(config.storage().services().appconfig().mode(), config.storage().mode()),
                         config.storage().services().appconfig().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("appconfig"), Set.of(), Set.of(AppConfigController.class)),
+                        Set.of(), Set.of("appconfig"), Set.of(), Set.of(AppConfigController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("appconfigdata", "appconfigdata", config.services().appconfigdata().enabled(), true,
                         "appconfigdata", storageMode(config.storage().services().appconfigdata().mode(), config.storage().mode()),
                         config.storage().services().appconfigdata().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("appconfigdata"), Set.of(), Set.of(AppConfigDataController.class)),
+                        Set.of(), Set.of("appconfigdata"), Set.of(), Set.of(AppConfigDataController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("ecr", "ecr", config.services().ecr().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -462,11 +490,12 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "resource-groups", storageMode(config.storage().services().resourceGroups().mode(), config.storage().mode()),
                         config.storage().services().resourceGroups().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("resource-groups"), Set.of(),
-                        Set.of(ResourceGroupsController.class)),
+                        Set.of(ResourceGroupsController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("tagging", "tagging", config.services().tagging().enabled(), true,
                         "tagging", storageMode(config.storage().services().tagging().mode(), config.storage().mode()),
                         config.storage().services().tagging().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("ResourceGroupsTaggingAPI_20170126."), Set.of("tagging"), Set.of(), Set.of()),
                 descriptor("bedrock", "bedrock", config.services().bedrock().enabled(), true,
                         "bedrock", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
@@ -493,7 +522,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("eks", "eks", config.services().eks().enabled(), true,
                         "eks", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("eks"), Set.of(), Set.of(EksController.class)),
+                        Set.of(), Set.of("eks"), Set.of(), Set.of(EksController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("mwaa", "mwaa", config.services().mwaa().enabled(), true,
                         "mwaa", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -504,11 +534,13 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         // double-registration technique as bedrock-runtime/bedrock above.
                         Set.of("airflow", "mwaa"),
                         Set.of(),
-                        Set.of(MwaaController.class)),
+                        Set.of(MwaaController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("pipes", "pipes", config.services().pipes().enabled(), true,
                         "pipes", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("pipes"), Set.of(), Set.of(PipesController.class)),
+                        Set.of(), Set.of("pipes"), Set.of(), Set.of(PipesController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("bedrock-agentcore-control", "bedrock-agentcore-control",
                         config.services().bedrockAgentCoreControl().enabled(), true,
                         "bedrockagentcore", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
@@ -518,7 +550,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 BedrockAgentCoreGatewayController.class, BedrockAgentCoreMemoryController.class,
                                 BedrockAgentCoreToolsController.class, BedrockAgentCoreGatewayRuleController.class,
                                 BedrockAgentCoreResourcePolicyController.class,
-                                BedrockAgentCoreHarnessController.class)),
+                                BedrockAgentCoreHarnessController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("bedrock-agentcore", "bedrock-agentcore",
                         config.services().bedrockAgentCore().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
@@ -540,29 +573,42 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("codebuild", "codebuild", config.services().codebuild().enabled(), true,
                         "codebuild", storageMode(config.storage().services().codebuild().mode(), config.storage().mode()),
                         config.storage().services().codebuild().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("CodeBuild_20161006."), Set.of("codebuild"), Set.of(), Set.of()),
                 descriptor("batch", "batch", config.services().batch().enabled(), true,
                         "batch", storageMode(config.storage().services().batch().mode(), config.storage().mode()),
                         config.storage().services().batch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("batch"), Set.of(), Set.of(BatchController.class)),
+                        Set.of(), Set.of("batch"), Set.of(), Set.of(BatchController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("sagemaker", "sagemaker", config.services().sagemaker().enabled(), true,
                         "sagemaker", storageMode(config.storage().services().sagemaker().mode(), config.storage().mode()),
                         config.storage().services().sagemaker().flushIntervalMs(), null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON, ServiceProtocol.REST_JSON),
                         Set.of("SageMaker."), Set.of("sagemaker", "runtime.sagemaker"), Set.of(),
-                        Set.of(SageMakerRuntimeController.class)),
+                        Set.of(SageMakerRuntimeController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("codedeploy", "codedeploy", config.services().codedeploy().enabled(), true,
                         "codedeploy", storageMode(config.storage().services().codedeploy().mode(), config.storage().mode()),
                         config.storage().services().codedeploy().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("CodeDeploy_20141006."), Set.of("codedeploy"), Set.of(), Set.of()),
+                descriptor("codedeploy-commands", "codedeploy-commands", config.services().codedeploy().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.JSON,
+                        protocols(ServiceProtocol.JSON),
+                        Set.of("CodeDeployCommandService_v20141006."), Set.of("codedeploy-commands"),
+                        Set.of(), Set.of()),
+                descriptor("codedeploy-commands-secure", "codedeploy-commands-secure",
+                        config.services().codedeploy().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.JSON,
+                        protocols(ServiceProtocol.JSON),
+                        Set.of("CodeDeployCommandService."), Set.of("codedeploy-commands-secure"),
+                        Set.of(), Set.of()),
                 descriptor("codepipeline", "codepipeline", config.services().codepipeline().enabled(), true,
                         "codepipeline",
                         storageMode(config.storage().services().codepipeline().mode(), config.storage().mode()),
                         config.storage().services().codepipeline().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("CodePipeline_20150709."), Set.of("codepipeline"), Set.of(), Set.of()),
                 descriptor("servicequotas", "servicequotas", config.services().servicequotas().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
@@ -572,7 +618,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("ram"), Set.of(),
-                        Set.of(RamController.class)),
+                        Set.of(RamController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("config", "configservice", config.services().configservice().enabled(), true,
                         "config", storageMode(config.storage().services().config().mode(), config.storage().mode()),
                         config.storage().services().config().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -607,11 +654,13 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("sso-oauth"), Set.of(), Set.of(SsoOidcController.class)),
                 descriptor("macie2", "macie2", config.services().macie2().enabled(), true,
                         "macie2", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(), Set.of(MacieController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(), Set.of(MacieController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("kinesisvideo", "kinesisvideo", config.services().kinesisvideo().enabled(), true,
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
-                        Set.of(KinesisVideoController.class)),
+                        Set.of(KinesisVideoController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("observabilityadmin", "observabilityadmin",
                         config.services().observabilityadmin().enabled(), true, "observabilityadmin",
                         config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
@@ -619,10 +668,12 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(ObservabilityAdminController.class)),
                 descriptor("account", "account", config.services().account().enabled(), true,
                         "account", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("access-analyzer", "accessanalyzer", config.services().accessanalyzer().enabled(), true,
                         "accessanalyzer", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("access-analyzer"), Set.of(), Set.of(AccessAnalyzerController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("access-analyzer"), Set.of(), Set.of(AccessAnalyzerController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("identitystore", "identitystore", config.services().identitystore().enabled(), true,
                         "identitystore", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON), Set.of("AWSIdentityStore."), Set.of("identitystore"), Set.of(), Set.of()),
@@ -631,13 +682,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.JSON), Set.of("AWSBudgetServiceGateway."), Set.of("budgets"), Set.of(), Set.of()),
                 descriptor("detective", "detective", config.services().detective().enabled(), true,
                         "detective", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("detective"), Set.of(), Set.of(DetectiveController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("detective"), Set.of(), Set.of(DetectiveController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("inspector2", "inspector2", config.services().inspector2().enabled(), true,
                         "inspector2", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector2"), Set.of(), Set.of(Inspector2Controller.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector2"), Set.of(), Set.of(Inspector2Controller.class))
+                        .withRequiredRestAuthentication(),
+                descriptor("inspector-scan", "inspector-scan", config.services().inspectorScan().enabled(), true,
+                        null, null, 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector-scan"), Set.of(),
+                        Set.of(InspectorScanController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("securityhub", "securityhub", config.services().securityhub().enabled(), true,
                         "securityhub", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(), Set.of(SecurityHubController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(), Set.of(SecurityHubController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("autoscaling", "autoscaling", config.services().autoscaling().enabled(), true,
                         "autoscaling", config.storage().mode(), 5000L, AwsNamespaces.AUTOSCALING, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -660,7 +719,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "backup", storageMode(config.storage().services().backup().mode(), config.storage().mode()),
                         config.storage().services().backup().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("backup"), Set.of(), Set.of(BackupController.class)),
+                        Set.of(), Set.of("backup"), Set.of(), Set.of(BackupController.class, BackupFrameworkController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("resource-explorer-2", "resourceexplorer2",
                         config.services().resourceexplorer2().enabled(), true,
                         "resourceexplorer2",
@@ -669,21 +729,23 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("resource-explorer-2"), Set.of(),
-                        Set.of(ResourceExplorer2Controller.class)),
+                        Set.of(ResourceExplorer2Controller.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("fis", "fis", config.services().fis().enabled(), true,
                         "fis", storageMode(config.storage().services().fis().mode(), config.storage().mode()),
                         config.storage().services().fis().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("fis"), Set.of(), Set.of(FisController.class)),
+                        Set.of(), Set.of("fis"), Set.of(), Set.of(FisController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("ec2messages", "ec2messages", config.services().ssm().enabled(), false,
                         null, null, 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of("AmazonSSMMessageDeliveryService.", "EC2WindowsMessageDeliveryService."),
-                        Set.of("ec2messages"), Set.of(), Set.of()),
-                descriptor("ssmmessages", "ssmmessages", config.services().ssm().enabled(), false,
-                        null, null, 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("ssmmessages"), Set.of(), Set.of()),
+                        Set.of("AmazonSSMMessageDeliveryService.", "EC2WindowsMessageDeliveryService."), Set.of("ec2messages"), Set.of(), Set.of()),
+                descriptor("ssmmessages", "ssm", config.services().ssm().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.REST_XML,
+                        protocols(ServiceProtocol.REST_XML),
+                        Set.of(), Set.of("ssmmessages"), Set.of(), Set.of(SsmMessagesController.class, SsmDataChannelController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("ec2-instance-connect", "ec2-instance-connect", config.services().ec2instanceconnect().enabled(), false,
                         null, null, 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -695,14 +757,15 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("route53", "route53", config.services().route53().enabled(), true,
                         "route53", config.storage().mode(), 5000L, AwsNamespaces.ROUTE53, ServiceProtocol.REST_XML,
                         protocols(ServiceProtocol.REST_XML),
-                        Set.of(), Set.of("route53"), Set.of(), Set.of(Route53Controller.class)),
+                        Set.of(), Set.of("route53"), Set.of(), Set.of(Route53Controller.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("textract", "textract", config.services().textract().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("Textract."), Set.of("textract"), Set.of(), Set.of()),
                 descriptor("comprehend", "comprehend", config.services().comprehend().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("Comprehend_20171127."), Set.of("comprehend"), Set.of(), Set.of()),
                 descriptor("rekognition", "rekognition", config.services().rekognition().enabled(), true,
                         "rekognition", storageMode(config.storage().services().rekognition().mode(), config.storage().mode()),
@@ -716,11 +779,11 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("transcribe", "transcribe", config.services().transcribe().enabled(), true,
                         "transcribe", storageMode(config.storage().services().transcribe().mode(), config.storage().mode()),
                         config.storage().services().transcribe().flushIntervalMs(), null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("Transcribe."), Set.of("transcribe"), Set.of(), Set.of()),
                 descriptor("translate", "translate", config.services().translate().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("AWSShineFrontendService_20170701."), Set.of("translate"), Set.of(), Set.of()),
                 descriptor("ce", "ce", config.services().ce().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.JSON,
@@ -747,36 +810,42 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("oam", "oam", config.services().oam().enabled(), true,
                         "oam", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("oam"), Set.of(), Set.of(OamController.class)),
+                        Set.of(), Set.of("oam"), Set.of(), Set.of(OamController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("cloudfront", "cloudfront", config.services().cloudfront().enabled(), true,
                         "cloudfront", storageMode(config.storage().services().cloudfront().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.CLOUDFRONT, ServiceProtocol.REST_XML,
                         protocols(ServiceProtocol.REST_XML),
                         Set.of(), Set.of("cloudfront"), Set.of(),
-                        Set.of(CloudFrontController.class, CloudFrontServingController.class)),
+                        Set.of(CloudFrontController.class, CloudFrontServingController.class, CloudFrontFunctionTestController.class))
+                        .withRequiredRestAuthentication(Set.of(CloudFrontController.class, CloudFrontFunctionTestController.class)),
                 descriptor("cloudfront-keyvaluestore", "cloudfront-keyvaluestore",
                         config.services().cloudfront().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("cloudfront-keyvaluestore"), Set.of(),
-                        Set.of(CloudFrontKeyValueStoreController.class)),
+                        Set.of(CloudFrontKeyValueStoreController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("appsync", "appsync", config.services().appsync().enabled(), true,
                         "appsync", storageMode(config.storage().services().appsync().mode(), config.storage().mode()),
                         config.storage().services().appsync().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("appsync"), Set.of(), Set.of(AppSyncController.class,
-                                AppSyncExecutionController.class)),
+                                AppSyncExecutionController.class))
+                        .withRequiredRestAuthentication(Set.of(AppSyncController.class)),
                 descriptor("s3vectors", "s3vectors", config.services().s3vectors().enabled(), true,
                         "s3vectors", storageMode(config.storage().services().s3vectors().mode(), config.storage().mode()),
                         config.storage().services().s3vectors().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("s3vectors"), Set.of(), Set.of(S3VectorsController.class)),
+                        Set.of(), Set.of("s3vectors"), Set.of(), Set.of(S3VectorsController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("s3tables", "s3tables", config.services().s3tables().enabled(), true,
                         "s3tables", storageMode(config.storage().services().s3tables().mode(), config.storage().mode()),
                         config.storage().services().s3tables().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("s3tables"), Set.of(),
-                        Set.of(S3TablesController.class, S3TablesIcebergController.class)),
+                        Set.of(S3TablesController.class, S3TablesIcebergController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("iot", "iot", config.services().iot().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -789,14 +858,18 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
                                 IotLoggingController.class, IotPackageController.class,
                                 IotDynamicThingGroupController.class, IotJobTemplateController.class,
-                                IotCommandController.class)),
+                                IotCommandController.class))
+                        .withRequiredRestAuthentication()
+                        .withEndpointOwnedRestMethods(Map.of(IotController.class, Set.of(
+                                "listJobExecutionsForThing", "describeJobExecution",
+                                "startNextPendingJobExecution", "updateJobExecution"))),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("iotdata"), Set.of(), Set.of(IotDataController.class)),
                 descriptor("cloudhsmv2", "cloudhsmv2", config.services().cloudhsmv2().enabled(), true,
                         "cloudhsmv2", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("BaldrApiService."), Set.of("cloudhsm"), Set.of(), Set.of()),
                 descriptor("organizations", "organizations", config.services().organizations().enabled(), true,
                         "organizations", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -806,13 +879,15 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "rum", storageMode(config.storage().services().rum().mode(), config.storage().mode()),
                         config.storage().services().rum().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("rum"), Set.of(), Set.of(RumController.class)),
+                        Set.of(), Set.of("rum"), Set.of(), Set.of(RumController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("guardduty", "guardduty", config.services().guardduty().enabled(), true,
                         "guardduty",
                         storageMode(config.storage().services().guardduty().mode(), config.storage().mode()),
                         config.storage().services().guardduty().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("guardduty"), Set.of(), Set.of(GuardDutyController.class)),
+                        Set.of(), Set.of("guardduty"), Set.of(), Set.of(GuardDutyController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("route53resolver", "route53resolver", config.services().route53resolver().enabled(), true,
                         "route53resolver", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -821,13 +896,15 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "connect", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("connect"), Set.of(),
-                        Set.of(ConnectController.class)),
+                        Set.of(ConnectController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("app-integrations", "appintegrations",
                         config.services().appintegrations().enabled(), true,
                         "appintegrations", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("app-integrations"), Set.of(),
-                        Set.of(AppIntegrationsController.class)),
+                        Set.of(AppIntegrationsController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -835,7 +912,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("dlm", "dlm", config.services().dlm().enabled(), true,
                         "dlm", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("dlm"), Set.of(), Set.of(DlmController.class)),
+                        Set.of(), Set.of("dlm"), Set.of(), Set.of(DlmController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("signer", "signer", config.services().signer().enabled(), true,
                         "signer", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -855,54 +933,61 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 // the SDK sends, not the service name.
                 descriptor("datasync", "datasync", config.services().datasync().enabled(), true,
                         "datasync", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("FmrsService."), Set.of("datasync"), Set.of(), Set.of()),
                 descriptor("network-firewall", "networkfirewall", config.services().networkfirewall().enabled(), true,
                         "networkfirewall", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("NetworkFirewall_20201112."), Set.of("network-firewall"), Set.of(), Set.of()),
                 descriptor("servicecatalog", "servicecatalog", config.services().servicecatalog().enabled(), true,
                         "servicecatalog", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("AWS242ServiceCatalogService."), Set.of("servicecatalog"), Set.of(), Set.of()),
                 descriptor("controlcatalog", "controlcatalog", config.services().controlcatalog().enabled(), true,
                         "controlcatalog", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("controlcatalog"), Set.of(), Set.of(ControlCatalogController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("controlcatalog"), Set.of(), Set.of(ControlCatalogController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("controltower", "controltower", config.services().controltower().enabled(), true,
                         "controltower", storageMode(config.storage().services().controltower().mode(), config.storage().mode()),
                         config.storage().services().controltower().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("controltower"), Set.of(), Set.of(ControlTowerController.class, ControlTowerControlController.class)),
+                        Set.of(), Set.of("controltower"), Set.of(), Set.of(ControlTowerController.class, ControlTowerControlController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("aps", "aps", config.services().aps().enabled(), true,
                         "aps", storageMode(config.storage().services().aps().mode(), config.storage().mode()),
                         config.storage().services().aps().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("aps"), Set.of(), Set.of(ApsController.class)),
+                        Set.of(), Set.of("aps"), Set.of(), Set.of(ApsController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("lakeformation", "lakeformation", config.services().lakeformation().enabled(), true,
                         "lakeformation",
                         storageMode(config.storage().services().lakeformation().mode(), config.storage().mode()),
                         config.storage().services().lakeformation().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("lakeformation"), Set.of(), Set.of(LakeFormationController.class)),
+                        Set.of(), Set.of("lakeformation"), Set.of(), Set.of(LakeFormationController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("efs", "efs", config.services().efs().enabled(), true,
                         "efs",
                         storageMode(config.storage().services().efs().mode(), config.storage().mode()),
                         config.storage().services().efs().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("elasticfilesystem"), Set.of(), Set.of(EfsController.class)),
+                        Set.of(), Set.of("elasticfilesystem"), Set.of(), Set.of(EfsController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("codeguru-reviewer", "codegurureviewer",
                         config.services().codegurureviewer().enabled(), true,
                         "codegurureviewer", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("codeguru-reviewer"), Set.of(),
-                        Set.of(CodeGuruReviewerController.class)),
+                        Set.of(CodeGuruReviewerController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("codeartifact", "codeartifact", config.services().codeartifact().enabled(), true,
                         "codeartifact", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("codeartifact"), Set.of(),
                         Set.of(CodeArtifactController.class,
                                 CodeArtifactMavenController.class,
-                                CodeArtifactPypiController.class)),
+                                CodeArtifactPypiController.class))
+                        .withRequiredRestAuthentication(Set.of(CodeArtifactController.class)),
                 descriptor("verifiedpermissions", "verifiedpermissions", config.services().verifiedpermissions().enabled(), true,
                         "verifiedpermissions", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -915,7 +1000,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "marketplace", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON, ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("AWSMPCommerceService_v20200301.", "AWSMPEntitlementService.", "AWSMPMeteringService."), Set.of("aws-marketplace"), Set.of("AWS Marketplace Entitlement Service"),
-                        Set.of(MarketplaceCatalogController.class, MarketplaceDeploymentController.class, MarketplaceReportingController.class, MarketplaceDiscoveryController.class)),
+                        Set.of(MarketplaceCatalogController.class, MarketplaceDeploymentController.class, MarketplaceReportingController.class, MarketplaceDiscoveryController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("dms", "dms", config.services().dms().enabled(), true,
                         "dms", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -964,6 +1050,20 @@ public class ResolvedServiceCatalog implements StorageCatalog {
      */
     public String canonicalCredentialScope(String credentialScope) {
         return IamAuthorizedActions.namespaceOf(credentialScope);
+    }
+
+    /** S3 Control uses a different XML namespace from the S3 service that owns its storage. */
+    public String restAuthenticationXmlNamespace(Class<?> resourceClass) {
+        if (resourceClass == S3ControlController.class) {
+            return AwsNamespaces.S3_CONTROL;
+        }
+        return catalog.byResourceClass(resourceClass).map(ServiceDescriptor::xmlNamespace).orElse(null);
+    }
+
+    /** Shared management dispatchers have no single service owner; their operations require credentials. */
+    public boolean sharedRestRouteRequiresCredentials(Class<?> resourceClass) {
+        return resourceClass == SharedTagsController.class || resourceClass == V1TagsController.class
+                || resourceClass == SecurityAdminController.class;
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
