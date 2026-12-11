@@ -387,7 +387,7 @@ def test_api_gateway_regional_zones_resolve_the_region_by_its_description():
         r.parse_apigateway_regional_zones(west_only, PARTITIONS)
 
 
-@pytest.mark.parametrize("ending", [" |", " |  ", " |\r\n", "\r\n"])
+@pytest.mark.parametrize("ending", [" |", " |  ", " |\n", " |\r\n", "\r\n"])
 def test_api_gateway_endpoint_table_accepts_markdown_row_endings(ending):
     table = "| US East | us-east-1 | execute-api.us-east-1.amazonaws.com | HTTPS | Z1UJRXOUMOOFQ8" + ending
     assert r.parse_apigateway_endpoint_zones(table) == {"us-east-1": "Z1UJRXOUMOOFQ8"}

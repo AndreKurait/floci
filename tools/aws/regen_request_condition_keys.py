@@ -53,6 +53,8 @@ it. Two readings say which, and where:
     the `guardrailConfig` of the others. Converse and ConverseStream, which AWS authorizes as InvokeModel and
     InvokeModelWithResponseStream, carry it apart, so the table gives their members under their own names.
 
+- `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
+
 The table comes from two sources:
 
 - AWS's Service Reference for each namespace, which gives each action's condition keys, for the action and
@@ -256,6 +258,11 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
+# Account's key names the target Region, while its API member is RegionName.
+# Preserve this supported mapping alongside the generic same-name resolver.
+SERVICES["account"] = {"models": {"account:TargetRegion": "account"},
+                       "request": {"account:TargetRegion": "RegionName"},
+                       "stored": (), "operations": {}, "omitted": {}, "vendored": frozenset()}
 NO_SERVICE = {"request": {}, "stored": ()}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
