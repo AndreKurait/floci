@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -24,6 +25,8 @@ import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -114,15 +117,19 @@ public class LambdaWebService implements Resettable {
     private static final Pattern FUNCTION_NAME = Pattern.compile("(?![-_])[a-zA-Z0-9_-]{2,64}(?<![-_])");
     private static final Pattern REVISION_ID = Pattern.compile("rev-[a-z0-9]{5}");
     private static final Pattern WEB_FUNCTION_ARN = Pattern.compile(
-            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):web-function/([^/]+)(?:/(revision|endpoint)/([^/]+))?");
-    static final Pattern RESOURCE_ARN = Pattern.compile("arn:[^:]+:lambda:[^:]+:\\d{12}:web-function/[^/]+");
+            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/("
+                    + LambdaResourceType.WEB_REVISION.prefix().replace("/", "") + "|"
+                    + LambdaResourceType.WEB_ENDPOINT.prefix().replace("/", "") + ")/([^/]+))?");
+    static final Pattern RESOURCE_ARN = Pattern.compile(
+            "arn:[^:]+:lambda:[^:]+:\\d{12}:" + LambdaResourceType.WEB_FUNCTION.prefix() + "[^/]+");
     static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:" + IamResourceType.ROLE.prefix() + "[a-zA-Z0-9+=,.@_/-]+");
     static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:key/[a-z0-9-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:" + KmsResourceType.KEY.prefix() + "[a-z0-9-]+");
     /** The model's pattern, which AWS quotes. An unknown partition passes it and fails a later check. */
     static final Pattern NETWORK_CONNECTOR_ARN = Pattern.compile(
-            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+");
+            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:" + LambdaResourceType.NETWORK_CONNECTOR.prefix()
+                    + "[a-zA-Z0-9_-]+:[0-9]+");
     private static final Pattern CONNECTOR_VERSION = Pattern.compile("[1-9][0-9]*");
     static final Pattern S3_BUCKET = Pattern.compile("([a-z0-9][a-z0-9\\.\\-]{1,61}[a-z0-9])");
     static final Pattern RUNTIME = Pattern.compile("[a-z][a-z0-9]*(\\.[a-z0-9]+)*");
@@ -707,7 +714,7 @@ public class LambdaWebService implements Resettable {
         } while (fn.revisions.containsKey(revisionId));
         revision.revisionId = revisionId;
         revision.functionArn = fn.functionArn;
-        revision.revisionArn = fn.functionArn + "/revision/" + revisionId;
+        revision.revisionArn = fn.functionArn + LambdaResourceType.WEB_REVISION.resource(revisionId);
         revision.createdAt = now();
         return revision;
     }
@@ -1146,7 +1153,7 @@ public class LambdaWebService implements Resettable {
             throw new AwsException("ServiceQuotaExceededException", "The function " + fn.functionArn
                     + " has reached the maxEndpointsPerFunction quota of " + MAX_ENDPOINTS_PER_FUNCTION + ".", 402);
         }
-        endpoint.endpointArn = fn.functionArn + "/endpoint/" + endpoint.endpointName;
+        endpoint.endpointArn = fn.functionArn + LambdaResourceType.WEB_ENDPOINT.resource(endpoint.endpointName);
         endpoint.functionArn = fn.functionArn;
         String host = URI.create(config.effectiveBaseUrl()).getAuthority();
         if ("MultiRegion".equals(endpoint.endpointType)) {
@@ -1812,7 +1819,7 @@ public class LambdaWebService implements Resettable {
         String id = revisionIdOrArn;
         Matcher arn = revisionIdOrArn == null ? null : WEB_FUNCTION_ARN.matcher(revisionIdOrArn);
         if (arn != null && arn.matches()) {
-            if (!"revision".equals(arn.group(4))) {
+            if (!LambdaResourceType.WEB_REVISION.prefix().equals("/" + arn.group(4) + "/")) {
                 throw invalidRevisionId(revisionIdOrArn);
             }
             requireOwn(region, arn, revisionIdOrArn, action);
@@ -1830,7 +1837,7 @@ public class LambdaWebService implements Resettable {
         if (arn == null || !arn.matches()) {
             return endpointNameOrArn;
         }
-        if (!"endpoint".equals(arn.group(4))) {
+        if (!LambdaResourceType.WEB_ENDPOINT.prefix().equals("/" + arn.group(4) + "/")) {
             throw new AwsException("ValidationException", "Invalid endpoint name or ARN '" + endpointNameOrArn + "'", 400);
         }
         requireOwn(region, arn, endpointNameOrArn, action);
@@ -1844,7 +1851,7 @@ public class LambdaWebService implements Resettable {
         }
         String callerAccount = regionResolver.getAccountId();
         if (!callerAccount.equals(arn.group(2))) {
-            String user = regionResolver.buildGlobalArn("iam", callerAccount, "user/" + accessKeyId());
+            String user = regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.USER.prefix() + accessKeyId());
             throw new AwsException("AccessDeniedException", AccessDeniedMessages.notAuthorized(user, "lambda:" + action,
                     givenArn, PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:" + action)), 403);
         }
@@ -1873,7 +1880,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private String functionArn(String region, String accountId, String functionName) {
-        return regionResolver.buildArn("lambda", region, accountId, "web-function/" + functionName);
+        return regionResolver.buildArn("lambda", region, accountId, LambdaResourceType.WEB_FUNCTION.prefix() + functionName);
     }
 
     /** A deep copy, so a caller never holds the stored object a later request mutates. */

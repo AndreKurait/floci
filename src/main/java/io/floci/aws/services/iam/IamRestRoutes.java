@@ -73,6 +73,7 @@ final class IamRestRoutes {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern LABEL = Pattern.compile("\\{[^}]+}");
     private static final Pattern GREEDY = Pattern.compile("\\{[^}]+\\+}");
+    private static final Pattern MATRIX_PARAMETERS = Pattern.compile(";[^/]*");
     private static final String MATRIX = "(?:;[^/]*)?";
     /** What joins a model's name and an older API version of it in the key the generated tables give that version. */
     private static final String VERSION_MARK = "@";
@@ -149,7 +150,8 @@ final class IamRestRoutes {
             if (labels.isEmpty() || labels.size() != routed.size()) {
                 return Map.of();
             }
-            String decoded = URLDecoder.decode(requestPath.replace("+", "%2B"), StandardCharsets.UTF_8);
+            String decoded = URLDecoder.decode(MATRIX_PARAMETERS.matcher(requestPath).replaceAll("")
+                    .replace("+", "%2B"), StandardCharsets.UTF_8);
             return assigned(decoded, routed, new ArrayList<>(), new boolean[routed.size()]);
         }
 
@@ -343,9 +345,12 @@ final class IamRestRoutes {
     Optional<Match> match(String scope, String method, String path, MultivaluedMap<String, String> query,
                           boolean movedUnderPrefix, MultivaluedMap<String, String> headers, Collection<String> routed) {
         String requestPath = IamActionRegistry.withoutTrailingSlash(path);
-        Optional<Match> match = best(scope, method, requestPath, query, false, headers, routed, false);
-        return match.isPresent() ? match : best(scope, method, requestPath, query, true, headers, routed,
-                !movedUnderPrefix);
+        Ranked ranked = selected(scope, method, requestPath, query, movedUnderPrefix, headers, routed);
+        Route best = ranked.best();
+        return best == null ? Optional.empty()
+                : Optional.of(new Match(best.operation(), ranked.labels() != null ? ranked.labels()
+                        : best.labelValues(requestPath, ranked.spanned()), best.located(), best.documented(),
+                        best.companions(), best.model(), best.apiVersion(), best.modelKey()));
     }
 
     /**
@@ -369,15 +374,17 @@ final class IamRestRoutes {
                 .findFirst();
     }
 
-    private Optional<Match> best(String scope, String method, String requestPath, MultivaluedMap<String, String> query,
-                                 boolean spanned, MultivaluedMap<String, String> headers, Collection<String> routed,
-                                 boolean routedOnly) {
-        Ranked ranked = ranked(scope, method, requestPath, query, spanned, headers, routed, routedOnly);
-        Route best = ranked.best();
-        return best == null ? Optional.empty()
-                : Optional.of(new Match(best.operation(), ranked.labels() != null ? ranked.labels()
-                        : best.labelValues(requestPath, spanned), best.located(), best.documented(), best.companions(),
-                        best.model(), best.apiVersion(), best.modelKey()));
+    private Ranked selected(String scope, String method, String requestPath, MultivaluedMap<String, String> query,
+                            boolean movedUnderPrefix, MultivaluedMap<String, String> headers, Collection<String> routed) {
+        Ranked single = ranked(scope, method, requestPath, query, false, headers, routed, false);
+        if (!routed.isEmpty() && single.labels() == null) {
+            Ranked agreeing = ranked(scope, method, requestPath, query, true, headers, routed, true);
+            if (agreeing.best() != null) {
+                return agreeing;
+            }
+        }
+        return single.best() != null ? single
+                : ranked(scope, method, requestPath, query, true, headers, routed, !movedUnderPrefix);
     }
 
     /**
@@ -397,17 +404,14 @@ final class IamRestRoutes {
     boolean ambiguous(String scope, String method, String path, MultivaluedMap<String, String> query,
                       boolean movedUnderPrefix, MultivaluedMap<String, String> headers, Collection<String> routed) {
         String requestPath = IamActionRegistry.withoutTrailingSlash(path);
-        Ranked ranked = ranked(scope, method, requestPath, query, false, headers, routed, false);
-        return ranked.best() == null
-                ? ranked(scope, method, requestPath, query, true, headers, routed, !movedUnderPrefix).tied()
-                : ranked.tied();
+        return selected(scope, method, requestPath, query, movedUnderPrefix, headers, routed).tied();
     }
 
     /**
      * The route a request matches that outranks the others it matches, whether another operation's ties it, and the
      * values of its labels when they are the router's ({@code null} otherwise).
      */
-    private record Ranked(Route best, boolean tied, Map<String, String> labels) {
+    private record Ranked(Route best, boolean tied, Map<String, String> labels, boolean spanned) {
     }
 
     /**
@@ -445,7 +449,7 @@ final class IamRestRoutes {
         Route winner = best;
         boolean tied = winner != null && matching.stream().anyMatch(route -> route != winner
                 && !winner.outranks(route) && !winner.operation().equals(route.operation()));
-        return new Ranked(best, tied, winner == null ? null : agreeing.get(winner));
+        return new Ranked(best, tied, winner == null ? null : agreeing.get(winner), spanned);
     }
 
     /** The modelled denial status, or the existing protocol default when the model declares none. */

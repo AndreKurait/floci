@@ -69,6 +69,8 @@ public class SesExportJobService implements Resettable {
     // https://docs.aws.amazon.com/ses/latest/dg/quotas.html
     static final int MAX_CONCURRENT_JOBS = 20;
     static final int MAX_RESULTS = 10_000;
+    static final long RESET_DRAIN_TIMEOUT_MILLIS = WorkerResetFence.DRAIN_TIMEOUT_MILLIS;
+    static final long RESET_ADMISSION_WAIT_MILLIS = WorkerResetFence.ADMISSION_WAIT_MILLIS;
     static final String RESTART_FAILURE_MESSAGE = "The emulator restarted before the export finished";
     static final String EXPORT_BUCKET_SUFFIX = "-ses-export-files";
 
@@ -92,9 +94,7 @@ public class SesExportJobService implements Resettable {
     private final String baseUrl;
     private final Object createLock = new Object();
     // A running worker stops before it writes its object; a reset waits for those already inside one.
-    private final WorkerResetFence resetFence = new WorkerResetFence(createLock, "SES export",
-            () -> new AwsException("TooManyRequestsException",
-                    "Export jobs are not accepted while the emulator is resetting.", 429));
+    private final WorkerResetFence resetFence;
 
     @Inject
     public SesExportJobService(StorageFactory storageFactory, SesSentEmailService sentEmailService,
@@ -110,6 +110,19 @@ public class SesExportJobService implements Resettable {
                         SesSentEmailService sentEmailService, S3Service s3Service,
                         PreSignedUrlGenerator preSignedUrlGenerator, ObjectMapper objectMapper,
                         Clock clock, Executor workers, String baseUrl) {
+        this(exportJobStore, sentEmailService, s3Service, preSignedUrlGenerator, objectMapper, clock,
+                workers, baseUrl, SesResetWait.SYSTEM);
+    }
+
+    /** {@code resetWait} carries the two bounded reset waits; production runs on {@link SesResetWait#SYSTEM}. */
+    SesExportJobService(StorageBackend<String, ExportJob> exportJobStore,
+                        SesSentEmailService sentEmailService, S3Service s3Service,
+                        PreSignedUrlGenerator preSignedUrlGenerator, ObjectMapper objectMapper,
+                        Clock clock, Executor workers, String baseUrl, SesResetWait resetWait) {
+        this.resetFence = new WorkerResetFence(createLock, "SES export",
+            () -> new AwsException("TooManyRequestsException",
+                    "Export jobs are not accepted while the emulator is resetting.", 429),
+                RESET_DRAIN_TIMEOUT_MILLIS, resetWait::nanoTime, resetWait::timedWait);
         this.exportJobStore = exportJobStore;
         this.sentEmailService = sentEmailService;
         this.s3Service = s3Service;
