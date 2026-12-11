@@ -196,9 +196,11 @@ public class RequestOperationResolver {
 
     private ResolvedOperation operationForRoute(String scope, ContainerRequestContext ctx,
                                                 ResourceInfo resourceInfo) {
-        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo);
+        String matched = actionRegistry.resolveMatchedRoute(scope, resourceInfo, ctx);
         if (matched != null) {
-            return new ResolvedOperation(scope, matched, actionRegistry.matchedRouteOperation(scope, resourceInfo));
+            String operation = actionRegistry.matchedRouteOperation(scope, resourceInfo);
+            return new ResolvedOperation(scope, matched, operation != null
+                    ? operation : actionRegistry.operationForRoute(scope, matched, ctx));
         }
         String action = actionRegistry.resolveRoute(scope, ctx);
         return new ResolvedOperation(scope, action, actionRegistry.operationForRoute(scope, action, ctx));

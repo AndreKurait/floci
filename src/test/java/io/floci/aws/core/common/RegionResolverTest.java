@@ -133,8 +133,7 @@ class RegionResolverTest {
         // filter reads from the key, since the header names none.
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion("eu-west-1");
-        @SuppressWarnings("unchecked")
-        Instance<RequestContext> instance = mock(Instance.class);
+        Instance<RequestContext> instance = mock();
         when(instance.get()).thenReturn(requestContext);
         resolver.requestContextInstance = instance;
 

@@ -161,7 +161,7 @@ public class BedrockAgentCoreControlService {
                     identityService.createForRuntime(workloadName, region).getWorkloadIdentityArn());
         } else {
             runtime.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                    "workload-identity-directory/default/workload-identity/" + workloadName));
+                    BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(workloadName)));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
         runtime.getEndpoints().add(newEndpoint(DEFAULT_ENDPOINT, "1", null, now));
@@ -280,7 +280,7 @@ public class BedrockAgentCoreControlService {
     }
 
     private static String tokenKey(String region, String clientToken) {
-        return region + " " + clientToken;
+        return region + "\0" + clientToken;
     }
 
     public PaginatedResult<AgentRuntime> listAgentRuntimes(Integer maxResults, String nextToken, String region) {
@@ -304,21 +304,21 @@ public class BedrockAgentCoreControlService {
     }
 
     public String arn(AgentRuntime runtime, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtime.getAgentRuntimeId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.RUNTIME.prefix() + runtime.getAgentRuntimeId());
     }
 
     /**
      * Whether a runtime referenced by an invoke ARN exists. Returns {@code true} for
      * inputs that aren't a full runtime ARN (e.g. a bare agent id), since those can't be
-     * validated here — the data plane treats them permissively. An {@code agent/<uuid>} ARN,
-     * the form Floci minted before it wrote AgentCore's own {@code runtime/<id>}, names no runtime.
+     * validated here. Public runtime ARNs use {@code runtime/<id>}; persisted endpoint UUIDs
+     * retain their separate CloudFormation lookup path.
      */
     public boolean runtimeArnExists(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource != null && resource.startsWith("agent/")) {
+        if (resource != null && resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix())) {
             return false;
         }
-        if (resource == null || !resource.startsWith("runtime/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             return true;
         }
         return findRuntimeByResource(region, resource).isPresent()
@@ -334,7 +334,7 @@ public class BedrockAgentCoreControlService {
      * the newest.
      */
     public boolean takesJwtBearerToken(String runtimeArn, String qualifier) {
-        return BedrockAgentCoreArns.named(runtimeArn, "runtime")
+        return BedrockAgentCoreArns.named(runtimeArn, BedrockAgentCoreResourceType.RUNTIME)
                 .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
                         key(named.region(), named.id())))
                 .map(runtime -> servedAuthorizer(runtime, qualifier))
@@ -358,7 +358,8 @@ public class BedrockAgentCoreControlService {
     }
 
     private Optional<AgentRuntime> findRuntimeByResource(String region, String resource) {
-        String id = resource.substring("runtime/".length());
+        boolean legacy = resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix());
+        String id = resource.substring(legacy ? BedrockAgentCoreResourceType.AGENT.prefix().length() : BedrockAgentCoreResourceType.RUNTIME.prefix().length());
         return storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                 .filter(runtime -> id.equals(runtime.getAgentRuntimeId()))
                 .findFirst();
@@ -366,7 +367,7 @@ public class BedrockAgentCoreControlService {
 
     public String endpointArn(String runtimeId, AgentRuntimeEndpoint endpoint, String region) {
         return regionResolver.buildArn(ARN_SERVICE, region,
-                "runtime/" + runtimeId + "/runtime-endpoint/" + endpoint.getName());
+                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix() + endpoint.getName());
     }
 
     // ──────────────────────────── Tagging (Phase 4) ────────────────────────────
@@ -444,7 +445,7 @@ public class BedrockAgentCoreControlService {
 
     private static String runtimeResourceFromArn(String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("runtime/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
         return resource;
@@ -595,8 +596,8 @@ public class BedrockAgentCoreControlService {
         if (resource == null) {
             return Optional.empty();
         }
-        if (resource.startsWith("agentEndpoint/")) {
-            String uuid = resource.substring("agentEndpoint/".length());
+        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix())) {
+            String uuid = resource.substring(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix().length());
             for (AgentRuntime candidate : storage.scan(k -> k.startsWith(keyPrefix(region)))) {
                 Optional<EndpointLocation> found = findEndpoint(region, candidate.getAgentRuntimeId(),
                         endpoint -> uuid.equals(endpoint.getUuid()));
@@ -607,7 +608,7 @@ public class BedrockAgentCoreControlService {
             return Optional.empty();
         }
         String[] parts = resource.split("/", -1);
-        if (parts.length != 4 || !"runtime".equals(parts[0]) || !"runtime-endpoint".equals(parts[2])) {
+        if (parts.length != 4 || !BedrockAgentCoreResourceType.RUNTIME.kind().equals(parts[0]) || !BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.kind().equals(parts[2])) {
             return Optional.empty();
         }
         return findEndpoint(region, parts[1], endpoint -> parts[3].equals(endpoint.getName()));

@@ -3,6 +3,7 @@ package io.floci.aws.services.glue.iceberg;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,7 +36,7 @@ public class S3TablesIcebergCatalog {
 
     private static final String S3TABLES = "s3tables";
     private static final String NO_SUCH_TABLE = "no_such_table";
-    private static final String BUCKET_RESOURCE = "bucket/";
+    private static final String BUCKET_RESOURCE = S3TablesResourceType.BUCKET.prefix();
     static final String NO_STAGED_CREATE = "Amazon S3 Tables does not support staged table creation "
             + "(stage-create): create the table, then commit to it";
     /** The REST routes the endpoint answers, as {@code GetConfig}'s {@code endpoints} names them. */

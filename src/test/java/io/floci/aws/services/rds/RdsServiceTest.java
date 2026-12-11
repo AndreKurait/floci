@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
@@ -392,6 +393,7 @@ class RdsServiceTest {
 
     @Test
     void resetStopsProxiesBeforeContainers() {
+        // Core storage is qualified to distinguish the AWS StorageFactory facade used by the service fixtures.
         io.floci.core.storage.StorageFactory storage = mock();
         EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
 
@@ -405,6 +407,7 @@ class RdsServiceTest {
 
     @Test
     void failedRuntimeTeardownLeavesStorageForARetry() {
+        // Core storage is qualified to distinguish the AWS StorageFactory facade used by the service fixtures.
         io.floci.core.storage.StorageFactory storage = mock();
         EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
         IllegalStateException failure = new IllegalStateException("Docker unavailable");
@@ -424,7 +427,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, (Instance<InfoContributor>) null);
     }
 
     @Test
