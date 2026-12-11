@@ -645,6 +645,7 @@ public abstract class VpcRouters {
             removed = router != null && removeContainer(router.containerId());
         }
         if (removed) {
+            replace.remove(resourceId);
             releaseAddresses(resourceId);
         } else {
             // A router Docker didn't remove may still be on a VPC network: it keeps its addresses, and the next

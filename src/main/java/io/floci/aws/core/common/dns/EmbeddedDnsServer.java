@@ -855,8 +855,16 @@ public class EmbeddedDnsServer {
 
     public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
                                                 DnsClientVpcSource.ClientVpc origin) {
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin);
-        if (hasAuthoritativeSuffix(name)) {
+        boolean authoritative = hasAuthoritativeSuffix(name);
+        boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin, emulatorAddress);
+        if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
+            String address = publicAwsApi && origin != null && isAwsEndpointName(name)
+                    ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : listenerAddress;
+            return resolveEmulatorName(name, address, type);
+        }
+        if (authoritative) {
             return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false, listenerAddress, origin))
                     .or(() -> ec2PublicAnswer(name, type))));
         }

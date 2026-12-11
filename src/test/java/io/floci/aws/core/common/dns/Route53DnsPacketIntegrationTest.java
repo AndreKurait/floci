@@ -384,8 +384,62 @@ class Route53DnsPacketIntegrationTest {
         assertNegative(query(request("endpoint." + name, 28)), name, 0, 900);
     }
 
+    @ParameterizedTest(name = "origin={0}, external API peer={1}")
+    @CsvSource({"NONE, false", "OTHER, false", "ASSOCIATED, false", "NONE, true"})
+    void publicCnameTargetUsesManagedSuffixPrecedenceAcrossTheWire(String originKind, boolean externalApiPeer)
+            throws Exception {
+        String suffix = uniqueName() + ".amazonaws.com";
+        String target = "target." + suffix;
+        String publicZone = createZone(suffix);
+        change(publicZone, "CREATE", record(target, "A", 17, "203.0.113.17"));
+        String privateZone = route53.createHostedZone(suffix + ".", UUID.randomUUID().toString(), "private",
+                new VpcAssociation("vpc-cname-associated", "us-east-1")).zone().getId();
+        zoneIds.add(privateZone);
+        change(privateZone, "CREATE", record(target, "A", 19, "198.51.100.19"));
+        String entryZone = uniqueName() + ".example";
+        String entry = "entry." + entryZone;
+        change(createZone(entryZone), "CREATE", record(entry, "CNAME", 30, target + "."));
+        DnsClientVpcSource.ClientVpc origin = "NONE".equals(originKind) ? null
+                : new DnsClientVpcSource.ClientVpc(config.defaultAccountId(), "us-east-1",
+                        "ASSOCIATED".equals(originKind) ? "vpc-cname-associated" : "vpc-cname-other");
+        List<DnsRecordSource> records = new ArrayList<>();
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), records, List.of(),
+                List.of(address -> Optional.ofNullable(origin)), true, externalApiPeer ? List.of(target) : List.of());
+        records.add(new Route53DnsRecordSource(route53, config, new DnsLookupHelper(config), dns));
+        String expected = "ASSOCIATED".equals(originKind) ? "198.51.100.19"
+                : externalApiPeer ? "203.0.113.17"
+                : origin == null ? "127.0.0.1" : EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+
+        DnsTestQuery.assertAddress(queryUsingServer(request(target, 1), dns), expected, target);
+        byte[] query = request(entry, 1);
+        byte[] answer = queryUsingServer(query, dns);
+        assertHeader(answer, 0, true, 1, 0);
+        DnsTestQuery.assertAddress(answer, expected, entry);
+        assertTrue(ByteBuffer.wrap(answer).getInt(query.length + 6) <= 30, "CNAME TTL bounds the flattened answer");
+    }
+
     @Test
-    void publicCnameToAnOwnedLoadBalancerNameAnswersItsAddressRatherThanTheSpoofedRoute() {
+    void publicCnameTargetUnderAnAuthoritativeSuffixKeepsItsStoredAddressAcrossTheWire() throws Exception {
+        String suffix = uniqueName() + ".owned.amazonaws.com";
+        String target = "target." + suffix;
+        change(createZone(suffix), "CREATE", record(target, "A", 17, "203.0.113.17"));
+        String entryZone = uniqueName() + ".example";
+        String entry = "entry." + entryZone;
+        change(createZone(entryZone), "CREATE", record(entry, "CNAME", 30, target + "."));
+        List<DnsRecordSource> records = new ArrayList<>();
+        try (AuthorityFixture owned = authority(records)) {
+            records.add(new Route53DnsRecordSource(route53, config, new DnsLookupHelper(config), owned.server()));
+            DnsTestQuery.assertAddress(queryUsingServer(request(target, 1), owned.server()), "203.0.113.17", target);
+            byte[] query = request(entry, 1);
+            byte[] response = queryUsingServer(query, owned.server());
+            assertHeader(response, 0, true, 1, 0);
+            DnsTestQuery.assertAddress(response, "203.0.113.17", entry);
+            assertEquals(17, ByteBuffer.wrap(response).getInt(query.length + 6));
+        }
+    }
+
+    @Test
+    void publicCnameToAnOwnedLoadBalancerNameAnswersItsAddressRatherThanTheSpoofedRoute() throws Exception {
         String balancer = "internal-app-" + uniqueName() + ".us-east-1.elb.amazonaws.com";
         DnsRecordSource frontend = new DnsRecordSource() {
             @Override
@@ -404,8 +458,8 @@ class Route53DnsPacketIntegrationTest {
         DnsClientVpcSource.ClientVpc vpc = new DnsClientVpcSource.ClientVpc(
                 config.defaultAccountId(), "us-east-1", "vpc-cname-balancer");
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.copyOf(TlsConfigSource.awsEndpointSuffixes()), sources,
-                List.of(), List.of(address -> "10.87.1.10".equals(address) ? Optional.of(vpc) : Optional.empty()),
-                true, List.of());
+                List.of(), List.of(address -> "10.87.1.10".equals(address) || "127.0.0.1".equals(address)
+                        ? Optional.of(vpc) : Optional.empty()), true, List.of());
         sources.add(new Route53DnsRecordSource(route53, config, new DnsLookupHelper(config), dns));
         sources.add(frontend);
         String name = uniqueName() + ".example";
@@ -418,6 +472,8 @@ class Route53DnsPacketIntegrationTest {
         DnsAnswer answer = dns.planQuery("endpoint." + name, "10.87.1.10", "127.0.0.1", 1).answer().orElseThrow();
         assertEquals(List.of("198.51.100.7"), answer.addresses());
         assertEquals(30, answer.ttlSeconds());
+        DnsTestQuery.assertAddress(queryUsingServer(request("endpoint." + name, 1), dns),
+                "198.51.100.7", "the service-owned target keeps its address on the wire");
     }
 
     @Test

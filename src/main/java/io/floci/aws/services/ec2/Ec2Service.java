@@ -180,11 +180,13 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
@@ -479,6 +481,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private TransitGatewayRouters transitGatewayRouters;
     /** Sets up and removes peering and transit gateway routers off the request thread; started by the first change. */
     private ExecutorService routerUpdates;
+    private volatile boolean routerUpdatesPaused;
+    private volatile long routerUpdateGeneration;
+    private final Map<String, Runnable> deferredRouterUpdates = new LinkedHashMap<>();
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
     private jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders;
@@ -2487,6 +2492,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (containerCompletionLock) {
             resettingInstances = true;
         }
+        suspendRouterUpdates();
         if (!config.services().ec2().enabled()) {
             return;
         }
@@ -2500,6 +2506,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+        for (VpcRouters routers : Arrays.asList(peeringRouters, transitGatewayRouters)) {
+            if (routers != null && routers.enabled()) {
+                routers.retainOnly(Set.of());
+            }
+        }
         if (vpcNetworkManager != null) {
             vpcNetworkManager.resetNetworks();
         }
@@ -2509,6 +2520,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public void afterReset() {
         synchronized (containerCompletionLock) {
             resettingInstances = false;
+        }
+        synchronized (this) {
+            routerUpdatesPaused = false;
+            Map<String, Runnable> deferred = new LinkedHashMap<>(deferredRouterUpdates);
+            deferredRouterUpdates.clear();
+            deferred.forEach(this::submitRouterUpdate);
         }
     }
 
@@ -18670,7 +18687,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String id = pcx.getVpcPeeringConnectionId();
         try {
-            routerUpdates().execute(() -> {
+            submitRouterUpdate(id, () -> {
                 Optional<VpcPeeringConnection> current = Optional.empty();
                 try {
                     current = allVpcPeeringConnections().stream()
@@ -18812,7 +18829,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         try {
-            routerUpdates().execute(() -> {
+            submitRouterUpdate(transitGatewayId, () -> {
                 try {
                     Optional<TransitGatewayRouters.Topology> topology = transitGatewayTopology(region,
                             transitGatewayId);
@@ -18951,6 +18968,52 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Gives the service transit gateway routers; for tests built without CDI. */
     void setTransitGatewayRouters(TransitGatewayRouters transitGatewayRouters) {
         this.transitGatewayRouters = transitGatewayRouters;
+    }
+
+    private synchronized void submitRouterUpdate(String resourceId, Runnable update) {
+        if (routerUpdatesPaused) {
+            deferredRouterUpdates.put(resourceId, update);
+            return;
+        }
+        long submittedIn = routerUpdateGeneration;
+        routerUpdates().execute(() -> {
+            synchronized (this) {
+                if (routerUpdatesPaused) {
+                    // Each callback reads the resource's current storage. Keep a later request already deferred,
+                    // and replay after reset, including a reset that aborts before it can wipe that storage.
+                    deferredRouterUpdates.putIfAbsent(resourceId, update);
+                    return;
+                }
+                if (submittedIn != routerUpdateGeneration) {
+                    // A drain that timed out may resume admission before this queued callback gets its turn.
+                    submitRouterUpdate(resourceId, update);
+                    return;
+                }
+            }
+            update.run();
+        });
+    }
+
+    private void suspendRouterUpdates() {
+        ExecutorService updates;
+        synchronized (this) {
+            routerUpdatesPaused = true;
+            routerUpdateGeneration++;
+            updates = routerUpdates;
+        }
+        if (updates == null) {
+            return;
+        }
+        try {
+            // A setup already running must finish before reset inspects and removes VPC networks. Older queued
+            // setups see the generation change and defer; new setups stay suspended until afterReset releases them.
+            updates.submit(() -> { }).get(120, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while draining VPC router updates before reset", e);
+        } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+            throw new IllegalStateException("Could not drain VPC router updates before reset", e);
+        }
     }
 
     private synchronized ExecutorService routerUpdates() {

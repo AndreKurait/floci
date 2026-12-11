@@ -548,6 +548,10 @@ class EmbeddedDnsServerTest {
                             dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
                     assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                     assertEquals(text, dns.planQuery(name, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
+                    assertEquals(List.of(MY_IP),
+                            dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), what);
+                    assertEquals(DnsAnswer.noData(), dns.resolveOwnedName(name, 28, MY_IP, null).orElseThrow(), what);
+                    assertEquals(text, dns.resolveOwnedName(name, 16, MY_IP, null).orElseThrow(), what);
                     assertEquals(held, dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow(), what);
                 }
                 assertEquals(held, dns.planQuery("plain.example.test", CLIENT, MY_IP, 1).answer().orElseThrow(), zone);
@@ -576,6 +580,7 @@ class EmbeddedDnsServerTest {
                 String what = own + " " + sources.indexOf(rds);
 
                 assertEquals(own, dns.planQuery(endpoint, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+                assertEquals(own, dns.resolveOwnedName(endpoint, 1, MY_IP, null).orElseThrow(), what);
                 assertEquals(DnsAnswer.noData(), dns.planQuery(endpoint, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                 assertEquals(zoneText, dns.planQuery(endpoint, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
                 assertEquals(List.of(MY_IP),

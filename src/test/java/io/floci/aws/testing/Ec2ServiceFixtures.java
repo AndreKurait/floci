@@ -45,7 +45,8 @@ public final class Ec2ServiceFixtures {
                 new InMemoryStorageFactory(ACCOUNT), clock);
     }
 
-    private static EmulatorConfig mockModeConfig() {
+    /** The common mock-guest configuration, for tests using a package-private service constructor. */
+    public static EmulatorConfig mockModeConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);

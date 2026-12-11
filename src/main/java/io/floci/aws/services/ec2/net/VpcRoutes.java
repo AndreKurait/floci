@@ -105,7 +105,8 @@ public final class VpcRoutes {
     /**
      * The routes of {@code tables} whose target is an instance, a network interface, a VPC peering connection or a
      * transit gateway, each with the address its target answers at (a peering connection's or a transit gateway's, its
-     * router's on the table's VPC network, while the connection is active or the gateway is attached to the VPC). The
+     * router's on the table's VPC network, while the connection is active or the gateway is attached to the VPC). An
+     * unavailable transit gateway target stays as a blackhole to prevent fallback to a wider route. The
      * default route is left out, whatever its target: it is the container's way to Floci and the internet. A route
      * whose target can't be found or has no address is logged as one that can't be programmed for
      * {@code programmedFor} (for example {@code "EC2 instance i-1"}) and left out.
@@ -182,7 +183,7 @@ public final class VpcRoutes {
                             : ec2Service.transitGatewayRouterAddress(route.getTransitGatewayId(),
                                     accountId != null ? accountId : table.getOwnerId(), region, table.getVpcId())
                                     .orElse(null);
-                    putThroughRouter(resolved, dest, router, blackholes, () -> LOG.warnv(
+                    putThroughRouter(resolved, dest, router, true, () -> LOG.warnv(
                             "Cannot program route {0} for {1}: transit gateway {2} has no router on the VPC: it has no "
                                     + "available attachment in it, fewer than two attachments to route between, or "
                                     + "their VPCs have no Docker network to join",

@@ -1,12 +1,17 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -15,15 +20,28 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -185,6 +203,87 @@ class Ec2TransitGatewayRoutersTest {
         order.verify(restartedRouters).ensure(anyString(), any());
         verify(restartedRouters).ensure(anyString(), any());
         verify(restartedRouters, never()).remove(anyString());
+    }
+
+    @ParameterizedTest(name = "reset aborts before storage wipe={0}")
+    @ValueSource(booleans = {false, true})
+    void resetDrainsRouterSetupAndKeepsNewSetupSuspendedUntilTeardownFinishes(boolean abortReset) throws Exception {
+        VpcNetworkManager networks = mock(VpcNetworkManager.class);
+        EmulatorConfig resetConfig = Ec2ServiceFixtures.mockModeConfig();
+        when(resetConfig.services().ec2().enabled()).thenReturn(true);
+        Ec2Service resetting = new Ec2Service(resetConfig, mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(ACCOUNT), networks);
+        TransitGatewayRouters resetRouters = mock(TransitGatewayRouters.class);
+        when(resetRouters.enabled()).thenReturn(true);
+        resetting.setTransitGatewayRouters(resetRouters);
+        String vpc = resetting.createVpc(REGION, "10.83.0.0/16", false).getVpcId();
+        String subnet = resetting.createSubnet(REGION, vpc, "10.83.1.0/24", "us-east-1a").getSubnetId();
+        TransitGateway created = resetting.createTransitGateway(REGION, null, null, List.of());
+        String tgw = created.getTransitGatewayId();
+        String routingTable = created.getOptions().getAssociationDefaultRouteTableId();
+        resetting.awaitRouterUpdates();
+        clearInvocations(resetRouters);
+        CountDownLatch setupEntered = new CountDownLatch(1);
+        CountDownLatch releaseSetup = new CountDownLatch(1);
+        CountDownLatch resetStarted = new CountDownLatch(1);
+        CountDownLatch networksResetting = new CountDownLatch(1);
+        CountDownLatch releaseNetworks = new CountDownLatch(1);
+        AtomicBoolean setupFinished = new AtomicBoolean();
+        when(resetRouters.ensure(anyString(), any())).thenAnswer(invocation -> {
+            setupEntered.countDown();
+            assertTrue(releaseSetup.await(10, TimeUnit.SECONDS));
+            setupFinished.set(true);
+            return true;
+        });
+        doAnswer(invocation -> {
+            assertTrue(setupFinished.get(), "network teardown must follow completion of router setup");
+            networksResetting.countDown();
+            assertTrue(releaseNetworks.await(10, TimeUnit.SECONDS));
+            if (abortReset) {
+                throw new IllegalStateException("simulated reset failure before storage wipe");
+            }
+            return null;
+        }).when(networks).resetNetworks();
+        try (ExecutorService resets = Executors.newSingleThreadExecutor()) {
+            resetting.createTransitGatewayVpcAttachment(REGION, tgw, vpc, List.of(subnet), null, List.of());
+            assertTrue(setupEntered.await(5, TimeUnit.SECONDS));
+            resetting.createTransitGatewayRoute(REGION, routingTable, "10.98.0.0/16", null, true);
+            Future<?> reset = resets.submit(() -> {
+                resetStarted.countDown();
+                resetting.beforeReset();
+            });
+            assertTrue(resetStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(networksResetting.await(100, TimeUnit.MILLISECONDS));
+            releaseSetup.countDown();
+            assertTrue(networksResetting.await(5, TimeUnit.SECONDS));
+
+            resetting.createTransitGatewayRoute(REGION, routingTable, "10.99.0.0/16", null, true);
+            resetting.awaitRouterUpdates();
+            verify(resetRouters, times(1)).ensure(anyString(), any());
+            releaseNetworks.countDown();
+            if (abortReset) {
+                ExecutionException failure = assertThrows(ExecutionException.class, () -> reset.get(5, TimeUnit.SECONDS));
+                assertEquals("simulated reset failure before storage wipe", failure.getCause().getMessage());
+            } else {
+                reset.get(5, TimeUnit.SECONDS);
+            }
+            resetting.afterReset();
+            resetting.awaitRouterUpdates();
+            verify(resetRouters, times(2)).ensure(anyString(), any());
+
+            resetting.createTransitGatewayRoute(REGION, routingTable, "10.100.0.0/16", null, true);
+            resetting.awaitRouterUpdates();
+            verify(resetRouters, times(3)).ensure(anyString(), any());
+            InOrder order = inOrder(resetRouters, networks);
+            order.verify(resetRouters).retainOnly(Set.of());
+            order.verify(networks).resetNetworks();
+        } finally {
+            releaseSetup.countDown();
+            releaseNetworks.countDown();
+            resetting.afterReset();
+            resetting.stopInstanceRoutes();
+        }
     }
 
     private String attach(String vpcId, String subnetId) {
