@@ -99,19 +99,19 @@ class TlsProxyServerTest {
 
     @Test
     void listenPorts_includesPublicAndAwsHttpsPort() {
-        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         assertEquals(Set.of(4566, 443), proxy.listenPorts());
     }
 
     @Test
     void listenPorts_dropsAwsHttpsPortWhenZero() {
-        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 0), "127.0.0.1", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 0), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         assertEquals(Set.of(4566), proxy.listenPorts());
     }
 
     @Test
     void listenPorts_dedupesWhenAwsHttpsPortEqualsPublic() {
-        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 4566), "127.0.0.1", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 4566), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         assertEquals(Set.of(4566), proxy.listenPorts());
     }
 
@@ -122,7 +122,7 @@ class TlsProxyServerTest {
         assumeTrue(external != null, "needs a non-loopback IPv4 interface");
         int publicPort = FreePorts.anyInterfacePort();
 
-        proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), "127.0.0.1", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
 
         awaitListening(publicPort);
         assertFalse(TcpListenerProbe.accepts(new InetSocketAddress(external, publicPort)),
@@ -153,7 +153,7 @@ class TlsProxyServerTest {
         EmulatorConfig config = configWith(true, publicPort, 0);
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
 
-        proxy = new TlsProxyServer(vertx, config, "0.0.0.0", 4510, 4511);
+        proxy = new TlsProxyServer(vertx, config, "0.0.0.0", 4510, 4511, new ProxyPeerAddresses());
 
         awaitListening(publicPort);
     }
@@ -168,7 +168,7 @@ class TlsProxyServerTest {
         int awsHttpsPort = ports[1];
 
         proxy = new TlsProxyServer(vertx, configWith(true, publicPort, awsHttpsPort), "127.0.0.1",
-                httpBackend.actualPort(), httpsBackend.actualPort());
+                httpBackend.actualPort(), httpsBackend.actualPort(), new ProxyPeerAddresses());
 
         // Public port: TLS ClientHello → HTTPS backend; anything else → HTTP backend.
         assertEquals("TLS", roundTrip(publicPort, TLS_HANDSHAKE));
@@ -195,7 +195,7 @@ class TlsProxyServerTest {
                     TlsProxyServer.ClientHelloDeadline.after(vertx, 5_000),
                     key -> "floci.services.iot.endpoint-address".equals(key)
                             ? Optional.of("  MQTT.example.test:8443  ") : Optional.empty(),
-                    List.of());
+                    List.of(), new ProxyPeerAddresses());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
                     && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 
@@ -225,7 +225,7 @@ class TlsProxyServerTest {
             int awsHttpsPort = ports[1];
             ManualDeadline deadline = new ManualDeadline();
             proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
-                    4510, httpsBackend.actualPort(), deadline);
+                    4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> "alb.example.test".equals(name)
                     ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
             byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
@@ -255,7 +255,7 @@ class TlsProxyServerTest {
         httpsBackend = startMarkerBackend("TLS");
         int[] ports = FreePorts.anyInterfacePorts(2);
         proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
-                4510, httpsBackend.actualPort());
+                4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
         proxy.routeServerNames(port -> true, (port, name, allowAliases) -> {
             throw new IllegalStateException("route failed");
         });
@@ -270,7 +270,7 @@ class TlsProxyServerTest {
         int[] ports = FreePorts.anyInterfacePorts(2);
         ManualDeadline deadline = new ManualDeadline();
         proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
-                4510, httpsBackend.actualPort(), deadline);
+                4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> true,
                 (port, name, allowAliases) -> fail("a partial ClientHello has no server name to route"));
         byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
@@ -294,7 +294,7 @@ class TlsProxyServerTest {
         int[] ports = FreePorts.anyInterfacePorts(2);
         ManualDeadline deadline = new ManualDeadline();
         proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
-                4510, httpsBackend.actualPort(), deadline);
+                4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> true,
                 (port, name, allowAliases) -> fail("the deadline passed before the ClientHello was complete"));
         byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
@@ -326,7 +326,7 @@ class TlsProxyServerTest {
         int[] ports = FreePorts.anyInterfacePorts(2);
         ManualDeadline deadline = new ManualDeadline();
         proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
-                4510, httpsBackend.actualPort(), deadline);
+                4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> false,
                 (port, name, allowAliases) -> fail("no listener claims server names on this port"));
         byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
@@ -411,7 +411,7 @@ class TlsProxyServerTest {
             when(config.services().lambda().dockerHostOverride())
                     .thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
             proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
-                    httpBackend.actualPort(), httpsBackend.actualPort());
+                    httpBackend.actualPort(), httpsBackend.actualPort(), new ProxyPeerAddresses());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort
                     ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 

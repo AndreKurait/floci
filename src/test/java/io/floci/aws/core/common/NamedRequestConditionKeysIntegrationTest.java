@@ -245,6 +245,42 @@ class NamedRequestConditionKeysIntegrationTest {
         servedProject(byVariable, source.formatted("other"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"null,false", "missing,false", "null,true", "missing,true"})
+    void aCodeBuildEmptyEnvironmentValueCannotEvadeAnExplicitDeny(String value, boolean duplicate) {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        String variables = (duplicate ? "{\"name\":\"MODE\",\"value\":\"safe\"}," : "")
+                + "{\"name\":\"MODE\"" + ("null".equals(value) ? ",\"value\":null" : "") + "}";
+        projectWithVariables(user, variables).statusCode(400)
+                .body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+    }
+
+    @Test
+    void codeBuildEnvironmentConditionsPreserveExplicitEmptyAndNonemptyValues() {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"\"}").statusCode(400)
+                .body(containsString("AccessDenied"));
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"safe\"}").statusCode(200);
+    }
+
+    private ValidatableResponse projectWithVariables(UserCredentials user, String variables) {
+        String name = "empty-env-" + suffix();
+        ValidatableResponse response = json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(),
+                """
+                {"name":"%s","source":{"type":"NO_SOURCE","buildspec":"version: 0.2"},
+                 "artifacts":{"type":"NO_ARTIFACTS"},"environment":{"type":"LINUX_CONTAINER",
+                 "image":"aws/codebuild/standard:7.0","computeType":"BUILD_GENERAL1_SMALL",
+                 "environmentVariables":[%s]},"serviceRole":"arn:aws:iam::%s:role/named-keys"}
+                """.formatted(name, variables, ACCOUNT));
+        if (response.extract().statusCode() == 200) {
+            json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                    .statusCode(200);
+        }
+        return response;
+    }
+
     /**
      * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
      * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
