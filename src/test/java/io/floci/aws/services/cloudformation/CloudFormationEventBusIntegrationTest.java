@@ -1051,11 +1051,11 @@ class CloudFormationEventBusIntegrationTest {
 
         updateStack(stackName, eventBusOnlyTemplate(busName, "updating"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 200);
+        assertEquals("external", describeBus(busName).get("Description"));
 
         deleteStack(stackName);
         awaitStackStatus(stackName, "DELETE_FAILED");
-        callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 200);
+        assertEquals("external", describeBus(busName).get("Description"));
 
         callEventBridge("AWSEvents.DeleteEventBus", "{\"Name\":\"" + busName + "\"}", 200);
         deleteStack(stackName);

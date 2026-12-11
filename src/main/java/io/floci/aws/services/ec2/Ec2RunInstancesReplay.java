@@ -90,7 +90,7 @@ final class Ec2RunInstancesReplay {
         if (existing != null && existing.result() != null) {
             if (!existing.parameters().equals(parameters)) {
                 throw new AwsException("IdempotentParameterMismatch",
-                        "Arguments on this idempotent request are inconsistent with arguments used previously.", 400);
+                        "Arguments on this idempotent request are inconsistent with arguments used in previous request(s).", 400);
             }
             return existing.result();
         }
