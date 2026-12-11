@@ -47,8 +47,7 @@ China and GovCloud user guides for what neither transcribes, are the sources her
   `DistributionSummary$DomainName`, and `cloudfront.cn` for `aws-cn` from the China guide's
   CloudFront page (`CLOUDFRONT_SUFFIX_SENTENCES`),
   https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html -> cn/cloudfront.md, whose
-  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`). The other partitions have no
-  CloudFront.
+  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`).
 - The Route 53 hosted zone of an API Gateway regional endpoint: the data plane table of the General
   Reference page (`APIGATEWAY_ENDPOINT_ROW`),
   https://docs.aws.amazon.com/general/latest/gr/apigateway.html -> ../gr-apigateway.md, a sibling of
@@ -159,7 +158,7 @@ APIGATEWAY_ENDPOINTS_URL = "https://docs.aws.amazon.com/general/latest/gr/apigat
 APIGATEWAY_ENDPOINTS_PAGE = "gr-apigateway.md"
 APIGATEWAY_ENDPOINT_HOST = re.compile(r"\bexecute-api\.[a-z0-9-]+\.")
 APIGATEWAY_ENDPOINT_ROW = re.compile(
-    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)\s*\|?\s*$",
+    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)[ \t]*\|?[ \t]*\r?$",
     re.MULTILINE)
 RDS_ZONE_SENTENCES = {
     "us-east-1": ("rds/describe-db-instances.txt", re.compile(
