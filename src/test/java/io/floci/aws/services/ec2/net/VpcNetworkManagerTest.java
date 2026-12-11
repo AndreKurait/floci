@@ -891,11 +891,13 @@ class VpcNetworkManagerTest {
      */
     @Test
     void aContainerLeavesAVpcNetworkOfThisDeploymentWhenDockerDisconnectsIt() {
-        Map<String, String> ours = Map.of(ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
+        Map<String, String> ours = Map.of(ContainerStorageHelper.SERVICE_LABEL, VpcNetworkManager.SERVICE_VALUE,
+                ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
                 ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         existingNetwork("floci-vpc-ours", "10.1.0.0/16", ours, Map.of());
         existingNetwork("bridge", "172.17.0.0/16", Map.of(), Map.of());
         existingNetwork("floci-vpc-theirs", "10.2.0.0/16", Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, VpcNetworkManager.SERVICE_VALUE,
                 ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
                 ContainerStorageHelper.OWNER_LABEL, "another-deployment"), Map.of());
 
@@ -916,6 +918,7 @@ class VpcNetworkManagerTest {
     @Test
     void aContainerOffTheNetworkAlreadyIsNeitherDisconnectedNorAFailure() {
         existingNetwork("floci-vpc-ours", "10.1.0.0/16", Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, VpcNetworkManager.SERVICE_VALUE,
                 ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
                 ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)), Map.of());
         DisconnectFromNetworkCmd gone = mock(DisconnectFromNetworkCmd.class, RETURNS_SELF);
@@ -935,6 +938,23 @@ class VpcNetworkManagerTest {
         assertEquals(List.of(VpcNetworkManager.Departure.NOT_LEFT, VpcNetworkManager.Departure.NOT_LEFT), left);
         assertEquals(List.of(), logs.stream().filter(log -> log.getLevel().intValue() >= Level.WARNING.intValue())
                 .map(LogCapture::formatted).toList());
+    }
+
+    @Test
+    void aContainerLeavesAnOwnedLegacyVpcNetworkButNotForeignOrConflictingNetworks() {
+        existingNetwork("legacy-ours", "10.1.0.0/16", Map.of(
+                "floci_component", "ec2-vpc", "floci_vpc_owner_port", ContainerStorageHelper.ownerIdentity(config)), Map.of());
+        existingNetwork("legacy-theirs", "10.2.0.0/16", Map.of(
+                "floci_component", "ec2-vpc", "floci_vpc_owner_port", "another-deployment"), Map.of());
+        existingNetwork("legacy-conflict", "10.3.0.0/16", Map.of(
+                "floci_component", "ec2-vpc", "floci_vpc_owner_port", ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.SERVICE_LABEL, "lambda"), Map.of());
+
+        assertEquals(VpcNetworkManager.Departure.LEFT, manager.leaveVpcNetwork("legacy-ours", "router"));
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("legacy-theirs", "router"));
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("legacy-conflict", "router"));
+        verify(docker.disconnectFromNetworkCmd(), never()).withNetworkId("legacy-theirs");
+        verify(docker.disconnectFromNetworkCmd(), never()).withNetworkId("legacy-conflict");
     }
 
     /**

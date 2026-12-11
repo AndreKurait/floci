@@ -1,12 +1,17 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
@@ -39,7 +44,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -199,6 +205,23 @@ class TransitGatewayRoutersTest {
                         "ip route replace blackhole 10.0.0.0/8 table 100 proto 252"),
                 routeLines(List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "0.0.0.0/0", "tgw-attach-a"),
                         new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "10.0.0.0/8", null))));
+    }
+
+    @Test
+    void anExplicitBlackholeForTheAttachmentBlockOverridesACoveringRoute() {
+        assertEquals(List.of(
+                        "ip route replace blackhole 0.0.0.0/0 table 100 proto 252",
+                        "ip route replace blackhole 10.2.0.0/16 table 100 proto 252"),
+                routeLines(List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "0.0.0.0/0", "tgw-attach-b"),
+                        new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "10.2.0.0/16", null))));
+    }
+
+    @Test
+    void aCoveringRouteWithoutAnExplicitBlockRouteStillReachesTheAttachment() {
+        assertEquals(List.of(
+                        "ip route replace blackhole 0.0.0.0/0 table 100 proto 252",
+                        "ip route replace 10.2.0.0/16 dev tgw1 src 10.2.0.2 table 100 proto 252"),
+                routeLines(List.of(new TransitGatewayRouters.StaticRoute("tgw-rtb-1", "0.0.0.0/0", "tgw-attach-b"))));
     }
 
     /** With {@code 0.0.0.0/0} to A and {@code 10.0.0.0/8} to B, A's addresses go the /8's way: to B, whose tunnel
@@ -496,12 +519,11 @@ class TransitGatewayRoutersTest {
         leftOn(Map.of("net-a", address("10.1.0.2"), "net-b", address("10.2.0.2")));
         routers.restoring("tgw-1", topology(A, B));
         when(networks.detach(B.accountId(), B.region(), B.vpcId(), "router-container")).thenReturn(false);
-        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd failed = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd retry = mock(RemoveContainerCmd.class, RETURNS_SELF);
         // The update's replacement and its cleanup fail; the next update's removal works.
-        doThrow(new InternalServerErrorException("removal in progress"))
-                .doThrow(new InternalServerErrorException("removal in progress"))
-                .doNothing().when(remove).exec();
-        when(docker.removeContainerCmd("router-container")).thenReturn(remove);
+        doThrow(new InternalServerErrorException("removal in progress")).when(failed).exec();
+        when(docker.removeContainerCmd("router-container")).thenReturn(failed, failed, retry);
 
         routers.ensure("tgw-1", topology(A, C));
 
@@ -510,10 +532,55 @@ class TransitGatewayRoutersTest {
 
         routers.ensure("tgw-1", topology(A, C));
 
-        InOrder order = inOrder(remove, networks, docker);
-        order.verify(remove).exec();
+        InOrder order = inOrder(retry, networks, docker);
+        order.verify(retry).exec();
         order.verify(networks).releaseAddress(B.accountId(), B.region(), B.vpcId(), "10.2.0.2");
         order.verify(docker).createContainerCmd(any());
+    }
+
+    @Test
+    void successfulCleanupAfterFailedReplacementDoesNotReplaceTheNextHealthyRouter() {
+        network(A, "10.1.0.0/16");
+        network(B, "10.2.0.0/16");
+        network(C, "10.3.0.0/16");
+        leftOn(Map.of("net-a", address("10.1.0.2"), "net-b", address("10.2.0.2")));
+        routers.restoring("tgw-1", topology(A, B));
+        when(networks.detach(B.accountId(), B.region(), B.vpcId(), "router-container")).thenReturn(false);
+        RemoveContainerCmd failed = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd cleanup = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        doThrow(new InternalServerErrorException("removal in progress")).when(failed).exec();
+        when(docker.removeContainerCmd("router-container")).thenReturn(failed, cleanup);
+
+        assertFalse(routers.ensure("tgw-1", topology(A, C)));
+        verify(cleanup).exec();
+
+        leftOn(Map.of("net-a", address("10.1.0.2"), "net-c", address("10.3.0.2")));
+        routers.restoring("tgw-1", topology(A, C));
+        when(networks.attachContainerHoldingAddress(A.accountId(), A.region(), A.vpcId(), "router-container"))
+                .thenReturn(Optional.of("10.1.0.2"));
+        when(networks.attachContainerHoldingAddress(C.accountId(), C.region(), C.vpcId(), "router-container"))
+                .thenReturn(Optional.of("10.3.0.2"));
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(created.getId()).thenReturn("configure-router");
+        when(create.exec()).thenReturn(created);
+        when(docker.execCreateCmd("router-container")).thenReturn(create);
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(docker.execStartCmd("configure-router")).thenReturn(start);
+        doAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        }).when(start).exec(any());
+        when(docker.inspectExecCmd("configure-router").exec().getExitCodeLong()).thenReturn(0L);
+        clearInvocations(docker);
+
+        assertTrue(routers.ensure("tgw-1", topology(A, C)));
+        assertTrue(routers.ensure("tgw-1", topology(A, C)));
+
+        verify(docker, never()).removeContainerCmd(anyString());
+        verify(docker, never()).createContainerCmd(any());
+        assertEquals(Optional.of("10.3.0.2"), routers.address("tgw-1", C.accountId(), C.region(), C.vpcId()));
     }
 
     /** A running router of tgw-1 left by a previous run, on {@code joined}; A to D's networks are net-a to net-d. */

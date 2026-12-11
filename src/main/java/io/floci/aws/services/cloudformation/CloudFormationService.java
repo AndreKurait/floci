@@ -4985,8 +4985,9 @@ public class CloudFormationService implements ResourceProvider {
             RollbackDeployment deployment = null;
             Function<StackResource, String> failureReason = CloudFormationService::unsupportedRollbackReason;
             try {
-                // Older retries could save a snapshot of the failed deployment itself. Replaying it would reapply that update.
-                if (hasStoredSnapshot && previousState.storedByFailedUpdate()) {
+                // Older retries could save the failed deployment itself. A legacy snapshot must identify different
+                // deployment inputs before it can supply previous properties, while explicit provenance takes priority.
+                if (hasStoredSnapshot && canReplayRollbackSnapshot(stack, previousState)) {
                     PreviousDeployment previous = previousDeployment(stack, previousState, region, ownerAccount(stack), identity);
                     if (previous.engine() != null) {
                         deployment = new RollbackDeployment(previous, null, Map.of(), null, true);
@@ -5665,6 +5666,19 @@ public class CloudFormationService implements ResourceProvider {
             recovered.keySet().forEach(id -> stack.getResources().put(id, previous.get(id)));
             throw failure;
         }
+    }
+
+    private static boolean canReplayRollbackSnapshot(Stack stack, StackUpdateSnapshot snapshot) {
+        if (snapshot.storedByFailedUpdate() != null) {
+            return Boolean.TRUE.equals(snapshot.storedByFailedUpdate());
+        }
+        // Before the provenance marker, a retry could persist a copy of the failed deployment. Its inputs match the
+        // current stack, unlike identifiable previous template, parameter or stack tag inputs.
+        Map<String, String> deployedParameters = stack.resolvedParametersSnapshot().isEmpty()
+                ? stack.parametersSnapshot() : stack.resolvedParametersSnapshot();
+        return !Objects.equals(snapshot.templateBody(), stack.getTemplateBody())
+                || !Objects.equals(snapshot.deployedParameters(), deployedParameters)
+                || snapshot.tags() != null && !Objects.equals(snapshot.tags(), stack.tagsSnapshot());
     }
 
     private StackUpdateSnapshot snapshotForUpdate(Stack stack) {

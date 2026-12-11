@@ -76,6 +76,11 @@ final class VpcWorkloads {
         } finally {
             workloads.add(new Workload(containerId, accountId, region, vpcId, subnetId, address));
         }
+        ContainerExec.Result ready = ContainerExec.run(docker, containerId, new String[]{"sh", "-c",
+                "attempt=0; until wget -q -T 1 -O /dev/null http://127.0.0.1:8080/cgi-bin/addr; do "
+                        + "attempt=$((attempt + 1)); [ $attempt -lt 20 ] || exit 1; sleep 0.2; done"}, 30);
+        assertEquals(false, ready.timedOut(), ready.summary());
+        assertEquals(0, ready.exitCode(), ready.summary());
         return workloads.getLast();
     }
 

@@ -1314,9 +1314,11 @@ public class VpcNetworkManager {
             return Departure.NOT_LEFT;
         }
         try {
-            Map<String, String> labels = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec()
-                    .getLabels();
-            if (labels == null || !COMPONENT_VALUE.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+            Network network = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
+            Map<String, String> labels = network.getLabels();
+            if (labels == null || !ALIASES.consistent(network.getName(), labels)
+                    || !ALIASES.matches(labels, ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE)
+                    || !ALIASES.matches(labels, ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE)
                     || !ownedByThisDeployment(labels)) {
                 return Departure.NOT_LEFT;
             }
