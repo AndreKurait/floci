@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -20,6 +21,7 @@ import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -85,6 +87,7 @@ class TlsProxyServerTest {
         when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
+        when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
         when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
         when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
@@ -128,14 +131,19 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void nonLoopbackHostWithoutConsent_refusesToListen() {
-        Vertx network = mock(Vertx.class);
+    void nonLoopbackHostWithoutConsent_refusesToListen() throws Exception {
+        int publicPort = FreePorts.anyInterfacePort();
+
+        // The proxy can only listen through the Vert.x it is handed. One it never touches proves
+        // that no bind was started, now or later, which a wait could only make likely.
+        Vertx untouched = mock(Vertx.class);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> new TlsProxyServer(network, configWith(true, 4566, 0), "0.0.0.0", 4510, 4511, new ProxyPeerAddresses()));
+                () -> new TlsProxyServer(untouched, configWith(true, publicPort, 0), "0.0.0.0", 4510, 4511));
 
         assertTrue(e.getMessage().contains("FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE"), e.getMessage());
-        verifyNoInteractions(network);
+        verifyNoInteractions(untouched);
+        assertFalse(portAccepts(publicPort), "a refused proxy must not listen");
     }
 
     @Test
@@ -191,16 +199,16 @@ class TlsProxyServerTest {
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
                     && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 
-            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("ALB.example.test").getBytes()));
-            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("other.example.test").getBytes()));
-            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(null).getBytes()));
+            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello("ALB.example.test").getBytes()));
+            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello("other.example.test").getBytes()));
+            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello(null).getBytes()));
             for (String endpoint : Set.of("localhost.floci.io", "api.example.test", "base.example.test",
                     "host.docker.internal", "sqs.us-east-1.localhost.floci.io", "mqtt.example.test")) {
-                assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(endpoint).getBytes()),
+                assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello(endpoint).getBytes()),
                         endpoint);
             }
             assertEquals("PLAIN", roundTrip(awsHttpsPort, new byte[]{(byte) 'G'}));
-            assertEquals("TLS", roundTrip(publicPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()),
+            assertEquals("TLS", roundTrip(publicPort, TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes()),
                     "the public port never routes by server name");
         } finally {
             closeBackend(albBackend);
@@ -220,7 +228,7 @@ class TlsProxyServerTest {
                     4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> "alb.example.test".equals(name)
                     ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
-            byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+            byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
 
             awaitListening(awsHttpsPort);
             try (Socket sock = new Socket("127.0.0.1", awsHttpsPort)) {
@@ -252,7 +260,7 @@ class TlsProxyServerTest {
             throw new IllegalStateException("route failed");
         });
 
-        assertEquals("TLS", roundTrip(ports[1], TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
+        assertEquals("TLS", roundTrip(ports[1], TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes()));
     }
 
     @Test
@@ -265,7 +273,7 @@ class TlsProxyServerTest {
                 4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> true,
                 (port, name, allowAliases) -> fail("a partial ClientHello has no server name to route"));
-        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+        byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
 
         awaitListening(ports[1]);
         try (Socket sock = new Socket("127.0.0.1", ports[1])) {
@@ -289,7 +297,7 @@ class TlsProxyServerTest {
                 4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> true,
                 (port, name, allowAliases) -> fail("the deadline passed before the ClientHello was complete"));
-        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+        byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
 
         awaitListening(ports[1]);
         try (Socket sock = new Socket("127.0.0.1", ports[1])) {
@@ -321,7 +329,7 @@ class TlsProxyServerTest {
                 4510, httpsBackend.actualPort(), deadline, new ProxyPeerAddresses());
         proxy.routeServerNames(port -> false,
                 (port, name, allowAliases) -> fail("no listener claims server names on this port"));
-        byte[] hello = TlsClientHelloTest.clientHello("alb.example.test").getBytes();
+        byte[] hello = TlsClientHelloUpstreamTest.clientHello("alb.example.test").getBytes();
 
         awaitListening(ports[1]);
         try (Socket sock = new Socket("127.0.0.1", ports[1])) {
@@ -337,11 +345,12 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void tlsDisabled_bindsNothing() {
-        Vertx network = mock(Vertx.class);
-
-        proxy = new TlsProxyServer(network, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
-        verifyNoInteractions(network);
+    void tlsDisabled_bindsNothing() throws Exception {
+        int publicPort = FreePorts.anyInterfacePort();
+        Vertx untouched = mock(Vertx.class);
+        proxy = new TlsProxyServer(untouched, configWith(false, publicPort, 443), "127.0.0.1", 4510, 4511);
+        verifyNoInteractions(untouched);
+        assertFalse(portAccepts(publicPort), "no proxy should listen when TLS is disabled");
     }
 
     // ---- helpers ----
@@ -408,7 +417,7 @@ class TlsProxyServerTest {
 
             Set<String> served = new HashSet<>();
             for (String name : List.of("docker.override.test", "lambda.override.test")) {
-                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(name).getBytes()))) {
+                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloUpstreamTest.clientHello(name).getBytes()))) {
                     served.add(name);
                 }
             }
@@ -456,11 +465,25 @@ class TlsProxyServerTest {
     }
 
     private void awaitListening(int port) {
-        InetSocketAddress listener = new InetSocketAddress("127.0.0.1", port);
-        await("TLS proxy on 127.0.0.1:" + port)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .atMost(10, TimeUnit.SECONDS)
-                .until(() -> TcpListenerProbe.accepts(listener));
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                .until(() -> portAccepts(port));
+    }
+
+    private boolean portAccepts(int port) {
+        try (Socket s = new Socket("127.0.0.1", port)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean accepts(InetAddress address, int port) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static InetAddress nonLoopbackIpv4() throws SocketException {

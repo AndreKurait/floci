@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -407,10 +408,9 @@ class CloudControlIntegrationTest {
     }
 
     private JsonNode awaitCreateProgress(String token, String contentType, String auth) {
-        JsonNode progress = await("Cloud Control create " + token)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(CREATE_TIMEOUT)
-                .until(() -> requestProgress(token, contentType, auth),
-                        event -> TERMINAL_STATUSES.contains(event.path("OperationStatus").asString("")));
+        JsonNode progress = CfnStackWaits.lastStateWithin(CREATE_TIMEOUT,
+                () -> requestProgress(token, contentType, auth),
+                event -> TERMINAL_STATUSES.contains(event.path("OperationStatus").asString("")));
         assertEquals(token, progress.path("RequestToken").asString(), progress::toString);
         return progress;
     }
@@ -464,26 +464,15 @@ class CloudControlIntegrationTest {
     }
 
     private void awaitTerminated(String instanceId) {
-        for (int i = 0; i < 100; i++) {
-            String state = given()
+        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> given()
                     .formParam("Action", "DescribeInstances")
                     .formParam("InstanceId.1", instanceId)
                     .header("Authorization", EC2_AUTH)
                     .when().post("/")
                     .then().statusCode(200)
                     .extract().xmlPath()
-                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
-            if ("terminated".equals(state)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted waiting for " + instanceId + " to terminate", e);
-            }
-        }
-        throw new AssertionError(instanceId + " did not reach terminated within 10s");
+                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name"),
+                "terminated"::equals, state -> instanceId + " did not reach terminated within 10s");
     }
 
     private void assertListed(String typeName, String identifier, String propertyName) {

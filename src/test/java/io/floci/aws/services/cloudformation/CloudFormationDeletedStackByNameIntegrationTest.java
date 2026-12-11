@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -99,9 +98,8 @@ class CloudFormationDeletedStackByNameIntegrationTest {
 
     /** Deletion runs on an executor; wait until the name no longer resolves. */
     private static void awaitGone(String stackName) {
-        Response response = await("DescribeStacks to stop resolving " + stackName)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(Duration.ofSeconds(30))
-                .until(() -> cfn("DescribeStacks", stackName, null), probe -> probe.statusCode() != 200);
+        Response response = CfnStackWaits.lastStateWithin(Duration.ofSeconds(30),
+                () -> cfn("DescribeStacks", stackName, null), probe -> probe.statusCode() != 200);
         response.then().statusCode(400)
                 .body(containsString("<Code>ValidationError</Code>"))
                 .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
