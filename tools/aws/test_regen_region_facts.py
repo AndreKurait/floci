@@ -330,6 +330,38 @@ def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp
                                "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
 
 
+@pytest.mark.parametrize("partition", ["aws", "aws-eusc"])
+def test_regional_saml_acs_accepts_native_markdown_replaceable_placeholders(tmp_path, partition):
+    _, _, guides, _ = write_sources(tmp_path)
+    path = guides / r.SAML_REGIONAL_ACS_SENTENCES[partition][0]
+    path.write_text(path.read_text().replace("region-code", "{{region-code}}")
+                    .replace("SAMLSP4SHN3UIS2D558H46", "{{SAMLSP4SHN3UIS2D558H46}}"))
+    assert r.parse_saml_regional_acs_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml/acs/{id}",
+        "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}"}
+
+
+@pytest.mark.parametrize("partition", ["aws", "aws-eusc"])
+def test_regional_saml_sign_in_accepts_native_markdown_code_and_placeholders(tmp_path, partition):
+    _, _, guides, _ = write_sources(tmp_path)
+    path = guides / r.SAML_REGIONAL_SIGN_IN_SENTENCES[partition][0]
+    document = path.read_text().replace("region-code .\n", "`region-code`.\n")
+    document = document.replace("https:// region-code .signin.", "https://{{region-code}}.signin.")
+    path.write_text("\n".join("`" + line + "`" if line.startswith("https://") else line
+                              for line in document.splitlines()) + "\n")
+    assert r.parse_saml_regional_sign_in_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml",
+        "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml"}
+
+
+@pytest.mark.parametrize("placeholder", ["{{region-code}", "{region-code}}"])
+def test_regional_saml_acs_rejects_unbalanced_replaceable_placeholders(placeholder):
+    page, pattern = r.SAML_REGIONAL_ACS_SENTENCES["aws"]
+    document = GUIDE_COMMERCIAL_SAML.replace("region-code", placeholder)
+    with pytest.raises(ValueError):
+        r.parse_guide_sentence(document, pattern, page)
+
+
 def test_the_china_cloudfront_suffix_parses_from_the_markdown_escaped_form():
     page, sentence = r.CLOUDFRONT_SUFFIX_SENTENCES["aws-cn"]
     markdown = GUIDE_CHINA_CLOUDFRONT.replace("*.cloudfront.cn", "\\*.cloudfront.cn")
