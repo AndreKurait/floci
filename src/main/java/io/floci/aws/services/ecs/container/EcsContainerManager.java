@@ -118,6 +118,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private static final Logger LOG = Logger.getLogger(EcsContainerManager.class);
 
     private static final String ATTACHMENT_DELETED = "DELETED";
+    private static final String PRIVILEGED_SWITCH = " floci.services.ecs.allow-privileged-containers"
+            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.";
     /** The label naming the Floci process that created a container, set by {@link #ownerLabels()}. */
     public static final String RUN_LABEL = ContainerStorageHelper.ECS_RUN_LABEL;
 
@@ -353,16 +355,34 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return startTask(task, taskDef, containerOverrides, region, null, firelensBackoffMillis, null);
     }
 
+    /**
+     * Refuses a task definition whose containers run privileged or add a capability beyond the
+     * unprivileged set, unless the operator has set {@code floci.services.ecs.allow-privileged-containers}.
+     * RunTask and StartTask call it before any task exists, so the caller gets the error; the launch
+     * calls it again before it starts a container.
+     */
+    public void refusePrivilegedUnlessAllowed(TaskDefinition taskDef) {
+        if (config.services().ecs().allowPrivilegedContainers() || taskDef.getContainerDefinitions() == null) {
+            return;
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            if (Boolean.TRUE.equals(def.getPrivileged())) {
+                throw new AwsException("ClientException", "Privileged containers require" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            List<String> capabilities = EcsLinuxParameters.privilegedCapabilities(def);
+            if (!capabilities.isEmpty()) {
+                throw new AwsException("ClientException", "Adding the Linux capabilities " + capabilities
+                        + " to container " + def.getName() + " requires" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+    }
+
     private EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                                    List<ContainerOverride> containerOverrides, String region,
                                    String containerInstanceId, long firelensBackoffMillis, ClientVpc hostVpc) {
-        if (!config.services().ecs().allowPrivilegedContainers()
-                && taskDef.getContainerDefinitions().stream()
-                        .anyMatch(def -> Boolean.TRUE.equals(def.getPrivileged()))) {
-            throw new AwsException("ClientException",
-                    "Privileged containers require floci.services.ecs.allow-privileged-containers"
-                            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
-        }
+        refusePrivilegedUnlessAllowed(taskDef);
         // Parsed before anything is prepared, so a bad operator setting fails the launch with
         // nothing to clean up.
         DockerFlags dockerFlags = configuredDockerFlags();
@@ -386,6 +406,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
         List<ContainerDefinition> launchOrder = orderForDependencies(
                 launchOrder(taskDef.getContainerDefinitions(), firelensRouter), firelensRouter);
+        refuseBridgeAppBeforeRouter(taskDef, launchOrder, firelensRouter);
         String platform = taskDef.getRuntimePlatform() != null
                 ? taskDef.getRuntimePlatform().dockerPlatform()
                 : null;
@@ -523,6 +544,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportAddress());
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportIpv6Address());
                 registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, namespace.helperId());
+            }
+            if (firelensRouter != null && namespace != null) {
+                // Known before the router starts, so a container started ahead of it gets it too.
+                fluentHost = FLUENT_AWSVPC_HOST;
             }
             for (ContainerDefinition def : launchOrder) {
                 awaitDependencies(def, containerIds);
@@ -1121,7 +1146,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new IllegalArgumentException("ECS container dependencies contain a cycle at container "
                     + definition.getName());
         }
-        if (isAwsFirelens(definition)) {
+        if (waitsForRouter(definition, firelensRouter)) {
             addAfterDependencies(firelensRouter, definitionsByName, firelensRouter, visiting, visited, ordered);
         }
         if (definition.getVolumesFrom() != null) {
@@ -1147,6 +1172,39 @@ public class EcsContainerManager implements DnsClientVpcSource {
         visiting.remove(definition);
         visited.add(definition);
         ordered.add(definition);
+    }
+
+    /**
+     * In bridge mode the ECS agent gives an {@code awsfirelens} container the router's bridge address as
+     * {@code FLUENT_HOST} when it creates it, so one ordered ahead of the router fails the task.
+     */
+    private static void refuseBridgeAppBeforeRouter(TaskDefinition taskDef, List<ContainerDefinition> launchOrder,
+                                                    ContainerDefinition firelensRouter) {
+        NetworkMode mode = taskDef.getNetworkMode() != null ? taskDef.getNetworkMode() : NetworkMode.bridge;
+        if (firelensRouter == null || mode != NetworkMode.bridge) {
+            return;
+        }
+        for (ContainerDefinition definition : launchOrder) {
+            if (definition == firelensRouter) {
+                return;
+            }
+            if (isAwsFirelens(definition)) {
+                throw new AwsException("ClientException", "Container '" + definition.getName()
+                        + "' uses the awsfirelens log driver and starts before the FireLens container: "
+                        + "unable to get BridgeIP for task in bridge mode", 400);
+            }
+        }
+    }
+
+    /**
+     * Whether an {@code awsfirelens} container starts after the log router, as the ECS agent orders them: only while
+     * the router declares no {@code dependsOn} of its own, which could otherwise close a cycle, and never the router
+     * itself when it logs through {@code awsfirelens} too. Its log driver connects asynchronously, so a container
+     * started first reaches the router once it is up; what one that exits before then logged is lost, as on AWS.
+     */
+    private static boolean waitsForRouter(ContainerDefinition definition, ContainerDefinition firelensRouter) {
+        return definition != firelensRouter && isAwsFirelens(definition)
+                && (firelensRouter.getDependsOn() == null || firelensRouter.getDependsOn().isEmpty());
     }
 
     /**
