@@ -9,6 +9,11 @@ Responses retain the catalog's canonical ARN and policy name. Attachments and
 permissions boundaries use that same identity, so alternate spellings do not create
 duplicate attachments or prevent removal. Unknown policies still return `NoSuchEntity`.
 
+Manual attachment of an AWS service-linked role policy to a user, group or ordinary role
+returns `PolicyNotAttachable` (HTTP 400). Service-linked role creation still associates its
+service-owned policy, and policy documents remain readable. The rejection message is emulator
+wording; an exact AWS message has not been recorded for this case.
+
 ## REST management authentication
 
 With `floci.services.iam.enforcement-enabled=true`, registered REST management routes require

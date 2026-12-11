@@ -122,6 +122,11 @@ final class AwsManagedPolicies {
         return arn != null && MANAGED_POLICY_ARN.matcher(arn).find();
     }
 
+    static boolean isServiceLinkedPolicyArn(String arn) {
+        return isManagedPolicyArn(arn)
+                && AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.SERVICE_LINKED_POLICY.prefix());
+    }
+
     /**
      * The catalog of {@code partition}: the bundled commercial data for {@code aws}, a derived
      * view otherwise, built once per partition. Bounded by the published partitions.

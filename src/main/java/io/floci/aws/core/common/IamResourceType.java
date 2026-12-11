@@ -8,6 +8,7 @@ public enum IamResourceType implements ArnResourcePrefix {
     USER("user"),
     GROUP("group"),
     POLICY("policy"),
+    SERVICE_LINKED_POLICY("policy/aws-service-role"),
     INSTANCE_PROFILE("instance-profile"),
     SERVER_CERTIFICATE("server-certificate"),
     MFA("mfa"),
