@@ -624,6 +624,10 @@ public class EmbeddedDnsServer {
      * with the address it carries.
      */
     public Optional<String> emulatorAddress(String name, DnsClientVpcSource.ClientVpc origin) {
+        return emulatorAddress(name, origin, null);
+    }
+
+    public Optional<String> emulatorAddress(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
         Optional<String> publicInstance = resolveEc2PublicDnsName(name);
         if (publicInstance.isPresent()) {
             return publicInstance;
@@ -632,7 +636,7 @@ public class EmbeddedDnsServer {
             return Optional.empty();
         }
         if (publicAwsApi && origin != null && isUsableOrigin(origin) && isAwsEndpointName(name)) {
-            return Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
+            return Optional.of(routedApiAddress(name, origin, clientAddress));
         }
         return getServerIp();
     }
@@ -642,6 +646,9 @@ public class EmbeddedDnsServer {
      * service serves the caller's subnet, and the routed public API address otherwise.
      */
     private String routedApiAddress(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        if (clientAddress == null) {
+            return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+        }
         String service = gatewayEndpointService(name, origin.region());
         if (service != null) {
             for (DnsClientVpcSource source : clientVpcSources) {
@@ -855,17 +862,24 @@ public class EmbeddedDnsServer {
 
     public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
                                                 DnsClientVpcSource.ClientVpc origin) {
+        return resolveOwnedName(name, type, listenerAddress, origin, null);
+    }
+
+    public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
+                                                DnsClientVpcSource.ClientVpc origin, String clientAddress) {
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin, emulatorAddress);
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
+                emulatorAddress, clientAddress);
         if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
             String address = publicAwsApi && origin != null && isAwsEndpointName(name)
-                    ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : listenerAddress;
+                    ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
             return resolveEmulatorName(name, address, type);
         }
         if (authoritative) {
-            return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false, listenerAddress, origin))
+            return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false,
+                            listenerAddress, origin, false, clientAddress))
                     .or(() -> ec2PublicAnswer(name, type))));
         }
         return stored;
@@ -982,7 +996,7 @@ public class EmbeddedDnsServer {
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress);
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress);
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
@@ -991,7 +1005,7 @@ public class EmbeddedDnsServer {
             // VPC is pointed at a centralized endpoint), so it answers here too, and only for that VPC.
             // Resolver forwarding rules still do not steer an emulator-owned name, as before.
             Optional<DnsAnswer> vpcScoped = origin == null || !awsEndpointName ? Optional.empty()
-                    : firstAnswer(name, source -> source.resolvePrivate(name, type, origin));
+                    : firstAnswer(name, source -> source.resolvePrivate(name, type, origin, clientAddress));
             return QueryPlan.answering(vpcScoped.orElseGet(emulatorName::orElseThrow));
         }
         // A rule steers the name whatever the query asks about it, so this is deliberately not
@@ -1003,7 +1017,8 @@ public class EmbeddedDnsServer {
         if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
             return QueryPlan.answering(emulatorName.orElseThrow());
         }
-        Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false, myIp, origin));
+        Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false,
+                myIp, origin, false, clientAddress));
         if (authoritative) {
             // An EC2 public DNS name is backed by the address it carries, so it still answers inside a scope.
             return QueryPlan.answeringReservedAuthority(authoritativeAnswer(resource.or(() -> ec2PublicAnswer(name, type))));
@@ -1146,8 +1161,15 @@ public class EmbeddedDnsServer {
     private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
                                                          String listenerAddress, DnsClientVpcSource.ClientVpc origin,
                                                          boolean ownAnswersFirst) {
+        return resolveFromRecordSources(name, type, authoritative, listenerAddress, origin, ownAnswersFirst, null);
+    }
+
+    private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
+                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin,
+                                                         boolean ownAnswersFirst, String clientAddress) {
         return firstAnswer(name, source -> authoritative
-                ? source.resolveAuthoritative(name, type, listenerAddress, origin) : source.resolve(name, type, origin),
+                ? source.resolveAuthoritative(name, type, listenerAddress, origin, clientAddress)
+                : source.resolve(name, type, origin, clientAddress),
                 ownAnswersFirst);
     }
 

@@ -9,11 +9,19 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
@@ -31,6 +39,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -39,16 +52,18 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
-import static io.floci.aws.testing.Ec2LifecycleFixtures.manager;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedState;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedTerminatedAt;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
@@ -79,7 +94,62 @@ class Ec2LifecycleRecoveryTest {
 
     @AfterEach
     void stopNodes() {
-        nodes.forEach(node -> node.manager.stop());
+        assertAll(nodes.stream().map(node -> node::close));
+        nodes.clear();
+    }
+
+    @Test
+    void teardownWaitsForRestartWorkBeforeClosingStorage() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-held", InstanceState.running(), "container-held"));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        Node node = startNode(new Options().stoppedWith(137).beforeStartup(manager -> {
+            doAnswer(invocation -> {
+                entered.countDown();
+                boolean interrupted = false;
+                try {
+                    boolean released = false;
+                    while (!released) {
+                        try {
+                            released = release.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                            assertTrue(released, "the test must release the held restart");
+                        } catch (InterruptedException expected) {
+                            // Shutdown interrupts the worker; hold it until the test observes the completion barrier.
+                            interrupted = true;
+                        }
+                    }
+                    return null;
+                } finally {
+                    if (interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }).when(manager).refreshServiceNetworkIp(any());
+        }));
+        assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS), "restart work must be held");
+        doAnswer(invocation -> {
+            waiting.countDown();
+            return invocation.callRealMethod();
+        }).when(node.launches).awaitTermination(anyLong(), any());
+        try (ExecutorService teardown = Executors.newSingleThreadExecutor()) {
+            Future<?> stopped = teardown.submit(this::stopNodes);
+            try {
+                await().atMost(Duration.ofSeconds(WAIT_SECONDS))
+                        .until(() -> waiting.getCount() == 0 || stopped.isDone());
+                assertEquals(0, waiting.getCount(), "teardown must await the launch executor");
+                assertFalse(stopped.isDone(), "teardown must not return while restart work is held");
+            } finally {
+                release.countDown();
+            }
+            stopped.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+        }
+        assertTrue(node.launches.isTerminated());
+        assertTrue(node.retries.isTerminated());
+        StorageFactory reopened = StorageFactories.open(config(dir, false, true), "persistent");
+        reopened.shutdownAll();
     }
 
     @Test
@@ -451,6 +521,9 @@ class Ec2LifecycleRecoveryTest {
 
     /** One Floci process over the shared directory: loads the stored records and runs its startup. */
     private final class Node {
+        final ExecutorService launches = spy(new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>()));
+        final ExecutorService retries = Executors.newSingleThreadExecutor();
         final DockerClient docker = mock(DockerClient.class);
         final Ec2PortForwardManager portForwards = mock(Ec2PortForwardManager.class);
         final Ec2ContainerManager manager;
@@ -492,7 +565,13 @@ class Ec2LifecycleRecoveryTest {
             }
             EmulatorConfig config = config(dir, false, true);
             when(config.network().securityGroupEnforcement().enabled()).thenReturn(options.securityGroupEnforcement);
-            manager = spy(manager(config, docker, lifecycle, portForwards));
+            manager = spy(new Ec2ContainerManager(
+                    mock(ContainerBuilder.class), lifecycle, mock(ContainerLogStreamer.class),
+                    mock(ContainerDetector.class), mock(DockerHostResolver.class), docker,
+                    mock(PortAllocator.class), config, mock(Ec2MetadataServer.class), portForwards,
+                    mock(RegionResolver.class), mock(ContainerNetworkReachability.class),
+                    mock(VpcNetworkManager.class), mock(ContainerReachableEndpoint.class),
+                    new Ec2InstanceTypeCatalog(), launches, retries, Duration.ofMinutes(30)));
             doReturn(options.registered).when(manager).restoreMetadataRegistration(any());
             if (options.beforeStartup != null) {
                 options.beforeStartup.accept(manager);
@@ -501,6 +580,14 @@ class Ec2LifecycleRecoveryTest {
             service = new Ec2Service(config, manager, portForwards, mock(AmiImageResolver.class),
                     mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage);
             service.restoreMetadataRegistrations();
+        }
+
+        void close() throws InterruptedException {
+            manager.stop();
+            assertTrue(launches.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS), "launch workers must stop");
+            assertTrue(retries.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS), "retry workers must stop");
+            service.stopInstanceRoutes();
+            storage.shutdownAll();
         }
     }
 

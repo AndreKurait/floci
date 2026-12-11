@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -281,6 +282,65 @@ class Ec2TransitGatewayRoutersTest {
         } finally {
             releaseSetup.countDown();
             releaseNetworks.countDown();
+            resetting.afterReset();
+            resetting.stopInstanceRoutes();
+        }
+    }
+
+    @ParameterizedTest(name = "idle resources survive reset={0}")
+    @ValueSource(booleans = {false, true})
+    void resetReconcilesIdleSurvivorsWithoutConcurrentRouteUpdates(boolean survive) throws Exception {
+        VpcNetworkManager networks = mock(VpcNetworkManager.class);
+        EmulatorConfig resetConfig = Ec2ServiceFixtures.mockModeConfig();
+        when(resetConfig.services().ec2().enabled()).thenReturn(true);
+        Ec2Service resetting = new Ec2Service(resetConfig, mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(ACCOUNT), networks);
+        TransitGatewayRouters gatewayRouters = mock(TransitGatewayRouters.class);
+        VpcPeeringRouters peerRouters = mock(VpcPeeringRouters.class);
+        when(gatewayRouters.enabled()).thenReturn(true);
+        when(peerRouters.enabled()).thenReturn(true);
+        resetting.setTransitGatewayRouters(gatewayRouters);
+        resetting.setVpcPeeringRouters(peerRouters);
+        try {
+            String first = resetting.createVpc(REGION, "10.83.0.0/16", false).getVpcId();
+            String second = resetting.createVpc(REGION, "10.84.0.0/16", false).getVpcId();
+            String subnet = resetting.createSubnet(REGION, first, "10.83.1.0/24", REGION + "a").getSubnetId();
+            String tgw = resetting.createTransitGateway(REGION, null, null, List.of()).getTransitGatewayId();
+            String attachment = resetting.createTransitGatewayVpcAttachment(REGION, tgw, first, List.of(subnet),
+                    null, List.of()).getTransitGatewayAttachmentId();
+            String pcx = resetting.createVpcPeeringConnection(REGION, first, second, null, REGION, List.of())
+                    .getVpcPeeringConnectionId();
+            resetting.acceptVpcPeeringConnection(REGION, pcx);
+            resetting.awaitRouterUpdates();
+            clearInvocations(gatewayRouters, peerRouters);
+            doThrow(new IllegalStateException("network removal failed before storage wipe"))
+                    .when(networks).resetNetworks();
+
+            assertThrows(IllegalStateException.class, resetting::beforeReset);
+            verify(gatewayRouters).retainOnly(Set.of());
+            verify(peerRouters).retainOnly(Set.of());
+            resetting.awaitRouterUpdates();
+            verify(gatewayRouters, never()).ensure(anyString(), any());
+            verify(peerRouters, never()).ensure(anyString(), any(), any());
+            if (!survive) {
+                resetting.deleteTransitGatewayVpcAttachment(REGION, attachment);
+                resetting.deleteTransitGateway(REGION, tgw);
+                resetting.deleteVpcPeeringConnection(REGION, pcx);
+            }
+            resetting.afterReset();
+            resetting.awaitRouterUpdates();
+            if (survive) {
+                verify(gatewayRouters).ensure(eq(tgw), any());
+                verify(peerRouters).ensure(pcx, new VpcPeeringRouters.Side(ACCOUNT, REGION, first),
+                        new VpcPeeringRouters.Side(ACCOUNT, REGION, second));
+            } else {
+                verify(gatewayRouters, never()).ensure(anyString(), any());
+                verify(peerRouters, never()).ensure(anyString(), any(), any());
+                verify(gatewayRouters).remove(tgw);
+                verify(peerRouters).remove(pcx);
+            }
+        } finally {
             resetting.afterReset();
             resetting.stopInstanceRoutes();
         }

@@ -1315,6 +1315,61 @@ class CloudFormationServiceRollbackTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void resumeUpdateRollback_retriesAcceptedLegacySnapshotAfterMetadataRestoration(boolean parameterOnly) throws Exception {
+        Stack stack = new Stack();
+        stack.setStackName("legacy-retry-properties");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+        String template = ROLLBACK_TEMPLATE.formatted("legacy-alarm", 10, "", "");
+        if (parameterOnly) {
+            template = template.replace("\"Threshold\": 10", "\"Threshold\": {\"Ref\": \"Threshold\"}")
+                    .replace("\"Resources\":", "\"Parameters\": {\"Threshold\": {\"Type\": \"Number\"}}, \"Resources\":");
+        }
+        stack.setTemplateBody(template);
+        stack.setParameters(parameterOnly ? Map.of("Threshold", "20") : Map.of());
+        stack.setResolvedParameters(stack.parametersSnapshot());
+        stack.replaceTags(parameterOnly ? Map.of() : Map.of("Environment", "after"));
+        StackResource alarm = resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_FAILED");
+        stack.getResources().put("Alarm", alarm);
+        StackUpdateSnapshot snapshot = new StackUpdateSnapshot(template, null,
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(),
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of("Alarm", resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_COMPLETE")),
+                parameterOnly ? Map.of() : Map.of("Environment", "before"), null);
+        stack.setUpdateRollbackSnapshot(snapshot);
+        stack.setUpdateRollbackResourceIds(List.of("Alarm"));
+        CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
+        doThrow(new IllegalStateException("temporary alarm restoration failure")).doNothing()
+                .when(metrics).putMetricAlarm(any(), anyString(), any(AlarmEvaluation.class));
+        CloudFormationService retryService = CloudFormationServiceFixture.create(
+                CfnProvisionerFixture.builder().cloudWatchMetrics(metrics).build());
+        ownedServices.add(retryService);
+
+        retryService.resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
+        assertEquals("UPDATE_FAILED", alarm.getStatus());
+        assertEquals(List.of("Alarm"), stack.getUpdateRollbackResourceIds());
+        assertEquals(snapshot.parameters(), stack.parametersSnapshot());
+        assertEquals(snapshot.resolvedParameters(), stack.resolvedParametersSnapshot());
+        assertEquals(snapshot.tags(), stack.tagsSnapshot());
+        stack.setUpdateRollbackSnapshot(JacksonConfig.jsonMapper().readValue(
+                JacksonConfig.jsonMapper().writeValueAsString(stack.getUpdateRollbackSnapshot()), StackUpdateSnapshot.class));
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+
+        retryService.resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        ArgumentCaptor<MetricAlarm> restored = ArgumentCaptor.forClass(MetricAlarm.class);
+        verify(metrics, times(2)).putMetricAlarm(restored.capture(), anyString(), any(AlarmEvaluation.class));
+        assertTrue(restored.getAllValues().stream().allMatch(value -> value.getThreshold() == 10.0));
+        assertNull(stack.getUpdateRollbackSnapshot());
+        assertNull(stack.getUpdateRollbackResourceIds());
+    }
+
     @Test
     void resumeUpdateRollback_reportsThePreviousDeploymentFailureOnTheAlarm() {
         Stack stack = new Stack();

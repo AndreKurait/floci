@@ -137,7 +137,7 @@ class ApiGatewayHttpsBackendTrustTest {
     private IntegrationResult webSocket(String integrationType, Optional<String> extraCaPath) {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
                 mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
-                ExtraCaConfigs.config(false, extraCaPath));
+                ExtraCaConfigs.config(false, extraCaPath), null, null);
         return invoker.invoke("us-east-1", "api", "prod", "$default",
                 integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
     }

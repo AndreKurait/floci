@@ -528,8 +528,10 @@ class Route53DnsResolutionTest {
 
     @Test
     void aliasTargetToBareLocalstackCloudDoesNotResolveLocalAddress() throws Exception {
+        String localIp = InetAddress.getLocalHost().getHostAddress();
+        String externalIp = "192.0.2.1".equals(localIp) ? "198.51.100.1" : "192.0.2.1";
         Mockito.when(dnsLookupHelper.resolveIpv4("s3.localstack.cloud"))
-                .thenReturn(List.of("192.0.2.1"));
+                .thenReturn(List.of(externalIp));
 
         String zone = uniqueZone();
         String zoneId = createPrivateZone(zone);
@@ -537,9 +539,8 @@ class Route53DnsResolutionTest {
 
         Optional<DnsAnswer> result = resolveFromVpc("bare-alias." + zone);
         assertTrue(result.isPresent());
-        String localIp = InetAddress.getLocalHost().getHostAddress();
         assertFalse(result.get().addresses().contains(localIp));
-        assertEquals(List.of("192.0.2.1"), result.get().addresses());
+        assertEquals(List.of(externalIp), result.get().addresses());
     }
 
     @Test

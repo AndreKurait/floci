@@ -418,6 +418,68 @@ class Route53DnsPacketIntegrationTest {
         assertTrue(ByteBuffer.wrap(answer).getInt(query.length + 6) <= 30, "CNAME TTL bounds the flattened answer");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "s3.us-east-1.amazonaws.com, s3, false, true, false, 192.0.2.3",
+            "dynamodb.us-east-1.amazonaws.com, dynamodb, false, true, false, 192.0.2.4",
+            "ssm.us-east-1.amazonaws.com, none, true, true, false, 192.0.2.5",
+            "s3.us-east-1.amazonaws.com, none, false, true, false, 192.0.2.1",
+            "s3.us-west-2.amazonaws.com, s3, false, true, false, 192.0.2.1",
+            "s3.us-east-1.amazonaws.com, s3, false, false, false, 192.0.2.3",
+            "s3.us-east-1.amazonaws.com, s3, false, true, true, 192.0.2.3",
+            "target.localhost.floci.io, none, false, true, true, 127.0.0.1"
+    })
+    void cnameTargetsKeepTheQueryingClientsEndpointRoute(String target, String gatewayService,
+                                                         boolean interfaceEndpoint, boolean storedTarget,
+                                                         boolean privateEntry, String expected) throws Exception {
+        if (storedTarget) {
+            change(createZone(target), "CREATE", record(target, "A", 17, "203.0.113.17"));
+        }
+        String zone = uniqueName() + ".example";
+        String zoneId = privateEntry ? route53.createHostedZone(zone, UUID.randomUUID().toString(), null,
+                new VpcAssociation("vpc-cname-route", "us-east-1")).zone().getId() : createZone(zone);
+        if (privateEntry) {
+            zoneIds.add(zoneId);
+        }
+        String entry = "entry." + zone;
+        String intermediate = "next." + zone;
+        change(zoneId, "CREATE", record(entry, "CNAME", 30, intermediate + "."));
+        change(zoneId, "CREATE", record(intermediate, "CNAME", 20, target + "."));
+        DnsClientVpcSource.ClientVpc origin = new DnsClientVpcSource.ClientVpc(
+                config.defaultAccountId(), "us-east-1", "vpc-cname-route");
+        DnsClientVpcSource clientSource = new DnsClientVpcSource() {
+            @Override
+            public Optional<ClientVpc> vpcForClient(String address) {
+                return Optional.of(origin);
+            }
+
+            @Override
+            public Set<String> gatewayEndpointServices(String address) {
+                return "127.0.0.1".equals(address) ? Set.of(gatewayService) : Set.of();
+            }
+
+            @Override
+            public Set<String> interfaceEndpointNames(String address) {
+                return interfaceEndpoint && "127.0.0.1".equals(address) ? Set.of(target) : Set.of();
+            }
+        };
+        List<DnsRecordSource> records = new ArrayList<>();
+        EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com", "localhost.floci.io"), records, List.of(),
+                List.of(clientSource), true, List.of());
+        records.add(new Route53DnsRecordSource(route53, config, new DnsLookupHelper(config), dns));
+        DatagramSocket listener = dns.listen(vertx, "127.0.0.1", 0)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            DnsTestQuery.assertAddress(queryUsingServer(request(target, 1), dns), expected, target);
+            byte[] query = request(entry, 1);
+            byte[] answer = queryUsingServer(query, dns);
+            DnsTestQuery.assertAddress(answer, expected, entry);
+            assertTrue(ByteBuffer.wrap(answer).getInt(query.length + 6) <= 20);
+        } finally {
+            listener.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test
     void publicCnameTargetUnderAnAuthoritativeSuffixKeepsItsStoredAddressAcrossTheWire() throws Exception {
         String suffix = uniqueName() + ".owned.amazonaws.com";
